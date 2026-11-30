@@ -41,3 +41,8 @@ make dev          # Boot local PostgreSQL 18 (single primary memoh DB + non-BYPA
 
 - **Standalone OSS verification (`make oss-check`)**: Runs `GOWORK=off go mod tidy -diff` and `GOWORK=off go test -race -count=1 ./...`, exports a stripped OSS tree into a temporary directory (excluding `ee/`, `go.work*`, `copy.bara.sky`, and `.github/workflows/ee-*`), and verifies `buf lint`, `migrationlint`, `go build ./cmd/...`, `go test ./...`, and `pnpm --dir web install --frozen-lockfile`.
 - **Full repository gate (`make check`)**: Runs `golangci-lint` v2 and `migrationlint` across OSS (and `ee/` when present), checks Protobuf and JSON Schema zero-drift (`make proto-check` + `make config-schema-check`), runs `make oss-check`, and executes race-enabled unit, AST boundary policy, and PostgreSQL 18 `FORCE RLS` integration tests.
+
+## Toolchain & Community Contributions
+
+- **Toolchain baseline**: Go `1.27`, PostgreSQL `18`, Buf CLI, and Node.js `22` with `pnpm 11`.
+- **Pull request preflight**: Run `GOWORK=off go test ./...` and `pnpm --dir web install --frozen-lockfile` locally before submitting a pull request.
