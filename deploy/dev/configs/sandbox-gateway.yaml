@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=./schemas/sandbox-gateway.schema.json
+env: local
+cell_id: local-dev
+
+telemetry:
+  service_name: memoh-sandbox-gateway
+
+http:
+  addr: ":18092"
+
+control_plane_rpc:
+  base_url: "http://127.0.0.1:19090"
+
+upstream_http:
+  timeout: "15s"
+
+preview_root_domain: ".sandbox.local"
+max_concurrent_proxies: 512

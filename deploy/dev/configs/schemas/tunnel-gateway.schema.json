@@ -1,0 +1,254 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Memoh 2.0 TunnelGatewayConfig",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "cell_id": {
+      "description": "Share-nothing deployment cell identifier",
+      "type": "string"
+    },
+    "control_plane_rpc": {
+      "description": "Internal ConnectRPC client dialing api (:19090)",
+      "$ref": "#/$defs/RpckitClientConfig"
+    },
+    "env": {
+      "description": "Deployment environment (local, dev, test, ci, staging, prod)",
+      "type": "string"
+    },
+    "internal_rpc": {
+      "description": "Internal ConnectRPC H2C server for api dialing device streams (:19093)",
+      "$ref": "#/$defs/RpckitServerConfig"
+    },
+    "max_connections": {
+      "description": "Maximum concurrent active device tunnel connections",
+      "type": "integer"
+    },
+    "public_http": {
+      "description": "Public WebSocket/yamux listener configuration (write_timeout must be 0)",
+      "$ref": "#/$defs/HttpkitServerConfig"
+    },
+    "redis": {
+      "description": "Redis/Valkey connection pool for device tunnel presence",
+      "$ref": "#/$defs/RedisConfig"
+    },
+    "staggered_drain_window": {
+      "description": "Total staggered disconnect window during graceful pod drain",
+      "type": "string"
+    },
+    "telemetry": {
+      "description": "Structured logging and OpenTelemetry tracing configuration",
+      "$ref": "#/$defs/TelemetryConfig"
+    }
+  },
+  "$defs": {
+    "HttpclientConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dial_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "idle_conn_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "keep_alive": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "max_idle_conns": {
+          "type": "integer"
+        },
+        "max_idle_conns_per_host": {
+          "type": "integer"
+        },
+        "response_header_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "tls_handshake_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        }
+      }
+    },
+    "HttpkitServerConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "addr": {
+          "type": "string"
+        },
+        "drain_delay": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "idle_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "max_body_bytes": {
+          "type": "integer"
+        },
+        "max_header_bytes": {
+          "type": "integer"
+        },
+        "max_header_count": {
+          "type": "integer"
+        },
+        "read_header_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "read_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "shutdown_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "write_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        }
+      }
+    },
+    "RedisConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "addrs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "conn_max_idle_time": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "conn_max_lifetime": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "db": {
+          "type": "integer"
+        },
+        "dial_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "key_prefix": {
+          "type": "string"
+        },
+        "master_name": {
+          "type": "string"
+        },
+        "max_retries": {
+          "type": "integer"
+        },
+        "min_idle_conns": {
+          "type": "integer"
+        },
+        "password": {
+          "type": "string"
+        },
+        "pool_size": {
+          "type": "integer"
+        },
+        "pool_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "read_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "tls_enabled": {
+          "type": "boolean"
+        },
+        "tls_server_name": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        },
+        "write_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        }
+      }
+    },
+    "RpckitClientConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "base_url": {
+          "type": "string"
+        },
+        "default_call_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "http": {
+          "$ref": "#/$defs/HttpclientConfig"
+        },
+        "shared_secret": {
+          "type": "string"
+        }
+      }
+    },
+    "RpckitServerConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "http": {
+          "$ref": "#/$defs/HttpkitServerConfig"
+        },
+        "shared_secret": {
+          "type": "string"
+        }
+      }
+    },
+    "TelemetryConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "add_source": {
+          "type": "boolean"
+        },
+        "environment": {
+          "type": "string"
+        },
+        "instance_id": {
+          "type": "string"
+        },
+        "log_format": {
+          "type": "string"
+        },
+        "log_level": {
+          "type": "string"
+        },
+        "otlp_endpoint": {
+          "type": "string"
+        },
+        "otlp_insecure": {
+          "type": "boolean"
+        },
+        "service_name": {
+          "type": "string"
+        },
+        "trace_sample_ratio": {
+          "type": "number"
+        }
+      }
+    }
+  }
+}

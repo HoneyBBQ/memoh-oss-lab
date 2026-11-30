@@ -1,0 +1,843 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Memoh Cloud 2.0 · IAM 全景架构地图</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    .tint-primary { background: color-mix(in srgb, var(--primary) 12%, transparent); border-color: color-mix(in srgb, var(--primary) 35%, transparent); }
+    .tint-success { background: color-mix(in srgb, var(--success) 12%, transparent); border-color: color-mix(in srgb, var(--success) 38%, transparent); color: var(--success); }
+    .tint-warning { background: color-mix(in srgb, var(--warning) 13%, transparent); border-color: color-mix(in srgb, var(--warning) 40%, transparent); color: var(--warning); }
+    .tint-error   { background: color-mix(in srgb, var(--error) 12%, transparent); border-color: color-mix(in srgb, var(--error) 38%, transparent); color: var(--error); }
+    .tint-c1      { background: color-mix(in srgb, var(--chart-1) 12%, transparent); border-color: color-mix(in srgb, var(--chart-1) 36%, transparent); }
+    .tint-c2      { background: color-mix(in srgb, var(--chart-2) 12%, transparent); border-color: color-mix(in srgb, var(--chart-2) 36%, transparent); }
+    .tint-c3      { background: color-mix(in srgb, var(--chart-3) 12%, transparent); border-color: color-mix(in srgb, var(--chart-3) 36%, transparent); }
+    .tint-c4      { background: color-mix(in srgb, var(--chart-4) 12%, transparent); border-color: color-mix(in srgb, var(--chart-4) 36%, transparent); }
+    .tint-muted   { background: color-mix(in srgb, var(--muted-foreground) 10%, transparent); border-color: color-mix(in srgb, var(--muted-foreground) 28%, transparent); color: var(--muted-foreground); }
+
+    .node-card {
+      transition: transform 120ms ease, border-color 120ms ease, opacity 140ms ease, box-shadow 120ms ease;
+    }
+    .node-card:hover {
+      border-color: var(--primary);
+      transform: translateY(-1px);
+    }
+    .node-card.is-selected {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 26%, transparent);
+    }
+    .node-card.is-dimmed {
+      opacity: 0.28;
+    }
+    .layer-box.is-selected {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 30%, transparent);
+    }
+    .vertical-label {
+      writing-mode: vertical-rl;
+      text-orientation: mixed;
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0">
+  <div class="max-w-7xl mx-auto px-5 py-5 space-y-4">
+
+    <!-- Header & Toolbar -->
+    <header class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 flex flex-col gap-3">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div class="flex items-center gap-2">
+            <span class="px-2 py-0.5 rounded-md text-xs font-medium tint-primary text-[var(--primary)] border">Architecture Map</span>
+            <h1 class="text-lg font-semibold tracking-tight text-[var(--foreground)]">Memoh Cloud 2.0 · IAM 全景架构与调研地图</h1>
+          </div>
+          <p class="text-xs text-[var(--muted-foreground)] mt-1">
+            基于 NIST SP 800-63 / 800-207、AWS SaaS Lens 与 Auth0/WorkOS 分层模型，对照 Memoh Cloud 1.0 现状整理。点击任意层级或能力块查看 1.0 现状与 2.0 决策点。
+          </p>
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="btn-overview" class="px-3 py-1.5 rounded-lg text-xs font-medium border border-[var(--border)] bg-[var(--secondary)] text-[var(--secondary-foreground)] hover:border-[var(--primary)] cursor-pointer">
+            毕业标准 &amp; 路线图
+          </button>
+          <button id="btn-mermaid" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 cursor-pointer">
+            导出飞书 Mermaid
+          </button>
+        </div>
+      </div>
+
+      <!-- Filters & Legend -->
+      <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--card-border)]">
+        <div id="filter-bar" class="flex flex-wrap items-center gap-1.5 text-xs">
+          <span class="text-[var(--muted-foreground)] mr-1">筛选视图：</span>
+          <button data-filter="all" class="filter-btn px-2.5 py-1 rounded-md border font-medium cursor-pointer">全部 (25)</button>
+          <button data-filter="discussed" class="filter-btn px-2.5 py-1 rounded-md border font-medium cursor-pointer">已讨论</button>
+          <button data-filter="must_change" class="filter-btn px-2.5 py-1 rounded-md border font-medium cursor-pointer">2.0 必改地基</button>
+          <button data-filter="v1_baseline" class="filter-btn px-2.5 py-1 rounded-md border font-medium cursor-pointer">1.0 已有基线</button>
+          <button data-filter="reserved" class="filter-btn px-2.5 py-1 rounded-md border font-medium cursor-pointer">预留扩展位</button>
+        </div>
+        <div class="flex flex-wrap items-center gap-3 text-xs text-[var(--muted-foreground)]">
+          <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full" style="background:var(--success)"></span>已讨论</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full" style="background:var(--error)"></span>2.0 必改</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full" style="background:var(--chart-1)"></span>1.0 已有</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full" style="background:var(--muted-foreground)"></span>预留扩展</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main 2-Column Workspace -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+
+      <!-- Left: Layered Visual Architecture Diagram (8 cols) -->
+      <main class="lg:col-span-8 space-y-3">
+
+        <!-- Three Isolated Identity Planes Header -->
+        <section class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3">
+          <div class="text-xs font-medium text-[var(--muted-foreground)] mb-2 flex items-center justify-between">
+            <span>三大独立身份域（Identity Planes · 贯穿 L1–L5，物理/逻辑严格隔离）</span>
+            <span class="font-mono text-[var(--foreground)]">Zero Cross-Contamination</span>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div class="rounded-lg border p-2.5 tint-c1">
+              <div class="flex items-center justify-between gap-1">
+                <span class="text-xs font-semibold" style="color:var(--chart-1)">CIAM · 客户身份面</span>
+                <span class="text-xs px-1.5 py-0.5 rounded border tint-success">已讨论</span>
+              </div>
+              <p class="text-xs text-[var(--muted-foreground)] mt-1">User + Team(根) + Membership；外部自助注册、多租户隔离与计费单元。</p>
+            </div>
+            <div class="rounded-lg border p-2.5 tint-c4">
+              <div class="flex items-center justify-between gap-1">
+                <span class="text-xs font-semibold" style="color:var(--chart-4)">Workforce · 职员身份面</span>
+                <span class="text-xs px-1.5 py-0.5 rounded border tint-error">2.0 必拆</span>
+              </div>
+              <p class="text-xs text-[var(--muted-foreground)] mt-1">独立 Staff 表 + 企业 IdP SSO + Break-Glass；彻底剥离客户 `platform_role`。</p>
+            </div>
+            <div class="rounded-lg border p-2.5 tint-c2">
+              <div class="flex items-center justify-between gap-1">
+                <span class="text-xs font-semibold" style="color:var(--chart-2)">Machine · 机器与代理面</span>
+                <span class="text-xs px-1.5 py-0.5 rounded border tint-warning">待收口</span>
+              </div>
+              <p class="text-xs text-[var(--muted-foreground)] mt-1">Team Service Account / API Key / PAT / 服务间 Workload Identity。</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Core Diagram Body: L7 Rail + L1..L6 Stack + L0 Subtraction -->
+        <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-stretch">
+
+          <!-- L7 Cross-Cutting Vertical Pillar -->
+          <div class="md:col-span-1 flex">
+            <button id="layer-L7" data-layer-id="L7" class="layer-box w-full bg-[var(--card)] border border-[var(--border)] rounded-xl p-2.5 flex md:flex-col items-center justify-between gap-2 hover:border-[var(--primary)] cursor-pointer text-left">
+              <span class="px-1.5 py-0.5 rounded text-xs font-mono font-semibold tint-error border">L7</span>
+              <div class="md:vertical-label text-xs font-semibold tracking-wider text-[var(--foreground)]">
+                安全审计 · 防爆破 · 防枚举 · 零凭据泄漏
+              </div>
+              <span class="text-xs text-[var(--muted-foreground)] font-mono">贯穿</span>
+            </button>
+          </div>
+
+          <!-- Center Stack: L1 -> L6 -->
+          <div id="layers-stack" class="md:col-span-8 space-y-2.5"></div>
+
+          <!-- Right Detached Box: L0 Boundary Subtraction -->
+          <div class="md:col-span-3 flex flex-col gap-2.5">
+            <div id="layer-L0" data-layer-id="L0" class="layer-box flex-1 bg-[var(--card)] border border-dashed border-[var(--border)] rounded-xl p-3 flex flex-col gap-2.5">
+              <div class="flex items-center justify-between gap-1 cursor-pointer" data-select-layer="L0">
+                <span class="text-xs font-semibold text-[var(--foreground)]">L0 · 边界减法</span>
+                <span class="px-1.5 py-0.5 rounded text-xs border tint-warning">拟移出 IAM</span>
+              </div>
+              <p class="text-xs text-[var(--muted-foreground)]">
+                1.0 历史落入 `iam` 但不属于 IAM 核心职责的模块，2.0 建议评估剥离，保持 IAM 纯净：
+              </p>
+              <div id="l0-items" class="space-y-2 flex-1"></div>
+              <div class="pt-2 border-t border-[var(--card-border)] text-xs text-[var(--muted-foreground)]">
+                剥离原则：IAM 只守“身份、认证、会话、授权、生命周期与安全审计”，不承载产品分析或业务开关。
+              </div>
+            </div>
+          </div>
+
+        </div>
+      </main>
+
+      <!-- Right: Interactive Inspector Panel (4 cols) -->
+      <aside class="lg:col-span-4 bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 space-y-4 lg:sticky lg:top-4">
+        <div id="inspector-content"></div>
+      </aside>
+
+    </div>
+
+    <!-- Mermaid Export Modal -->
+    <div id="mermaid-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4" style="background: color-mix(in srgb, var(--background) 78%, transparent); backdrop-filter: blur(4px);">
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl max-w-3xl w-full p-4 space-y-3 shadow-xl">
+        <div class="flex items-center justify-between gap-2 pb-2 border-b border-[var(--card-border)]">
+          <div>
+            <h2 class="text-sm font-semibold text-[var(--foreground)]">Mermaid 全景图源码（可直接粘贴至飞书文档）</h2>
+            <p class="text-xs text-[var(--muted-foreground)]">飞书文档中输入 `/mermaid` 即可直接渲染下方代码。</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button id="btn-copy-mermaid" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer">复制代码</button>
+            <button id="btn-close-mermaid" class="px-2.5 py-1.5 rounded-lg text-xs border border-[var(--border)] bg-[var(--secondary)] text-[var(--secondary-foreground)] cursor-pointer">关闭</button>
+          </div>
+        </div>
+        <textarea id="mermaid-text" readonly rows="18" class="w-full font-mono text-xs p-3 rounded-lg bg-[var(--background)] text-[var(--code-foreground)] border border-[var(--border)] focus:outline-none"></textarea>
+      </div>
+    </div>
+
+  </div>
+
+  <script>
+    const STATUS_META = {
+      discussed:   { label: '已讨论',   cls: 'tint-success', dot: 'var(--success)' },
+      must_change: { label: '2.0 必改', cls: 'tint-error',   dot: 'var(--error)' },
+      v1_baseline: { label: '1.0 已有', cls: 'tint-c1 text-[var(--foreground)]', dot: 'var(--chart-1)' },
+      reserved:    { label: '预留位',   cls: 'tint-muted',   dot: 'var(--muted-foreground)' }
+    };
+
+    const LAYERS = [
+      {
+        id: 'L1',
+        code: 'L1',
+        name: '主体与领域本体',
+        en: 'Identity Planes & Domain Model',
+        batch: '已部分完成 · 补齐机器主体',
+        question: '系统世界里有哪些“主体”和“容器”？资源到底归谁？',
+        v1Summary: '1.0 已确立 Team-as-Owner 与独立 user_contacts；但职员混在 users.platform_role，机器凭证分散在三处，地理属性在 User/Team 之间有冲突。',
+        v2Decisions: [
+          '坚持 Organization-Centric / Organization of One：所有业务资源与计费归 Team，杜绝多态归属。',
+          '物理拆出 Staff 身份表（Workforce IAM），彻底删除 users.platform_role。',
+          '计费与合规地理属性收口到 Team，消除 user_profiles.country 冲突。',
+          '待定：将 Team Service Account / PAT / Workload 提升为一等机器主体。'
+        ],
+        items: [
+          {
+            id: 'l1-tenant',
+            title: 'Team-as-Owner 租户根模型',
+            plane: 'CIAM',
+            status: 'discussed',
+            v1: '1.0 已落地所有业务资源归属 Team，移除 private team 特例。',
+            v2: '2.0 保持不变；明确个人默认团队（Organization of One）与免费团队上限守卫的协同语义。',
+            ref: 'AWS SaaS Lens · Organization-Centric / Workspace-First'
+          },
+          {
+            id: 'l1-staff',
+            title: '独立 Staff 职员身份域',
+            plane: 'Workforce',
+            status: 'discussed',
+            v1: '1.0 通过 users.platform_role 区分，与客户共用登录与会话表。',
+            v2: '2.0 必改：独立 staff_users / staff_sessions，彻底与客户表解耦，仅走企业 IdP + Break-Glass。',
+            ref: 'Workforce IAM vs CIAM · RN-2026-08-30 §3.2'
+          },
+          {
+            id: 'l1-machine',
+            title: '一等机器主体模型',
+            plane: 'Machine',
+            status: 'must_change',
+            v1: '1.0 仅有平台 service_tokens，其余密钥各自散落在 llm 与 memoh 域。',
+            v2: '需定案：团队服务账号（不随员工离职失效）vs 个人 PAT vs 内部服务 Workload 的主体边界。',
+            ref: 'NIST SP 800-207 Non-Person Entities (NPE)'
+          }
+        ]
+      },
+      {
+        id: 'L2',
+        code: 'L2',
+        name: '认证与联邦',
+        en: 'Authentication & Federation (AuthN)',
+        batch: '第 2 批调研',
+        question: '人、职员、CLI 与企业客户如何证明“你是谁”？',
+        v1Summary: '1.0 已有密码、Email OTP、全局社交 OAuth、TOTP MFA；缺少账号合并防劫持明确契约、Step-Up 二次验证、职员企业 SSO、CLI 授权流与 B2B 企业 SSO。',
+        v2Decisions: [
+          '无密码 OTP + 多 OAuth 混用时的账号自动绑定/防 Pre-hijacking 铁律。',
+          '高危操作（改密钥、解绑、职员高危动作）引入 Step-Up 二次认证。',
+          '职员后台登录切到企业 IdP SSO（飞书/Google Workspace）+ 离线 Break-Glass。',
+          '为 CLI/Desktop 补齐 PKCE / RFC 8628 Device Flow；为未来 B2B SAML/OIDC + 域名认领留好模型位。'
+        ],
+        items: [
+          {
+            id: 'l2-login',
+            title: '密码 / OTP / OAuth / Passkey',
+            plane: 'CIAM',
+            status: 'v1_baseline',
+            v1: '1.0 已支持密码、邮箱一次性验证码、Google/GitHub/Microsoft OAuth 与 TOTP。',
+            v2: '核对 2.0 是否默认无密码优先，以及是否预留 WebAuthn/Passkey 凭证表结构。',
+            ref: 'NIST SP 800-63B (AAL2/AAL3)'
+          },
+          {
+            id: 'l2-linking',
+            title: '账号合并防劫持 + Step-Up',
+            plane: 'CIAM / Workforce',
+            status: 'must_change',
+            v1: '1.0 尚无 Step-Up 机制；多渠道登录合并规则需按威胁模型复核。',
+            v2: '明确未验证邮箱禁止自动合并、防 Pre-hijacking 规则，以及敏感操作 Step-Up 契约。',
+            ref: 'OWASP Authentication Cheat Sheet · Pre-hijacking'
+          },
+          {
+            id: 'l2-staff-sso',
+            title: '职员企业 SSO + Break-Glass',
+            plane: 'Workforce',
+            status: 'must_change',
+            v1: '1.0 职员走普通登录口，无独立企业 SSO 与离线恢复凭证。',
+            v2: '2.0 必改：仅允许企业 IdP 接入管理台，离职即停权；保留 1–2 个离线 Break-Glass 通道。',
+            ref: 'Google SRE Ch.13 · Entra Emergency Access'
+          },
+          {
+            id: 'l2-b2b-sso',
+            title: '企业 B2B SSO (SAML/OIDC) & CLI Device Flow',
+            plane: 'CIAM / Machine',
+            status: 'reserved',
+            v1: '1.0 OAuth 配置为平台全局单份，不支持按租户配置 SAML/OIDC。',
+            v2: '2.0 首发可不做 SAML，但 identity/domain 表需预留租户级 IdP 与 HRD 邮箱域路由；CLI 建议补 PKCE / Device Flow。',
+            ref: 'WorkOS Enterprise SSO · RFC 8628'
+          }
+        ]
+      },
+      {
+        id: 'L3',
+        code: 'L3',
+        name: '会话与上下文传播',
+        en: 'Session & Tenant Context Propagation',
+        batch: '第 3 批调研',
+        question: '登录后凭据怎么发、怎么跨服务带租户上下文、怎么秒级踢人？',
+        v1Summary: '1.0 使用 bn_sess_ Opaque Cookie + Redis 缓存 + BFF HMAC 信任头 + WS Ticket；但内部服务间仍是静态共享密钥，且职员与客户共用会话表。',
+        v2Decisions: [
+          '继续 Opaque Cookie（强即时吊销）还是切短期 JWT + Refresh Rotation？',
+          '服务间通信从静态共享密钥升级为短期非对称签名令牌或 mTLS（带 Actor + Tenant + Scopes）。',
+          '明确改权、退队、封号、余额熔断后的吊销生效 SLA（秒级 vs 缓冲窗口）。',
+          '多浏览器 Tab 切换 Team 时的 URL 上下文防串户规范。'
+        ],
+        items: [
+          {
+            id: 'l3-session',
+            title: '浏览器会话与即时吊销 SLA',
+            plane: 'CIAM / Workforce',
+            status: 'v1_baseline',
+            v1: '1.0 已有 SHA-256 哈希存储的 Opaque 会话与多设备查看/吊销能力。',
+            v2: '拆出独立 staff_sessions；明确空闲超时、绝对超时与缓存失效 SLA。',
+            ref: 'OWASP Session Management Cheat Sheet'
+          },
+          {
+            id: 'l3-context',
+            title: '租户上下文跨服务传播',
+            plane: 'CIAM / Machine',
+            status: 'must_change',
+            v1: '1.0 靠 BFF 签发 HMAC 头给数据面，内部控制面 gRPC 靠静态共享密钥。',
+            v2: '2.0 评估用短期非对称签名令牌（内嵌 actor/team/role/scopes）或 mTLS，并让网关本地验签减少回查。',
+            ref: 'AWS SaaS Lens · Tenant Context Propagation'
+          },
+          {
+            id: 'l3-realtime',
+            title: 'WS / SSE 票据与多 Tab 上下文',
+            plane: 'CIAM',
+            status: 'v1_baseline',
+            v1: '1.0 BFF 已有一次性 ws_ticket 与独立域 Browser Preview Cookie。',
+            v2: '保留一次性 Ticket 机制；统一前端 URL 团队上下文防止双开 Tab 误操作。',
+            ref: 'BFF Security Pattern'
+          }
+        ]
+      },
+      {
+        id: 'L4',
+        code: 'L4',
+        name: '授权与访问控制',
+        en: 'Authorization (AuthZ)',
+        batch: '第 1 批调研',
+        question: '谁能对哪个团队的哪个资源执行什么操作？',
+        v1Summary: '1.0 仅硬编码团队三角色（OWNER/ADMIN/MEMBER）与平台两角色（ADMIN/SUPERADMIN），缺少 Permission/Scope 抽象与资源级授权。',
+        v2Decisions: [
+          '从“代码里写死角色判断”升级为“Role -> Permission 映射”（先内置角色，未来可无缝扩展自定义角色）。',
+          '评估是否需要资源级权限（如 Bot / 工作区可见性隔离），以及 ReBAC/ABAC 的引入时机（避免过早引入 OpenFGA 复杂度）。',
+          '独立定义职员 RBAC（SUPPORT / OPS / FINANCE / SUPERADMIN）。',
+          '设计客服安全代登（Impersonation）与 AI Agent 委托降权（On-Behalf-Of）扩展位。'
+        ],
+        items: [
+          {
+            id: 'l4-rbac',
+            title: '团队 Permission 化 RBAC',
+            plane: 'CIAM',
+            status: 'must_change',
+            v1: '1.0 业务层直接写死 OWNER/ADMIN/MEMBER 角色判断，难拆出 Billing Manager 等细角色。',
+            v2: '代码只查 Permission（如 billing:write、member:invite），角色到权限集中映射，为自定义角色留口子。',
+            ref: 'NIST RBAC · Policy/Mechanism Separation'
+          },
+          {
+            id: 'l4-staff-rbac',
+            title: '职员职能分级 RBAC',
+            plane: 'Workforce',
+            status: 'must_change',
+            v1: '1.0 只有 ADMIN / SUPERADMIN 两档，客服与财务权限未分开。',
+            v2: '按岗位职能拆分最小权限集合（客服/运营/财务/超管），控制单个职员凭据被盗爆炸半径。',
+            ref: 'NIST SP 800-53 AC-5 / AC-6'
+          },
+          {
+            id: 'l4-fgac',
+            title: '资源级权限 (ReBAC) 与代操作',
+            plane: 'CIAM / Workforce / Machine',
+            status: 'reserved',
+            v1: '1.0 团队内所有成员对 Bot/资源权限拉平，无客服安全 Impersonation。',
+            v2: '明确 2.0 是否需要按 Bot 授权，以及客服带时效/理由/双主体审计的 Impersonation 与 Agent 降权委托。',
+            ref: 'Zanzibar / OpenFGA · OAuth Token Exchange (RFC 8693)'
+          }
+        ]
+      },
+      {
+        id: 'L5',
+        code: 'L5',
+        name: '机器身份与凭证治理',
+        en: 'Non-Human / M2M Credentials',
+        batch: '第 3 批调研',
+        question: 'API、CLI、外部脚本、AI Agent 与微服务彼此怎么鉴权？',
+        v1Summary: '1.0 凭证分散在 iam(service_tokens)、llm(虚拟 API Key)、memoh(mrk_ Runtime Key) 三处，缺少统一的格式规范、Scope 体系与平滑轮换机制。',
+        v2Decisions: [
+          '明确 PAT（跟人走）vs Team API Key / Service Account（跟团队走）的分工。',
+          '统一 Key 规范：可识别前缀（防 GitHub Secret Scanning 漏报）+ 校验和（网关本地零回源预检）+ Scopes + 过期时间 + 轮换宽限期。',
+          '吸收 Kibotos 网关经验：本地预检 + 负缓存防打穿 + last_used_at 内存节流防写放大。',
+          '服务间 Workload 鉴权统一治理（告别散落的静态环境变量密钥）。'
+        ],
+        items: [
+          {
+            id: 'l5-keys',
+            title: '统一 API Key / Service Account 规范',
+            plane: 'Machine',
+            status: 'must_change',
+            v1: '1.0 各业务域自造 Key 格式与校验方式，无统一 Scope 与轮换宽限期。',
+            v2: '沉淀统一凭证契约（前缀/校验和/最小权限 Scope/轮换宽限期/防写放大节流），供开放 API、LLM 与 Runtime 共用。',
+            ref: 'GitHub Secret Scanning · Stripe/Kibotos Keyring Pattern'
+          },
+          {
+            id: 'l5-workload',
+            title: '服务间 Workload 身份认证',
+            plane: 'Machine',
+            status: 'must_change',
+            v1: '1.0 控制面内部 gRPC 采用静态共享密钥头（x-memoh-internal-token）。',
+            v2: '升级为短期非对称签名令牌或 mTLS（SPIFFE 思路），按调用方身份精确绑定方法白名单。',
+            ref: 'SPIFFE / Kibotos mTLS + Operator Gate'
+          }
+        ]
+      },
+      {
+        id: 'L6',
+        code: 'L6',
+        name: '生命周期与供给',
+        en: 'Lifecycle, Onboarding & Provisioning',
+        batch: '第 4 批调研',
+        question: '用户和团队怎么进来、怎么变更、怎么体面离开？',
+        v1Summary: '1.0 在注册审批、团队白名单、邮箱邀请/邀请链接、防多建免费团队守卫方面已相当成熟；缺用户删号匿名化口径与企业 JIT/SCIM 预留边界。',
+        v2Decisions: [
+          '保留 1.0 成熟的邀请/审批/单免费团队守卫机制。',
+          '明确用户自主注销（GDPR 删除/匿名化）与所属团队资产/历史审计留存之间的边界。',
+          '明确团队注销时的跨模块守卫协议（订阅、未结账单、运行中沙箱、数据盘回收）。',
+          '为企业客户预留 JIT Provisioning 与 SCIM 2.0 成员生命周期钩子。'
+        ],
+        items: [
+          {
+            id: 'l6-onboarding',
+            title: '注册准入、邀请与防薅守卫',
+            plane: 'CIAM',
+            status: 'v1_baseline',
+            v1: '1.0 已有 Waitlist 审批、邮箱邀请、邀请链接、创建白名单与单免费团队守卫。',
+            v2: '延续既有机制，梳理为清晰的状态机与跨域守卫契约。',
+            ref: 'Memoh Cloud 1.0 成熟实践'
+          },
+          {
+            id: 'l6-offboarding',
+            title: '删号匿名化与团队注销闭环',
+            plane: 'CIAM',
+            status: 'must_change',
+            v1: '1.0 有团队删除活跃订阅守卫，但用户主动注销/匿名化与审计保留规则未完全定型。',
+            v2: '定案：Owner 删号前强制转让或解散；删号保留匿名审计占位，不破坏团队历史账单与工单记录。',
+            ref: 'GDPR Art. 17 · B2B Offboarding Patterns'
+          },
+          {
+            id: 'l6-scim',
+            title: '企业 JIT & SCIM 2.0 供给预留',
+            plane: 'CIAM',
+            status: 'reserved',
+            v1: '1.0 尚未涉及企业目录同步。',
+            v2: '2.0 首发不做，但成员关系与外部主体映射（external_id）需预留字段，确保未来接 SCIM 零重写。',
+            ref: 'RFC 7643 / 7644 (SCIM 2.0)'
+          }
+        ]
+      }
+    ];
+
+    const L7_LAYER = {
+      id: 'L7',
+      code: 'L7',
+      name: '安全审计与防滥用（贯穿全层）',
+      en: 'Audit, Abuse Defense & Compliance',
+      batch: '第 4 批调研',
+      question: '谁在什么时候干了什么？如何防爆破、防枚举、防凭据泄漏？',
+      v1Summary: '1.0 已有密码/OTP 慢哈希、Token 仅存哈希；但 design-boundaries.md 明确标注“通用跨操作防篡改审计尚未实现”。',
+      v2Decisions: [
+        '拆分三类清晰审计流：认证安全事件（Auth Events）、职员操作审计（Staff Audit，记 staff_id + reason）、团队安全审计（Tenant Audit，未来可导出给企业客户）。',
+        '统一限流与防爆破（登录、OTP、MFA、邀请发送）及防账号枚举错误收敛。',
+        '借鉴 Kibotos：Tracing 导出白名单过滤 + 日志敏感字段递归脱敏，杜绝凭据进入日志/Trace。'
+      ],
+      items: []
+    };
+
+    const L0_LAYER = {
+      id: 'L0',
+      code: 'L0',
+      name: '边界减法（拟移出 IAM）',
+      en: 'Out-of-Scope Extraction',
+      batch: '第 1 批调研',
+      question: '1.0 堆进 IAM 的哪些能力，其实不属于 IAM 核心职责？',
+      v1Summary: '1.0 演进中把 feature_flags、user_activity_daily、conversation_activity 和 team_regions 放进了 iam schema，导致 IAM 职责膨胀。',
+      v2Decisions: [
+        'feature_flags 剥离至独立的平台配置/开关域（或独立 Flag 服务）。',
+        'user_activity_daily 与 conversation_activity 剥离至独立的 Analytics / Telemetry 域，IAM 只发标准认证事件。',
+        '核对 team_regions 归属：是作为租户放置/合规元数据留在 Tenant 域，还是归入 Platform/Topology 域。'
+      ],
+      items: [
+        {
+          id: 'l0-flags',
+          title: 'feature_flags',
+          tag: '运行时开关',
+          status: 'must_change',
+          v1: '1.0 放在 iam.feature_flags（如 login / register / team_creation）。',
+          v2: '建议移出 IAM 核心身份域，归入平台配置/策略开关模块，IAM 仅作为消费者读取。',
+          ref: 'Single Responsibility Principle'
+        },
+        {
+          id: 'l0-analytics',
+          title: 'activity 活跃度统计',
+          tag: '运营分析',
+          status: 'must_change',
+          v1: '1.0 在 iam 下维护 user_activity_daily 与 conversation_activity 投影表。',
+          v2: '建议剥离至独立分析/指标域，由 IAM 发出登录事件供下游消费，不再污染 IAM 核心表。',
+          ref: 'CQRS / Analytics Decoupling'
+        },
+        {
+          id: 'l0-regions',
+          title: 'team_regions 区域归属',
+          tag: '边界待核对',
+          status: 'reserved',
+          v1: '1.0 在 iam.team_regions 存团队计费/放置区域，与 platform 区域强耦合。',
+          v2: '明确其属于租户基础属性还是多区域拓扑/计费域，同时解决与 user_profiles.country 的历史冲突。',
+          ref: 'design-boundaries.md §当前实现边界'
+        }
+      ]
+    };
+
+    const MERMAID_SOURCE = `flowchart TB
+    subgraph Planes["三大独立身份域（严格隔离）"]
+        direction LR
+        P1["CIAM · 客户身份面\\nUser / Team(根) / Membership"]
+        P2["Workforce · 职员身份面\\n独立 Staff 表 / 企业 SSO / Break-Glass"]
+        P3["Machine · 机器与代理面\\nService Account / API Key / Workload"]
+    end
+
+    subgraph IAM["Memoh Cloud 2.0 · IAM 核心架构"]
+        direction TB
+        L1["L1 主体与领域本体\\nTeam-as-Owner ✅ | 独立 Staff 拆表 🔴 | 机器主体 🔴"]
+        L2["L2 认证与联邦 (AuthN)\\nOTP/OAuth/MFA 🔵 | 账号合并防劫持 & Step-Up 🔴 | 职员 SSO 🔴 | B2B SAML/DeviceFlow ⚪"]
+        L3["L3 会话与上下文传播\\nOpaque 会话 🔵 | 非对称短期上下文令牌 🔴 | 吊销 SLA & 多 Tab 防串 🔴"]
+        L4["L4 授权与访问控制 (AuthZ)\\n团队 Permission 化 RBAC 🔴 | 职员职能分级 🔴 | 资源级 ReBAC & 代操作 ⚪"]
+        L5["L5 机器身份与凭证治理\\n统一 API Key 契约(前缀/校验和/轮换) 🔴 | 服务间 Workload 身份 🔴"]
+        L6["L6 生命周期与供给\\n邀请/审批/防薅守卫 🔵 | 删号匿名化 & 删队守卫 🔴 | 企业 JIT/SCIM ⚪"]
+
+        L1 --> L2 --> L3 --> L4 --> L5 --> L6
+    end
+
+    L7["L7 安全审计与防滥用（贯穿 L1-L6）\\n三类不可篡改审计流 🔴 | 限流防爆破 | 防枚举 | 凭据脱敏"]
+    L0["L0 边界减法（拟移出 IAM）\\nfeature_flags | 活跃度分析 | team_regions 边界核对"]
+
+    Planes --> L1
+    L7 -.->|"全层护栏"| IAM
+    IAM -.->|"剥离解耦"| L0`;
+
+    let activeFilter = 'all';
+    let selectedRef = { type: 'overview' };
+
+    function badgeHTML(status) {
+      const m = STATUS_META[status];
+      return `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs border whitespace-nowrap ${m.cls}">
+        <span class="w-1.5 h-1.5 rounded-full" style="background:${m.dot}"></span>${m.label}
+      </span>`;
+    }
+
+    function renderFilters() {
+      const allItems = [
+        ...LAYERS.flatMap(l => l.items),
+        ...L0_LAYER.items
+      ];
+      const counts = {
+        all: allItems.length,
+        discussed: allItems.filter(i => i.status === 'discussed').length,
+        must_change: allItems.filter(i => i.status === 'must_change').length,
+        v1_baseline: allItems.filter(i => i.status === 'v1_baseline').length,
+        reserved: allItems.filter(i => i.status === 'reserved').length
+      };
+      const labels = {
+        all: `全部 (${counts.all})`,
+        discussed: `已讨论 (${counts.discussed})`,
+        must_change: `2.0 必改地基 (${counts.must_change})`,
+        v1_baseline: `1.0 已有基线 (${counts.v1_baseline})`,
+        reserved: `预留扩展位 (${counts.reserved})`
+      };
+      document.querySelectorAll('.filter-btn').forEach(btn => {
+        const f = btn.dataset.filter;
+        btn.textContent = labels[f];
+        if (f === activeFilter) {
+          btn.className = 'filter-btn px-2.5 py-1 rounded-md border font-medium cursor-pointer bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]';
+        } else {
+          btn.className = 'filter-btn px-2.5 py-1 rounded-md border font-medium cursor-pointer bg-[var(--background)] text-[var(--foreground)] border-[var(--border)] hover:border-[var(--primary)]';
+        }
+      });
+    }
+
+    function renderDiagram() {
+      const stack = document.getElementById('layers-stack');
+      stack.innerHTML = LAYERS.map((layer, idx) => {
+        const isLayerSel = selectedRef.type === 'layer' && selectedRef.id === layer.id;
+        const itemsHTML = layer.items.map(item => {
+          const dimmed = activeFilter !== 'all' && item.status !== activeFilter;
+          const isSel = selectedRef.type === 'item' && selectedRef.id === item.id;
+          return `
+            <button data-item-id="${item.id}" data-layer-id="${layer.id}"
+              class="node-card text-left p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--background)] flex flex-col justify-between gap-1.5 cursor-pointer ${dimmed ? 'is-dimmed' : ''} ${isSel ? 'is-selected' : ''}">
+              <div class="flex items-start justify-between gap-1.5">
+                <span class="text-xs font-medium text-[var(--foreground)] leading-snug">${item.title}</span>
+              </div>
+              <div class="flex items-center justify-between gap-1 pt-0.5">
+                <span class="text-xs text-[var(--muted-foreground)] font-mono">${item.plane}</span>
+                ${badgeHTML(item.status)}
+              </div>
+            </button>
+          `;
+        }).join('');
+
+        return `
+          <div class="layer-box bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-2 ${isLayerSel ? 'is-selected' : ''}">
+            <div class="flex flex-wrap items-center justify-between gap-2 cursor-pointer" data-select-layer="${layer.id}">
+              <div class="flex items-center gap-2">
+                <span class="px-1.5 py-0.5 rounded font-mono text-xs font-semibold tint-primary text-[var(--primary)] border">${layer.code}</span>
+                <span class="text-sm font-semibold text-[var(--foreground)]">${layer.name}</span>
+                <span class="text-xs text-[var(--muted-foreground)] hidden sm:inline">${layer.en}</span>
+              </div>
+              <span class="text-xs text-[var(--muted-foreground)] hover:text-[var(--primary)]">${layer.batch} →</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 ${layer.items.length >= 3 ? 'xl:grid-cols-3' : ''} gap-2">
+              ${itemsHTML}
+            </div>
+          </div>
+          ${idx < LAYERS.length - 1 ? '<div class="flex justify-center -my-1.5 text-xs text-[var(--muted-foreground)] select-none">↓</div>' : ''}
+        `;
+      }).join('');
+
+      // L0 items
+      const l0El = document.getElementById('l0-items');
+      l0El.innerHTML = L0_LAYER.items.map(item => {
+        const dimmed = activeFilter !== 'all' && item.status !== activeFilter;
+        const isSel = selectedRef.type === 'item' && selectedRef.id === item.id;
+        return `
+          <button data-item-id="${item.id}" data-layer-id="L0"
+            class="node-card w-full text-left p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--background)] space-y-1.5 cursor-pointer ${dimmed ? 'is-dimmed' : ''} ${isSel ? 'is-selected' : ''}">
+            <div class="text-xs font-medium font-mono text-[var(--foreground)]">${item.title}</div>
+            <div class="flex items-center justify-between gap-1">
+              <span class="text-xs text-[var(--muted-foreground)]">${item.tag}</span>
+              ${badgeHTML(item.status)}
+            </div>
+          </button>
+        `;
+      }).join('');
+
+      // L7 & L0 selected ring
+      document.getElementById('layer-L7').classList.toggle('is-selected', selectedRef.type === 'layer' && selectedRef.id === 'L7');
+      document.getElementById('layer-L0').classList.toggle('is-selected', selectedRef.type === 'layer' && selectedRef.id === 'L0');
+
+      bindClicks();
+    }
+
+    function renderInspector() {
+      const box = document.getElementById('inspector-content');
+
+      if (selectedRef.type === 'overview') {
+        box.innerHTML = `
+          <div class="space-y-4">
+            <div>
+              <span class="px-2 py-0.5 rounded text-xs border tint-primary text-[var(--primary)] font-medium">Exit Criteria</span>
+              <h2 class="text-base font-semibold text-[var(--foreground)] mt-1.5">什么时候算 IAM 2.0 真正完善？</h2>
+              <p class="text-xs text-[var(--muted-foreground)] mt-1">不是把所有企业功能一天写完，而是锁死不可逆地基、划清边界与扩展位。</p>
+            </div>
+
+            <div class="space-y-2">
+              ${[
+                ['1. 七层不可逆地基全部拍板', '主体拆表、账号合并规则、Session/Token 形态、Permission 抽象、统一 Key 规范、删号/删队状态机、审计口径均形成书面决策。'],
+                ['2. 划清“首发必做 vs 仅预留位”', 'SAML/SCIM、资源级 ReBAC、客服代登首发可不做，但需验证数据与令牌结构未来零推翻可挂入。'],
+                ['3. 跨域契约与减法边界封口', '明确 IAM 向网关/计费/算力/数据面暴露的稳定契约，不再往 IAM 堆分析统计与业务开关。'],
+                ['4. 安全不变量与恢复路径闭环', '账号劫持、跨租户隔离、职员凭据爆炸半径、吊销止损 SLA、Break-Glass 恢复通道全部推演通过。']
+              ].map(([t, d]) => `
+                <div class="p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--background)]">
+                  <div class="text-xs font-semibold text-[var(--foreground)]">${t}</div>
+                  <div class="text-xs text-[var(--muted-foreground)] mt-0.5 leading-relaxed">${d}</div>
+                </div>
+              `).join('')}
+            </div>
+
+            <div class="pt-3 border-t border-[var(--card-border)] space-y-2">
+              <div class="text-xs font-semibold text-[var(--foreground)]">推荐 4 批调研推进路线</div>
+              <div class="space-y-1.5 text-xs">
+                <div class="flex items-center justify-between p-2 rounded-lg bg-[var(--background)] border border-[var(--card-border)]">
+                  <span class="font-medium">第 1 批：L0 边界减法 + L4 授权模型</span>
+                  <span class="text-[var(--primary)] font-mono">Next</span>
+                </div>
+                <div class="flex items-center justify-between p-2 rounded-lg bg-[var(--background)] border border-[var(--card-border)]">
+                  <span class="text-[var(--muted-foreground)]">第 2 批：L2 认证、防劫持与 Step-Up / SSO</span>
+                  <span class="text-[var(--muted-foreground)] font-mono">Queue</span>
+                </div>
+                <div class="flex items-center justify-between p-2 rounded-lg bg-[var(--background)] border border-[var(--card-border)]">
+                  <span class="text-[var(--muted-foreground)]">第 3 批：L3 会话传播 + L5 机器凭证</span>
+                  <span class="text-[var(--muted-foreground)] font-mono">Queue</span>
+                </div>
+                <div class="flex items-center justify-between p-2 rounded-lg bg-[var(--background)] border border-[var(--card-border)]">
+                  <span class="text-[var(--muted-foreground)]">第 4 批：L6 生命周期 + L7 安全审计</span>
+                  <span class="text-[var(--muted-foreground)] font-mono">Queue</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      if (selectedRef.type === 'layer') {
+        const layer = [...LAYERS, L7_LAYER, L0_LAYER].find(l => l.id === selectedRef.id);
+        box.innerHTML = `
+          <div class="space-y-3.5">
+            <div class="flex items-center justify-between gap-2">
+              <span class="px-2 py-0.5 rounded font-mono text-xs font-semibold tint-primary text-[var(--primary)] border">${layer.code}</span>
+              <span class="text-xs text-[var(--muted-foreground)]">${layer.batch}</span>
+            </div>
+            <div>
+              <h2 class="text-base font-semibold text-[var(--foreground)]">${layer.name}</h2>
+              <p class="text-xs text-[var(--muted-foreground)]">${layer.en}</p>
+            </div>
+            <div class="p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--background)]">
+              <div class="text-xs font-medium text-[var(--muted-foreground)]">核心问题</div>
+              <div class="text-xs text-[var(--foreground)] mt-1 font-medium">${layer.question}</div>
+            </div>
+            <div class="space-y-1">
+              <div class="text-xs font-semibold text-[var(--foreground)]">Memoh Cloud 1.0 现状</div>
+              <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">${layer.v1Summary}</p>
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-xs font-semibold text-[var(--foreground)]">2.0 关键决策清单</div>
+              <ul class="space-y-1.5">
+                ${layer.v2Decisions.map(d => `
+                  <li class="text-xs text-[var(--foreground)] bg-[var(--background)] border border-[var(--card-border)] rounded-lg p-2 leading-relaxed">• ${d}</li>
+                `).join('')}
+              </ul>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      if (selectedRef.type === 'item') {
+        const layer = [...LAYERS, L0_LAYER].find(l => l.id === selectedRef.layerId);
+        const item = layer.items.find(i => i.id === selectedRef.id);
+        box.innerHTML = `
+          <div class="space-y-3.5">
+            <div class="flex items-center justify-between gap-2">
+              <button data-select-layer="${layer.id}" class="text-xs font-mono text-[var(--primary)] hover:underline cursor-pointer">${layer.code} · ${layer.name}</button>
+              ${badgeHTML(item.status)}
+            </div>
+            <div>
+              <h2 class="text-base font-semibold text-[var(--foreground)]">${item.title}</h2>
+              <p class="text-xs text-[var(--muted-foreground)] mt-0.5">归属维度：${item.plane || item.tag} · ${layer.batch}</p>
+            </div>
+            <div class="p-3 rounded-lg border border-[var(--card-border)] bg-[var(--background)] space-y-1">
+              <div class="text-xs font-semibold text-[var(--muted-foreground)]">1.0 现状</div>
+              <p class="text-xs text-[var(--foreground)] leading-relaxed">${item.v1}</p>
+            </div>
+            <div class="p-3 rounded-lg border tint-primary space-y-1">
+              <div class="text-xs font-semibold text-[var(--primary)]">2.0 设计落点与取舍</div>
+              <p class="text-xs text-[var(--foreground)] leading-relaxed">${item.v2}</p>
+            </div>
+            <div class="pt-2 border-t border-[var(--card-border)]">
+              <div class="text-xs text-[var(--muted-foreground)]">参考标准 / 依据</div>
+              <div class="text-xs font-mono text-[var(--foreground)] mt-0.5">${item.ref}</div>
+            </div>
+          </div>
+        `;
+        box.querySelectorAll('[data-select-layer]').forEach(el => {
+          el.addEventListener('click', () => {
+            selectedRef = { type: 'layer', id: el.dataset.selectLayer };
+            renderAll();
+          });
+        });
+      }
+    }
+
+    function bindClicks() {
+      document.querySelectorAll('[data-item-id]').forEach(el => {
+        el.addEventListener('click', (e) => {
+          e.stopPropagation();
+          selectedRef = { type: 'item', id: el.dataset.itemId, layerId: el.dataset.layerId };
+          renderAll();
+        });
+      });
+      document.querySelectorAll('[data-select-layer]').forEach(el => {
+        el.addEventListener('click', () => {
+          selectedRef = { type: 'layer', id: el.dataset.selectLayer };
+          renderAll();
+        });
+      });
+      const l7 = document.getElementById('layer-L7');
+      l7.onclick = () => {
+        selectedRef = { type: 'layer', id: 'L7' };
+        renderAll();
+      };
+    }
+
+    function renderAll() {
+      renderFilters();
+      renderDiagram();
+      renderInspector();
+    }
+
+    // Filter buttons
+    document.querySelectorAll('.filter-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        activeFilter = btn.dataset.filter;
+        renderAll();
+      });
+    });
+
+    // Overview button
+    document.getElementById('btn-overview').addEventListener('click', () => {
+      selectedRef = { type: 'overview' };
+      renderAll();
+    });
+
+    // Mermaid modal
+    const modal = document.getElementById('mermaid-modal');
+    const mermaidText = document.getElementById('mermaid-text');
+    mermaidText.value = MERMAID_SOURCE;
+
+    document.getElementById('btn-mermaid').addEventListener('click', () => {
+      modal.classList.remove('hidden');
+    });
+    document.getElementById('btn-close-mermaid').addEventListener('click', () => {
+      modal.classList.add('hidden');
+    });
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) modal.classList.add('hidden');
+    });
+    document.getElementById('btn-copy-mermaid').addEventListener('click', async () => {
+      const btn = document.getElementById('btn-copy-mermaid');
+      try {
+        await navigator.clipboard.writeText(MERMAID_SOURCE);
+      } catch {
+        mermaidText.select();
+        document.execCommand('copy');
+      }
+      btn.textContent = '已复制 ✓';
+      setTimeout(() => { btn.textContent = '复制代码'; }, 1600);
+    });
+
+    renderAll();
+  </script>
+</body>
+</html>

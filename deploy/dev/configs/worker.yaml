@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=./schemas/worker.schema.json
+env: local
+cell_id: local-dev
+
+telemetry:
+  service_name: memoh-worker
+
+probe_http:
+  addr: ":18090"
+
+db:
+  dsn: "postgres://role_worker:worker_dev@127.0.0.1:15432/memoh?sslmode=disable"
+  max_conns: 16
+
+redis:
+  addrs:
+    - "127.0.0.1:16379"
+  key_prefix: "ragdoll:dev:worker:"
+
+worker:
+  default_queue_workers: 16
+  queue_workers:
+    domain_events: 16

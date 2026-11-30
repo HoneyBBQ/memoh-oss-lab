@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=./schemas/tunnel-gateway.schema.json
+env: local
+cell_id: local-dev
+
+telemetry:
+  service_name: memoh-tunnel-gateway
+
+public_http:
+  addr: ":18093"
+
+internal_rpc:
+  http:
+    addr: ":19093"
+
+control_plane_rpc:
+  base_url: "http://127.0.0.1:19090"
+
+redis:
+  addrs:
+    - "127.0.0.1:16379"
+  key_prefix: "ragdoll:dev:tunnel:"
+
+max_connections: 4096
+staggered_drain_window: "15s"

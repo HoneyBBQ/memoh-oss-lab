@@ -1,0 +1,265 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Memoh 2.0 WorkerProcessConfig",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "cell_id": {
+      "description": "Share-nothing deployment cell identifier",
+      "type": "string"
+    },
+    "db": {
+      "description": "Primary OLTP PostgreSQL worker connection pool",
+      "$ref": "#/$defs/DbPoolConfig"
+    },
+    "env": {
+      "description": "Deployment environment (local, dev, test, ci, staging, prod)",
+      "type": "string"
+    },
+    "probe_http": {
+      "description": "Kubernetes /healthz and /readyz HTTP probe listener (:18090)",
+      "$ref": "#/$defs/HttpkitServerConfig"
+    },
+    "redis": {
+      "description": "Redis/Valkey connection pool and namespace configuration",
+      "$ref": "#/$defs/RedisConfig"
+    },
+    "telemetry": {
+      "description": "Structured logging and OpenTelemetry tracing configuration",
+      "$ref": "#/$defs/TelemetryConfig"
+    },
+    "worker": {
+      "description": "River worker polling and queue concurrency settings",
+      "$ref": "#/$defs/JobsWorkerConfig"
+    }
+  },
+  "$defs": {
+    "DbPoolConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connect_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "dsn": {
+          "type": "string"
+        },
+        "health_check_period": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "idle_in_tx_session_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "lock_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "max_conn_idle_time": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "max_conn_lifetime": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "max_conn_lifetime_jitter": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "max_conns": {
+          "type": "integer"
+        },
+        "min_conns": {
+          "type": "integer"
+        },
+        "rollback_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "statement_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        }
+      }
+    },
+    "HttpkitServerConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "addr": {
+          "type": "string"
+        },
+        "drain_delay": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "idle_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "max_body_bytes": {
+          "type": "integer"
+        },
+        "max_header_bytes": {
+          "type": "integer"
+        },
+        "max_header_count": {
+          "type": "integer"
+        },
+        "read_header_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "read_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "shutdown_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "write_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        }
+      }
+    },
+    "JobsWorkerConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default_queue_workers": {
+          "type": "integer"
+        },
+        "drain_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "fetch_cooldown": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "fetch_poll_interval": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "job_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "queue_workers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
+        },
+        "rescue_stuck_jobs_after": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        }
+      }
+    },
+    "RedisConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "addrs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "conn_max_idle_time": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "conn_max_lifetime": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "db": {
+          "type": "integer"
+        },
+        "dial_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "key_prefix": {
+          "type": "string"
+        },
+        "master_name": {
+          "type": "string"
+        },
+        "max_retries": {
+          "type": "integer"
+        },
+        "min_idle_conns": {
+          "type": "integer"
+        },
+        "password": {
+          "type": "string"
+        },
+        "pool_size": {
+          "type": "integer"
+        },
+        "pool_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "read_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "tls_enabled": {
+          "type": "boolean"
+        },
+        "tls_server_name": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        },
+        "write_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        }
+      }
+    },
+    "TelemetryConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "add_source": {
+          "type": "boolean"
+        },
+        "environment": {
+          "type": "string"
+        },
+        "instance_id": {
+          "type": "string"
+        },
+        "log_format": {
+          "type": "string"
+        },
+        "log_level": {
+          "type": "string"
+        },
+        "otlp_endpoint": {
+          "type": "string"
+        },
+        "otlp_insecure": {
+          "type": "boolean"
+        },
+        "service_name": {
+          "type": "string"
+        },
+        "trace_sample_ratio": {
+          "type": "number"
+        }
+      }
+    }
+  }
+}

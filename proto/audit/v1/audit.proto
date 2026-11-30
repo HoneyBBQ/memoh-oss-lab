@@ -1,0 +1,68 @@
+syntax = "proto3";
+
+package audit.v1;
+
+import "common/v1/options.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/felinics/memoh/v2/gen/proto/audit/v1;auditv1";
+
+// TeamEvent represents an immutable team-scoped audit record.
+message TeamEvent {
+  string id = 1;
+  string team_id = 2;
+  string actor_type = 3;
+  string actor_id = 4;
+  string action = 5;
+  string target_type = 6;
+  string target_id = 7;
+  bytes metadata_json = 8;
+  google.protobuf.Timestamp occurred_at = 9;
+}
+
+// ListTeamEventsRequest filters audit events for the caller's active team.
+message ListTeamEventsRequest {
+  string action = 1;
+  int32 limit = 2;
+}
+
+// ListTeamEventsResponse returns matching audit events for the active team.
+message ListTeamEventsResponse {
+  repeated TeamEvent items = 1;
+}
+
+// ListAllTeamEventsRequest filters audit events across teams on the isolated staff plane.
+message ListAllTeamEventsRequest {
+  string team_id = 1;
+  string action = 2;
+  int32 limit = 3;
+}
+
+// ListAllTeamEventsResponse returns matching audit events across teams for staff inspection.
+message ListAllTeamEventsResponse {
+  repeated TeamEvent items = 1;
+}
+
+// AuditService exposes customer-plane immutable team audit queries.
+service AuditService {
+  // ListTeamEvents lists immutable audit events for the authenticated caller's active team.
+  rpc ListTeamEvents(ListTeamEventsRequest) returns (ListTeamEventsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (common.v1.method_auth) = {
+      plane: PLANE_CUSTOMER
+      permission: "audit:read"
+    };
+  }
+}
+
+// AdminAuditService exposes staff read-only cross-team audit queries.
+service AdminAuditService {
+  // ListAllTeamEvents lists immutable team audit events across teams for authorized staff.
+  rpc ListAllTeamEvents(ListAllTeamEventsRequest) returns (ListAllTeamEventsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (common.v1.method_auth) = {
+      plane: PLANE_STAFF
+      permission: "staff:read"
+    };
+  }
+}

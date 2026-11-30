@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=./schemas/llm-relay.schema.json
+env: local
+cell_id: local-dev
+
+telemetry:
+  service_name: memoh-llm-relay
+
+http:
+  addr: ":18091"
+
+control_plane_rpc:
+  base_url: "http://127.0.0.1:19090"
+
+upstream_http:
+  timeout: "5m"
+  response_header_timeout: "30s"
+
+max_concurrent_streams: 256

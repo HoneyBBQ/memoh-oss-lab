@@ -1,0 +1,1249 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SPIFFE + mTLS 交互式快速学习指南</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    body {
+      font-size: 14px;
+      line-height: 1.6;
+    }
+    .surface-card {
+      background-color: var(--card);
+      border: 1px solid var(--border);
+    }
+    .surface-content {
+      background-color: var(--content);
+      border: 1px solid var(--card-border);
+    }
+    .tint-primary {
+      background-color: color-mix(in srgb, var(--primary) 12%, transparent);
+      border-color: color-mix(in srgb, var(--primary) 35%, transparent);
+    }
+    .tint-success {
+      background-color: color-mix(in srgb, var(--success) 12%, transparent);
+      border-color: color-mix(in srgb, var(--success) 35%, transparent);
+    }
+    .tint-warning {
+      background-color: color-mix(in srgb, var(--warning) 12%, transparent);
+      border-color: color-mix(in srgb, var(--warning) 35%, transparent);
+    }
+    .tint-error {
+      background-color: color-mix(in srgb, var(--error) 12%, transparent);
+      border-color: color-mix(in srgb, var(--error) 35%, transparent);
+    }
+    .tint-chart-1 {
+      background-color: color-mix(in srgb, var(--chart-1) 14%, transparent);
+      border-color: color-mix(in srgb, var(--chart-1) 40%, transparent);
+    }
+    .tint-chart-2 {
+      background-color: color-mix(in srgb, var(--chart-2) 14%, transparent);
+      border-color: color-mix(in srgb, var(--chart-2) 40%, transparent);
+    }
+    .tint-chart-3 {
+      background-color: color-mix(in srgb, var(--chart-3) 14%, transparent);
+      border-color: color-mix(in srgb, var(--chart-3) 40%, transparent);
+    }
+    .tint-chart-4 {
+      background-color: color-mix(in srgb, var(--chart-4) 14%, transparent);
+      border-color: color-mix(in srgb, var(--chart-4) 40%, transparent);
+    }
+    .node-active {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 25%, transparent);
+    }
+    .node-success {
+      border-color: var(--success);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--success) 25%, transparent);
+    }
+    .node-error {
+      border-color: var(--error);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--error) 25%, transparent);
+    }
+    .tab-btn-active {
+      background-color: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+    .tab-btn-idle {
+      background-color: var(--card);
+      color: var(--muted-foreground);
+      border-color: var(--border);
+    }
+    .tab-btn-idle:hover {
+      color: var(--foreground);
+      background-color: var(--content);
+    }
+    code, pre, .font-mono {
+      font-variant-ligatures: none;
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0">
+  <div class="max-w-6xl mx-auto px-4 py-6 sm:px-6 space-y-6">
+
+    <!-- Header -->
+    <header class="surface-card rounded-xl p-5 sm:p-6 space-y-4">
+      <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div class="space-y-1.5">
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <span class="px-2.5 py-0.5 rounded-full border tint-primary text-[var(--primary)] font-medium">CNCF SPIFFE Spec</span>
+            <span class="px-2.5 py-0.5 rounded-full border tint-chart-2 text-[var(--chart-2)] font-medium">IETF RFC 8705</span>
+            <span class="px-2.5 py-0.5 rounded-full border border-[var(--border)] bg-[var(--content)] text-[var(--muted-foreground)]">TLS 1.3 + X.509 / JWT-SVID</span>
+          </div>
+          <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-[var(--foreground)]">
+            SPIFFE + mTLS 零信任工作负载身份指南
+          </h1>
+          <p class="text-sm text-[var(--muted-foreground)] max-w-3xl">
+            面向动态分布式系统的机器身份标准：以平台无关的 <code class="text-[var(--code-foreground)] font-mono">SPIFFE ID</code>、本地自动轮换短命凭证（SVID）与双向 TLS 持有证明（PoP），彻底替代静态共享密钥。
+          </p>
+        </div>
+        <div class="surface-content rounded-lg p-3 text-xs space-y-1 shrink-0">
+          <div class="font-semibold text-[var(--foreground)]">核心学习路径</div>
+          <div class="text-[var(--muted-foreground)]">1. 为什么抛弃静态密钥 → 2. 解剖四件套</div>
+          <div class="text-[var(--muted-foreground)]">3. 步进模拟握手与拦截 → 4. 落地边界</div>
+        </div>
+      </div>
+
+      <!-- Top Navigation Tabs -->
+      <nav aria-label="学习模块切换" class="grid grid-cols-2 lg:grid-cols-4 gap-2 pt-2 border-t border-[var(--card-border)]">
+        <button type="button" data-tab="pain" class="tab-btn text-left px-3.5 py-2.5 rounded-lg border text-xs sm:text-sm font-medium transition-colors cursor-pointer">
+          <div class="font-semibold">1. 痛点对比</div>
+          <div class="text-xs opacity-85 truncate">静态密钥 vs 零信任</div>
+        </button>
+        <button type="button" data-tab="anatomy" class="tab-btn text-left px-3.5 py-2.5 rounded-lg border text-xs sm:text-sm font-medium transition-colors cursor-pointer">
+          <div class="font-semibold">2. SPIFFE 四件套</div>
+          <div class="text-xs opacity-85 truncate">ID / SVID / Bundle / API</div>
+        </button>
+        <button type="button" data-tab="simulator" class="tab-btn text-left px-3.5 py-2.5 rounded-lg border text-xs sm:text-sm font-medium transition-colors cursor-pointer">
+          <div class="font-semibold">3. 握手与攻击模拟</div>
+          <div class="text-xs opacity-85 truncate">mTLS 5 步 + 3 种拦截</div>
+        </button>
+        <button type="button" data-tab="patterns" class="tab-btn text-left px-3.5 py-2.5 rounded-lg border text-xs sm:text-sm font-medium transition-colors cursor-pointer">
+          <div class="font-semibold">4. 落地对比与边界</div>
+          <div class="text-xs opacity-85 truncate">4 种方案 &amp; 正交分层</div>
+        </button>
+      </nav>
+    </header>
+
+    <!-- MODULE 1: Pain Points Comparison -->
+    <section id="panel-pain" class="tab-panel space-y-5">
+      <div class="surface-card rounded-xl p-5 space-y-5">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-[var(--card-border)]">
+          <div>
+            <h2 class="text-lg font-semibold text-[var(--foreground)]">传统静态共享密钥 vs SPIFFE + mTLS 零信任</h2>
+            <p class="text-xs sm:text-sm text-[var(--muted-foreground)] mt-0.5">
+              切换架构模式并模拟“凭证泄露事件”，直观对比 Secret Zero、轮换、爆炸半径与跨环境治理差异。
+            </p>
+          </div>
+          <div class="inline-flex rounded-lg border border-[var(--border)] bg-[var(--content)] p-1 gap-1 shrink-0">
+            <button type="button" id="pain-mode-static" class="px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer">
+              传统静态共享密钥
+            </button>
+            <button type="button" id="pain-mode-spiffe" class="px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer">
+              SPIFFE + mTLS 零信任
+            </button>
+          </div>
+        </div>
+
+        <!-- Incident Simulation Toggle + Summary Banner -->
+        <div id="pain-banner" class="rounded-lg border p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div class="space-y-1">
+            <div class="flex items-center gap-2">
+              <span id="pain-badge" class="px-2 py-0.5 rounded text-xs font-semibold"></span>
+              <h3 id="pain-title" class="text-sm sm:text-base font-semibold text-[var(--foreground)]"></h3>
+            </div>
+            <p id="pain-desc" class="text-xs sm:text-sm text-[var(--muted-foreground)]"></p>
+          </div>
+          <button type="button" id="pain-leak-toggle" class="px-3.5 py-2 rounded-lg border text-xs font-semibold shrink-0 cursor-pointer transition-colors">
+            模拟：攻击者窃取内存/网络中的凭证
+          </button>
+        </div>
+
+        <!-- Leak Simulation Result Box (hidden until toggled) -->
+        <div id="pain-leak-box" class="hidden rounded-lg border p-4 space-y-2 text-xs sm:text-sm"></div>
+
+        <!-- 5 Dimension Cards -->
+        <div id="pain-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5"></div>
+      </div>
+    </section>
+
+    <!-- MODULE 2: SPIFFE Four Pillars Anatomy -->
+    <section id="panel-anatomy" class="tab-panel hidden space-y-5">
+
+      <!-- 2A: Clickable SPIFFE ID Anatomy -->
+      <div class="surface-card rounded-xl p-5 space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-3 border-b border-[var(--card-border)]">
+          <div>
+            <h2 class="text-lg font-semibold text-[var(--foreground)]">A. 可点击解剖 SPIFFE ID（<code class="font-mono text-sm text-[var(--code-foreground)]">SPIFFE-ID.md §2</code>）</h2>
+            <p class="text-xs sm:text-sm text-[var(--muted-foreground)]">点击下方 URI 的任意分段，查看 RFC 3986 与 SPIFFE 官方强制约束。</p>
+          </div>
+          <span class="text-xs px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--content)] text-[var(--muted-foreground)] font-mono shrink-0">
+            总长度上限：必须支持 ≤ 2048 B（仅 ASCII）
+          </span>
+        </div>
+
+        <!-- Interactive URI Bar -->
+        <div class="surface-content rounded-xl p-4 sm:p-5 flex flex-wrap items-center gap-1.5 font-mono text-sm sm:text-base overflow-x-auto">
+          <button type="button" data-id-part="scheme" class="id-part-btn px-2.5 py-1.5 rounded-md border transition-all cursor-pointer font-semibold">
+            spiffe://
+          </button>
+          <button type="button" data-id-part="trust" class="id-part-btn px-2.5 py-1.5 rounded-md border transition-all cursor-pointer font-semibold">
+            prod.example.com
+          </button>
+          <button type="button" data-id-part="path" class="id-part-btn px-2.5 py-1.5 rounded-md border transition-all cursor-pointer font-semibold">
+            /ns/payments/sa/checkout-api
+          </button>
+        </div>
+
+        <!-- Selected Part Detail -->
+        <div id="id-part-detail" class="rounded-lg border p-4 space-y-2.5"></div>
+
+        <!-- Valid vs Invalid Quick Check -->
+        <div class="space-y-2 pt-1">
+          <div class="text-xs font-semibold text-[var(--muted-foreground)]">点击示例，验证合法与违规 SPIFFE ID：</div>
+          <div id="id-examples" class="flex flex-wrap gap-2"></div>
+          <div id="id-example-result" class="surface-content rounded-lg p-3 text-xs sm:text-sm"></div>
+        </div>
+      </div>
+
+      <!-- 2B: X.509-SVID vs JWT-SVID -->
+      <div class="surface-card rounded-xl p-5 space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-[var(--card-border)]">
+          <div>
+            <h2 class="text-lg font-semibold text-[var(--foreground)]">B. 两种可验证身份文档：X.509-SVID vs JWT-SVID</h2>
+            <p class="text-xs sm:text-sm text-[var(--muted-foreground)]">L4 强持有证明通道凭证 vs L7 跨代理 Bearer 补充凭证。</p>
+          </div>
+          <div class="inline-flex rounded-lg border border-[var(--border)] bg-[var(--content)] p-1 gap-1 shrink-0">
+            <button type="button" data-svid-view="both" class="svid-view-btn px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer">并排对比</button>
+            <button type="button" data-svid-view="x509" class="svid-view-btn px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer">X.509-SVID</button>
+            <button type="button" data-svid-view="jwt" class="svid-view-btn px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer">JWT-SVID</button>
+          </div>
+        </div>
+
+        <div id="svid-compare-container" class="space-y-3"></div>
+      </div>
+
+      <!-- 2C: Trust Bundle & Workload API -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="surface-card rounded-xl p-5 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-base font-semibold text-[var(--foreground)]">C1. SPIFFE Trust Bundle（信任锚公钥束）</h3>
+            <span class="text-xs px-2 py-0.5 rounded border tint-chart-3 text-[var(--chart-3)] font-medium">RFC 7517 JWKS</span>
+          </div>
+          <p class="text-xs sm:text-sm text-[var(--muted-foreground)]">
+            每个信任域（Trust Domain）维护一组公开的签名验证公钥集合，通过标准 JWKS 格式分发给验证方，使服务无需联机回调 CA 即可本地验签。
+          </p>
+          <div class="surface-content rounded-lg p-3 space-y-2 text-xs">
+            <div class="flex items-start gap-2">
+              <span class="font-mono font-semibold text-[var(--chart-1)] shrink-0">x509-svid</span>
+              <span class="text-[var(--muted-foreground)]"><code class="text-[var(--code-foreground)]">use="x509-svid"</code>，<strong>禁止</strong>设置 <code class="text-[var(--code-foreground)]">kid</code>；<code class="text-[var(--code-foreground)]">x5c</code> 仅放单张 DER 编码 CA 根/中间证书。</span>
+            </div>
+            <div class="flex items-start gap-2">
+              <span class="font-mono font-semibold text-[var(--chart-2)] shrink-0">jwt-svid</span>
+              <span class="text-[var(--muted-foreground)]"><code class="text-[var(--code-foreground)]">use="jwt-svid"</code>，<strong>必须</strong>设置 <code class="text-[var(--code-foreground)]">kid</code> 以定位验签公钥。</span>
+            </div>
+            <div class="pt-1 border-t border-[var(--card-border)] text-[var(--warning)]">
+              联邦（Federation）红线：同步外部 Trust Bundle 仅能验证外部域身份归属，绝不自动信任其附带的自定义角色/环境声明。
+            </div>
+          </div>
+        </div>
+
+        <div class="surface-card rounded-xl p-5 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-base font-semibold text-[var(--foreground)]">C2. Workload API（零密钥接入与流式轮换）</h3>
+            <span class="text-xs px-2 py-0.5 rounded border tint-chart-1 text-[var(--chart-1)] font-medium">Unix Domain Socket</span>
+          </div>
+          <p class="text-xs sm:text-sm text-[var(--muted-foreground)]">
+            运行在计算节点本地代理上的标准接口，工作负载启动时无需携带任何静态 Token（消除 <strong>Secret Zero</strong>），直接通过本地 UDS 领取凭证。
+          </p>
+          <div class="surface-content rounded-lg p-3 space-y-2 text-xs">
+            <div class="flex items-start gap-2">
+              <span class="font-semibold text-[var(--primary)] shrink-0">1. 节点证明</span>
+              <span class="text-[var(--muted-foreground)]">控制面通过云实例元数据 / TPM / 一次性 Join Token 验证计算节点合法性。</span>
+            </div>
+            <div class="flex items-start gap-2">
+              <span class="font-semibold text-[var(--primary)] shrink-0">2. 进程证明</span>
+              <span class="text-[var(--muted-foreground)]">本地代理向 OS 内核或容器运行时查验调用方不可伪造属性：UID、PID、cgroup、Pod/ServiceAccount 标签。</span>
+            </div>
+            <div class="flex items-start gap-2">
+              <span class="font-semibold text-[var(--success)] shrink-0">3. 流式热轮换</span>
+              <span class="text-[var(--muted-foreground)]">长连接在 SVID 生命周期过半前主动推送新证书与最新 Trust Bundle，应用零重启、无 CRL/OCSP 负担。</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MODULE 3: Interactive Step-by-Step mTLS & Attack Simulator -->
+    <section id="panel-simulator" class="tab-panel hidden space-y-5">
+      <div class="surface-card rounded-xl p-5 space-y-5">
+        <!-- Simulator Header & Mode Selector -->
+        <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-4 border-b border-[var(--card-border)]">
+          <div>
+            <h2 class="text-lg font-semibold text-[var(--foreground)]">步进式 mTLS 握手、自动轮换与攻击拦截模拟器</h2>
+            <p class="text-xs sm:text-sm text-[var(--muted-foreground)] mt-0.5">
+              逐步观察工作负载从零密钥领证、TLS 1.3 双向验签、静默热轮换，到三类典型攻击在具体哪一步被精准拦截。
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" id="sim-mode-normal" class="px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors">
+              模式 1：正常握手与热轮换 (5 步)
+            </button>
+            <button type="button" id="sim-mode-attack" class="px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors">
+              模式 2：模拟 3 种攻击拦截
+            </button>
+          </div>
+        </div>
+
+        <!-- Attack Scenario Picker (visible in Attack Mode) -->
+        <div id="sim-attack-picker" class="hidden surface-content rounded-lg p-3 space-y-2">
+          <div class="text-xs font-semibold text-[var(--muted-foreground)]">选择要模拟的攻击场景：</div>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
+            <button type="button" data-attack="missing_cert" class="attack-btn text-left p-2.5 rounded-lg border text-xs cursor-pointer transition-colors">
+              <div class="font-semibold">攻击 A：无客户端证书</div>
+              <div class="opacity-85 mt-0.5">绕过客户端出示 SVID，试图单向 TLS 接入</div>
+            </button>
+            <button type="button" data-attack="forged_domain" class="attack-btn text-left p-2.5 rounded-lg border text-xs cursor-pointer transition-colors">
+              <div class="font-semibold">攻击 B：伪造 Trust Domain</div>
+              <div class="opacity-85 mt-0.5">自签或未知 CA 签发的证书冒充合法域</div>
+            </button>
+            <button type="button" data-attack="unauthorized_id" class="attack-btn text-left p-2.5 rounded-lg border text-xs cursor-pointer transition-colors">
+              <div class="font-semibold">攻击 C：合法证书但未授权</div>
+              <div class="opacity-85 mt-0.5">同域被攻破的无关服务（AuthN 通过 / AuthZ 拒绝）</div>
+            </button>
+          </div>
+        </div>
+
+        <!-- Playback Controls + Progress Dots -->
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 surface-content rounded-lg p-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" id="sim-prev" class="px-3 py-1.5 rounded-md border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] text-xs font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+              ← 上一步
+            </button>
+            <button type="button" id="sim-next" class="px-3 py-1.5 rounded-md border border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+              下一步 →
+            </button>
+            <button type="button" id="sim-autoplay" class="px-3 py-1.5 rounded-md border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] text-xs font-medium cursor-pointer">
+              ▶ 自动播放
+            </button>
+            <button type="button" id="sim-reset" class="px-3 py-1.5 rounded-md border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] text-xs font-medium cursor-pointer">
+              重置
+            </button>
+          </div>
+          <div id="sim-step-pills" class="flex flex-wrap items-center gap-1.5 text-xs"></div>
+        </div>
+
+        <!-- Network Node Flow Topology -->
+        <div class="grid grid-cols-1 md:grid-cols-4 gap-3 items-stretch">
+          <div id="node-uds" class="surface-content rounded-xl p-3.5 border-2 transition-all space-y-1.5">
+            <div class="flex items-center justify-between text-xs">
+              <span class="font-semibold text-[var(--foreground)]">本地 Workload API</span>
+              <span class="font-mono text-[var(--muted-foreground)]">UDS</span>
+            </div>
+            <div class="text-xs text-[var(--muted-foreground)]">进程属性证明 &amp; SVID 推送</div>
+            <div id="node-uds-state" class="text-xs font-mono pt-1"></div>
+          </div>
+
+          <div id="node-client" class="surface-content rounded-xl p-3.5 border-2 transition-all space-y-1.5">
+            <div class="flex items-center justify-between text-xs">
+              <span class="font-semibold text-[var(--foreground)]">调用方 Client</span>
+              <span id="node-client-tag" class="font-mono text-[var(--chart-1)]">checkout-api</span>
+            </div>
+            <div id="node-client-id" class="text-xs font-mono text-[var(--code-foreground)] break-all"></div>
+            <div id="node-client-state" class="text-xs pt-1"></div>
+          </div>
+
+          <div id="node-channel" class="surface-content rounded-xl p-3.5 border-2 transition-all space-y-1.5">
+            <div class="flex items-center justify-between text-xs">
+              <span class="font-semibold text-[var(--foreground)]">TLS 1.3 握手 / 校验面</span>
+              <span class="font-mono text-[var(--muted-foreground)]">mTLS</span>
+            </div>
+            <div id="node-channel-arrow" class="text-xs font-mono text-[var(--primary)]"></div>
+            <div id="node-channel-state" class="text-xs pt-1"></div>
+          </div>
+
+          <div id="node-server" class="surface-content rounded-xl p-3.5 border-2 transition-all space-y-1.5">
+            <div class="flex items-center justify-between text-xs">
+              <span class="font-semibold text-[var(--foreground)]">被调方 Server</span>
+              <span class="font-mono text-[var(--chart-2)]">ledger-svc</span>
+            </div>
+            <div class="text-xs font-mono text-[var(--code-foreground)] break-all">spiffe://prod.example.com/ns/pay/sa/ledger</div>
+            <div id="node-server-state" class="text-xs pt-1"></div>
+          </div>
+        </div>
+
+        <!-- Step Detail & Verification Inspector -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div id="sim-narrative" class="lg:col-span-2 rounded-xl border p-4 space-y-3"></div>
+          <div id="sim-inspector" class="surface-content rounded-xl p-4 space-y-2.5 text-xs"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- MODULE 4: Engineering Comparison & Core Boundary -->
+    <section id="panel-patterns" class="tab-panel hidden space-y-5">
+
+      <!-- Core Boundary Callout -->
+      <div class="surface-card rounded-xl p-5 border-l-4 space-y-4" style="border-left-color: var(--warning);">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <h2 class="text-lg font-bold text-[var(--foreground)]">核心架构边界：连接级身份 vs 请求级用户与租户上下文</h2>
+          <span class="text-xs px-2.5 py-1 rounded-full border tint-warning text-[var(--warning)] font-semibold shrink-0">
+            正交可叠加 · 严禁混为一谈
+          </span>
+        </div>
+        <p class="text-sm text-[var(--foreground)]">
+          <strong>mTLS（X.509-SVID）解决“连接级服务身份（Service AuthN）”，不能替代“请求级用户与租户上下文（User AuthN &amp; Tenant Context）”。</strong>
+          同一对微服务之间的 mTLS 连接通常被多租户并发请求复用，因此工作负载身份只证明“哪个服务在调用”，必须与请求级上下文正交叠加：
+        </p>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div class="rounded-lg border p-3.5 tint-chart-1 space-y-1">
+            <div class="font-semibold text-[var(--foreground)]">1. 连接层（L4 mTLS / SPIFFE）</div>
+            <div class="text-[var(--muted-foreground)]">回答：<strong>哪个工作负载进程</strong>建立了这条通道？</div>
+            <div class="font-mono text-[var(--code-foreground)] pt-1">spiffe://prod.example.com/ns/pay/sa/api</div>
+          </div>
+          <div class="rounded-lg border p-3.5 tint-chart-2 space-y-1">
+            <div class="font-semibold text-[var(--foreground)]">2. 请求层（L7 OIDC / 签名上下文）</div>
+            <div class="text-[var(--muted-foreground)]">回答：本次请求代表<strong>哪位终端用户 &amp; 租户</strong>？</div>
+            <div class="font-mono text-[var(--code-foreground)] pt-1">sub=user_842, tenant=org_alpha, cnf.x5t#S256</div>
+          </div>
+          <div class="rounded-lg border p-3.5 tint-chart-3 space-y-1">
+            <div class="font-semibold text-[var(--foreground)]">3. 策略层（RBAC / ABAC / OPA）</div>
+            <div class="text-[var(--muted-foreground)]">综合“服务身份 + 用户租户权限”做最终放行，避免将易变角色写入 SVID。</div>
+            <div class="font-mono text-[var(--code-foreground)] pt-1">allow if caller_svid &amp;&amp; tenant_match</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4 Deployment Patterns Comparison -->
+      <div class="surface-card rounded-xl p-5 space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-3 border-b border-[var(--card-border)]">
+          <div>
+            <h3 class="text-base sm:text-lg font-semibold text-[var(--foreground)]">4 种工程落地模式对比</h3>
+            <p class="text-xs sm:text-sm text-[var(--muted-foreground)]">点击任意模式卡片查看适用场景与选型权衡。</p>
+          </div>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs sm:text-sm">
+            <thead>
+              <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)] text-xs">
+                <th class="py-2.5 pr-3 font-semibold">对比维度</th>
+                <th class="py-2.5 px-3 font-semibold">1. 静态密钥</th>
+                <th class="py-2.5 px-3 font-semibold">2. 应用层短命非对称令牌</th>
+                <th class="py-2.5 px-3 font-semibold">3. Service Mesh 透明 mTLS</th>
+                <th class="py-2.5 pl-3 font-semibold">4. 自管 SPIRE</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-[var(--card-border)] text-xs">
+              <tr>
+                <td class="py-2.5 pr-3 font-medium text-[var(--foreground)]">典型形式</td>
+                <td class="py-2.5 px-3 text-[var(--muted-foreground)]">API Key / 固定密码</td>
+                <td class="py-2.5 px-3 text-[var(--muted-foreground)]">OAuth2 Client JWT / 平台短命 Token</td>
+                <td class="py-2.5 px-3 text-[var(--muted-foreground)]">Sidecar / Ambient 代理签发 SVID</td>
+                <td class="py-2.5 pl-3 text-[var(--muted-foreground)]">SPIRE Server + Agent + Workload API</td>
+              </tr>
+              <tr>
+                <td class="py-2.5 pr-3 font-medium text-[var(--foreground)]">Secret Zero 消除</td>
+                <td class="py-2.5 px-3 text-[var(--error)]">未解决（需预置或注入密钥）</td>
+                <td class="py-2.5 px-3 text-[var(--warning)]">部分解决（依赖云元数/平台挂载）</td>
+                <td class="py-2.5 px-3 text-[var(--success)]">完全解决（平台节点/Pod 证明）</td>
+                <td class="py-2.5 pl-3 text-[var(--success)]">完全解决（UDS 内核级多插件证明）</td>
+              </tr>
+              <tr>
+                <td class="py-2.5 pr-3 font-medium text-[var(--foreground)]">传输层持有证明 (PoP)</td>
+                <td class="py-2.5 px-3 text-[var(--error)]">无（Bearer 泄露即被重放）</td>
+                <td class="py-2.5 px-3 text-[var(--warning)]">无（除非叠加 RFC 8705 绑定）</td>
+                <td class="py-2.5 px-3 text-[var(--success)]">强 PoP（代理层自动 TLS 1.3 mTLS）</td>
+                <td class="py-2.5 pl-3 text-[var(--success)]">强 PoP（应用原生或结合代理）</td>
+              </tr>
+              <tr>
+                <td class="py-2.5 pr-3 font-medium text-[var(--foreground)]">代码侵入与运维成本</td>
+                <td class="py-2.5 px-3 text-[var(--muted-foreground)]">代码低 / 轮换运维高</td>
+                <td class="py-2.5 px-3 text-[var(--muted-foreground)]">业务需写取证、校验与 `aud` 逻辑</td>
+                <td class="py-2.5 px-3 text-[var(--muted-foreground)]">业务零改造 / 需运维 Mesh 数据面</td>
+                <td class="py-2.5 pl-3 text-[var(--muted-foreground)]">需集成 SDK + 运维 SPIRE 控制面</td>
+              </tr>
+              <tr>
+                <td class="py-2.5 pr-3 font-medium text-[var(--foreground)]">异构 / L7 穿越</td>
+                <td class="py-2.5 px-3 text-[var(--muted-foreground)]">跨任意网络</td>
+                <td class="py-2.5 px-3 text-[var(--success)]">天然穿越 L7 网关（推荐配短 `exp` + 单一 `aud`）</td>
+                <td class="py-2.5 px-3 text-[var(--warning)]">强依赖同集群/同 Mesh 体系</td>
+                <td class="py-2.5 pl-3 text-[var(--success)]">跨 K8s / 虚拟机 / 多云联邦（X.509 + JWT）</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- 6 Guardrails Quick Check -->
+        <div class="pt-3 border-t border-[var(--card-border)] space-y-2.5">
+          <div class="text-xs font-semibold text-[var(--foreground)]">工程落地 6 条标准红线（速查）</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+            <div class="surface-content rounded-lg p-3">
+              <div class="font-semibold text-[var(--error)]">1. 严检单 URI SAN 与叶子约束</div>
+              <div class="text-[var(--muted-foreground)] mt-1">多 URI SAN 必须拒绝；校验 <code class="text-[var(--code-foreground)]">cA=false</code> 与 <code class="text-[var(--code-foreground)]">digitalSignature</code>，禁止仅验 CA 链。</div>
+            </div>
+            <div class="surface-content rounded-lg p-3">
+              <div class="font-semibold text-[var(--error)]">2. 禁把易变角色塞进 SVID</div>
+              <div class="text-[var(--muted-foreground)] mt-1">SVID 在 TTL 内难以即时撤销，仅承载稳定身份，易变权限交由策略引擎实时判断。</div>
+            </div>
+            <div class="surface-content rounded-lg p-3">
+              <div class="font-semibold text-[var(--error)]">3. JWT-SVID 禁宽泛 aud</div>
+              <div class="text-[var(--muted-foreground)] mt-1">禁止设为信任域前缀或 <code class="text-[var(--code-foreground)]">production</code>；必须精确绑定单一目标服务且全程走 TLS。</div>
+            </div>
+            <div class="surface-content rounded-lg p-3">
+              <div class="font-semibold text-[var(--warning)]">4. L7 终结剥离不可信证书头</div>
+              <div class="text-[var(--muted-foreground)] mt-1">网关转发客户端身份头前，必须无条件清洗外部请求自带的同名头部（RFC 8705 §6.5）。</div>
+            </div>
+            <div class="surface-content rounded-lg p-3">
+              <div class="font-semibold text-[var(--warning)]">5. 跨域联邦不盲信外部声明</div>
+              <div class="text-[var(--muted-foreground)] mt-1">外部信任域 SVID 仅证明该域归属，其附带的自定义属性不跨信任域自动生效。</div>
+            </div>
+            <div class="surface-content rounded-lg p-3">
+              <div class="font-semibold text-[var(--warning)]">6. 禁止配置数月长 TTL</div>
+              <div class="text-[var(--muted-foreground)] mt-1">SPIFFE 用极短 TTL（分钟至小时级）+ 自动热轮换替代复杂吊销体系，切勿配置长期证书。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <script>
+    (function () {
+      // ---------- Tab Switching ----------
+      const tabButtons = document.querySelectorAll(".tab-btn");
+      const tabPanels = document.querySelectorAll(".tab-panel");
+
+      function setActiveTab(tabId) {
+        tabButtons.forEach((btn) => {
+          const active = btn.dataset.tab === tabId;
+          btn.classList.toggle("tab-btn-active", active);
+          btn.classList.toggle("tab-btn-idle", !active);
+        });
+        tabPanels.forEach((panel) => {
+          panel.classList.toggle("hidden", panel.id !== "panel-" + tabId);
+        });
+      }
+
+      tabButtons.forEach((btn) => {
+        btn.addEventListener("click", () => setActiveTab(btn.dataset.tab));
+      });
+      setActiveTab("pain");
+
+      // ---------- Module 1: Pain Points Comparison ----------
+      let painMode = "static";
+      let painLeakSimulated = false;
+
+      const painData = {
+        static: {
+          badge: "传统模式 · 高摩擦高风险",
+          badgeClass: "tint-error text-[var(--error)] border",
+          bannerClass: "tint-error",
+          title: "静态共享密钥（API Key / 固定密码 / 长期证书）",
+          desc: "启动前必须人工或 CI/CD 注入长期秘密（Secret Zero 困境），跨网传输多为 Bearer 凭证，泄露后难以快速收敛。",
+          leakResult: "【泄露后果模拟】攻击者通过环境变量或日志截获静态密钥后，可在任意主机、任意时间重放调用生产接口；在人工排查、全量替换并重启所有依赖服务前，凭证持续有效（爆炸半径 = 全周期 × 全局可用）。",
+          leakClass: "tint-error text-[var(--foreground)]",
+          cards: [
+            { k: "1. 分发与启动 (Secret Zero)", v: "需预置环境变量、KMS 启动密钥或配置文件，存在“用第一把钥匙保护后续钥匙”的鸡生蛋难题。", tone: "error" },
+            { k: "2. 生命周期与轮换", v: "通常数月甚至数年不换；轮换往往需要双密钥窗口、手动更新或滚动重启服务，极易漏改导致故障。", tone: "error" },
+            { k: "3. 泄露爆炸半径", v: "Bearer 密钥一旦外泄，任何持有者皆可异地重放，无私钥持有证明绑定，危害持续至人工吊销。", tone: "error" },
+            { k: "4. 吊销与失效机制", v: "必须维护中心化黑名单、紧急修改密钥并逐台刷新；撤销期间往往伴随业务中断风险。", tone: "warning" },
+            { k: "5. 跨环境一致性", v: "不同云厂商、Kubernetes 与裸机各有私有密钥形态与 IP 白名单，身份模型割裂，审计难以对齐。", tone: "warning" }
+          ]
+        },
+        spiffe: {
+          badge: "零信任模式 · 标准自动化",
+          badgeClass: "tint-success text-[var(--success)] border",
+          bannerClass: "tint-success",
+          title: "SPIFFE + mTLS 零信任工作负载身份",
+          desc: "基于操作系统内核/节点属性证明免密钥启动，流式推送短生命周期 SVID 并以私钥签名绑定 TLS 通道，大幅压缩风险面。",
+          leakResult: "【泄露后果模拟】① 若仅截获网络流量或 JWT/Access Token（搭配 RFC 8705 x5t#S256），攻击者没有对应 TLS 客户端私钥，无法建立 mTLS 握手（重放立即失败）；② 即使内存私钥极端泄露，短 TTL（如 1h）到期即自动作废，无需全局重启。",
+          leakClass: "tint-success text-[var(--foreground)]",
+          cards: [
+            { k: "1. 分发与启动 (无 Secret Zero)", v: "工作负载通过本地 Unix Domain Socket 调用 Workload API，依托节点证明与内核 PID/cgroup/Pod 属性自动领证。", tone: "success" },
+            { k: "2. 生命周期与热轮换", v: "默认极短 TTL（分钟至小时级），Workload API 长连接在半生命周期自动推送新 SVID，应用无感无缝切换。", tone: "success" },
+            { k: "3. 泄露爆炸半径", v: "X.509-SVID 提供 TLS 强持有证明（PoP），私钥不出节点内存；结合 RFC 8705 可把 OAuth 令牌绑死到证书指纹。", tone: "success" },
+            { k: "4. 吊销与失效机制", v: "以极短生命周期自然淘汰替代笨重的 CRL/OCSP 查询；撤销节点证明即可阻断后续续签。", tone: "success" },
+            { k: "5. 跨环境一致性", v: "统一使用标准 URI（spiffe://trust-domain/path）标识进程身份，与易变 IP 和底层云厂商彻底解耦。", tone: "success" }
+          ]
+        }
+      };
+
+      function renderPain() {
+        const d = painData[painMode];
+        const staticBtn = document.getElementById("pain-mode-static");
+        const spiffeBtn = document.getElementById("pain-mode-spiffe");
+
+        staticBtn.className = "px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer " +
+          (painMode === "static" ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]");
+        spiffeBtn.className = "px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer " +
+          (painMode === "spiffe" ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]");
+
+        const banner = document.getElementById("pain-banner");
+        banner.className = "rounded-lg border p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 " + d.bannerClass;
+        const badge = document.getElementById("pain-badge");
+        badge.className = "px-2 py-0.5 rounded text-xs font-semibold " + d.badgeClass;
+        badge.textContent = d.badge;
+        document.getElementById("pain-title").textContent = d.title;
+        document.getElementById("pain-desc").textContent = d.desc;
+
+        const leakBtn = document.getElementById("pain-leak-toggle");
+        leakBtn.className = "px-3.5 py-2 rounded-lg border text-xs font-semibold shrink-0 cursor-pointer transition-colors " +
+          (painLeakSimulated ? "bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]" : "bg-[var(--card)] text-[var(--foreground)] border-[var(--border)]");
+        leakBtn.textContent = painLeakSimulated ? "收起泄露模拟结果" : "模拟：攻击者窃取凭证";
+
+        const leakBox = document.getElementById("pain-leak-box");
+        leakBox.classList.toggle("hidden", !painLeakSimulated);
+        leakBox.className = (painLeakSimulated ? "" : "hidden ") + "rounded-lg border p-4 text-xs sm:text-sm " + d.leakClass;
+        leakBox.textContent = d.leakResult;
+
+        const grid = document.getElementById("pain-grid");
+        grid.innerHTML = d.cards.map((c) => {
+          const toneStyle = c.tone === "success" ? "text-[var(--success)]" : (c.tone === "error" ? "text-[var(--error)]" : "text-[var(--warning)]");
+          return '<div class="surface-content rounded-lg p-3.5 space-y-1.5">' +
+            '<div class="text-xs font-semibold ' + toneStyle + '">' + c.k + '</div>' +
+            '<div class="text-xs text-[var(--muted-foreground)] leading-relaxed">' + c.v + '</div>' +
+          '</div>';
+        }).join("");
+      }
+
+      document.getElementById("pain-mode-static").addEventListener("click", () => { painMode = "static"; renderPain(); });
+      document.getElementById("pain-mode-spiffe").addEventListener("click", () => { painMode = "spiffe"; renderPain(); });
+      document.getElementById("pain-leak-toggle").addEventListener("click", () => { painLeakSimulated = !painLeakSimulated; renderPain(); });
+      renderPain();
+
+      // ---------- Module 2A: Clickable SPIFFE ID ----------
+      let activeIdPart = "trust";
+      const idParts = {
+        scheme: {
+          title: "Scheme：spiffe://",
+          badge: "协议前缀",
+          badgeClass: "tint-chart-1 text-[var(--chart-1)]",
+          rules: [
+            "必须固定为 spiffe（解析时大小写不敏感，规范序列化应使用小写）。",
+            "严格遵循 RFC 3986 URI 结构，禁止出现 userinfo（user@）、port（:8443）、query（?k=v）或 fragment（#sec）。"
+          ]
+        },
+        trust: {
+          title: "Trust Domain：prod.example.com",
+          badge: "独立信任根 · 上限 255 B",
+          badgeClass: "tint-chart-2 text-[var(--chart-2)]",
+          rules: [
+            "代表独立的身份信任根（对应一套控制面与 Trust Bundle），不同环境（如 staging vs prod）应拆分为不同 Trust Domain。",
+            "非空、全小写，仅允许字符 [a-z0-9.-_]，禁止百分号编码，最大长度 255 字节。建议使用自有域名后缀防止联邦冲突。"
+          ]
+        },
+        path: {
+          title: "Workload Path：/ns/payments/sa/checkout-api",
+          badge: "区分大小写 · 非根路径",
+          badgeClass: "tint-chart-3 text-[var(--chart-3)]",
+          rules: [
+            "在 Trust Domain 内唯一标识一个工作负载；叶子工作负载必须包含非空路径（不能仅到 Trust Domain 为止）。",
+            "路径区分大小写，每个分段仅允许 [a-zA-Z0-9.-_]；禁止空段（//）、点段（. / ..）、百分号编码以及尾部斜杠 /。",
+            "整个 SPIFFE ID 仅允许 ASCII 字符，实现必须支持最长 2048 字节。"
+          ]
+        }
+      };
+
+      const idExamples = [
+        { uri: "spiffe://prod.example.com/ns/payments/sa/checkout-api", valid: true, reason: "合法：全小写 trust-domain，非根标准路径，无禁止字符。" },
+        { uri: "spiffe://prod.example.com/workload-7f9c", valid: true, reason: "合法：不透明工作负载标识符同样符合规范，可避免暴露内部拓扑。" },
+        { uri: "spiffe://Prod.Example.com/ns/pay/sa/api", valid: false, reason: "违规：Trust Domain 必须全小写，不允许大写字母。" },
+        { uri: "spiffe://prod.example.com:8443/ns/pay/sa/api", valid: false, reason: "违规：禁止包含端口号（:8443）、userinfo、query（?）或 fragment（#）。" },
+        { uri: "spiffe://prod.example.com/ns/pay//sa/api/", valid: false, reason: "违规：禁止空路径段（//）、点段（./..）及尾部斜杠（/）。" }
+      ];
+      let activeExampleIdx = 0;
+
+      function renderIdAnatomy() {
+        document.querySelectorAll(".id-part-btn").forEach((btn) => {
+          const part = btn.dataset.idPart;
+          const isSelected = part === activeIdPart;
+          btn.className = "id-part-btn px-2.5 py-1.5 rounded-md border transition-all cursor-pointer font-semibold " +
+            (isSelected
+              ? "bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]"
+              : "bg-[var(--card)] text-[var(--code-foreground)] border-[var(--border)] hover:border-[var(--primary)]");
+        });
+        const info = idParts[activeIdPart];
+        const detail = document.getElementById("id-part-detail");
+        detail.className = "rounded-lg border p-4 space-y-2 " + (activeIdPart === "scheme" ? "tint-chart-1" : activeIdPart === "trust" ? "tint-chart-2" : "tint-chart-3");
+        detail.innerHTML =
+          '<div class="flex flex-wrap items-center justify-between gap-2">' +
+            '<span class="font-semibold text-sm text-[var(--foreground)]">' + info.title + '</span>' +
+            '<span class="text-xs px-2 py-0.5 rounded border ' + info.badgeClass + ' font-medium">' + info.badge + '</span>' +
+          '</div>' +
+          '<ul class="list-disc pl-5 space-y-1 text-xs sm:text-sm text-[var(--muted-foreground)]">' +
+            info.rules.map((r) => '<li>' + r + '</li>').join("") +
+          '</ul>';
+      }
+
+      function renderIdExamples() {
+        const list = document.getElementById("id-examples");
+        list.innerHTML = idExamples.map((ex, idx) => {
+          const active = idx === activeExampleIdx;
+          const statusCls = ex.valid ? "text-[var(--success)]" : "text-[var(--error)]";
+          return '<button type="button" data-ex-idx="' + idx + '" class="ex-btn px-2.5 py-1.5 rounded-md border text-xs font-mono cursor-pointer transition-colors ' +
+            (active ? "border-[var(--primary)] bg-[var(--card)] text-[var(--foreground)]" : "border-[var(--border)] bg-[var(--content)] text-[var(--muted-foreground)]") + '">' +
+            '<span class="font-sans font-bold mr-1 ' + statusCls + '">' + (ex.valid ? "✓" : "✕") + '</span>' + ex.uri +
+          '</button>';
+        }).join("");
+
+        list.querySelectorAll(".ex-btn").forEach((b) => {
+          b.addEventListener("click", () => {
+            activeExampleIdx = Number(b.dataset.exIdx);
+            renderIdExamples();
+          });
+        });
+
+        const cur = idExamples[activeExampleIdx];
+        const res = document.getElementById("id-example-result");
+        res.className = "rounded-lg border p-3 text-xs sm:text-sm " + (cur.valid ? "tint-success" : "tint-error");
+        res.innerHTML = '<span class="font-semibold">' + (cur.valid ? "校验通过：" : "规范拒绝：") + '</span>' + cur.reason;
+      }
+
+      document.querySelectorAll(".id-part-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          activeIdPart = btn.dataset.idPart;
+          renderIdAnatomy();
+        });
+      });
+      renderIdAnatomy();
+      renderIdExamples();
+
+      // ---------- Module 2B: X.509-SVID vs JWT-SVID ----------
+      let svidView = "both";
+      const svidRows = [
+        { dim: "载体与格式", x509: "标准 X.509 证书（RFC 5280）+ 配套私钥", jwt: "仅允许 JWS Compact Serialization（禁止 JSON 序列化与未保护头部）" },
+        { dim: "SPIFFE ID 位置", x509: "SAN 扩展中的 URI 类型，必须且仅允许 1 个 URI SAN", jwt: "sub Claim 必须为调用方 SPIFFE ID" },
+        { dim: "强制校验约束", x509: "叶子 cA=false；Key Usage critical 且含 digitalSignature、禁 keyCertSign/cRLSign；EKU 含 serverAuth & clientAuth", jwt: "alg 必须在白名单（RS/ES/PS 256/384/512 与 ML-DSA-44/65/87）；aud 与 exp 缺失必拒" },
+        { dim: "持有证明 / 防重放", x509: "强持有证明（PoP）：TLS 握手私钥签名，截获证书无法重放", jwt: "Bearer 凭证：易被中间跳重放，必须极短 exp + 单一精确 aud + 全程 TLS" },
+        { dim: "Trust Bundle 表示", x509: "JWK use=\"x509-svid\"、禁设 kid、x5c 放单张 DER CA 证书", jwt: "JWK use=\"jwt-svid\"、必须设置 kid" },
+        { dim: "典型场景", x509: "服务直连 mTLS、Service Mesh、RFC 8705 证书绑定 OAuth 令牌", jwt: "穿越 L7 API 网关/负载均衡且无法端到端透传客户端证书" }
+      ];
+
+      function renderSvidCompare() {
+        document.querySelectorAll(".svid-view-btn").forEach((btn) => {
+          const active = btn.dataset.svidView === svidView;
+          btn.className = "svid-view-btn px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer transition-colors " +
+            (active ? "bg-[var(--primary)] text-[var(--primary-foreground)]" : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]");
+        });
+
+        const container = document.getElementById("svid-compare-container");
+        if (svidView === "both") {
+          container.innerHTML =
+            '<div class="overflow-x-auto">' +
+              '<table class="w-full text-left border-collapse text-xs sm:text-sm">' +
+                '<thead><tr class="border-b border-[var(--border)] text-xs text-[var(--muted-foreground)]">' +
+                  '<th class="py-2 pr-3 font-semibold">对比维度</th>' +
+                  '<th class="py-2 px-3 font-semibold text-[var(--chart-1)]">X.509-SVID（L4 首选）</th>' +
+                  '<th class="py-2 pl-3 font-semibold text-[var(--chart-2)]">JWT-SVID（L7 补充）</th>' +
+                '</tr></thead>' +
+                '<tbody class="divide-y divide-[var(--card-border)] text-xs">' +
+                  svidRows.map((r) =>
+                    '<tr>' +
+                      '<td class="py-2.5 pr-3 font-medium text-[var(--foreground)] whitespace-nowrap">' + r.dim + '</td>' +
+                      '<td class="py-2.5 px-3 text-[var(--muted-foreground)]">' + r.x509 + '</td>' +
+                      '<td class="py-2.5 pl-3 text-[var(--muted-foreground)]">' + r.jwt + '</td>' +
+                    '</tr>'
+                  ).join("") +
+                '</tbody>' +
+              '</table>' +
+            '</div>';
+        } else {
+          const isX509 = svidView === "x509";
+          container.innerHTML =
+            '<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">' +
+              svidRows.map((r) =>
+                '<div class="surface-content rounded-lg p-3.5 space-y-1">' +
+                  '<div class="text-xs font-semibold ' + (isX509 ? "text-[var(--chart-1)]" : "text-[var(--chart-2)]") + '">' + r.dim + '</div>' +
+                  '<div class="text-xs text-[var(--foreground)]">' + (isX509 ? r.x509 : r.jwt) + '</div>' +
+                '</div>'
+              ).join("") +
+            '</div>';
+        }
+      }
+
+      document.querySelectorAll(".svid-view-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          svidView = btn.dataset.svidView;
+          renderSvidCompare();
+        });
+      });
+      renderSvidCompare();
+
+      // ---------- Module 3: Interactive mTLS Simulator ----------
+      let simMode = "normal"; // "normal" | "attack"
+      let attackType = "missing_cert"; // "missing_cert" | "forged_domain" | "unauthorized_id"
+      let simStep = 0;
+      let autoplayTimer = null;
+
+      const normalSteps = [
+        {
+          label: "1. 启动领证",
+          title: "Step 1：Workload 启动并通过 UDS 无密钥领证（Secret Zero）",
+          summary: "Client 与 Server 启动时没有任何预设密钥，直接连接本机 Workload API Unix Domain Socket。代理通过内核/容器运行时查验 PID/UID/cgroup/Pod 标签完成进程证明，并流式下发 1 小时 TTL 的 X.509-SVID 与 Trust Bundle。",
+          activeNodes: ["uds", "client", "server"],
+          errorNodes: [],
+          successNodes: [],
+          clientId: "spiffe://prod.example.com/ns/pay/sa/checkout",
+          udsState: "正在推送 X.509-SVID + Bundle",
+          clientState: "已获取 SVID (TTL: 60m)，私钥驻留内存",
+          channelArrow: "待连接",
+          channelState: "尚未建立 TLS 握手",
+          serverState: "已加载 Trust Bundle，开启 mTLS 监听",
+          inspector: [
+            ["Secret Zero", "✓ 免静态密钥，本地 UDS 内核证明"],
+            ["Client URI SAN", "1 个 (spiffe://.../checkout)"],
+            ["叶子约束", "cA=false, keyUsage=digitalSignature"],
+            ["Trust Bundle", "已同步 prod.example.com 公钥"]
+          ],
+          status: "info"
+        },
+        {
+          label: "2. 发起握手",
+          title: "Step 2：发起 TLS 1.3 连接与双向证书请求",
+          summary: "Client 向 Server 发起 TLS 1.3 ClientHello；Server 返回 ServerHello、自身 X.509-SVID、基于私钥的 CertificateVerify 签名，并发送 CertificateRequest 强制要求 Client 出示证书与持有签名。",
+          activeNodes: ["client", "channel", "server"],
+          errorNodes: [],
+          successNodes: [],
+          clientId: "spiffe://prod.example.com/ns/pay/sa/checkout",
+          udsState: "保持长连接流式监听",
+          clientState: "发送 ClientHello + 准备出示 SVID",
+          channelArrow: "ClientHello ⇄ ServerHello + CertReq",
+          channelState: "TLS 1.3 握手协商中",
+          serverState: "发送服务端 SVID + CertificateRequest",
+          inspector: [
+            ["TLS 版本", "TLS 1.3 (支持 1-RTT 双向认证)"],
+            ["服务端认证", "出示 ledger SVID + 私钥签名"],
+            ["客户端要求", "CertificateRequest 已下发"],
+            ["持有证明 (PoP)", "双方均需用对应私钥签名握手摘要"]
+          ],
+          status: "info"
+        },
+        {
+          label: "3. 双向验签",
+          title: "Step 3：双向互验证书链、单 URI SAN 与授权白名单",
+          summary: "双方使用各自的 Trust Bundle 验证对方证书链，严格校验叶子约束（cA=false、禁 keyCertSign）、仅含 1 个 URI SAN、CertificateVerify 私钥签名，以及对方 SPIFFE ID 是否命中授权白名单。",
+          activeNodes: ["channel"],
+          errorNodes: [],
+          successNodes: ["client", "server"],
+          clientId: "spiffe://prod.example.com/ns/pay/sa/checkout",
+          udsState: "空闲待命",
+          clientState: "验证 Server URI SAN = .../ledger ✓",
+          channelArrow: "Mutual Verify ✓",
+          channelState: "证书链 + PoP + 身份白名单全通过",
+          serverState: "验证 Client URI SAN = .../checkout ✓",
+          inspector: [
+            ["Trust Bundle 验签", "✓ 双方均命中 prod.example.com 信任锚"],
+            ["URI SAN 数量校验", "✓ 严格等于 1 个 URI SAN"],
+            ["AuthN 结果", "✓ 双向身份确认且防重放"],
+            ["AuthZ 白名单", "✓ 允许 checkout 调用 ledger"]
+          ],
+          status: "success"
+        },
+        {
+          label: "4. 加密通信",
+          title: "Step 4：TLS 1.3 通道建立，安全业务请求传输",
+          summary: "双方完成 Finished 消息校验，前向安全（PFS）加密通道建立。若后端同时使用 OAuth 2.0 Access Token，可依 RFC 8705 将令牌 cnf.x5t#S256 与本次客户端证书 SHA-256 指纹强绑定，彻底杜绝令牌劫持重放。",
+          activeNodes: ["client", "channel", "server"],
+          errorNodes: [],
+          successNodes: ["client", "channel", "server"],
+          clientId: "spiffe://prod.example.com/ns/pay/sa/checkout",
+          udsState: "后台监测 TTL (剩余 58m)",
+          clientState: "通过 mTLS 发送加密 RPC 请求",
+          channelArrow: "AES-GCM / ChaCha20 加密流 ⇄",
+          channelState: "通道加密 + 强持有证明生效中",
+          serverState: "已识别调用方 SPIFFE ID 并记录审计",
+          inspector: [
+            ["通道安全", "✓ TLS 1.3 AEAD 端到端加密"],
+            ["审计标识 (AU-3)", "spiffe://.../checkout"],
+            ["RFC 8705 绑定", "可选校验 cnf.x5t#S256 证书指纹"],
+            ["业务上下文", "应用层另行传递 User / Tenant 上下文"]
+          ],
+          status: "success"
+        },
+        {
+          label: "5. 静默热轮换",
+          title: "Step 5：半生命周期后台静默热轮换（无感零中断）",
+          summary: "当 SVID 剩余寿命过半（例如 30 分钟时），Workload API 通过已有 Unix Socket 长连接主动推送新签发 SVID 与更新后的 Trust Bundle。新 TLS 连接立即切换新证书，存量连接不受打断，全程无需重启或查 CRL/OCSP。",
+          activeNodes: ["uds"],
+          errorNodes: [],
+          successNodes: ["uds", "client", "server"],
+          clientId: "spiffe://prod.example.com/ns/pay/sa/checkout",
+          udsState: "主动推送 SVID v2 (TTL 重置为 60m)",
+          clientState: "内存原子替换 SVID v2，无进程重启",
+          channelArrow: "存量通道保持 · 新连接用 SVID v2",
+          channelState: "平滑滚动过渡，零请求失败",
+          serverState: "Trust Bundle 自动同步，持续放行",
+          inspector: [
+            ["触发时机", "半生命周期（如 30m / 60m）主动推送"],
+            ["旧凭证处理", "自然过期淘汰，免 CRL/OCSP 负担"],
+            ["可用性影响", "✓ 零停机、零连接重置"],
+            ["密钥安全", "新私钥本地生成，旧私钥随即销毁"]
+          ],
+          status: "success"
+        }
+      ];
+
+      const attackScenarios = {
+        missing_cert: {
+          clientId: "（未提供任何客户端 X.509-SVID）",
+          clientTag: "unknown-caller",
+          steps: [
+            {
+              label: "1. 攻击准备",
+              title: "Step 1（攻击 A）：未配置凭证的进程试图直连服务端",
+              summary: "攻击者或未接入 Workload API 的非法脚本未持有任何 X.509-SVID，尝试仅通过普通单向 TLS 发起请求。",
+              activeNodes: ["client"],
+              errorNodes: [],
+              successNodes: [],
+              udsState: "拒绝非法进程或未接入",
+              clientState: "本地无 SVID 证书与私钥",
+              channelArrow: "准备发起单向 TLS",
+              channelState: "待握手",
+              serverState: "强制要求 mTLS 客户端证书",
+              inspector: [
+                ["攻击类型", "无客户端证书（Missing Client Cert）"],
+                ["Client 凭证", "✕ 无 X.509-SVID"],
+                ["Server 策略", "TLS CertificateRequest 强制必填"]
+              ],
+              status: "info"
+            },
+            {
+              label: "2. 握手请求",
+              title: "Step 2：服务端下发 CertificateRequest，客户端发送空证书",
+              summary: "ClientHello 到达 Server 后，Server 下发 CertificateRequest 要求提供客户端证书；客户端回复空 Certificate 列表。",
+              activeNodes: ["client", "channel", "server"],
+              errorNodes: [],
+              successNodes: [],
+              udsState: "无交互",
+              clientState: "回复空证书列表 (Certificate len=0)",
+              channelArrow: "ClientHello → CertReq → Empty Cert",
+              channelState: "缺少客户端证书",
+              serverState: "收到空客户端证书，进入校验",
+              inspector: [
+                ["握手消息", "Client Certificate = empty"],
+                ["TLS 状态", "Server 正在校验客户端身份"]
+              ],
+              status: "warning"
+            },
+            {
+              label: "3. 拦截阻断",
+              title: "Step 3【拦截】：TLS 层立即中止握手（certificate_required）",
+              summary: "Server 校验发现客户端未出示有效 X.509-SVID，在 TLS 握手阶段直接返回 fatal alert: certificate_required（TLS 1.3），连接在到达业务代码前被彻底拒之门外。",
+              activeNodes: [],
+              errorNodes: ["client", "channel"],
+              successNodes: ["server"],
+              udsState: "安全隔离",
+              clientState: "被拒：TLS Alert certificate_required",
+              channelArrow: "✕ 握手中止（未建立加密通道）",
+              channelState: "TLS 层拦截成功",
+              serverState: "未进入应用层，攻击零触达",
+              inspector: [
+                ["拦截位置", "Step 3 · TLS 1.3 双向握手验签阶段"],
+                ["拦截原因", "缺少必需的客户端 X.509-SVID"],
+                ["结果", "✕ 连接立即断开，业务处理器零暴露"]
+              ],
+              status: "error"
+            }
+          ]
+        },
+        forged_domain: {
+          clientId: "spiffe://prod.example.com/ns/pay/sa/checkout（伪造签名）",
+          clientTag: "rogue-ca-forger",
+          steps: [
+            {
+              label: "1. 伪造证书",
+              title: "Step 1（攻击 B）：攻击者自签 CA 伪造合法 URI SAN",
+              summary: "攻击者使用自建假 CA 签发一张证书，甚至把 SAN 写成了与合法服务完全一致的 spiffe://prod.example.com/ns/pay/sa/checkout，企图冒名顶替。",
+              activeNodes: ["client"],
+              errorNodes: [],
+              successNodes: [],
+              udsState: "真实控制面未签发此证书",
+              clientState: "持有自签 CA 伪造的 SVID",
+              channelArrow: "准备发送伪造证书",
+              channelState: "待握手",
+              serverState: "持有权威 Trust Bundle 公钥",
+              inspector: [
+                ["攻击类型", "伪造 Trust Domain / 假冒 CA 签名"],
+                ["声称身份", "prod.example.com/.../checkout"],
+                ["签发方", "✕ 攻击者自建私自 CA（不在 Bundle 内）"]
+              ],
+              status: "info"
+            },
+            {
+              label: "2. 提交伪证",
+              title: "Step 2：TLS 握手发送伪造证书与签名",
+              summary: "攻击者用假私钥完成 CertificateVerify 签名，并将伪造证书链发送给 Server。",
+              activeNodes: ["client", "channel", "server"],
+              errorNodes: [],
+              successNodes: [],
+              udsState: "未参与",
+              clientState: "发送伪造 X.509 证书链",
+              channelArrow: "发送伪造 Certificate + Verify",
+              channelState: "进入 Trust Bundle 验签",
+              serverState: "提取证书链，比对 Trust Bundle",
+              inspector: [
+                ["URI SAN 检查", "表面字符串匹配合法前缀"],
+                ["下一步检查", "使用 Trust Bundle 公钥验证签发者签名"]
+              ],
+              status: "warning"
+            },
+            {
+              label: "3. 拦截阻断",
+              title: "Step 3【拦截】：Trust Bundle 验签失败（unknown_ca）",
+              summary: "Server 在本地 prod.example.com Trust Bundle 中找不到该伪造 CA 公钥，证书链签名校验直接失败，抛出 unknown_ca / bad_certificate 警报并断开连接。仅伪造 SAN 字符串完全无效。",
+              activeNodes: [],
+              errorNodes: ["client", "channel"],
+              successNodes: ["server"],
+              udsState: "Trust Bundle 未受污染",
+              clientState: "被拒：TLS Alert unknown_ca",
+              channelArrow: "✕ 证书链验签失败，连接切断",
+              channelState: "伪造 Trust Domain 拦截成功",
+              serverState: "信任锚严格阻断未知签名链",
+              inspector: [
+                ["拦截位置", "Step 3 · Trust Bundle 证书链验签阶段"],
+                ["拦截原因", "签发 CA 不在权威 Trust Bundle 信任根中"],
+                ["结果", "✕ 冒充身份失败，握手终止"]
+              ],
+              status: "error"
+            }
+          ]
+        },
+        unauthorized_id: {
+          clientId: "spiffe://prod.example.com/ns/analytics/sa/reporter",
+          clientTag: "compromised-reporter",
+          steps: [
+            {
+              label: "1. 合法领证",
+              title: "Step 1（攻击 C）：同域无关服务被攻破，持有真实 SVID",
+              summary: "同一信任域内低权限报表服务（/ns/analytics/sa/reporter）被攻破。攻击者利用其进程内真实、合法且未过期的 X.509-SVID 尝试横向移动访问账本服务。",
+              activeNodes: ["uds", "client"],
+              errorNodes: [],
+              successNodes: [],
+              udsState: "该服务确实拥有自身合法 SVID",
+              clientState: "持有真实 SVID (sa/reporter)",
+              channelArrow: "准备横向连接账本服务",
+              channelState: "待握手",
+              serverState: "策略白名单仅允许 sa/checkout",
+              inspector: [
+                ["攻击类型", "横向移动（Valid SVID, Unauthorized）"],
+                ["调用方真实身份", ".../ns/analytics/sa/reporter"],
+                ["目标白名单", "仅允许 .../ns/pay/sa/checkout"]
+              ],
+              status: "info"
+            },
+            {
+              label: "2. 握手通过 AuthN",
+              title: "Step 2：TLS 证书链与单 URI SAN 校验通过（AuthN 成功）",
+              summary: "Server 验证确认：对方确实来自受信任的 prod.example.com、cA=false、单 URI SAN 且私钥 PoP 签名有效——传输层身份认证（AuthN）成功提取出调用方真实身份为 sa/reporter。",
+              activeNodes: ["client", "channel", "server"],
+              errorNodes: [],
+              successNodes: ["client"],
+              udsState: "正常",
+              clientState: "身份认证 (AuthN) 通过",
+              channelArrow: "TLS 验证通过 → 转交授权检查",
+              channelState: "已识别 SPIFFE ID = sa/reporter",
+              serverState: "提取 SAN SPIFFE ID，匹配策略引擎",
+              inspector: [
+                ["Trust Bundle 验签", "✓ 证书合法真实"],
+                ["单 URI SAN 校验", "✓ 提取 sa/reporter"],
+                ["关键分界线", "AuthN 成功 ≠ 有权访问（进入 AuthZ 检查）"]
+              ],
+              status: "warning"
+            },
+            {
+              label: "3. 策略拦截 AuthZ",
+              title: "Step 3【拦截】：SPIFFE ID 不在授权白名单（403 / Permission Denied）",
+              summary: "授权策略（RBAC/OPA/AuthorizationPolicy）校验发现 sa/reporter 不在账本服务的允许调用列表中，立即拒绝请求并记录精确的 SPIFFE ID 审计日志。体现“最小权限 + 横向移动阻断”。",
+              activeNodes: [],
+              errorNodes: ["channel"],
+              successNodes: ["server"],
+              udsState: "可配合撤销该节点/重启隔离",
+              clientState: "认证通过但被授权策略拒绝 (403)",
+              channelArrow: "✕ AuthZ 白名单校验不通过",
+              channelState: "授权拦截成功，阻止横向移动",
+              serverState: "审计记录：拒绝 sa/reporter 访问",
+              inspector: [
+                ["拦截位置", "Step 3 后半程 · 服务间授权策略 (AuthZ)"],
+                ["拦截原因", "sa/reporter 不在允许白名单内"],
+                ["核心启示", "只验 CA 链不够，必须把校验后的 SPIFFE ID 送入白名单授权！"]
+              ],
+              status: "error"
+            }
+          ]
+        }
+      };
+
+      function getCurrentSteps() {
+        return simMode === "normal" ? normalSteps : attackScenarios[attackType].steps;
+      }
+
+      function stopAutoplay() {
+        if (autoplayTimer) {
+          clearInterval(autoplayTimer);
+          autoplayTimer = null;
+        }
+        const btn = document.getElementById("sim-autoplay");
+        btn.textContent = "▶ 自动播放";
+      }
+
+      function renderSim() {
+        const steps = getCurrentSteps();
+        if (simStep >= steps.length) simStep = steps.length - 1;
+        if (simStep < 0) simStep = 0;
+        const s = steps[simStep];
+
+        // Mode buttons
+        const mNormal = document.getElementById("sim-mode-normal");
+        const mAttack = document.getElementById("sim-mode-attack");
+        mNormal.className = "px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors " +
+          (simMode === "normal" ? "bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]" : "bg-[var(--card)] text-[var(--muted-foreground)] border-[var(--border)]");
+        mAttack.className = "px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors " +
+          (simMode === "attack" ? "bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]" : "bg-[var(--card)] text-[var(--muted-foreground)] border-[var(--border)]");
+
+        // Attack picker
+        const picker = document.getElementById("sim-attack-picker");
+        picker.classList.toggle("hidden", simMode !== "attack");
+        document.querySelectorAll(".attack-btn").forEach((btn) => {
+          const active = btn.dataset.attack === attackType;
+          btn.className = "attack-btn text-left p-2.5 rounded-lg border text-xs cursor-pointer transition-colors " +
+            (active ? "tint-error border-[var(--error)] text-[var(--foreground)]" : "bg-[var(--card)] border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]");
+        });
+
+        // Prev / Next disabled states
+        document.getElementById("sim-prev").disabled = simStep === 0;
+        document.getElementById("sim-next").disabled = simStep === steps.length - 1;
+
+        // Step pills
+        const pills = document.getElementById("sim-step-pills");
+        pills.innerHTML = steps.map((st, idx) => {
+          const isCur = idx === simStep;
+          const cls = isCur
+            ? (st.status === "error" ? "bg-[var(--error)] text-[var(--primary-foreground)] border-[var(--error)]" : "bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]")
+            : (idx < simStep ? "bg-[var(--card)] text-[var(--foreground)] border-[var(--primary)]" : "bg-[var(--card)] text-[var(--muted-foreground)] border-[var(--border)]");
+          return '<button type="button" data-step-idx="' + idx + '" class="step-pill-btn px-2.5 py-1 rounded-md border font-medium cursor-pointer transition-colors ' + cls + '">' + st.label + '</button>';
+        }).join("");
+        pills.querySelectorAll(".step-pill-btn").forEach((b) => {
+          b.addEventListener("click", () => {
+            stopAutoplay();
+            simStep = Number(b.dataset.stepIdx);
+            renderSim();
+          });
+        });
+
+        // Nodes highlighting
+        const nodeMap = {
+          uds: document.getElementById("node-uds"),
+          client: document.getElementById("node-client"),
+          channel: document.getElementById("node-channel"),
+          server: document.getElementById("node-server")
+        };
+        Object.keys(nodeMap).forEach((key) => {
+          const el = nodeMap[key];
+          el.classList.remove("node-active", "node-success", "node-error");
+          if (s.errorNodes.includes(key)) {
+            el.classList.add("node-error");
+          } else if (s.successNodes.includes(key)) {
+            el.classList.add("node-success");
+          } else if (s.activeNodes.includes(key)) {
+            el.classList.add("node-active");
+          }
+        });
+
+        document.getElementById("node-client-tag").textContent = simMode === "normal" ? "checkout-api" : attackScenarios[attackType].clientTag;
+        document.getElementById("node-client-id").textContent = simMode === "normal" ? s.clientId : attackScenarios[attackType].clientId;
+        document.getElementById("node-uds-state").textContent = s.udsState;
+        document.getElementById("node-client-state").textContent = s.clientState;
+        document.getElementById("node-channel-arrow").textContent = s.channelArrow;
+        document.getElementById("node-channel-state").textContent = s.channelState;
+        document.getElementById("node-server-state").textContent = s.serverState;
+
+        // Narrative card
+        const narr = document.getElementById("sim-narrative");
+        const statusCls = s.status === "error" ? "tint-error" : s.status === "success" ? "tint-success" : s.status === "warning" ? "tint-warning" : "tint-primary";
+        narr.className = "lg:col-span-2 rounded-xl border p-4 space-y-2.5 " + statusCls;
+        narr.innerHTML =
+          '<div class="flex items-center justify-between gap-2">' +
+            '<h3 class="text-sm sm:text-base font-bold text-[var(--foreground)]">' + s.title + '</h3>' +
+            '<span class="text-xs font-mono text-[var(--muted-foreground)] shrink-0">步骤 ' + (simStep + 1) + ' / ' + steps.length + '</span>' +
+          '</div>' +
+          '<p class="text-xs sm:text-sm text-[var(--foreground)] leading-relaxed">' + s.summary + '</p>';
+
+        // Inspector panel
+        const insp = document.getElementById("sim-inspector");
+        insp.innerHTML =
+          '<div class="font-semibold text-[var(--foreground)] pb-1.5 border-b border-[var(--card-border)]">实时校验检查器</div>' +
+          s.inspector.map(([k, v]) =>
+            '<div class="flex flex-col gap-0.5 py-1 border-b border-[var(--card-border)] last:border-b-0">' +
+              '<span class="text-[var(--muted-foreground)]">' + k + '</span>' +
+              '<span class="font-mono text-[var(--code-foreground)] break-words">' + v + '</span>' +
+            '</div>'
+          ).join("");
+      }
+
+      document.getElementById("sim-mode-normal").addEventListener("click", () => {
+        stopAutoplay();
+        simMode = "normal";
+        simStep = 0;
+        renderSim();
+      });
+      document.getElementById("sim-mode-attack").addEventListener("click", () => {
+        stopAutoplay();
+        simMode = "attack";
+        simStep = 0;
+        renderSim();
+      });
+      document.querySelectorAll(".attack-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          stopAutoplay();
+          attackType = btn.dataset.attack;
+          simStep = 0;
+          renderSim();
+        });
+      });
+      document.getElementById("sim-prev").addEventListener("click", () => {
+        stopAutoplay();
+        if (simStep > 0) { simStep--; renderSim(); }
+      });
+      document.getElementById("sim-next").addEventListener("click", () => {
+        stopAutoplay();
+        const steps = getCurrentSteps();
+        if (simStep < steps.length - 1) { simStep++; renderSim(); }
+      });
+      document.getElementById("sim-reset").addEventListener("click", () => {
+        stopAutoplay();
+        simStep = 0;
+        renderSim();
+      });
+      document.getElementById("sim-autoplay").addEventListener("click", () => {
+        if (autoplayTimer) {
+          stopAutoplay();
+          return;
+        }
+        const steps = getCurrentSteps();
+        if (simStep >= steps.length - 1) {
+          simStep = 0;
+          renderSim();
+        }
+        document.getElementById("sim-autoplay").textContent = "⏸ 暂停播放";
+        autoplayTimer = setInterval(() => {
+          const curSteps = getCurrentSteps();
+          if (simStep < curSteps.length - 1) {
+            simStep++;
+            renderSim();
+          } else {
+            stopAutoplay();
+          }
+        }, 2200);
+      });
+
+      renderSim();
+    })();
+  </script>
+</body>
+</html>
