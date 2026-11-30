@@ -28,7 +28,7 @@ Deleting `ee/`, `go.work`, `go.work.sum`, `.github/workflows/ee-*`, and `copy.ba
 - `ee/web/` — Closed-source SaaS billing and staff-admin UI overlay with isolated `ee/web/package.json` and `ee/web/pnpm-lock.yaml`
 - `copy.bara.sky` & `.github/workflows/ee-sync-oss.yml` — Copybara-style incremental fast-forward OSS sync tracking `Origin-RevId: <ee-sha>` trailers (never `git-filter-repo` or `git push --force`)
 
-## Quickstart
+## Quickstart & Local Verification
 
 ```bash
 make gen          # Generate OSS + EE Protobuf/ConnectRPC stubs, sqlc, and config JSON schemas
@@ -36,3 +36,8 @@ make oss-check    # Verify GOWORK=off go mod tidy/test + standalone stripped OSS
 make check        # Full CI gate: golangci-lint v2, migrationlint, proto/schema drift, oss-check, and go test -race
 make dev          # Boot local PostgreSQL 18 (single primary memoh DB + non-BYPASSRLS roles), Redis 8, and Mailpit
 ```
+
+### Open-Core Verification Modes
+
+- **Standalone OSS verification (`make oss-check`)**: Runs `GOWORK=off go mod tidy -diff` and `GOWORK=off go test -race -count=1 ./...`, exports a stripped OSS tree into a temporary directory (excluding `ee/`, `go.work*`, `copy.bara.sky`, and `.github/workflows/ee-*`), and verifies `buf lint`, `migrationlint`, `go build ./cmd/...`, `go test ./...`, and `pnpm --dir web install --frozen-lockfile`.
+- **Full repository gate (`make check`)**: Runs `golangci-lint` v2 and `migrationlint` across OSS (and `ee/` when present), checks Protobuf and JSON Schema zero-drift (`make proto-check` + `make config-schema-check`), runs `make oss-check`, and executes race-enabled unit, AST boundary policy, and PostgreSQL 18 `FORCE RLS` integration tests.
