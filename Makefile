@@ -1,4 +1,4 @@
-.PHONY: help dev dev-down gen proto-check config-schema-check lint migration-lint oss-check test check seed new-domain
+.PHONY: help dev dev-down gen proto-check config-schema-check lint migration-lint oss-check test check seed new-domain import-oss-pr
 
 CONFIG ?= deploy/dev/configs/base.yaml
 
@@ -13,6 +13,7 @@ help:
 	@echo "  make test            Run unit, boundary policy, and integration tests (OSS + EE)"
 	@echo "  make check           Full CI gate (lint + proto-check + config-schema-check + oss-check + race tests)"
 	@echo "  make new-domain      Scaffold a new domain and proto from domains/_template (NAME=foo)"
+	@echo "  make import-oss-pr   Import a public OSS PR into private EE repo (PR=<num> [OSS_REPO=owner/repo])"
 
 dev:
 	docker compose -f deploy/dev/compose.yaml up -d --wait
@@ -134,3 +135,11 @@ new-domain:
 	@test -n "$(NAME)" || (echo "Usage: make new-domain NAME=<domain>" && exit 1)
 	go run ./tools/scaffold -name $(NAME)
 	buf generate
+
+import-oss-pr:
+	@if [ ! -x ee/scripts/import-oss-pr.sh ]; then \
+		echo "error: import-oss-pr is only available in the private upstream EE repository"; \
+		exit 1; \
+	fi
+	@test -n "$(PR)" || (echo "Usage: make import-oss-pr PR=<number> [OSS_REPO=<owner/repo>]" && exit 1)
+	./ee/scripts/import-oss-pr.sh "$(PR)" "$(OSS_REPO)"
