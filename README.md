@@ -47,3 +47,4 @@ make dev          # Boot local PostgreSQL 18 (single primary memoh DB + non-BYPA
 - **Toolchain baseline**: Go `1.27`, PostgreSQL `18`, Buf CLI, and Node.js `22` with `pnpm 11`.
 - **Pull request preflight**: Run `buf lint`, `GOWORK=off go test -race -count=1 ./...`, and `pnpm --dir web install --frozen-lockfile` locally before submitting a pull request.
 - **SQL migration discipline**: Keep each migration domain-scoped without cross-domain foreign keys, and verify `go run ./tools/migrationlint` passes before opening a pull request.
+- **Boundary verification**: Run `GOWORK=off go test ./policy` locally to confirm zero open-core or domain layering violations before submitting a pull request.
