@@ -1,4 +1,4 @@
-package iamtest
+package harness
 
 import (
 	"errors"
@@ -103,7 +103,7 @@ func IssueStaffSession(t *testing.T, adminRW *db.Pool, email, role string) strin
 	err = adminRW.RawPool().QueryRow(
 		ctx,
 		`INSERT INTO iam_staff_users (id, oidc_issuer, oidc_subject, email_normalized, display_name, staff_role, is_break_glass, created_at, updated_at)
-		 VALUES ($1, 'urn:memoh:iamtest', $2, $3, $4, $5, false, now(), now())
+		 VALUES ($1, 'urn:memoh:harness', $2, $3, $4, $5, false, now(), now())
 		 ON CONFLICT (oidc_issuer, oidc_subject) DO UPDATE SET staff_role = excluded.staff_role, status = 'ACTIVE', updated_at = now()
 		 RETURNING id`,
 		uuid.NewV7(),
@@ -118,7 +118,7 @@ func IssueStaffSession(t *testing.T, adminRW *db.Pool, email, role string) strin
 	if _, err := adminRW.RawPool().Exec(
 		ctx,
 		`INSERT INTO iam_staff_sessions (id, staff_user_id, token_sha256, is_break_glass, ip_masked, user_agent_summary, expires_at)
-		 VALUES ($1, $2, $3, false, '127.0.0.1', 'iamtest', now() + interval '1 hour')`,
+		 VALUES ($1, $2, $3, false, '127.0.0.1', 'harness', now() + interval '1 hour')`,
 		uuid.NewV4(),
 		staffID,
 		digest[:],
@@ -143,7 +143,7 @@ func IssueCustomerSessionCookie(t *testing.T, appPool *db.Pool, userID iampub.Us
 	if _, err := appPool.RawPool().Exec(
 		t.Context(),
 		`INSERT INTO iam_sessions (id, user_id, token_sha256, user_agent_summary, ip_masked, created_at, last_seen_at, expires_at, aal)
-		 VALUES ($1, $2, $3, 'iamtest', '127.0.0.1', $4, $4, $5, 'AAL1')`,
+		 VALUES ($1, $2, $3, 'harness', '127.0.0.1', $4, $4, $5, 'AAL1')`,
 		uuid.NewV4(),
 		userID.UUID(),
 		digest[:],

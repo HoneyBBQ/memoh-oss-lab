@@ -1,4 +1,4 @@
-package bootstrap_test
+package e2e_test
 
 import (
 	"bytes"
@@ -31,9 +31,9 @@ import (
 	notifadminv1connect "github.com/felinics/memoh/v2/api/gen/memoh/notifications/admin/v1/notificationsadminv1connect"
 	notifv1 "github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1"
 	"github.com/felinics/memoh/v2/bootstrap"
-	"github.com/felinics/memoh/v2/bootstrap/iamtest"
 	"github.com/felinics/memoh/v2/domains/iam"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/e2e/harness"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/events"
@@ -75,7 +75,7 @@ func TestPostgres18ForceRLSOSSCoreAndOTelIntegration(t *testing.T) {
 		otel.SetTextMapPropagator(prevProp)
 	})
 
-	stack := iamtest.StartEmpty(t)
+	stack := harness.StartEmpty(t)
 	mainMig := stack.Migrator
 
 	cfg := stack.API
@@ -171,15 +171,15 @@ func TestPostgres18ForceRLSOSSCoreAndOTelIntegration(t *testing.T) {
 	))
 	adminSrv.Start()
 
-	pubIAMClient := iamtest.NewPublicClients(pubSrv.Client(), pubSrv.URL)
-	adminIAMClient := iamtest.NewStaffClients(adminSrv.Client(), adminSrv.URL)
+	pubIAMClient := harness.NewPublicClients(pubSrv.Client(), pubSrv.URL)
+	adminIAMClient := harness.NewStaffClients(adminSrv.Client(), adminSrv.URL)
 
 	// Provision Team A & Team B end-to-end over real HTTP + EdgeMiddleware + ConnectRPC CreateTeam!
 	teamARes := provisionTeamViaConnectRPC(t, pool, pubSrv.URL, pubIAMClient, "alice@alpha.example.com", "Alice Alpha", "team-alpha", "Alpha Team")
 
 	// Duplicate slug must return Connect CodeAlreadyExists + structured ErrorDetail iam.team_slug_taken!
 	dupUser := insertTestUser(t, pool, "other@alpha.example.com", "Other User")
-	dupCookie := iamtest.IssueCustomerSessionCookie(t, pool, dupUser.ID, iampub.LocalSessionCookieName)
+	dupCookie := harness.IssueCustomerSessionCookie(t, pool, dupUser.ID, iampub.LocalSessionCookieName)
 	dupReq := customerRequest(dupCookie, pubSrv.URL, "", &iamv1.CreateTeamRequest{
 		Slug:        "team-alpha",
 		DisplayName: "Duplicate Team",
@@ -254,7 +254,7 @@ func TestPostgres18ForceRLSOSSCoreAndOTelIntegration(t *testing.T) {
 }
 
 func customerRequest[T any](sessionCookie, origin, teamID string, msg *T) *connect.Request[T] {
-	req := iamtest.TeamRequest(teamID, msg)
+	req := harness.TeamRequest(teamID, msg)
 	req.Header().Set("Cookie", sessionCookie)
 	req.Header().Set("Origin", origin)
 	return req
@@ -289,13 +289,13 @@ func provisionTeamViaConnectRPC(
 	t *testing.T,
 	pool *db.Pool,
 	pubURL string,
-	client iamtest.PublicClients,
+	client harness.PublicClients,
 	email, userDisplayName, teamSlug, teamDisplayName string,
 ) bootstrappedTeam {
 	t.Helper()
 
 	user := insertTestUser(t, pool, email, userDisplayName)
-	sessionCookie := iamtest.IssueCustomerSessionCookie(t, pool, user.ID, iampub.LocalSessionCookieName)
+	sessionCookie := harness.IssueCustomerSessionCookie(t, pool, user.ID, iampub.LocalSessionCookieName)
 	req := customerRequest(sessionCookie, pubURL, "", &iamv1.CreateTeamRequest{
 		Slug:        teamSlug,
 		DisplayName: teamDisplayName,
@@ -465,7 +465,7 @@ func assertZeroSuperuserAndBypassRLS(t *testing.T, pool *db.Pool) {
 func assertForceRLSCrossTeamIsolation(
 	t *testing.T,
 	pubURL string,
-	pubIAMClient iamtest.PublicClients,
+	pubIAMClient harness.PublicClients,
 	tenantPool *db.Pool,
 	teamA bootstrappedTeam,
 	teamB bootstrappedTeam,
@@ -600,14 +600,14 @@ func assertSingleTeamVisibleInRLSScope(
 
 func assertAdminROCrossTeamReadAndWriteDenial(
 	t *testing.T,
-	adminIAMClient iamtest.StaffClients,
+	adminIAMClient harness.StaffClients,
 	adminROPool *db.Pool,
 	adminRWPool *db.Pool,
 ) {
 	t.Helper()
 	ctx := t.Context()
 
-	staffToken := iamtest.IssueStaffSession(t, adminRWPool, "readonly-pg@memoh.test", "READONLY")
+	staffToken := harness.IssueStaffSession(t, adminRWPool, "readonly-pg@memoh.test", "READONLY")
 
 	// AccountService.ListUsers sees both User A and User B via role_admin_ro.
 	usersReq := connect.NewRequest(&iamadminv1.ListUsersRequest{Limit: 20, Reason: "verify cross-team admin read"})
@@ -885,8 +885,8 @@ func assertStaffOpsLifelineAndInternalAccess(
 	adminRWPool *db.Pool,
 	pubSrv *httptest.Server,
 	adminSrv *httptest.Server,
-	pubIAMClient iamtest.PublicClients,
-	adminIAMClient iamtest.StaffClients,
+	pubIAMClient harness.PublicClients,
+	adminIAMClient harness.StaffClients,
 	teamA bootstrappedTeam,
 	teamB bootstrappedTeam,
 	rawKeyA string,
@@ -895,7 +895,7 @@ func assertStaffOpsLifelineAndInternalAccess(
 	t.Helper()
 	ctx := t.Context()
 
-	staffToken := iamtest.IssueStaffSession(t, adminRWPool, "superadmin-pg@memoh.test", "SUPERADMIN")
+	staffToken := harness.IssueStaffSession(t, adminRWPool, "superadmin-pg@memoh.test", "SUPERADMIN")
 	adminNotifClient := notifadminv1connect.NewNotificationServiceClient(adminSrv.Client(), adminSrv.URL)
 
 	// --- Track B & C: :19090 AuthzService.ResolveAccess + WideEvent log ---

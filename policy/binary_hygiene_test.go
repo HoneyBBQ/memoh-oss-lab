@@ -20,6 +20,7 @@ var ossBannedDevSymbolPatterns = []string{
 	"AllowDevLoopback",
 	"tools/devsim",
 	"cmd/seed",
+	"e2e/harness",
 }
 
 func TestOSSProductionBinariesContainNoDevSymbols(t *testing.T) {

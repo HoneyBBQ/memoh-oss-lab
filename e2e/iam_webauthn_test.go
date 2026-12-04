@@ -1,4 +1,4 @@
-package bootstrap_test
+package e2e_test
 
 import (
 	"crypto/ecdsa"

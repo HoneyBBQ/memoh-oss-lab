@@ -1,4 +1,4 @@
-package bootstrap_test
+package e2e_test
 
 import (
 	"context"
@@ -20,9 +20,9 @@ import (
 	notificationsv1 "github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1"
 	"github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1/notificationsv1connect"
 	"github.com/felinics/memoh/v2/bootstrap"
-	"github.com/felinics/memoh/v2/bootstrap/iamtest"
 	"github.com/felinics/memoh/v2/domains/notifications"
 	notifpub "github.com/felinics/memoh/v2/domains/notifications/public"
+	"github.com/felinics/memoh/v2/e2e/harness"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db"
@@ -36,8 +36,8 @@ var reListUnsubURL = regexp.MustCompile(`(?i)List-Unsubscribe:\s*<([^>]+)>`)
 func TestNotificationsPostgres18RiverAndLoopbackSMTPIntegration(t *testing.T) {
 	ctx := t.Context()
 
-	stack := iamtest.Start(t)
-	smtpHost, smtpPort, smtpMessages := iamtest.StartSMTP(t)
+	stack := harness.Start(t)
+	smtpHost, smtpPort, smtpMessages := harness.StartSMTP(t)
 	if !stack.PreMigrated {
 		if err := bootstrap.RunMigrations(ctx, stack.Migrator); err != nil {
 			t.Fatalf("RunMigrations failed: %v", err)
@@ -283,7 +283,7 @@ func TestNotificationsPostgres18RiverAndLoopbackSMTPIntegration(t *testing.T) {
 	// -------------------------------------------------------------------------
 	// Operational email + RFC 8058 One-Click Unsubscribe + Inbox & Announcements RPCs
 	// -------------------------------------------------------------------------
-	pubIAM := iamtest.NewPublicClients(pubSrv.Client(), pubSrv.URL)
+	pubIAM := harness.NewPublicClients(pubSrv.Client(), pubSrv.URL)
 	carolRes := provisionTeamViaConnectRPC(t, pool, pubSrv.URL, pubIAM, "carol@acme.example.com", "Carol Acme", "acme-notif", "Acme Notif")
 	carolUUID := carolRes.User.ID.UUID()
 	teamUUID := carolRes.Team.ID.UUID()
@@ -441,14 +441,14 @@ func TestNotificationsPostgres18RiverAndLoopbackSMTPIntegration(t *testing.T) {
 		Reason:     "CHG-2026-1201 planned maintenance window",
 	}
 
-	readOnlyAuth := iamtest.IssueStaffSession(t, adminRWPool, "readonly-notif@memoh.test", "READONLY")
+	readOnlyAuth := harness.IssueStaffSession(t, adminRWPool, "readonly-notif@memoh.test", "READONLY")
 	roReq := connect.NewRequest(annMsg)
 	roReq.Header().Set("Authorization", readOnlyAuth)
 	if _, roErr := adminNotifClient.CreateAnnouncement(ctx, roReq); connect.CodeOf(roErr) != connect.CodePermissionDenied {
 		t.Fatalf("expected READONLY staff role to be denied CreateAnnouncement, got %v", roErr)
 	}
 
-	opsAuth := iamtest.IssueStaffSession(t, adminRWPool, "ops-notif@memoh.test", "OPS")
+	opsAuth := harness.IssueStaffSession(t, adminRWPool, "ops-notif@memoh.test", "OPS")
 	opsReq := connect.NewRequest(annMsg)
 	opsReq.Header().Set("Authorization", opsAuth)
 	if _, opsErr := adminNotifClient.CreateAnnouncement(ctx, opsReq); opsErr != nil {

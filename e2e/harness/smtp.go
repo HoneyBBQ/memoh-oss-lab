@@ -1,4 +1,4 @@
-package iamtest
+package harness
 
 import (
 	"bufio"

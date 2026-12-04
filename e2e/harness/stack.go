@@ -1,6 +1,6 @@
-// Package iamtest supplies live PostgreSQL 18 and Redis 8 infrastructure for OSS and Cloud bootstrap tests
+// Package harness supplies live PostgreSQL 18 and Redis 8 infrastructure for OSS and Cloud E2E tests
 // using a shared pre-migrated template database and per-test Redis key prefixes.
-package iamtest
+package harness
 
 import (
 	"context"
@@ -242,7 +242,7 @@ func acquireInfra(t *testing.T) (*dbtest.TemplateCluster, *redistest.TestRedis, 
 		pg, rd, err, preMig := sharedInfra.pg, sharedInfra.rd, sharedInfra.initErr, sharedInfra.preMigrated
 		sharedInfra.mu.Unlock()
 		if err != nil {
-			t.Fatalf("iamtest: start shared PostgreSQL 18 + Redis 8 infrastructure: %v", err)
+			t.Fatalf("harness: start shared PostgreSQL 18 + Redis 8 infrastructure: %v", err)
 		}
 		return pg, rd, preMig
 	}
@@ -250,7 +250,7 @@ func acquireInfra(t *testing.T) (*dbtest.TemplateCluster, *redistest.TestRedis, 
 
 	pg, rd, err := startInfraPair(t.Context(), nil)
 	if err != nil {
-		t.Fatalf("iamtest: start ephemeral PostgreSQL 18 + Redis 8 infrastructure: %v", err)
+		t.Fatalf("harness: start ephemeral PostgreSQL 18 + Redis 8 infrastructure: %v", err)
 	}
 	t.Cleanup(func() {
 		closeInfraPair(context.WithoutCancel(t.Context()), pg, rd)
@@ -310,14 +310,14 @@ func closeInfraPair(ctx context.Context, pg *dbtest.TemplateCluster, rd *rediste
 	if pg != nil {
 		wg.Go(func() {
 			if err := pg.Close(closeCtx); err != nil {
-				fmt.Fprintf(os.Stderr, "iamtest: close shared postgres: %v\n", err)
+				fmt.Fprintf(os.Stderr, "harness: close shared postgres: %v\n", err)
 			}
 		})
 	}
 	if rd != nil {
 		wg.Go(func() {
 			if err := rd.Close(closeCtx); err != nil {
-				fmt.Fprintf(os.Stderr, "iamtest: close shared redis: %v\n", err)
+				fmt.Fprintf(os.Stderr, "harness: close shared redis: %v\n", err)
 			}
 		})
 	}
@@ -328,7 +328,7 @@ func resolveOSSDevDir(t *testing.T) string {
 	t.Helper()
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
-		t.Fatal("resolve iamtest source directory")
+		t.Fatal("resolve harness source directory")
 	}
 	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "deploy", "dev"))
 }

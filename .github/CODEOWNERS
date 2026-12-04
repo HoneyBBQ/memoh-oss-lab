@@ -7,6 +7,7 @@
 /cmd/ @felinics/backend
 /db/ @felinics/backend
 /domains/ @felinics/backend
+/e2e/ @felinics/backend
 /kernel/ @felinics/backend
 /policy/ @felinics/backend
 /tools/ @felinics/backend

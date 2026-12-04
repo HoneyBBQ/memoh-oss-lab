@@ -93,7 +93,7 @@ func isProdRuntimePath(relPath string) bool {
 }
 
 func isDevToolImportPath(pkgPath string) bool {
-	for _, forbidden := range []string{ossModulePath + "/tools", ossModulePath + "/cmd/seed", ossModulePath + "/policy"} {
+	for _, forbidden := range []string{ossModulePath + "/tools", ossModulePath + "/cmd/seed", ossModulePath + "/policy", ossModulePath + "/e2e"} {
 		if pkgPath == forbidden || strings.HasPrefix(pkgPath, forbidden+"/") {
 			return true
 		}

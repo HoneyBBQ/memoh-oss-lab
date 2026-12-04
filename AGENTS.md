@@ -7,6 +7,7 @@ Standalone open-source module (`github.com/felinics/memoh/v2`). Every `mise run`
 - `kernel/` — Zero-business-noun platform primitives (`app`, `apperr`, `authctx`, `config`, `crypto`, `db`, `events`, `flags`, `httpclient`, `httpkit`, `i18n`, `jobs`, `pagination`, `redis`, `rpckit`, `storage`, `telemetry`, `typeid`).
 - `domains/{iam,notifications,site,_template}/` — Domain modules following the 6-axis DAG: `config.go` + `module.go` + `public/` + optional `spi/` + `internal/{domain,ports,metrics,store,service/<feature>,transport,jobs}`.
 - `bootstrap/` — Explicit constructor assembly (`kernel/app.Container`), three listeners (`:18080` public, `:18081` staff admin, `:19090` internal H2C), and extension seams.
+- `e2e/` — Full-stack black-box PostgreSQL 18 + Redis 8 + SMTP integration tests and shared `e2e/harness` test stack.
 - `policy/` — Reusable AST/type-checked layer boundary engine (`package policy`), kernel noun guardrails, `DEV-11` binary symbol hygiene, and English-only/link-checked docs policy.
 - `cmd/{memoh-oss,seed,config-schema-export}/` & `tools/{devsim,emailcompile,migrationlint,scaffold,schemadoc}/` — Runtime binary, dev fixtures, offline compilers, and linters.
 - `api/{proto,proto_internal,gen}/` & `web/` — ConnectRPC v2 / Protobuf (`memoh.*`) contracts, Go stubs, and `@memoh/api-sdk`.

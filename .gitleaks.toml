@@ -3,7 +3,7 @@ title = "Memoh OSS Gitleaks Configuration"
 [extend]
 useDefault = true
 
-[allowlist]
+[[allowlists]]
 description = "Allow documented local dev placeholders and deterministic Go test fixtures"
 paths = [
   '''_test\.go$''',
@@ -17,5 +17,11 @@ regexes = [
   '''\$2a\$10\$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W''',
   '''\$\$\{RUSTFS_ACCESS_KEY\}:\$\$\{RUSTFS_SECRET_KEY\}''',
   '''^UnsubscribeURL=$''',
-  '''Idempotency-Key:\s*"[0-9a-fA-F-]{36}"''',
+]
+
+[[allowlists]]
+description = "Allow RFC-style UUID examples in Idempotency-Key documentation lines"
+regexTarget = "line"
+regexes = [
+  '''Idempotency-Key:\s*"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"''',
 ]

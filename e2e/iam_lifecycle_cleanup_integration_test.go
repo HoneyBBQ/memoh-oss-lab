@@ -1,4 +1,4 @@
-package bootstrap_test
+package e2e_test
 
 import (
 	"bytes"
@@ -17,8 +17,8 @@ import (
 
 	iamv1 "github.com/felinics/memoh/v2/api/gen/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/bootstrap"
-	"github.com/felinics/memoh/v2/bootstrap/iamtest"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/e2e/harness"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
@@ -41,23 +41,23 @@ type rowCounter interface {
 }
 
 func TestIAMLifecycleCleanupPostgres18(t *testing.T) {
-	stack := iamtest.Start(t)
-	host, port, mail := iamtest.StartSMTP(t)
+	stack := harness.Start(t)
+	host, port, mail := harness.StartSMTP(t)
 	stack.API.Notifications.SMTP.Host, stack.API.Notifications.SMTP.Port = host, port
 	if !stack.PreMigrated {
 		if err := bootstrap.RunMigrations(t.Context(), stack.Migrator); err != nil {
 			t.Fatal(err)
 		}
 	}
-	pg := iamtest.OpenMigrator(t, stack.Migrator)
-	deps := iamtest.OpenAPI(t, stack.API)
+	pg := harness.OpenMigrator(t, stack.Migrator)
+	deps := harness.OpenAPI(t, stack.API)
 	asm, err := bootstrap.Assemble(stack.API, deps)
 	if err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewTestServer(t, bootstrap.NewHTTPServers(stack.API, asm, nil).Public.Handler)
 	server.StartTLS()
-	iamtest.StartWorker(t, stack, bootstrap.AssembleWorkers)
+	harness.StartWorker(t, stack, bootstrap.AssembleWorkers)
 	live := lifecycleFixture{server: server, pg: pg, deps: deps, mail: mail}
 	t.Run("strong_email_change_rotates_and_freezes", live.strongEmailChange)
 	t.Run("double_confirmation_and_collision", live.doubleEmailChange)
@@ -69,39 +69,39 @@ func (f lifecycleFixture) strongEmailChange(t *testing.T) {
 	ctx := t.Context()
 	const oldEmail = "lifecycle-strong@example.com"
 	const newEmail = "lifecycle-new-strong@example.net"
-	owner, other := iamtest.NewBrowser(t, f.server), iamtest.NewBrowser(t, f.server)
-	login := iamtest.Login(t, owner, f.mail, oldEmail, "")
-	iamtest.Login(t, other, f.mail, oldEmail, "")
+	owner, other := harness.NewBrowser(t, f.server), harness.NewBrowser(t, f.server)
+	login := harness.Login(t, owner, f.mail, oldEmail, "")
+	harness.Login(t, other, f.mail, oldEmail, "")
 	userID := customerUserUUID(t, login.GetUser())
 	a := newTestAuthenticator(t, true)
 	registerTestPasskey(t, owner, a, 0, nil)
-	staleLogin := iamtest.Challenge(t, other, f.mail, oldEmail, "")
+	staleLogin := harness.Challenge(t, other, f.mail, oldEmail, "")
 	oldDigest, otherDigest := browserSessionDigest(t, owner), browserSessionDigest(t, other)
 	oldCookies := owner.Cookies.Cookies(owner.Origin)
 	f.exec(t, `UPDATE iam_sessions SET step_up_verified_at=now()-interval '6 minutes' WHERE token_sha256=$1`, oldDigest)
 	_, err := owner.BeginEmailChange(ctx, browserRequest(owner, &iamv1.BeginEmailChangeRequest{NewEmail: newEmail}))
-	iamtest.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStepUpRequired)
+	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStepUpRequired)
 	step, err := owner.BeginPasskeyStepUp(ctx, browserRequest(owner, &iamv1.BeginPasskeyStepUpRequest{}))
-	opt := iamtest.Must(t, step, err)
+	opt := harness.Must(t, step, err)
 	verified, err := owner.FinishPasskeyStepUp(ctx, browserRequest(owner, &iamv1.FinishPasskeyStepUpRequest{
 		ChallengeId: opt.GetChallengeId(), AssertionJson: a.assertion(t, opt.GetOptionsJson(), testWebAuthnOrigin, 0),
 	}))
-	iamtest.Must(t, verified, err)
+	harness.Must(t, verified, err)
 	assertBrowserSession(t, f.pg, owner, "AAL2", true)
 	me, err := other.GetMe(ctx, connect.NewRequest(&iamv1.GetMeRequest{}))
-	iamtest.Must(t, me, err)
+	harness.Must(t, me, err)
 	f.assertLocatorAbsent(t, authctx.CredentialSession, oldDigest)
 	f.assertLocatorAbsent(t, authctx.CredentialSession, otherDigest)
 
 	change, before := f.beginChange(t, owner, "  LIFECYCLE-New-Strong@EXAMPLE.NET  ", false)
-	code := iamtest.WaitMail(t, f.mail, before, newEmail, changeCodePattern)
-	link := iamtest.WaitMail(t, f.mail, before, oldEmail, freezeLinkPattern)
+	code := harness.WaitMail(t, f.mail, before, newEmail, changeCodePattern)
+	link := harness.WaitMail(t, f.mail, before, oldEmail, freezeLinkPattern)
 	if !strings.HasPrefix(link, iampub.EmailChangeCancelPath+"#mc_ecc_") {
 		t.Fatal("security alert did not contain a fragment-bound freeze link")
 	}
 	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 AND status='PENDING' AND old_email_code_hmac IS NULL`, change.GetRequestId()), 1)
 	rotated, err := owner.ConfirmEmailChange(ctx, browserRequest(owner, &iamv1.ConfirmEmailChangeRequest{RequestId: change.GetRequestId(), NewEmailCode: code}))
-	iamtest.Must(t, rotated, err)
+	harness.Must(t, rotated, err)
 	assertBrowserLoginCookie(t, rotated.Header())
 	currentDigest := browserSessionDigest(t, owner)
 	if bytes.Equal(oldDigest, currentDigest) {
@@ -109,26 +109,26 @@ func (f lifecycleFixture) strongEmailChange(t *testing.T) {
 	}
 	f.assertLocatorAbsent(t, authctx.CredentialSession, oldDigest)
 	f.assertLocatorAbsent(t, authctx.CredentialSession, otherDigest)
-	oldBrowser := iamtest.NewBrowser(t, f.server)
+	oldBrowser := harness.NewBrowser(t, f.server)
 	oldBrowser.Cookies.SetCookies(oldBrowser.Origin, oldCookies)
 	_, err = oldBrowser.GetMe(ctx, connect.NewRequest(&iamv1.GetMeRequest{}))
-	iamtest.AssertCode(t, err, connect.CodeUnauthenticated, "")
+	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
 	_, err = other.GetMe(ctx, connect.NewRequest(&iamv1.GetMeRequest{}))
-	iamtest.AssertCode(t, err, connect.CodeUnauthenticated, "")
+	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
 	me, err = owner.GetMe(ctx, connect.NewRequest(&iamv1.GetMeRequest{}))
-	if iamtest.Must(t, me, err).GetUser().GetEmail() != newEmail {
+	if harness.Must(t, me, err).GetUser().GetEmail() != newEmail {
 		t.Fatal("rotated session did not see the normalized new email")
 	}
 	_, err = other.VerifyEmailOTP(ctx, browserRequest(other, staleLogin))
-	iamtest.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeOTPInvalid)
-	iamtest.WaitMail(t, f.mail, before, oldEmail, regexp.MustCompile(`(Your primary email address was changed to l\*\*\*@example.net)`))
+	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeOTPInvalid)
+	harness.WaitMail(t, f.mail, before, oldEmail, regexp.MustCompile(`(Your primary email address was changed to l\*\*\*@example.net)`))
 	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_auth_security_events WHERE actor_id=$1 AND action='iam.user.email_changed'`, userID), 1)
 	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_sessions WHERE user_id=$1 AND revoked_at IS NULL`, userID), 1)
 
-	other = iamtest.NewBrowser(t, f.server)
+	other = harness.NewBrowser(t, f.server)
 	loginPasskey(t, f.pg, other, a, 0)
 	change, before = f.beginChange(t, owner, "lifecycle-freeze-target@example.net", false)
-	link = iamtest.WaitMail(t, f.mail, before, newEmail, freezeLinkPattern)
+	link = harness.WaitMail(t, f.mail, before, newEmail, freezeLinkPattern)
 	// A preview hits the public endpoint but redirects cleanly without redeeming the fragment-bound token.
 	get, err := http.NewRequestWithContext(ctx, http.MethodGet, f.server.URL+link, nil)
 	if err != nil {
@@ -150,18 +150,18 @@ func (f lifecycleFixture) strongEmailChange(t *testing.T) {
 	_, token, _ := strings.Cut(link, "#")
 	otherDigest = browserSessionDigest(t, other)
 	f.assertLocatorAbsent(t, authctx.CredentialSession, otherDigest)
-	anonymous := iamtest.NewBrowser(t, f.server)
+	anonymous := harness.NewBrowser(t, f.server)
 	cancel := &iamv1.CancelEmailChangeRequest{CancelToken: token}
 	frozen, err := anonymous.CancelEmailChange(ctx, browserRequest(anonymous, cancel))
-	iamtest.Must(t, frozen, err)
+	harness.Must(t, frozen, err)
 	f.assertLocatorAbsent(t, authctx.CredentialSession, currentDigest)
 	f.assertLocatorAbsent(t, authctx.CredentialSession, otherDigest)
-	for _, browser := range []iamtest.Browser{owner, other} {
+	for _, browser := range []harness.Browser{owner, other} {
 		_, getErr := browser.GetMe(ctx, connect.NewRequest(&iamv1.GetMeRequest{}))
-		iamtest.AssertCode(t, getErr, connect.CodeUnauthenticated, "")
+		harness.AssertCode(t, getErr, connect.CodeUnauthenticated, "")
 	}
 	frozen, err = anonymous.CancelEmailChange(ctx, browserRequest(anonymous, cancel))
-	iamtest.Must(t, frozen, err)
+	harness.Must(t, frozen, err)
 	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 AND status='CANCELED'`, change.GetRequestId()), 1)
 	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_auth_security_events WHERE target_id=$1 AND action='iam.user.email_change_canceled'`, userID), 1)
 }
@@ -171,75 +171,75 @@ func (f lifecycleFixture) doubleEmailChange(t *testing.T) {
 	const oldEmail = "lifecycle-weak@example.com"
 	const newEmail = "lifecycle-new-weak@example.net"
 	const takenEmail = "lifecycle-registered@example.net"
-	owner := iamtest.NewBrowser(t, f.server)
-	iamtest.Login(t, owner, f.mail, oldEmail, "")
-	iamtest.Login(t, iamtest.NewBrowser(t, f.server), f.mail, takenEmail, "")
+	owner := harness.NewBrowser(t, f.server)
+	harness.Login(t, owner, f.mail, oldEmail, "")
+	harness.Login(t, harness.NewBrowser(t, f.server), f.mail, takenEmail, "")
 	f.emailStepUp(t, owner, oldEmail)
 	assertBrowserSession(t, f.pg, owner, "AAL1", true)
 	collision, before := f.beginChange(t, owner, takenEmail, true)
-	iamtest.WaitMail(t, f.mail, before, takenEmail, regexp.MustCompile(`(An email change attempt targeted an email already associated with another account)`))
+	harness.WaitMail(t, f.mail, before, takenEmail, regexp.MustCompile(`(An email change attempt targeted an email already associated with another account)`))
 	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 OR new_email_normalized=$2`, collision.GetRequestId(), takenEmail), 0)
 	_, err := owner.ConfirmEmailChange(ctx, browserRequest(owner, &iamv1.ConfirmEmailChangeRequest{RequestId: collision.GetRequestId(), NewEmailCode: "123456"}))
-	iamtest.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeEmailChangeInvalid)
+	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeEmailChangeInvalid)
 
 	change, before := f.beginChange(t, owner, newEmail, true)
-	newCode := iamtest.WaitMail(t, f.mail, before, newEmail, changeCodePattern)
-	oldCode := iamtest.WaitMail(t, f.mail, before, oldEmail, changeCodePattern)
+	newCode := harness.WaitMail(t, f.mail, before, newEmail, changeCodePattern)
+	oldCode := harness.WaitMail(t, f.mail, before, oldEmail, changeCodePattern)
 	proof := &iamv1.ConfirmEmailChangeRequest{RequestId: change.GetRequestId(), NewEmailCode: newCode}
 	_, err = owner.ConfirmEmailChange(ctx, browserRequest(owner, proof))
-	iamtest.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeEmailChangeInvalid)
+	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeEmailChangeInvalid)
 	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 AND status='PENDING' AND attempts=1`, change.GetRequestId()), 1)
 	proof.OldEmailCode = &oldCode
 	confirmed, err := owner.ConfirmEmailChange(ctx, browserRequest(owner, proof))
-	iamtest.Must(t, confirmed, err)
+	harness.Must(t, confirmed, err)
 	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 AND status='COMPLETED' AND old_email_confirmed_at IS NOT NULL AND new_email_confirmed_at IS NOT NULL`, change.GetRequestId()), 1)
 
 	const racedEmail = "lifecycle-raced@example.org"
 	change, before = f.beginChange(t, owner, racedEmail, true)
-	newCode = iamtest.WaitMail(t, f.mail, before, racedEmail, changeCodePattern)
-	oldCode = iamtest.WaitMail(t, f.mail, before, newEmail, changeCodePattern)
-	iamtest.Login(t, iamtest.NewBrowser(t, f.server), f.mail, racedEmail, "")
+	newCode = harness.WaitMail(t, f.mail, before, racedEmail, changeCodePattern)
+	oldCode = harness.WaitMail(t, f.mail, before, newEmail, changeCodePattern)
+	harness.Login(t, harness.NewBrowser(t, f.server), f.mail, racedEmail, "")
 	digest := browserSessionDigest(t, owner)
 	_, err = owner.ConfirmEmailChange(ctx, browserRequest(owner, &iamv1.ConfirmEmailChangeRequest{
 		RequestId: change.GetRequestId(), NewEmailCode: newCode, OldEmailCode: &oldCode,
 	}))
-	iamtest.AssertCode(t, err, connect.CodeAlreadyExists, iampub.CodeEmailUnavailable)
+	harness.AssertCode(t, err, connect.CodeAlreadyExists, iampub.CodeEmailUnavailable)
 	if !bytes.Equal(digest, browserSessionDigest(t, owner)) {
 		t.Fatal("failed cutover rotated the session")
 	}
 	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 AND status='PENDING'`, change.GetRequestId()), 1)
 	for range 5 {
 		_, confirmErr := owner.ConfirmEmailChange(ctx, browserRequest(owner, &iamv1.ConfirmEmailChangeRequest{RequestId: change.GetRequestId(), NewEmailCode: "wrong"}))
-		iamtest.AssertCode(t, confirmErr, connect.CodeUnauthenticated, iampub.CodeEmailChangeInvalid)
+		harness.AssertCode(t, confirmErr, connect.CodeUnauthenticated, iampub.CodeEmailChangeInvalid)
 	}
 	_, err = owner.ConfirmEmailChange(ctx, browserRequest(owner, &iamv1.ConfirmEmailChangeRequest{
 		RequestId: change.GetRequestId(), NewEmailCode: newCode, OldEmailCode: &oldCode,
 	}))
-	iamtest.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeEmailChangeInvalid)
+	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeEmailChangeInvalid)
 	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 AND attempts=max_attempts`, change.GetRequestId()), 1)
 }
 
 func (f lifecycleFixture) teamLifecycle(t *testing.T) {
 	ctx := t.Context()
 	const email = "lifecycle-team@example.com"
-	owner, other := iamtest.NewBrowser(t, f.server), iamtest.NewBrowser(t, f.server)
-	login := iamtest.Login(t, owner, f.mail, email, "")
+	owner, other := harness.NewBrowser(t, f.server), harness.NewBrowser(t, f.server)
+	login := harness.Login(t, owner, f.mail, email, "")
 	team := login.GetActiveTeamId()
 	teamID := customerTeamUUID(t, team)
 	const memberEmail = "lifecycle-team-member@example.com"
-	_ = iamtest.Login(t, other, f.mail, memberEmail, "").GetUser()
+	_ = harness.Login(t, other, f.mail, memberEmail, "").GetUser()
 	inviteAndAccept(t, owner, other, team, memberEmail, "ADMIN", f.mail)
-	_, err := owner.ScheduleTeamDeletion(ctx, iamtest.TeamRequest(team, &iamv1.ScheduleTeamDeletionRequest{}))
-	iamtest.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStepUpRequired)
+	_, err := owner.ScheduleTeamDeletion(ctx, harness.TeamRequest(team, &iamv1.ScheduleTeamDeletionRequest{}))
+	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStepUpRequired)
 	f.emailStepUp(t, owner, email)
 	keyRequest := &iamv1.CreateTeamAPIKeyRequest{Name: "before grace", Scopes: []string{string(iampub.PermTeamRead)}, Environment: iampub.EnvLive}
-	issued, err := owner.CreateTeamAPIKey(ctx, iamtest.TeamRequest(team, keyRequest))
-	key := iamtest.Must(t, issued, err)
-	invite, err := owner.CreateTeamInvitation(ctx, iamtest.TeamRequest(team, &iamv1.CreateTeamInvitationRequest{Email: "lifecycle-team-invite@example.net", Role: "MEMBER"}))
-	invitation := iamtest.Must(t, invite, err).GetInvitation()
-	machine := iamtest.NewBrowser(t, f.server)
+	issued, err := owner.CreateTeamAPIKey(ctx, harness.TeamRequest(team, keyRequest))
+	key := harness.Must(t, issued, err)
+	invite, err := owner.CreateTeamInvitation(ctx, harness.TeamRequest(team, &iamv1.CreateTeamInvitationRequest{Email: "lifecycle-team-invite@example.net", Role: "MEMBER"}))
+	invitation := harness.Must(t, invite, err).GetInvitation()
+	machine := harness.NewBrowser(t, f.server)
 	accessTeam := func() error {
-		req := iamtest.TeamRequest(team, &iamv1.GetCurrentTeamRequest{})
+		req := harness.TeamRequest(team, &iamv1.GetCurrentTeamRequest{})
 		req.Header().Set("Authorization", "Bearer "+key.GetRawKey())
 		_, getErr := machine.GetCurrentTeam(ctx, req)
 		return getErr
@@ -249,40 +249,40 @@ func (f lifecycleFixture) teamLifecycle(t *testing.T) {
 	}
 	schedule := func() {
 		t.Helper()
-		pending, schedErr := owner.ScheduleTeamDeletion(ctx, iamtest.TeamRequest(team, &iamv1.ScheduleTeamDeletionRequest{}))
-		if got := iamtest.Must(t, pending, schedErr).GetTeam(); got.GetStatus() != string(iampub.TeamPendingDeletion) || !got.GetDeleteAfter().AsTime().After(time.Now()) {
+		pending, schedErr := owner.ScheduleTeamDeletion(ctx, harness.TeamRequest(team, &iamv1.ScheduleTeamDeletionRequest{}))
+		if got := harness.Must(t, pending, schedErr).GetTeam(); got.GetStatus() != string(iampub.TeamPendingDeletion) || !got.GetDeleteAfter().AsTime().After(time.Now()) {
 			t.Fatal("schedule did not start a future grace window")
 		}
 	}
 	schedule()
-	iamtest.AssertCode(t, accessTeam(), connect.CodeUnauthenticated, "")
-	_, err = owner.CreateTeamAPIKey(ctx, iamtest.TeamRequest(team, keyRequest))
-	iamtest.AssertCode(t, err, connect.CodePermissionDenied, "")
-	_, err = owner.CreateTeamInvitation(ctx, iamtest.TeamRequest(team, &iamv1.CreateTeamInvitationRequest{Email: "lifecycle-team-blocked@example.net", Role: "MEMBER"}))
-	iamtest.AssertCode(t, err, connect.CodePermissionDenied, "")
-	_, err = other.RestoreTeam(ctx, iamtest.TeamRequest(team, &iamv1.RestoreTeamRequest{}))
-	iamtest.AssertCode(t, err, connect.CodePermissionDenied, "")
+	harness.AssertCode(t, accessTeam(), connect.CodeUnauthenticated, "")
+	_, err = owner.CreateTeamAPIKey(ctx, harness.TeamRequest(team, keyRequest))
+	harness.AssertCode(t, err, connect.CodePermissionDenied, "")
+	_, err = owner.CreateTeamInvitation(ctx, harness.TeamRequest(team, &iamv1.CreateTeamInvitationRequest{Email: "lifecycle-team-blocked@example.net", Role: "MEMBER"}))
+	harness.AssertCode(t, err, connect.CodePermissionDenied, "")
+	_, err = other.RestoreTeam(ctx, harness.TeamRequest(team, &iamv1.RestoreTeamRequest{}))
+	harness.AssertCode(t, err, connect.CodePermissionDenied, "")
 	admin := f.deps.AdminROPool.RawPool()
 	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM sys_domain_events WHERE team_id=$1 AND event_type='iam.team.deleted.v1'`, teamID), 0)
-	restored, err := owner.RestoreTeam(ctx, iamtest.TeamRequest(team, &iamv1.RestoreTeamRequest{}))
-	if got := iamtest.Must(t, restored, err).GetTeam(); got.GetStatus() != string(iampub.TeamActive) || got.GetDeleteAfter() != nil {
+	restored, err := owner.RestoreTeam(ctx, harness.TeamRequest(team, &iamv1.RestoreTeamRequest{}))
+	if got := harness.Must(t, restored, err).GetTeam(); got.GetStatus() != string(iampub.TeamActive) || got.GetDeleteAfter() != nil {
 		t.Fatal("restore did not reactivate the team and clear its deadline")
 	}
 	if accessErr := accessTeam(); accessErr != nil {
 		t.Fatalf("restoring a team should preserve its key: %v", accessErr)
 	}
 	f.runPurgeJobNow(t, teamID)
-	iamtest.Eventually(t, "stale purge job to complete without deleting the restored team", func() bool {
+	harness.Eventually(t, "stale purge job to complete without deleting the restored team", func() bool {
 		return f.completedPurgeJobs(t, teamID) == 1
 	})
 	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM iam_teams WHERE id=$1 AND status='ACTIVE'`, teamID), 1)
 
 	schedule()
 	f.execTeam(t, teamID, `UPDATE iam_teams SET delete_after=now()-interval '1 second' WHERE id=$1`, teamID)
-	_, err = owner.RestoreTeam(ctx, iamtest.TeamRequest(team, &iamv1.RestoreTeamRequest{}))
-	iamtest.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeTeamRestoreUnavailable)
+	_, err = owner.RestoreTeam(ctx, harness.TeamRequest(team, &iamv1.RestoreTeamRequest{}))
+	harness.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeTeamRestoreUnavailable)
 	f.runPurgeJobNow(t, teamID)
-	iamtest.Eventually(t, "River to finalize team deletion", func() bool {
+	harness.Eventually(t, "River to finalize team deletion", func() bool {
 		return f.completedPurgeJobs(t, teamID) == 2
 	})
 	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM iam_teams WHERE id=$1 AND status='DELETED'`, teamID), 1)
@@ -311,33 +311,33 @@ func (f lifecycleFixture) accountErasure(t *testing.T) {
 	ctx := t.Context()
 	const email = "lifecycle-erase@example.com"
 	const name = "Account Before Erasure"
-	owner, other := iamtest.NewBrowser(t, f.server), iamtest.NewBrowser(t, f.server)
-	challenge := iamtest.Challenge(t, owner, f.mail, email, "")
+	owner, other := harness.NewBrowser(t, f.server), harness.NewBrowser(t, f.server)
+	challenge := harness.Challenge(t, owner, f.mail, email, "")
 	challenge.UserDisplayName = name
-	login := iamtest.Complete(t, owner, challenge)
+	login := harness.Complete(t, owner, challenge)
 	userID := customerUserUUID(t, login.GetUser())
 	team := login.GetActiveTeamId()
 	teamID := customerTeamUUID(t, team)
 	const otherEmail = "lifecycle-transferee@example.com"
-	otherLogin := iamtest.Login(t, other, f.mail, otherEmail, "")
+	otherLogin := harness.Login(t, other, f.mail, otherEmail, "")
 	otherTeam := otherLogin.GetActiveTeamId()
 	inviteAndAccept(t, other, owner, otherTeam, email, "MEMBER", f.mail)
-	invite, err := other.CreateTeamInvitation(ctx, iamtest.TeamRequest(otherTeam, &iamv1.CreateTeamInvitationRequest{Email: "pending-second-invite@example.com", Role: "MEMBER"}))
-	iamtest.Must(t, invite, err)
+	invite, err := other.CreateTeamInvitation(ctx, harness.TeamRequest(otherTeam, &iamv1.CreateTeamInvitationRequest{Email: "pending-second-invite@example.com", Role: "MEMBER"}))
+	harness.Must(t, invite, err)
 
 	_, err = owner.DeleteMyAccount(ctx, browserRequest(owner, &iamv1.DeleteMyAccountRequest{}))
-	iamtest.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStepUpRequired)
+	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStepUpRequired)
 	registerTestPasskey(t, owner, newTestAuthenticator(t, true), 0, nil)
 	enrollment, err := owner.BeginTOTPEnrollment(ctx, browserRequest(owner, &iamv1.BeginTOTPEnrollmentRequest{}))
-	totp := generateTestTOTP(t, iamtest.Must(t, enrollment, err).GetSecretBase32(), time.Now())
+	totp := generateTestTOTP(t, harness.Must(t, enrollment, err).GetSecretBase32(), time.Now())
 	confirmed, err := owner.ConfirmTOTPEnrollment(ctx, browserRequest(owner, &iamv1.ConfirmTOTPEnrollmentRequest{Code: totp}))
-	iamtest.Must(t, confirmed, err)
+	harness.Must(t, confirmed, err)
 	issued, err := owner.CreatePersonalAccessToken(ctx, browserRequest(owner, &iamv1.CreatePersonalAccessTokenRequest{Name: name, Scopes: []string{string(authctx.SelfRead)}}))
-	pat := iamtest.Must(t, issued, err).GetRawToken()
+	pat := harness.Must(t, issued, err).GetRawToken()
 	patReq := connect.NewRequest(&iamv1.GetMeRequest{})
 	patReq.Header().Set("Authorization", "Bearer "+pat)
-	me, err := iamtest.NewBrowser(t, f.server).GetMe(ctx, patReq)
-	iamtest.Must(t, me, err)
+	me, err := harness.NewBrowser(t, f.server).GetMe(ctx, patReq)
+	harness.Must(t, me, err)
 	patDigest := crypto.SHA256Sum(pat)
 	f.assertLocatorAbsent(t, authctx.CredentialPAT, patDigest[:])
 	sessionDigest := browserSessionDigest(t, owner)
@@ -346,7 +346,7 @@ func (f lifecycleFixture) accountErasure(t *testing.T) {
 	stateID := f.seedErasureRecords(t, userID, email, name, sessionDigest)
 
 	_, err = owner.DeleteMyAccount(ctx, browserRequest(owner, &iamv1.DeleteMyAccountRequest{}))
-	iamtest.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeSoleOwnerMustTransferOrDeleteTeam)
+	harness.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeSoleOwnerMustTransferOrDeleteTeam)
 	detail, _ := rpckit.ExtractErrorDetail(err)
 	if detail.GetMetadata()["team_id"] != team {
 		t.Fatalf("sole-owner guard returned the wrong team: %v", detail.GetMetadata())
@@ -355,18 +355,18 @@ func (f lifecycleFixture) accountErasure(t *testing.T) {
 	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM "iam_team_members" WHERE user_id=$1`, userID), 2)
 	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM sys_domain_events WHERE event_type='iam.team.audit.v1' AND payload->>'action'='iam.member.removed_on_account_delete' AND payload->>'actor_id'=$1`, userID), 0)
 	inviteAndAccept(t, owner, other, team, otherEmail, "MEMBER", f.mail)
-	transfer, err := owner.TransferTeamOwnership(ctx, iamtest.TeamRequest(team, &iamv1.TransferTeamOwnershipRequest{UserId: otherLogin.GetUser().GetId()}))
-	iamtest.Must(t, transfer, err)
+	transfer, err := owner.TransferTeamOwnership(ctx, harness.TeamRequest(team, &iamv1.TransferTeamOwnershipRequest{UserId: otherLogin.GetUser().GetId()}))
+	harness.Must(t, transfer, err)
 	deleted, err := owner.DeleteMyAccount(ctx, browserRequest(owner, &iamv1.DeleteMyAccountRequest{}))
-	iamtest.Must(t, deleted, err)
+	harness.Must(t, deleted, err)
 	cookies := (&http.Response{Header: deleted.Header()}).Cookies()
 	if len(cookies) != 1 || cookies[0].MaxAge != -1 || len(owner.Cookies.Cookies(owner.Origin)) != 0 {
 		t.Fatal("account erasure did not clear the session cookie")
 	}
 	f.assertLocatorAbsent(t, authctx.CredentialSession, sessionDigest)
 	f.assertLocatorAbsent(t, authctx.CredentialPAT, patDigest[:])
-	_, err = iamtest.NewBrowser(t, f.server).GetMe(ctx, patReq)
-	iamtest.AssertCode(t, err, connect.CodeUnauthenticated, "")
+	_, err = harness.NewBrowser(t, f.server).GetMe(ctx, patReq)
+	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
 	f.assertNegativeCache(t, authctx.CredentialPAT, patDigest[:])
 	f.assertErasedAccount(t, userID, email, name, change.GetRequestId(), stateID)
 	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM "iam_team_members" WHERE user_id=$1`, userID), 0)
@@ -374,7 +374,7 @@ func (f lifecycleFixture) accountErasure(t *testing.T) {
 	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM iam_teams WHERE id=$1 AND created_by=$2 AND status='ACTIVE'`, teamID, userID), 1)
 	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM iam_team_invitations WHERE email_normalized=$1`, email), 0)
 	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM sys_domain_events WHERE event_type='iam.user.deleted.v1' AND subject=$1 AND payload->>'user_id'=$1`, userID), 1)
-	reregistered := iamtest.Login(t, iamtest.NewBrowser(t, f.server), f.mail, email, "")
+	reregistered := harness.Login(t, harness.NewBrowser(t, f.server), f.mail, email, "")
 	if customerUserUUID(t, reregistered.GetUser()) == userID {
 		t.Fatal("the erased email must be available without resurrecting the tombstone")
 	}
@@ -495,11 +495,11 @@ func customerTeamUUID(t *testing.T, id string) uuid.UUID {
 	return team.UUID()
 }
 
-func (f lifecycleFixture) beginChange(t *testing.T, browser iamtest.Browser, email string, oldConfirmation bool) (*iamv1.BeginEmailChangeResponse, int) {
+func (f lifecycleFixture) beginChange(t *testing.T, browser harness.Browser, email string, oldConfirmation bool) (*iamv1.BeginEmailChangeResponse, int) {
 	t.Helper()
 	before := len(f.mail())
 	resp, err := browser.BeginEmailChange(t.Context(), browserRequest(browser, &iamv1.BeginEmailChangeRequest{NewEmail: email}))
-	out := iamtest.Must(t, resp, err)
+	out := harness.Must(t, resp, err)
 	if id, err := uuid.Parse(out.GetRequestId()); err != nil || id == uuid.Nil() {
 		t.Fatal("email change did not return a random request ID")
 	}
@@ -509,11 +509,11 @@ func (f lifecycleFixture) beginChange(t *testing.T, browser iamtest.Browser, ema
 	return out, before
 }
 
-func (f lifecycleFixture) emailStepUp(t *testing.T, b iamtest.Browser, email string) {
+func (f lifecycleFixture) emailStepUp(t *testing.T, b harness.Browser, email string) {
 	t.Helper()
 	proof := beginEmailStepUp(t, b, f.mail, email)
 	verified, err := b.VerifyStepUp(t.Context(), browserRequest(b, proof))
-	iamtest.Must(t, verified, err)
+	harness.Must(t, verified, err)
 }
 
 func (f lifecycleFixture) assertLocatorAbsent(t *testing.T, kind authctx.CredentialKind, hash []byte) {
