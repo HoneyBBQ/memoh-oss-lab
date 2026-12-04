@@ -50,7 +50,7 @@ func (s *Service) BeginTOTPEnrollment(ctx context.Context, actor public.SessionA
 		if err != nil {
 			return err
 		}
-		ciphertext, err := domain.EncryptTOTPSecret(s.settings.TOTPEncryptionKey.ExposeSecret(), user.ID, secretBase32)
+		ciphertext, err := domain.EncryptTOTPSecret(s.settings.TOTPKeyring, user.ID, secretBase32)
 		if err != nil {
 			return err
 		}
@@ -186,7 +186,7 @@ func (s *Service) verifyTOTP(ctx context.Context, tx db.GlobalTx, factor ports.T
 	if factor.UserID.IsZero() || len(code) != domain.TOTPCodeDigits {
 		return false, nil
 	}
-	secret, err := domain.DecryptTOTPSecret(s.settings.TOTPEncryptionKey.ExposeSecret(), factor.UserID, factor.SecretCiphertext)
+	secret, err := domain.DecryptTOTPSecret(s.settings.TOTPKeyring, factor.UserID, factor.SecretCiphertext, s.settings.ExposeLegacyTOTPKeys()...)
 	if err != nil {
 		return false, err
 	}

@@ -205,7 +205,7 @@ func AssembleWithExtension(cfg APIConfig, deps InfraDeps, ext Extension) (*Assem
 		return nil, err
 	}
 
-	siteMod := buildSiteModule(cfg, core.localeMatcher, core.flags, core.container, resolvedExt, deps.MeterProvider)
+	siteMod := buildSiteModule(cfg, core.iam, core.localeMatcher, core.flags, core.container, resolvedExt, deps.MeterProvider)
 	core.container.Add(siteMod)
 
 	core.container.MountPublic(publicReg, publicRouter)
@@ -283,14 +283,14 @@ func BuildSiteConfig(cfg APIConfig) site.Config {
 	if cfg.IAM.WebAuthn.RPID != "" || cfg.IAM.WebAuthn.RPDisplayName != "" || len(cfg.IAM.WebAuthn.RPOrigins) > 0 {
 		methods = append(methods, "passkey")
 	}
-	if cfg.IAM.OAuth.Google.Enabled {
-		methods = append(methods, "oauth_google")
+	if cfg.IAM.OAuth.Apple.Enabled {
+		methods = append(methods, "oauth_apple")
 	}
 	if cfg.IAM.OAuth.GitHub.Enabled {
 		methods = append(methods, "oauth_github")
 	}
-	if cfg.IAM.OAuth.Apple.Enabled {
-		methods = append(methods, "oauth_apple")
+	if cfg.IAM.OAuth.Google.Enabled {
+		methods = append(methods, "oauth_google")
 	}
 	return site.Config{
 		Edition:          site.DefaultEdition,
@@ -735,6 +735,7 @@ func newCoreWorkerRegistry(deps InfraDeps, subscribers *events.SubscriberRegistr
 
 func buildSiteModule(
 	cfg APIConfig,
+	iamMod *iam.Module,
 	localeMatcher *i18n.Matcher,
 	flagEval flags.Evaluator,
 	container *app.Container,
@@ -742,6 +743,9 @@ func buildSiteModule(
 	mp metric.MeterProvider,
 ) *site.Module {
 	siteCfg := BuildSiteConfig(cfg)
+	if iamMod != nil {
+		siteCfg.AuthMethods = iamMod.CustomerAuthMethods()
+	}
 	siteCfg.DefaultLocale = localeMatcher.DefaultLocale()
 	siteCfg.SupportedLocales = localeMatcher.SupportedLocales()
 	if edition := strings.TrimSpace(ext.SiteEdition); edition != "" {

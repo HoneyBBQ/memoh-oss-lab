@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"sync"
 	"time"
+
+	goredis "github.com/redis/go-redis/v9"
 
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/kernel/redis"
@@ -124,7 +127,7 @@ func (s *PendingOAuthLinkStore) Load(ctx context.Context, ticketDigest []byte) (
 	if s.client != nil && s.client.Raw() != nil {
 		rawBytes, err := s.client.Raw().Get(ctx, s.client.Key(key)).Bytes()
 		if err != nil {
-			if err.Error() == "redis: nil" {
+			if errors.Is(err, goredis.Nil) {
 				return ports.PendingOAuthLink{}, false, nil
 			}
 			return ports.PendingOAuthLink{}, false, err

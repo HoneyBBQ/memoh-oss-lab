@@ -46,18 +46,23 @@ type hardeningStubService struct {
 	transport.AccountIdentityService
 	transport.TeamService
 	transport.AdminAuthService
+	transport.StaffAuthService
 
-	lastSecIn        ports.AdminListAuthSecurityEventsInput
-	lastWaitlistIn   public.ListWaitlistInput
-	transferCalls    int
-	cancelCalls      int
-	lastCancelToken  string
-	cancelErr        error
-	lastOAuthIn      public.OAuthCallbackInput
-	oauthResult      public.OAuthLogin
-	lastMFATicket    string
-	lastPasskeyMFATk string
-	loginResult      public.LoginResult
+	lastSecIn          ports.AdminListAuthSecurityEventsInput
+	lastWaitlistIn     public.ListWaitlistInput
+	transferCalls      int
+	cancelCalls        int
+	lastCancelToken    string
+	cancelErr          error
+	lastOAuthIn        public.OAuthCallbackInput
+	oauthResult        public.OAuthLogin
+	lastStaffProvider  string
+	lastStaffIn        public.OAuthCallbackInput
+	staffStartURLByPrv map[string]string
+	staffLoginResult   public.StaffLogin
+	lastMFATicket      string
+	lastPasskeyMFATk   string
+	loginResult        public.LoginResult
 }
 
 func (p stubIdentityProvider) Name() string                      { return p.name }
@@ -109,6 +114,19 @@ func (s *hardeningStubService) FinishOAuth(_ context.Context, in public.OAuthCal
 	return s.oauthResult, true, nil
 }
 
+func (s *hardeningStubService) StartStaffAuth(_ context.Context, providerName, _ string) (public.OAuthStart, error) {
+	s.lastStaffProvider = providerName
+	return public.OAuthStart{
+		AuthorizeURL:   s.staffStartURLByPrv[providerName],
+		BrowserBinding: "staff-binding-token-123456789012",
+	}, nil
+}
+
+func (s *hardeningStubService) FinishStaffOIDC(_ context.Context, in public.OAuthCallbackInput) (public.StaffLogin, bool, error) {
+	s.lastStaffIn = in
+	return s.staffLoginResult, true, nil
+}
+
 func (s *hardeningStubService) VerifyMFAChallenge(_ context.Context, proof public.MFAProof, _ public.LoginClient) (public.LoginResult, error) {
 	s.lastMFATicket = proof.Ticket
 	if proof.Ticket == "" {
@@ -141,6 +159,7 @@ func (s *hardeningStubService) services(providers *iamspi.IdentityProviderRegist
 		AccountIdentity: s,
 		Team:            s,
 		AdminAuth:       s,
+		StaffAuth:       s,
 		Providers:       providers,
 	}
 }
@@ -575,5 +594,143 @@ func TestDynamicSPIOAuthRoutesAndMFATicketCookieFallback(t *testing.T) {
 				t.Fatalf("FinishPasskeyMFAChallenge did not clear MFA ticket cookie on consume")
 			}
 		})
+	}
+}
+
+func TestDynamicSPIStaffRoutesAndFormPostMaxBodyBytes(t *testing.T) {
+	t.Parallel()
+
+	providers, err := iamspi.NewIdentityProviderRegistry(
+		stubIdentityProvider{
+			name:            "form_post_customer",
+			plane:           iamspi.IdentityPlaneCustomer,
+			callbackMethod:  http.MethodPost,
+			crossSitePost:   true,
+			authorizeOrigin: "https://cust-form.example.test",
+		},
+		stubIdentityProvider{
+			name:            "oidc",
+			plane:           iamspi.IdentityPlaneStaff,
+			callbackMethod:  http.MethodGet,
+			authorizeOrigin: "https://staff-oidc.example.test",
+		},
+		stubIdentityProvider{
+			name:            "corp_staff_post",
+			plane:           iamspi.IdentityPlaneStaff,
+			callbackMethod:  http.MethodPost,
+			crossSitePost:   true,
+			authorizeOrigin: "https://corp-staff.example.test",
+			hintsFn: func(params map[string]string) map[string]string {
+				return map[string]string{iamspi.CallbackHintDisplayName: params["staff_name"]}
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	staffID := uuid.NewV7()
+	stub := &hardeningStubService{
+		staffStartURLByPrv: map[string]string{
+			"oidc":            "https://staff-oidc.example.test/authorize?state=s1",
+			"corp_staff_post": "https://corp-staff.example.test/authorize?state=s2",
+		},
+		staffLoginResult: public.StaffLogin{
+			Staff:     public.StaffUser{ID: staffID, Email: "ops@memoh.ai", Role: public.StaffOps},
+			Token:     strings.Repeat("S", public.SessionTokenLength),
+			ExpiresAt: time.Now().UTC().Add(time.Hour),
+		},
+	}
+
+	h := transport.New(stub.services(providers), transport.Options{
+		FrontendBaseURL:      "https://app.example.com",
+		AdminFrontendBaseURL: "https://admin.example.com",
+	})
+	pubReg, pubRouter := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER), httpkit.NewRouter()
+	h.RegisterPublic(pubReg, pubRouter)
+	adminReg, adminRouter := rpckit.NewRegistrar(commonv1.Plane_PLANE_STAFF), httpkit.NewRouter()
+	h.RegisterAdmin(adminReg, adminRouter)
+
+	pubSrv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(pubRouter, httpkit.DefaultEdgeConfig(), nil, nil))
+	pubSrv.StartTLS()
+	adminSrv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(adminRouter, httpkit.DefaultEdgeConfig(), nil, nil))
+	adminSrv.StartTLS()
+
+	noRedirectPub := &http.Client{
+		Transport:     pubSrv.Client().Transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	noRedirectAdmin := &http.Client{
+		Transport:     adminSrv.Client().Transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+
+	// 1. Built-in "oidc" staff provider preserves /admin/auth/v1/oidc/{start,callback} and GET method.
+	startOIDCReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, adminSrv.URL+transport.StaffOIDCPath+"/start", nil)
+	startOIDCRes, err := noRedirectAdmin.Do(startOIDCReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = startOIDCRes.Body.Close()
+	if startOIDCRes.StatusCode != http.StatusFound || stub.lastStaffProvider != "oidc" {
+		t.Fatalf("GET /admin/auth/v1/oidc/start status=%d provider=%q, want 302 oidc", startOIDCRes.StatusCode, stub.lastStaffProvider)
+	}
+	cbOIDCReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, adminSrv.URL+transport.StaffOIDCPath+"/callback?state=st1&code=cd1", nil)
+	cbOIDCRes, err := noRedirectAdmin.Do(cbOIDCReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = cbOIDCRes.Body.Close()
+	if cbOIDCRes.StatusCode != http.StatusSeeOther || stub.lastStaffIn.Provider != "oidc" {
+		t.Fatalf("GET /admin/auth/v1/oidc/callback status=%d input=%+v, want 303 oidc", cbOIDCRes.StatusCode, stub.lastStaffIn)
+	}
+
+	// 2. Custom SPI staff provider with POST + AllowsCrossSitePost mounts /admin/auth/v1/corp_staff_post/{start,callback}.
+	startCustomReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, adminSrv.URL+transport.StaffAuthPathPrefix+"/corp_staff_post/start", nil)
+	startCustomRes, err := noRedirectAdmin.Do(startCustomReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = startCustomRes.Body.Close()
+	if startCustomRes.StatusCode != http.StatusFound || stub.lastStaffProvider != "corp_staff_post" {
+		t.Fatalf("GET custom staff start status=%d provider=%q, want 302 corp_staff_post", startCustomRes.StatusCode, stub.lastStaffProvider)
+	}
+	staffForm := url.Values{"state": {"st2"}, "code": {"cd2"}, "staff_name": {"Ada Operator"}}.Encode()
+	cbCustomReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, adminSrv.URL+transport.StaffAuthPathPrefix+"/corp_staff_post/callback", strings.NewReader(staffForm))
+	cbCustomReq.Header.Set("Content-Type", httpkit.MediaTypeFormURLEncoded)
+	cbCustomReq.Header.Set("Origin", "https://corp-staff.example.test")
+	cbCustomRes, err := noRedirectAdmin.Do(cbCustomReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = cbCustomRes.Body.Close()
+	if cbCustomRes.StatusCode != http.StatusSeeOther || stub.lastStaffIn.Provider != "corp_staff_post" || stub.lastStaffIn.DisplayName != "Ada Operator" {
+		t.Fatalf("POST custom staff callback status=%d input=%+v", cbCustomRes.StatusCode, stub.lastStaffIn)
+	}
+
+	// 3. RedirectSpec.MaxBodyBytes natively enforces the 32 KiB cap and returns HTTP 413 on both customer and staff POST callbacks.
+	oversized := "state=st&code=" + strings.Repeat("A", 33<<10)
+	custBigReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, pubSrv.URL+transport.CustomerOAuthPath+"/form_post_customer/callback", strings.NewReader(oversized))
+	custBigReq.Header.Set("Content-Type", httpkit.MediaTypeFormURLEncoded)
+	custBigReq.Header.Set("Origin", "https://cust-form.example.test")
+	custBigRes, err := noRedirectPub.Do(custBigReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = custBigRes.Body.Close()
+	if custBigRes.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized customer POST callback status = %d, want 413", custBigRes.StatusCode)
+	}
+
+	staffBigReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, adminSrv.URL+transport.StaffAuthPathPrefix+"/corp_staff_post/callback", strings.NewReader(oversized))
+	staffBigReq.Header.Set("Content-Type", httpkit.MediaTypeFormURLEncoded)
+	staffBigReq.Header.Set("Origin", "https://corp-staff.example.test")
+	staffBigRes, err := noRedirectAdmin.Do(staffBigReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = staffBigRes.Body.Close()
+	if staffBigRes.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized staff POST callback status = %d, want 413", staffBigRes.StatusCode)
 	}
 }

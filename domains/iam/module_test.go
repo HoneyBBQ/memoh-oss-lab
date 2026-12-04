@@ -1,6 +1,8 @@
 package iam_test
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -33,6 +35,47 @@ type expectedRule struct {
 }
 
 type extraSupportContributor struct{}
+
+type stubSystemReadRunner struct {
+	calls int
+	err   error
+}
+
+type stubAdminGlobalReader struct {
+	db.GlobalReader
+}
+
+type stubModuleProvider struct {
+	name  string
+	plane iamspi.IdentityPlane
+}
+
+func (s *stubSystemReadRunner) WithinSystemRead(_ context.Context, _ func(context.Context, db.GlobalReader) error) error {
+	s.calls++
+	return s.err
+}
+
+func (p stubModuleProvider) Name() string                { return p.name }
+func (p stubModuleProvider) Plane() iamspi.IdentityPlane { return p.plane }
+func (p stubModuleProvider) CallbackMethod() string      { return http.MethodGet }
+func (p stubModuleProvider) AllowsCrossSitePost() bool   { return false }
+func (p stubModuleProvider) AuthoritativeEmail() bool    { return true }
+func (p stubModuleProvider) AllowsAutoLink() bool        { return true }
+func (p stubModuleProvider) AllowedAuthorizeOrigins() []string {
+	return []string{"https://idp.example"}
+}
+
+func (p stubModuleProvider) ExtractCallbackHints(map[string]string) map[string]string {
+	return nil
+}
+
+func (p stubModuleProvider) AuthURL(context.Context, string, string, string) (string, error) {
+	return "https://idp.example/auth", nil
+}
+
+func (p stubModuleProvider) Exchange(context.Context, string, string, string) (iamspi.ExternalAuthIdentity, error) {
+	return iamspi.ExternalAuthIdentity{}, nil
+}
 
 func TestModuleRegistersConnectProceduresFlagsWorkersGUCsAndExtractsErrors(t *testing.T) {
 	t.Parallel()
@@ -488,5 +531,62 @@ func TestValidateStaffAuthConfigCustomRolesGuardrails(t *testing.T) {
 	t.Cleanup(func() { _ = disabledMod.Close() })
 	if err := disabledMod.ValidateStaffAuthConfig(nil); err != nil {
 		t.Fatalf("expected disabled OIDC to skip Guardrail 3 group_role_mapping check: %v", err)
+	}
+}
+
+func TestModuleStateMetricsPrefersSystemReaderAndExposesRegisteredAuthMethods(t *testing.T) {
+	t.Parallel()
+
+	// 1. State metrics sampler prefers SystemReader over AdminReader.
+	sentinel := errors.New("system-read-invoked")
+	sysReader := &stubSystemReadRunner{err: sentinel}
+	mod := iam.New(iam.DefaultConfig(), iam.Dependencies{
+		SystemReader: sysReader,
+		AdminReader:  stubAdminGlobalReader{},
+	})
+	t.Cleanup(func() { _ = mod.Close() })
+
+	if err := mod.SampleMetricsOnce(t.Context()); !errors.Is(err, sentinel) || sysReader.calls != 1 {
+		t.Fatalf("SampleMetricsOnce = %v (sysReader.calls=%d), want sentinel %v and 1 call", err, sysReader.calls, sentinel)
+	}
+
+	// 2. RegisteredOAuthProviders and CustomerAuthMethods reflect open-set SPI customer providers only.
+	cfg := iam.DefaultConfig()
+	cfg.OAuth.Google.Enabled = true
+	cfg.OAuth.Google.ClientID = "google-cid"
+	cfg.OAuth.Google.ClientSecret = config.NewSecret("google-secret")
+	extMod := iam.New(cfg, iam.Dependencies{
+		Extension: iamspi.Extension{
+			IdentityProviders: []iamspi.IdentityProvider{
+				stubModuleProvider{name: "corp_sso", plane: iamspi.IdentityPlaneCustomer},
+				stubModuleProvider{name: "corp_staff", plane: iamspi.IdentityPlaneStaff},
+			},
+		},
+	})
+	t.Cleanup(func() { _ = extMod.Close() })
+
+	wantProviders := []string{"corp_sso", "google"}
+	if got := extMod.RegisteredOAuthProviders(); !slices.Equal(got, wantProviders) {
+		t.Fatalf("RegisteredOAuthProviders() = %v, want %v", got, wantProviders)
+	}
+	wantMethods := []string{"email_otp", "passkey", "oauth_corp_sso", "oauth_google"}
+	if got := extMod.CustomerAuthMethods(); !slices.Equal(got, wantMethods) {
+		t.Fatalf("CustomerAuthMethods() = %v, want %v", got, wantMethods)
+	}
+
+	// WebAuthn disabled omits passkey while keeping email_otp and SPI providers.
+	noWACfg := iam.DefaultConfig()
+	noWACfg.WebAuthn = iam.WebAuthnConfig{}
+	noWAMod := iam.New(noWACfg, iam.Dependencies{
+		Extension: iamspi.Extension{
+			IdentityProviders: []iamspi.IdentityProvider{
+				stubModuleProvider{name: "acme_idp", plane: iamspi.IdentityPlaneCustomer},
+			},
+		},
+	})
+	t.Cleanup(func() { _ = noWAMod.Close() })
+	wantNoWA := []string{"email_otp", "oauth_acme_idp"}
+	if got := noWAMod.CustomerAuthMethods(); !slices.Equal(got, wantNoWA) {
+		t.Fatalf("CustomerAuthMethods() without WebAuthn = %v, want %v", got, wantNoWA)
 	}
 }

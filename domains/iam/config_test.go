@@ -90,6 +90,60 @@ func TestConfigValidate(t *testing.T) {
 		t.Fatalf("expected short TOTPEncryptionKey to fail validation")
 	}
 
+	// TOTPKeyID and PreviousTOTPKeys rotation validation.
+	rotatedTOTP := cfg
+	rotatedTOTP.TOTPKeyID = "v2"
+	rotatedTOTP.PreviousTOTPKeys = map[string]config.Secret{
+		"v1": config.NewSecret(strings.Repeat("a", 32)),
+	}
+	if err := rotatedTOTP.Validate(); err != nil {
+		t.Fatalf("expected valid rotated PreviousTOTPKeys to pass validation: %v", err)
+	}
+	for name, mutate := range map[string]func(*iam.Config){
+		"empty_previous_kid": func(c *iam.Config) {
+			c.PreviousTOTPKeys = map[string]config.Secret{" ": config.NewSecret(strings.Repeat("a", 32))}
+		},
+		"reuse_active_kid": func(c *iam.Config) {
+			c.TOTPKeyID = "v2"
+			c.PreviousTOTPKeys = map[string]config.Secret{"v2": config.NewSecret(strings.Repeat("a", 32))}
+		},
+		"reuse_default_v1_kid": func(c *iam.Config) {
+			c.TOTPKeyID = ""
+			c.PreviousTOTPKeys = map[string]config.Secret{"v1": config.NewSecret(strings.Repeat("a", 32))}
+		},
+		"short_previous_secret": func(c *iam.Config) {
+			c.TOTPKeyID = "v2"
+			c.PreviousTOTPKeys = map[string]config.Secret{"v1": config.NewSecret("too-short")}
+		},
+		"previous_without_primary": func(c *iam.Config) {
+			c.TOTPEncryptionKey = config.Secret{}
+			c.TOTPKeyID = "v2"
+			c.PreviousTOTPKeys = map[string]config.Secret{"v1": config.NewSecret(strings.Repeat("a", 32))}
+		},
+		"duplicate_trimmed_kid": func(c *iam.Config) {
+			c.TOTPKeyID = "v2"
+			prev := map[string]config.Secret{
+				"v1": config.NewSecret(strings.Repeat("a", 32)),
+			}
+			prev[" "+strings.TrimSpace("v1")+" "] = config.NewSecret(strings.Repeat("b", 32))
+			c.PreviousTOTPKeys = prev
+		},
+	} {
+		bad := cfg
+		mutate(&bad)
+		if err := bad.Validate(); err == nil {
+			t.Errorf("TOTP rotation case %s: expected validation error, got nil", name)
+		}
+	}
+
+	// Loopback URLs (including *.localhost and 127.0.0.0/8) remain allowed over HTTP via kernel httpclient helpers.
+	loopbackCfg := cfg
+	loopbackCfg.PublicBaseURL = "http://api.localhost:18080"
+	loopbackCfg.FrontendBaseURL = "http://127.0.0.2:3000"
+	if err := loopbackCfg.Validate(); err != nil {
+		t.Fatalf("expected loopback HTTP base URLs to validate: %v", err)
+	}
+
 	badRoute := cfg
 	badRoute.Routes.LoginPath = "https://evil.example/login"
 	if err := badRoute.Validate(); err == nil {
@@ -209,10 +263,26 @@ func TestConfigValidateEnv(t *testing.T) {
 		}
 	}
 
-	// Non-dev passes when both secrets use strong non-dev entropy.
+	// Non-dev must also reject weak/dev secrets in PreviousTOTPKeys.
+	weakPrev := cfg
+	weakPrev.OTPPepper = config.NewSecret(strings.Repeat("p", 32))
+	weakPrev.TOTPEncryptionKey = config.NewSecret(strings.Repeat("k", 32))
+	weakPrev.TOTPKeyID = "v2"
+	weakPrev.PreviousTOTPKeys = map[string]config.Secret{
+		"v1": config.NewSecret("dev-only-totp-encryption-key-32bytes!"),
+	}
+	if err := weakPrev.ValidateEnv(false); err == nil {
+		t.Fatal("ValidateEnv(isDev=false) unexpectedly accepted weak PreviousTOTPKeys value")
+	}
+
+	// Non-dev passes when primary and previous secrets use strong non-dev entropy.
 	prod := cfg
 	prod.OTPPepper = config.NewSecret(strings.Repeat("p", 32))
 	prod.TOTPEncryptionKey = config.NewSecret(strings.Repeat("k", 32))
+	prod.TOTPKeyID = "v2"
+	prod.PreviousTOTPKeys = map[string]config.Secret{
+		"v1": config.NewSecret(strings.Repeat("r", 32)),
+	}
 	if err := prod.ValidateEnv(false); err != nil {
 		t.Fatalf("ValidateEnv(isDev=false) failed with custom secrets: %v", err)
 	}
@@ -226,8 +296,16 @@ func TestCustomerConfigDefaultsAndDocTags(t *testing.T) {
 		cfg.MaxTeamsPerUser != 0 || cfg.CredentialEnvironment != public.EnvLive ||
 		cfg.PATRotationGraceMinutes == nil || *cfg.PATRotationGraceMinutes != 5 ||
 		cfg.WebAuthn.AllowLegacyES256 == nil || !*cfg.WebAuthn.AllowLegacyES256 ||
+		cfg.TOTPKeyID != "v1" ||
 		!cfg.OTPPepper.IsEmpty() || !cfg.TOTPEncryptionKey.IsEmpty() {
 		t.Fatalf("unexpected IAM customer defaults: %+v", cfg)
+	}
+	cfgType := reflect.TypeFor[iam.Config]()
+	for _, fieldName := range []string{"TOTPEncryptionKey", "TOTPKeyID", "PreviousTOTPKeys"} {
+		field, ok := cfgType.FieldByName(fieldName)
+		if !ok || field.Tag.Get("doc") == "" {
+			t.Errorf("Config.%s is missing doc struct tag", fieldName)
+		}
 	}
 	for _, typ := range []reflect.Type{
 		reflect.TypeFor[iam.RoutesConfig](),

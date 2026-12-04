@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 	"uuid"
 
@@ -186,43 +187,62 @@ func (h *AdminStaffHandler) RevokeStaffSessions(
 }
 
 func (h *AdminStaffHandler) registerStaffOIDC(router *httpkit.Router) {
-	if router == nil || h.staffAuth == nil {
+	if router == nil || h.staffAuth == nil || h.providers == nil {
 		return
 	}
 	authorizeOrigins := mergeOrigins(
 		h.options.StaffAuthorizeOrigins,
 		h.providers.AllowedAuthorizeOrigins(iamspi.IdentityPlaneStaff),
 	)
+	for _, provider := range h.providers.List(iamspi.IdentityPlaneStaff) {
+		h.registerStaffProvider(router, provider, authorizeOrigins)
+	}
+}
+
+func (h *AdminStaffHandler) registerStaffProvider(
+	router *httpkit.Router,
+	provider iamspi.IdentityProvider,
+	authorizeOrigins []string,
+) {
+	p := provider
+	name := strings.ToLower(strings.TrimSpace(p.Name()))
+	opSegment := sanitizeOperationSegment(name)
+	basePath := staffProviderBasePath(name)
+	ceremony := staffCeremonySpec(basePath)
+
 	router.RegisterRedirect(httpkit.RedirectSpec{
-		OperationID:            "iam-staff-oidc-start",
-		Path:                   StaffOIDCPath + staffOIDCStartSuffix,
+		OperationID:            "iam-staff-" + opSegment + "-start",
+		Path:                   basePath + staffOIDCStartSuffix,
 		AllowedRedirectOrigins: authorizeOrigins,
 	}, authctx.Public, func(ctx context.Context, _ *http.Request) (httpkit.RedirectResult, error) {
-		out, err := h.staffAuth.StartStaffOIDC(ctx, httpkit.RequestMetaFromContext(ctx).ClientIP)
+		out, err := h.staffAuth.StartStaffAuth(ctx, name, httpkit.RequestMetaFromContext(ctx).ClientIP)
 		if err != nil {
 			return httpkit.RedirectResult{}, err
 		}
 		return httpkit.RedirectResult{
 			Location: out.AuthorizeURL,
 			Status:   http.StatusFound,
-			Cookies:  []*http.Cookie{staffCeremony.cookie(ctx, out.BrowserBinding)},
+			Cookies:  []*http.Cookie{ceremony.cookie(ctx, out.BrowserBinding)},
 		}, nil
 	})
 	router.RegisterRedirect(httpkit.RedirectSpec{
-		OperationID:            "iam-staff-oidc-callback",
-		Path:                   StaffOIDCPath + staffOIDCCallbackSuffix,
+		OperationID:            "iam-staff-" + opSegment + "-callback",
+		Method:                 p.CallbackMethod(),
+		Path:                   basePath + staffOIDCCallbackSuffix,
+		AllowCrossSitePost:     p.AllowsCrossSitePost(),
+		MaxBodyBytes:           maxFormPostBodyBytes,
 		AllowedRedirectOrigins: redirectOrigins(h.options.AdminFrontendBaseURL),
-		CeremonyCookies:        []string{staffCeremony.secureName, staffCeremony.localName},
+		CeremonyCookies:        []string{ceremony.secureName, ceremony.localName},
 	}, authctx.Public, func(ctx context.Context, r *http.Request) (httpkit.RedirectResult, error) {
 		response := httpkit.RedirectResult{Status: http.StatusSeeOther, Location: h.options.AdminFrontendBaseURL}
-		staffProvider, _ := h.providers.Lookup(iamspi.IdentityPlaneStaff, staffOIDCProviderName)
-		in, err := oauthCallbackInput(ctx, r, staffCeremony, staffProvider)
+		in, err := oauthCallbackInput(ctx, r, ceremony, p)
 		if err != nil {
 			return response, err
 		}
+		in.Provider = name
 		out, consumed, err := h.staffAuth.FinishStaffOIDC(ctx, in)
 		if consumed {
-			response.Cookies = []*http.Cookie{staffCeremony.cookie(ctx, "")}
+			response.Cookies = []*http.Cookie{ceremony.cookie(ctx, "")}
 		}
 		if err != nil {
 			return response, err
@@ -231,6 +251,13 @@ func (h *AdminStaffHandler) registerStaffOIDC(router *httpkit.Router) {
 		response.Cookies = append(response.Cookies, staffSessionCookies(ctx, out.Token, out.ExpiresAt)...)
 		return response, nil
 	})
+}
+
+func staffProviderBasePath(name string) string {
+	if name == staffOIDCProviderName {
+		return StaffOIDCPath
+	}
+	return StaffAuthPathPrefix + "/" + name
 }
 
 func staffSessionCookies(ctx context.Context, token string, expires time.Time) []*http.Cookie {

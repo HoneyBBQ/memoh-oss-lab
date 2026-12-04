@@ -2,6 +2,8 @@ package metrics_test
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -93,5 +95,109 @@ func TestRecorderInstrumentsSampleOnceAndIdempotentClose(t *testing.T) {
 	}
 	if err := rec.Close(); err != nil {
 		t.Fatalf("second Close failed: %v", err)
+	}
+}
+
+func TestRecorderSuppressesStateGaugesWhenNotLeader(t *testing.T) {
+	t.Parallel()
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.WithoutCancel(t.Context())) })
+
+	var sampleCalls atomic.Int32
+	rec := metrics.New(mp, nil, nil, func(context.Context) (ports.StateMetricsSnapshot, error) {
+		sampleCalls.Add(1)
+		return ports.StateMetricsSnapshot{
+			WaitlistByStatus:        map[public.WaitlistStatus]int64{public.WaitlistWaiting: 4},
+			OldestWaitingAgeSeconds: 60,
+			TeamsByStatus:           map[public.TeamStatus]int64{public.TeamActive: 9},
+		}, nil
+	})
+	t.Cleanup(func() { _ = rec.Close() })
+
+	var (
+		isLeader atomic.Bool
+		lockErr  atomic.Pointer[error]
+	)
+	rec.SetLeaderLocker(func(ctx context.Context, lockName string, fn func(context.Context) error) (bool, error) {
+		if lockName != metrics.LeaderLockName {
+			t.Errorf("unexpected advisory lock name %q, want %q", lockName, metrics.LeaderLockName)
+		}
+		if errPtr := lockErr.Load(); errPtr != nil && *errPtr != nil {
+			return false, *errPtr
+		}
+		if !isLeader.Load() {
+			return false, nil
+		}
+		return true, fn(ctx)
+	})
+
+	collectStateMetricNames := func() map[string]bool {
+		t.Helper()
+		var rm metricdata.ResourceMetrics
+		if err := reader.Collect(t.Context(), &rm); err != nil {
+			t.Fatalf("Collect failed: %v", err)
+		}
+		out := make(map[string]bool)
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				out[m.Name] = true
+			}
+		}
+		return out
+	}
+
+	// 1. Follower replica does NOT sample and emits ZERO state gauge observations.
+	if err := rec.SampleOnce(t.Context()); err != nil {
+		t.Fatalf("follower SampleOnce failed: %v", err)
+	}
+	if sampleCalls.Load() != 0 {
+		t.Fatalf("follower unexpectedly ran state sampler (%d calls)", sampleCalls.Load())
+	}
+	if seen := collectStateMetricNames(); seen["iam.waitlist.entries"] || seen["iam.teams.count"] {
+		t.Fatalf("follower unexpectedly emitted state gauges: %v", seen)
+	}
+
+	// 2. Elected leader samples once and emits all 3 state gauges.
+	isLeader.Store(true)
+	if err := rec.SampleOnce(t.Context()); err != nil {
+		t.Fatalf("leader SampleOnce failed: %v", err)
+	}
+	if sampleCalls.Load() != 1 {
+		t.Fatalf("leader sampler calls = %d, want 1", sampleCalls.Load())
+	}
+	if seen := collectStateMetricNames(); !seen["iam.waitlist.entries"] || !seen["iam.waitlist.oldest_waiting_age_seconds"] || !seen["iam.teams.count"] {
+		t.Fatalf("leader missing expected state gauges: %v", seen)
+	}
+
+	// 3. Losing leadership immediately suppresses OTel callback emission even with a cached snapshot.
+	isLeader.Store(false)
+	if err := rec.SampleOnce(t.Context()); err != nil {
+		t.Fatalf("demoted SampleOnce failed: %v", err)
+	}
+	if sampleCalls.Load() != 1 {
+		t.Fatalf("demoted replica ran sampler (%d calls, want 1)", sampleCalls.Load())
+	}
+	if seen := collectStateMetricNames(); seen["iam.waitlist.entries"] || seen["iam.waitlist.oldest_waiting_age_seconds"] || seen["iam.teams.count"] {
+		t.Fatalf("demoted replica must suppress cached state gauges, got %v", seen)
+	}
+
+	// 4. Regaining leadership resumes emission; transient lock failure suppresses again.
+	isLeader.Store(true)
+	if err := rec.SampleOnce(t.Context()); err != nil {
+		t.Fatalf("re-elected SampleOnce failed: %v", err)
+	}
+	if seen := collectStateMetricNames(); !seen["iam.teams.count"] {
+		t.Fatalf("re-elected leader did not resume emitting state gauges: %v", seen)
+	}
+
+	boom := errors.New("db pool unavailable")
+	lockErr.Store(&boom)
+	if err := rec.SampleOnce(t.Context()); !errors.Is(err, boom) {
+		t.Fatalf("expected lock error %v, got %v", boom, err)
+	}
+	if seen := collectStateMetricNames(); seen["iam.teams.count"] {
+		t.Fatalf("expected lock error to suppress state gauges, got %v", seen)
 	}
 }

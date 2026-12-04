@@ -16,6 +16,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/config"
+	"github.com/felinics/memoh/v2/kernel/httpclient"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 )
 
@@ -25,10 +26,6 @@ const (
 	//nolint:gosec // G101: public GitHub OAuth endpoint URL, not a credential.
 	defaultGitHubTokenURL   = "https://github.com/login/oauth/access_token"
 	defaultGitHubAPIBaseURL = "https://api.github.com"
-
-	hostLocalhost = "localhost"
-	loopbackIPv4  = "127.0.0.1"
-	loopbackIPv6  = "::1"
 
 	maxStaffSessionTTLHours = int(math.MaxInt64 / int64(time.Hour))
 )
@@ -149,18 +146,18 @@ func (c Config) withFederationDefaults() Config {
 }
 
 func validateAuthURL(name, value string, allowPath bool) error {
-	u, err := url.Parse(value)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (!allowPath && u.Path != "" && u.Path != "/") {
+	if err := httpclient.ValidateExternalURL(value, true); err != nil {
+		return fmt.Errorf("iam: invalid %s URL: %w", name, err)
+	}
+	u, err := url.Parse(strings.TrimSpace(value))
+	if err != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (!allowPath && u.Path != "" && u.Path != "/") {
 		return fmt.Errorf("iam: invalid %s URL", name)
 	}
 	if u.Scheme == httpkit.SchemeHTTPS {
 		return nil
 	}
-	switch u.Hostname() {
-	case hostLocalhost, loopbackIPv4, loopbackIPv6:
-		if u.Scheme == httpkit.SchemeHTTP {
-			return nil
-		}
+	if u.Scheme == httpkit.SchemeHTTP && httpclient.IsLoopbackHost(u.Hostname()) {
+		return nil
 	}
 	return fmt.Errorf("iam: %s requires HTTPS outside loopback", name)
 }

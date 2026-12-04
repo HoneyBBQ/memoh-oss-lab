@@ -30,10 +30,19 @@ const (
 
 // StartStaffOIDC begins an isolated workforce OIDC ceremony under the neutral "oidc" provider (P0-03, P0-10, P1-12).
 func (s *Service) StartStaffOIDC(ctx context.Context, clientIP string) (public.OAuthStart, error) {
+	return s.StartStaffAuth(ctx, StaffOIDCProviderName, clientIP)
+}
+
+// StartStaffAuth begins an isolated workforce ceremony for any registered staff IdentityProvider.
+func (s *Service) StartStaffAuth(ctx context.Context, providerName, clientIP string) (public.OAuthStart, error) {
 	if err := s.rates.LimitPublicRequest(ctx, rateLimitStaffOIDCStart, clientIP, ""); err != nil {
 		return public.OAuthStart{}, err
 	}
-	provider, ok := s.providers.Lookup(iamspi.IdentityPlaneStaff, StaffOIDCProviderName)
+	name := strings.ToLower(strings.TrimSpace(providerName))
+	if name == "" {
+		name = StaffOIDCProviderName
+	}
+	provider, ok := s.providers.Lookup(iamspi.IdentityPlaneStaff, name)
 	if !ok {
 		return public.OAuthStart{}, oauthUnavailable()
 	}
@@ -52,7 +61,7 @@ func (s *Service) StartStaffOIDC(ctx context.Context, clientIP string) (public.O
 	return public.OAuthStart{AuthorizeURL: authURL, BrowserBinding: binding}, nil
 }
 
-// FinishStaffOIDC verifies the workforce OIDC callback, resolves the highest-priority SPI staff role,
+// FinishStaffOIDC verifies a workforce identity provider callback, resolves the highest-priority SPI staff role,
 // and mints an isolated staff session using AdminWriter (role_admin_rw — P0-06, P0-10).
 func (s *Service) FinishStaffOIDC(ctx context.Context, in public.OAuthCallbackInput) (public.StaffLogin, bool, error) {
 	out, consumed, err := s.finishStaffOIDC(ctx, in)
@@ -61,11 +70,15 @@ func (s *Service) FinishStaffOIDC(ctx context.Context, in public.OAuthCallbackIn
 }
 
 func (s *Service) finishStaffOIDC(ctx context.Context, in public.OAuthCallbackInput) (public.StaffLogin, bool, error) {
-	provider, ok := s.providers.Lookup(iamspi.IdentityPlaneStaff, StaffOIDCProviderName)
+	providerName := strings.ToLower(strings.TrimSpace(in.Provider))
+	if providerName == "" {
+		providerName = StaffOIDCProviderName
+	}
+	provider, ok := s.providers.Lookup(iamspi.IdentityPlaneStaff, providerName)
 	if !ok {
 		return public.StaffLogin{}, false, oauthUnavailable()
 	}
-	stateRow, err := s.consumeStaffOIDCState(ctx, in)
+	stateRow, err := s.consumeStaffOIDCState(ctx, provider.Name(), in)
 	if err != nil {
 		return public.StaffLogin{}, false, err
 	}
@@ -290,7 +303,7 @@ func staffAuthnOutcome(err error) public.LoginOutcome {
 	return ""
 }
 
-func (s *Service) consumeStaffOIDCState(ctx context.Context, in public.OAuthCallbackInput) (ports.OAuthState, error) {
+func (s *Service) consumeStaffOIDCState(ctx context.Context, providerName string, in public.OAuthCallbackInput) (ports.OAuthState, error) {
 	if strings.TrimSpace(in.State) == "" || strings.TrimSpace(in.Code) == "" || strings.TrimSpace(in.BrowserBinding) == "" {
 		return ports.OAuthState{}, oauthInvalidState()
 	}
@@ -299,7 +312,7 @@ func (s *Service) consumeStaffOIDCState(ctx context.Context, in public.OAuthCall
 	var stateRow ports.OAuthState
 	err := s.withinAdminWrite(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
 		now := s.clock.Now()
-		locked, lockErr := s.ceremonies.LockOAuthState(txCtx, tx, stateDigest[:], oauthPlaneStaff, StaffOIDCProviderName, now)
+		locked, lockErr := s.ceremonies.LockOAuthState(txCtx, tx, stateDigest[:], oauthPlaneStaff, providerName, now)
 		if lockErr != nil {
 			if shared.HasCode(lockErr, public.CodeOAuthInvalidState) {
 				return oauthInvalidState()

@@ -170,6 +170,7 @@ type AdminStaffService interface {
 // StaffAuthService is the narrow staff OIDC/break-glass/session contract used by AdminStaffHandler.
 type StaffAuthService interface {
 	StartStaffOIDC(ctx context.Context, clientIP string) (public.OAuthStart, error)
+	StartStaffAuth(ctx context.Context, providerName, clientIP string) (public.OAuthStart, error)
 	FinishStaffOIDC(ctx context.Context, in public.OAuthCallbackInput) (result public.StaffLogin, consumed bool, err error)
 	BreakGlassLogin(ctx context.Context, in public.BreakGlassInput) (public.StaffLogin, error)
 	GetStaffMe(ctx context.Context, staffID, sessionID uuid.UUID) (public.StaffUser, error)

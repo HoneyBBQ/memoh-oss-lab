@@ -220,7 +220,7 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	entry, err := store.New().GetWaitlistEntryByEmail(ctx, pool, email)
 	okResult(t, err)
 	_, decideErr := mod.adminSvc.DecideWaitlistEntry(staffCtx, public.DecideWaitlistInput{EntryID: entry.ID, StaffID: staffID, Approved: true})
-	_ = apperrtest.RequireError(t, decideErr, apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireError(t, decideErr, apperr.KindInvalidInput, authctx.CodeInvalidAuditReason)
 	rejected, err := mod.adminSvc.DecideWaitlistEntry(staffCtx, public.DecideWaitlistInput{EntryID: entry.ID, StaffID: staffID, Reason: "Capacity unavailable"})
 	okResult(t, err)
 	if rejected.Status != public.WaitlistRejected || rejected.CooldownUntil == nil || !rejected.CooldownUntil.After(time.Now()) {

@@ -50,6 +50,7 @@ const (
 
 	minOTPPepperLen         = 16
 	minTOTPEncryptionKeyLen = 32
+	defaultTOTPKeyID        = "v1"
 
 	defaultLoginPath             = "/login"
 	defaultMFAPath               = "/login/mfa"
@@ -80,49 +81,55 @@ type WebAuthnConfig struct {
 
 // Config defines startup-validated settings for the IAM domain (maps to the "iam:" YAML section).
 type Config struct {
-	PublicBaseURL             string               `json:"public_base_url"`
-	AdminBaseURL              string               `json:"admin_base_url"`
-	FrontendBaseURL           string               `json:"frontend_base_url"`
-	AdminFrontendBaseURL      string               `json:"admin_frontend_base_url"`
-	OAuth                     CustomerOAuthConfig  `json:"oauth,omitzero"`
-	StaffAuth                 StaffAuthConfig      `json:"staff_auth,omitzero"`
-	SessionCookieName         string               `json:"session_cookie_name"`
-	SessionTTLHours           int                  `json:"session_ttl_hours"`
-	MaxTeamsPerUser           int                  `json:"max_teams_per_user,omitzero" doc:"Optional maximum owned active teams per user (0 means unlimited)"`
-	CredentialEnvironment     string               `json:"credential_environment,omitzero" doc:"Active credential environment enforced for PAT and Team API key issuance/resolution (defaults to live)"`
-	AdmissionMode             public.AdmissionMode `json:"admission_mode" schema:"enum=OPEN|WAITLIST|INVITE_ONLY"`
-	OTPPepper                 config.Secret        `json:"otp_pepper" doc:"Required to enable email OTP; provision a secret shared by API replicas"`
-	OTPTTLMinutes             int                  `json:"otp_ttl_minutes"`
-	OTPMaxAttempts            int32                `json:"otp_max_attempts"`
-	DefaultPATExpiryDays      int                  `json:"pat_default_ttl_days"`
-	MaxPATExpiryDays          int                  `json:"pat_max_ttl_days"`
-	TeamDeleteGraceDays       int                  `json:"team_deletion_grace_days"`
-	WebAuthn                  WebAuthnConfig       `json:"webauthn"`
-	TOTPIssuer                string               `json:"totp_issuer"`
-	TOTPEncryptionKey         config.Secret        `json:"totp_encryption_key" doc:"32+ char secret key used to derive AES-256-GCM key for TOTP secrets at rest"`
-	StepUpWindowMinutes       int                  `json:"step_up_window_minutes"`
-	DefaultPersonalTeamName   string               `json:"default_personal_team_name"`
-	DefaultCLIClientName      string               `json:"default_cli_client_name"`
-	DefaultPasskeyNickname    string               `json:"default_passkey_nickname"`
-	WaitlistCooldownHours     int                  `json:"waitlist_cooldown_hours"`
-	InvitationTTLHours        int                  `json:"invitation_ttl_hours"`
-	OAuthStateTTLMinutes      int                  `json:"oauth_state_ttl_minutes"`
-	EmailChangeTTLMinutes     int                  `json:"email_change_ttl_minutes"`
-	FactorChallengeTTLMinutes int                  `json:"factor_challenge_ttl_minutes"`
-	FirstFactorWindowMinutes  int                  `json:"first_factor_window_minutes"`
-	FactorAlertTTLHours       int                  `json:"factor_alert_ttl_hours"`
-	DeviceCodeTTLMinutes      int                  `json:"device_code_ttl_minutes"`
-	DevicePollIntervalSeconds int32                `json:"device_poll_interval_seconds"`
-	PATRotationGraceMinutes   *int                 `json:"pat_rotation_grace_minutes,omitempty" doc:"Default overlap minutes after PAT/API key rotation (0 = immediate cutover; nil defaults to 5)"`
-	PATMaxRotationGraceHours  int                  `json:"pat_max_rotation_grace_hours"`
-	PublicRateLimitPerIP      int64                `json:"public_rate_limit_per_ip"`
-	PublicRateLimitPerEmail   int64                `json:"public_rate_limit_per_email"`
-	AuthActionRateLimit       int64                `json:"auth_action_rate_limit"`
-	InviteRateLimit           int64                `json:"invite_rate_limit"`
-	CleanupInterval           time.Duration        `json:"cleanup_interval"`
-	CleanupTimeout            time.Duration        `json:"cleanup_timeout"`
-	Routes                    RoutesConfig         `json:"routes"`
-	OutboundHTTP              httpclient.Config    `json:"outbound_http"`
+	PublicBaseURL             string                   `json:"public_base_url"`
+	AdminBaseURL              string                   `json:"admin_base_url"`
+	FrontendBaseURL           string                   `json:"frontend_base_url"`
+	AdminFrontendBaseURL      string                   `json:"admin_frontend_base_url"`
+	OAuth                     CustomerOAuthConfig      `json:"oauth,omitzero"`
+	StaffAuth                 StaffAuthConfig          `json:"staff_auth,omitzero"`
+	SessionCookieName         string                   `json:"session_cookie_name"`
+	SessionTTLHours           int                      `json:"session_ttl_hours"`
+	MaxTeamsPerUser           int                      `json:"max_teams_per_user,omitzero" doc:"Optional maximum owned active teams per user (0 means unlimited)"`
+	CredentialEnvironment     string                   `json:"credential_environment,omitzero" doc:"Active credential environment enforced for PAT and Team API key issuance/resolution (defaults to live)"`
+	AdmissionMode             public.AdmissionMode     `json:"admission_mode" schema:"enum=OPEN|WAITLIST|INVITE_ONLY"`
+	OTPPepper                 config.Secret            `json:"otp_pepper" doc:"Required to enable email OTP; provision a secret shared by API replicas"`
+	OTPTTLMinutes             int                      `json:"otp_ttl_minutes"`
+	OTPMaxAttempts            int32                    `json:"otp_max_attempts"`
+	DefaultPATExpiryDays      int                      `json:"pat_default_ttl_days"`
+	MaxPATExpiryDays          int                      `json:"pat_max_ttl_days"`
+	TeamDeleteGraceDays       int                      `json:"team_deletion_grace_days"`
+	WebAuthn                  WebAuthnConfig           `json:"webauthn"`
+	TOTPIssuer                string                   `json:"totp_issuer"`
+	TOTPEncryptionKey         config.Secret            `json:"totp_encryption_key" doc:"32+ char secret key used to derive AES-256-GCM key for TOTP secrets at rest"`
+	TOTPKeyID                 string                   `json:"totp_key_id,omitzero" doc:"Active key identifier (kid) for TOTP secret AEAD encryption (defaults to v1)"`
+	PreviousTOTPKeys          map[string]config.Secret `json:"previous_totp_keys,omitzero" doc:"Optional prior TOTP encryption secrets keyed by kid for zero-downtime key rotation"`
+	StepUpWindowMinutes       int                      `json:"step_up_window_minutes"`
+	DefaultPersonalTeamName   string                   `json:"default_personal_team_name"`
+	DefaultCLIClientName      string                   `json:"default_cli_client_name"`
+	DefaultPasskeyNickname    string                   `json:"default_passkey_nickname"`
+	WaitlistCooldownHours     int                      `json:"waitlist_cooldown_hours"`
+	InvitationTTLHours        int                      `json:"invitation_ttl_hours"`
+	OAuthStateTTLMinutes      int                      `json:"oauth_state_ttl_minutes"`
+	EmailChangeTTLMinutes     int                      `json:"email_change_ttl_minutes"`
+	FactorChallengeTTLMinutes int                      `json:"factor_challenge_ttl_minutes"`
+	FirstFactorWindowMinutes  int                      `json:"first_factor_window_minutes"`
+	FactorAlertTTLHours       int                      `json:"factor_alert_ttl_hours"`
+	DeviceCodeTTLMinutes      int                      `json:"device_code_ttl_minutes"`
+	DevicePollIntervalSeconds int32                    `json:"device_poll_interval_seconds"`
+	PATRotationGraceMinutes   *int                     `json:"pat_rotation_grace_minutes,omitempty" doc:"Default overlap minutes after PAT/API key rotation (0 = immediate cutover; nil defaults to 5)"`
+	PATMaxRotationGraceHours  int                      `json:"pat_max_rotation_grace_hours"`
+	PublicRateLimitPerIP      int64                    `json:"public_rate_limit_per_ip"`
+	PublicRateLimitPerEmail   int64                    `json:"public_rate_limit_per_email"`
+	AuthActionRateLimit       int64                    `json:"auth_action_rate_limit"`
+	InviteRateLimit           int64                    `json:"invite_rate_limit"`
+	CleanupInterval           time.Duration            `json:"cleanup_interval"`
+	CleanupTimeout            time.Duration            `json:"cleanup_timeout"`
+	Routes                    RoutesConfig             `json:"routes"`
+	OutboundHTTP              httpclient.Config        `json:"outbound_http"`
+}
+
+func (w WebAuthnConfig) enabled() bool {
+	return w.RPID != "" || w.RPDisplayName != "" || len(w.RPOrigins) > 0
 }
 
 func (w WebAuthnConfig) allowLegacyES256() bool {
@@ -198,6 +205,7 @@ func DefaultConfig() Config {
 		},
 		TOTPIssuer:                defaultDisplayBrandName,
 		TOTPEncryptionKey:         config.NewSecret(""),
+		TOTPKeyID:                 defaultTOTPKeyID,
 		StepUpWindowMinutes:       defaultStepUpWindowMinutes,
 		DefaultPersonalTeamName:   defaultPersonalTeamName,
 		DefaultCLIClientName:      defaultCLIClientName,
@@ -248,24 +256,18 @@ func (c Config) ValidateEnv(isDev bool) error {
 	if isDev {
 		return nil
 	}
-	if isWeakOrDevSecret(c.OTPPepper.ExposeSecret()) {
+	if config.IsWeakDevSecret(c.OTPPepper.ExposeSecret()) {
 		return errors.New("iam: otp_pepper must not be empty or use a dev/placeholder value in non-dev environments")
 	}
-	if isWeakOrDevSecret(c.TOTPEncryptionKey.ExposeSecret()) {
+	if config.IsWeakDevSecret(c.TOTPEncryptionKey.ExposeSecret()) {
 		return errors.New("iam: totp_encryption_key must not be empty or use a dev/placeholder value in non-dev environments")
 	}
+	for kid, prevSecret := range c.PreviousTOTPKeys {
+		if config.IsWeakDevSecret(prevSecret.ExposeSecret()) {
+			return fmt.Errorf("iam: previous_totp_keys[%q] must not be empty or use a dev/placeholder value in non-dev environments", kid)
+		}
+	}
 	return nil
-}
-
-func isWeakOrDevSecret(raw string) bool {
-	lower := strings.ToLower(strings.TrimSpace(raw))
-	if lower == "" {
-		return true
-	}
-	if strings.HasPrefix(lower, "dev-") {
-		return true
-	}
-	return strings.Contains(lower, "change-me") || strings.Contains(lower, "placeholder")
 }
 
 func (c Config) withOperationalDefaults() Config {
@@ -275,6 +277,7 @@ func (c Config) withOperationalDefaults() Config {
 		&c.DefaultCLIClientName:    d.DefaultCLIClientName,
 		&c.DefaultPasskeyNickname:  d.DefaultPasskeyNickname,
 		&c.CredentialEnvironment:   d.CredentialEnvironment,
+		&c.TOTPKeyID:               d.TOTPKeyID,
 	} {
 		if strings.TrimSpace(*dst) == "" {
 			*dst = fallback
@@ -414,8 +417,8 @@ func (c Config) validateRoutesAndSecurity() error {
 	if err := c.OutboundHTTP.Validate(); err != nil {
 		return fmt.Errorf("iam: invalid outbound_http config: %w", err)
 	}
-	if !c.TOTPEncryptionKey.IsEmpty() && len(c.TOTPEncryptionKey.ExposeSecret()) < minTOTPEncryptionKeyLen {
-		return errors.New("iam: totp_encryption_key must be at least 32 characters")
+	if err := c.validateTOTPKeys(); err != nil {
+		return err
 	}
 	if _, err := webauthn.New(webauthn.Config{
 		RPID:             c.WebAuthn.RPID,
@@ -425,6 +428,40 @@ func (c Config) validateRoutesAndSecurity() error {
 		AllowLegacyES256: c.WebAuthn.allowLegacyES256(),
 	}); err != nil {
 		return fmt.Errorf("iam: invalid webauthn config: %w", err)
+	}
+	return nil
+}
+
+func (c Config) validateTOTPKeys() error {
+	if !c.TOTPEncryptionKey.IsEmpty() && len(strings.TrimSpace(c.TOTPEncryptionKey.ExposeSecret())) < minTOTPEncryptionKeyLen {
+		return errors.New("iam: totp_encryption_key must be at least 32 characters")
+	}
+	if len(c.PreviousTOTPKeys) == 0 {
+		return nil
+	}
+	if c.TOTPEncryptionKey.IsEmpty() {
+		return errors.New("iam: totp_encryption_key is required when previous_totp_keys is configured")
+	}
+	activeKID := strings.TrimSpace(c.TOTPKeyID)
+	if activeKID == "" {
+		activeKID = defaultTOTPKeyID
+	}
+	seen := make(map[string]struct{}, len(c.PreviousTOTPKeys))
+	for kid, prevSecret := range c.PreviousTOTPKeys {
+		trimmedKID := strings.TrimSpace(kid)
+		if trimmedKID == "" {
+			return errors.New("iam: previous_totp_keys key id must not be empty")
+		}
+		if trimmedKID == activeKID {
+			return fmt.Errorf("iam: previous_totp_keys must not reuse active totp_key_id %q", activeKID)
+		}
+		if _, dup := seen[trimmedKID]; dup {
+			return fmt.Errorf("iam: previous_totp_keys contains duplicate key id %q", trimmedKID)
+		}
+		seen[trimmedKID] = struct{}{}
+		if len(strings.TrimSpace(prevSecret.ExposeSecret())) < minTOTPEncryptionKeyLen {
+			return fmt.Errorf("iam: previous_totp_keys[%q] must be at least 32 characters", kid)
+		}
 	}
 	return nil
 }

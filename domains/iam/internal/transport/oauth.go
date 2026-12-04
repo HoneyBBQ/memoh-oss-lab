@@ -19,8 +19,10 @@ import (
 const (
 	// CustomerOAuthPath is the mount and cookie path for customer federation.
 	CustomerOAuthPath = "/auth/v1/oauth"
-	// StaffOIDCPath is the mount and cookie path for the isolated staff ceremony.
-	StaffOIDCPath = "/admin/auth/v1/oidc"
+	// StaffAuthPathPrefix is the base mount prefix for isolated staff federation ceremonies.
+	StaffAuthPathPrefix = "/admin/auth/v1"
+	// StaffOIDCPath is the mount and cookie path for the built-in isolated staff OIDC ceremony.
+	StaffOIDCPath = StaffAuthPathPrefix + "/oidc"
 
 	ceremonyCookieMaxAgeSeconds = 600
 	maxFormPostBodyBytes        = 32 << 10
@@ -103,10 +105,11 @@ func (o *customerOAuthRoutes) register(router *httpkit.Router) {
 		p := provider
 		name := strings.ToLower(strings.TrimSpace(p.Name()))
 		router.RegisterRedirect(httpkit.RedirectSpec{
-			OperationID:            "iam-oauth-" + name + "-callback",
+			OperationID:            "iam-oauth-" + sanitizeOperationSegment(name) + "-callback",
 			Method:                 p.CallbackMethod(),
 			Path:                   CustomerOAuthPath + "/" + name + oauthCallbackPathSuffix,
 			AllowCrossSitePost:     p.AllowsCrossSitePost(),
+			MaxBodyBytes:           maxFormPostBodyBytes,
 			CeremonyCookies:        []string{customerCeremony.secureName, customerCeremony.localName},
 			AllowedRedirectOrigins: redirectOrigins(o.options.FrontendBaseURL),
 		}, authctx.Public, func(ctx context.Context, r *http.Request) (httpkit.RedirectResult, error) {
@@ -199,7 +202,6 @@ func parseOAuthCallbackValues(r *http.Request) (url.Values, error) {
 		if mediaErr != nil || media != httpkit.MediaTypeFormURLEncoded {
 			return nil, invalidCallbackInput()
 		}
-		r.Body = http.MaxBytesReader(nil, r.Body, maxFormPostBodyBytes)
 		if err := r.ParseForm(); err != nil {
 			if _, isMax := errors.AsType[*http.MaxBytesError](err); isMax {
 				return nil, err
@@ -230,6 +232,18 @@ func extractProviderDisplayNameHint(provider iamspi.IdentityProvider, values url
 
 func invalidCallbackInput() error {
 	return apperr.New(apperr.KindPermissionDenied, public.CodeOAuthInvalidState, "invalid authorization response")
+}
+
+func staffCeremonySpec(path string) ceremonyCookieSpec {
+	return ceremonyCookieSpec{
+		secureName: staffCeremony.secureName,
+		localName:  staffCeremony.localName,
+		path:       path,
+	}
+}
+
+func sanitizeOperationSegment(name string) string {
+	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(name)), "_", "-")
 }
 
 func activeTeamIDFromLogin(out public.LoginResult) string {

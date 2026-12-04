@@ -2,10 +2,12 @@ package factor_test
 
 import (
 	"context"
+	"encoding/json/v2"
 	"testing"
 	"time"
 	"uuid"
 
+	"github.com/pquerna/otp/totp"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/config"
+	kcrypto "github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/events/eventstest"
@@ -76,6 +79,18 @@ func (f *fakeFactorUsers) ListPasskeys(context.Context, db.GlobalTx, public.User
 
 func (f *fakeFactorUsers) GetTOTPFactor(context.Context, db.GlobalTx, public.UserID) (ports.TOTPFactor, error) {
 	return f.totp, nil
+}
+
+func (f *fakeFactorUsers) UpsertPendingTOTP(_ context.Context, _ db.GlobalTx, fac ports.TOTPFactor) error {
+	f.totp = fac
+	return nil
+}
+
+func (f *fakeFactorUsers) RecordTOTPStep(_ context.Context, _ db.GlobalTx, _ public.UserID, step int64, at time.Time) error {
+	f.totp.LastUsedStep = step
+	f.totp.VerifiedAt = &at
+	f.totp.UpdatedAt = at
+	return nil
 }
 
 func (f *fakeFactorUsers) GetMFAStatus(context.Context, db.GlobalTx, public.UserID) (public.MFAStatus, error) {
@@ -413,5 +428,77 @@ func TestFinishPasskeyRegistrationRecordsCOSEAlgorithmMetric(t *testing.T) {
 	}
 	if gotAlg != "ML-DSA-87" {
 		t.Fatalf("iam.webauthn.credential.registrations cose_alg = %q, want %q", gotAlg, "ML-DSA-87")
+	}
+}
+
+func TestTOTPEnrollmentUsesKeyringAndSurvivesKeyRotation(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	userID := public.NewUserID()
+	sessID := uuid.NewV4()
+	user := public.User{ID: userID, Email: "totp-rotate@example.com", EmailNormalized: "totp-rotate@example.com", Status: public.UserActive, Locale: "en-US"}
+
+	users := &fakeFactorUsers{user: user}
+	creds := &fakeFactorCreds{
+		session: public.Session{ID: sessID, UserID: userID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
+	}
+	ceremonies := &fakeFactorCeremonies{}
+	pub := &eventstest.FakePublisher{}
+	clock := shared.NewClock(func() time.Time { return now })
+	limiter := &toggleLimiter{allow: true}
+	rates := shared.NewRateGuard(limiter, nil, shared.RateLimitSettings{AuthAction: 10})
+	globalTx := &dbtest.FakeGlobalTransactor{}
+
+	keyV1 := "0123456789abcdef0123456789abcdef-totp-v1"
+	keyV2 := "fedcba9876543210fedcba9876543210-totp-v2"
+	krV1, err := kcrypto.NewKeyringFromSecret("v1", keyV1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	krV2, err := kcrypto.NewKeyringFromSecret("v2", keyV2, map[string]string{"v1": keyV1})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	buildSvc := func(kr *kcrypto.Keyring, legacy ...config.Secret) *factor.Service {
+		settings := shared.CustomerSettings{
+			OTPPepper:         config.NewSecret("super-secret-pepper-for-tests-123456"),
+			TOTPIssuer:        "Memoh",
+			TOTPKeyring:       kr,
+			LegacyTOTPKeys:    legacy,
+			StepUpWindow:      5 * time.Minute,
+			FirstFactorWindow: 15 * time.Minute,
+		}
+		security := shared.NewSecurityRecorder(users, pub, pub, nil, nil, clock)
+		sessions := shared.NewSessionHelper(globalTx, ports.Repositories{
+			Users: users, Teams: fakeFactorTeams{}, Credentials: creds, Ceremonies: ceremonies,
+		}, security, nil, rates, clock, settings)
+		return factor.New(factor.Deps{
+			Users: users, Credentials: creds, Ceremonies: ceremonies,
+			Sessions: sessions, Security: security, Rates: rates, Clock: clock, Settings: settings,
+		})
+	}
+
+	// Enroll under v1 keyring.
+	enrollSvc := buildSvc(krV1, config.NewSecret(keyV1))
+	enrolled, err := enrollSvc.BeginTOTPEnrollment(t.Context(), public.SessionActor{UserID: userID, SessionID: sessID})
+	if err != nil {
+		t.Fatalf("BeginTOTPEnrollment failed: %v", err)
+	}
+	var env kcrypto.SealedEnvelope
+	if unmarshalErr := json.Unmarshal(users.totp.SecretCiphertext, &env); unmarshalErr != nil || env.V != 1 || env.Kid != "v1" {
+		t.Fatalf("expected stored TOTP ciphertext to be SealedEnvelope kid=v1, got env=%+v err=%v", env, unmarshalErr)
+	}
+
+	// Confirm enrollment after rotating service keyring to v2 (with v1 in PreviousTOTPKeys).
+	code, err := totp.GenerateCode(enrolled.SecretBase32, now)
+	if err != nil {
+		t.Fatalf("totp.GenerateCode: %v", err)
+	}
+	rotatedSvc := buildSvc(krV2, config.NewSecret(keyV2), config.NewSecret(keyV1))
+	codes, err := rotatedSvc.ConfirmTOTPEnrollment(t.Context(), public.SessionActor{UserID: userID, SessionID: sessID}, code)
+	if err != nil || len(codes) == 0 {
+		t.Fatalf("ConfirmTOTPEnrollment after key rotation failed: codes=%d err=%v", len(codes), err)
 	}
 }

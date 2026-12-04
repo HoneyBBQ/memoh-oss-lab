@@ -148,6 +148,9 @@
           "description": "Go duration string (e.g. 5s, 250ms)",
           "type": "string"
         },
+        "disable_redirects": {
+          "type": "boolean"
+        },
         "idle_conn_timeout": {
           "description": "Go duration string (e.g. 5s, 250ms)",
           "type": "string"
@@ -453,6 +456,14 @@
           "description": "Default overlap minutes after PAT/API key rotation (0 = immediate cutover; nil defaults to 5)",
           "type": "integer"
         },
+        "previous_totp_keys": {
+          "description": "Optional prior TOTP encryption secrets keyed by kid for zero-downtime key rotation",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "writeOnly": true
+          }
+        },
         "public_base_url": {
           "type": "string"
         },
@@ -486,6 +497,10 @@
           "writeOnly": true
         },
         "totp_issuer": {
+          "type": "string"
+        },
+        "totp_key_id": {
+          "description": "Active key identifier (kid) for TOTP secret AEAD encryption (defaults to v1)",
           "type": "string"
         },
         "waitlist_cooldown_hours": {

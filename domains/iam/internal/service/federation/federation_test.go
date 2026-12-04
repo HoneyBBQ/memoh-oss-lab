@@ -244,7 +244,19 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 			Groups:        []string{"readonly-grp", "support-grp"},
 		},
 	}
-	reg, err := iamspi.NewIdentityProviderRegistry(custProvider, staffProvider)
+	customStaffProvider := &stubIdentityProvider{
+		name:  "corp_staff_sso",
+		plane: iamspi.IdentityPlaneStaff,
+		exchangeIdentity: iamspi.ExternalAuthIdentity{
+			Issuer:        "https://corp-staff.example.com",
+			Subject:       "corp-staff-sub-1",
+			Email:         "corp-ops@example.com",
+			DisplayName:   "Corp Staff",
+			EmailVerified: true,
+			Groups:        []string{"support-grp"},
+		},
+	}
+	reg, err := iamspi.NewIdentityProviderRegistry(custProvider, staffProvider, customStaffProvider)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,6 +352,23 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 	}
 	if adminWriter.calls < 3 {
 		t.Fatalf("P0-10: expected staff OIDC writes to execute on AdminWriter, got %d calls", adminWriter.calls)
+	}
+
+	// 2b. Custom staff SPI provider executes StartStaffAuth + FinishStaffOIDC polymorphically.
+	customStaffStart, err := svc.StartStaffAuth(t.Context(), "corp_staff_sso", "198.51.100.1")
+	if err != nil {
+		t.Fatalf("StartStaffAuth(corp_staff_sso) failed: %v", err)
+	}
+	_, customStaffState, _ := strings.Cut(customStaffStart.AuthorizeURL, "state=")
+	customStaffLogin, customStaffConsumed, err := svc.FinishStaffOIDC(t.Context(), public.OAuthCallbackInput{
+		Provider:       "corp_staff_sso",
+		State:          customStaffState,
+		Code:           "corp-staff-code",
+		BrowserBinding: customStaffStart.BrowserBinding,
+		ClientIP:       "198.51.100.1",
+	})
+	if err != nil || !customStaffConsumed || customStaffLogin.Staff.Role != "SUPPORT" || customStaffLogin.Staff.Email != "corp-ops@example.com" {
+		t.Fatalf("custom staff SPI provider login failed: login=%+v consumed=%v err=%v", customStaffLogin, customStaffConsumed, err)
 	}
 
 	// 3. BreakGlassLogin emits structured WARN log ("staff_break_glass_login") and executes on AdminWriter.

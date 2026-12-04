@@ -1,6 +1,8 @@
 package bootstrap_test
 
 import (
+	"context"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"github.com/felinics/memoh/v2/bootstrap"
 	"github.com/felinics/memoh/v2/domains/iam"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
+	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 )
@@ -20,8 +23,35 @@ type siteFeatureStub struct {
 	features []string
 }
 
+type siteIdentityProviderStub struct {
+	name  string
+	plane iamspi.IdentityPlane
+}
+
 func (s siteFeatureStub) SiteFeatures() []string {
 	return s.features
+}
+
+func (p siteIdentityProviderStub) Name() string                { return p.name }
+func (p siteIdentityProviderStub) Plane() iamspi.IdentityPlane { return p.plane }
+func (p siteIdentityProviderStub) CallbackMethod() string      { return http.MethodGet }
+func (p siteIdentityProviderStub) AllowsCrossSitePost() bool   { return false }
+func (p siteIdentityProviderStub) AuthoritativeEmail() bool    { return true }
+func (p siteIdentityProviderStub) AllowsAutoLink() bool        { return true }
+func (p siteIdentityProviderStub) AllowedAuthorizeOrigins() []string {
+	return []string{"https://idp.example"}
+}
+
+func (p siteIdentityProviderStub) ExtractCallbackHints(map[string]string) map[string]string {
+	return nil
+}
+
+func (p siteIdentityProviderStub) AuthURL(context.Context, string, string, string) (string, error) {
+	return "https://idp.example/auth", nil
+}
+
+func (p siteIdentityProviderStub) Exchange(context.Context, string, string, string) (iamspi.ExternalAuthIdentity, error) {
+	return iamspi.ExternalAuthIdentity{}, nil
 }
 
 func TestSiteMetaErrorTrackingVisibilityAndFallbacks(t *testing.T) {
@@ -127,5 +157,45 @@ func TestSiteMetaAggregatesModuleSiteFeaturesAndDynamicWaitlistFlag(t *testing.T
 	}
 	if !slices.Equal(resp.Msg.GetCapabilities().GetFeatures(), []string{"billing", "deployments"}) {
 		t.Fatalf("features = %v, want [billing deployments]", resp.Msg.GetCapabilities().GetFeatures())
+	}
+}
+
+func TestSiteMetaReflectsCustomSPIIdentityProvidersFromIAMRegistry(t *testing.T) {
+	t.Parallel()
+
+	cfg := bootstrap.DefaultAPIConfig()
+	cfg.IAM.OAuth.Google.Enabled = true
+	cfg.IAM.OAuth.Google.ClientID = "google-client-id"
+	cfg.IAM.OAuth.Google.ClientSecret = config.NewSecret("google-client-secret")
+
+	asm, err := bootstrap.AssembleWithExtension(cfg, bootstrap.InfraDeps{}, bootstrap.Extension{
+		IAM: iamspi.Extension{
+			IdentityProviders: []iamspi.IdentityProvider{
+				siteIdentityProviderStub{name: "corp_sso", plane: iamspi.IdentityPlaneCustomer},
+				siteIdentityProviderStub{name: "staff_only_idp", plane: iamspi.IdentityPlaneStaff},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("AssembleWithExtension: %v", err)
+	}
+	t.Cleanup(func() { _ = asm.Close() })
+
+	pubSrv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(
+		asm.PublicRouter,
+		cfg.Edge,
+		bootstrap.NewPublicAuthenticator(cfg, nil),
+		nil,
+	))
+	pubSrv.Start()
+
+	siteClient := sitev1connect.NewSiteServiceClient(pubSrv.Client(), pubSrv.URL)
+	resp, err := siteClient.GetSiteMeta(t.Context(), connect.NewRequest(&sitev1.GetSiteMetaRequest{}))
+	if err != nil {
+		t.Fatalf("GetSiteMeta: %v", err)
+	}
+	wantMethods := []string{"email_otp", "passkey", "oauth_corp_sso", "oauth_google"}
+	if got := resp.Msg.GetCapabilities().GetAuthMethods(); !slices.Equal(got, wantMethods) {
+		t.Fatalf("GetSiteMeta AuthMethods = %v, want %v", got, wantMethods)
 	}
 }

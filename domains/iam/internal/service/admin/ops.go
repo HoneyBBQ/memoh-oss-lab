@@ -460,9 +460,9 @@ func (s *Service) DecideWaitlistEntry(ctx context.Context, in public.DecideWaitl
 	if in.EntryID == uuid.Nil() || in.StaffID == uuid.Nil() {
 		return public.WaitlistEntry{}, domain.Invalid("entry_id and staff_id are required")
 	}
-	reason := strings.TrimSpace(in.Reason)
-	if reason == "" {
-		return public.WaitlistEntry{}, domain.Invalid("reason is required")
+	reason, err := authctx.RequireAuditReason(in.Reason)
+	if err != nil {
+		return public.WaitlistEntry{}, err
 	}
 	if in.Approved && s.globalEvents == nil {
 		return public.WaitlistEntry{}, shared.NotConfigured("waitlist event publisher")
@@ -472,7 +472,7 @@ func (s *Service) DecideWaitlistEntry(ctx context.Context, in public.DecideWaitl
 		action = shared.AuditStaffWaitlistApprove
 	}
 	var entry public.WaitlistEntry
-	err := s.withinAuditedAdminWrite(ctx, authctx.AdminAuditInput{
+	err = s.withinAuditedAdminWrite(ctx, authctx.AdminAuditInput{
 		Action:     action,
 		TargetType: shared.AuditTargetUpperWaitlistEntry,
 		TargetID:   in.EntryID.String(),

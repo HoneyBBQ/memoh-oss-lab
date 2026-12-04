@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +32,8 @@ import (
 	notif "github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/app"
 	"github.com/felinics/memoh/v2/kernel/authctx"
+	"github.com/felinics/memoh/v2/kernel/config"
+	kcrypto "github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/events"
 	"github.com/felinics/memoh/v2/kernel/flags"
@@ -127,8 +131,10 @@ type Dependencies struct {
 // Module wires IAM persistence, orthogonal domain services, metrics, workers, and ConnectRPC transport.
 type Module struct {
 	admissionMode      public.AdmissionMode
+	webAuthnEnabled    bool
 	clock              shared.Clock
 	policy             *shared.Policy
+	providers          *iamspi.IdentityProviderRegistry
 	staffAuth          StaffAuthConfig
 	baseStaffRoles     map[public.StaffRole]struct{}
 	staffAuthMu        sync.Mutex
@@ -173,18 +179,20 @@ func New(cfg Config, deps Dependencies) *Module {
 	}, transportOpts)
 
 	return &Module{
-		admissionMode:  cfg.AdmissionMode,
-		clock:          clock,
-		policy:         policy,
-		staffAuth:      cloneStaffAuthConfig(cfg.StaffAuth),
-		baseStaffRoles: snapshotStaffRoleNames(policy.StaffRoles),
-		teamSvc:        teamSvc,
-		credSvc:        credSvc,
-		identitySvc:    identitySvc,
-		federationSvc:  fedSvc,
-		adminSvc:       adminSvc,
-		metricsRec:     rec,
-		handlers:       handlers,
+		admissionMode:   cfg.AdmissionMode,
+		webAuthnEnabled: cfg.WebAuthn.enabled(),
+		clock:           clock,
+		policy:          policy,
+		providers:       providers,
+		staffAuth:       cloneStaffAuthConfig(cfg.StaffAuth),
+		baseStaffRoles:  snapshotStaffRoleNames(policy.StaffRoles),
+		teamSvc:         teamSvc,
+		credSvc:         credSvc,
+		identitySvc:     identitySvc,
+		federationSvc:   fedSvc,
+		adminSvc:        adminSvc,
+		metricsRec:      rec,
+		handlers:        handlers,
 		jobOpts: iamjobs.Options{
 			Enqueuer:        deps.Jobs,
 			CleanupInterval: cfg.CleanupInterval,
@@ -240,9 +248,22 @@ func resolveInfra(deps Dependencies) resolvedInfra {
 
 func initMetricsRecorder(deps Dependencies, reader ports.StateMetricsReader) *metrics.Recorder {
 	var sampler metrics.Sampler
-	if deps.AdminReader != nil && reader != nil {
-		sampler = func(ctx context.Context) (ports.StateMetricsSnapshot, error) {
-			return reader.SampleStateMetrics(ctx, deps.AdminReader)
+	if reader != nil {
+		switch {
+		case deps.SystemReader != nil:
+			sampler = func(ctx context.Context) (ports.StateMetricsSnapshot, error) {
+				var snap ports.StateMetricsSnapshot
+				err := deps.SystemReader.WithinSystemRead(ctx, func(readCtx context.Context, r db.GlobalReader) error {
+					var sampleErr error
+					snap, sampleErr = reader.SampleStateMetrics(readCtx, r)
+					return sampleErr
+				})
+				return snap, err
+			}
+		case deps.AdminReader != nil:
+			sampler = func(ctx context.Context) (ports.StateMetricsSnapshot, error) {
+				return reader.SampleStateMetrics(ctx, deps.AdminReader)
+			}
 		}
 	}
 	return metrics.New(deps.MeterProvider, deps.Logger, deps.Pool, sampler)
@@ -309,7 +330,7 @@ func wireServices(
 
 func initWebAuthn(cfg WebAuthnConfig, challengeTTLMinutes int) ports.WebAuthnProvider {
 	// Surface non-empty invalid relying-party configuration immediately at startup; empty config leaves passkeys disabled.
-	if cfg.RPID == "" && cfg.RPDisplayName == "" && len(cfg.RPOrigins) == 0 {
+	if !cfg.enabled() {
 		return nil
 	}
 	wa, err := webauthn.New(webauthn.Config{
@@ -326,6 +347,7 @@ func initWebAuthn(cfg WebAuthnConfig, challengeTTLMinutes int) ports.WebAuthnPro
 }
 
 func buildSettings(cfg Config) (shared.CustomerSettings, shared.RateLimitSettings) {
+	totpKeyring, legacyTOTPKeys := buildTOTPKeyring(cfg)
 	cust := shared.CustomerSettings{
 		PublicBaseURL:           cfg.PublicBaseURL,
 		AdmissionMode:           cfg.AdmissionMode,
@@ -340,7 +362,8 @@ func buildSettings(cfg Config) (shared.CustomerSettings, shared.RateLimitSetting
 		PATRotationGraceSet:     cfg.PATRotationGraceMinutes != nil,
 		PATMaxRotationGrace:     time.Duration(cfg.PATMaxRotationGraceHours) * time.Hour,
 		TOTPIssuer:              cfg.TOTPIssuer,
-		TOTPEncryptionKey:       cfg.TOTPEncryptionKey,
+		TOTPKeyring:             totpKeyring,
+		LegacyTOTPKeys:          legacyTOTPKeys,
 		StepUpWindow:            time.Duration(cfg.StepUpWindowMinutes) * time.Minute,
 		DefaultPersonalTeamName: cfg.DefaultPersonalTeamName,
 		DefaultPasskeyNickname:  cfg.DefaultPasskeyNickname,
@@ -364,6 +387,36 @@ func buildSettings(cfg Config) (shared.CustomerSettings, shared.RateLimitSetting
 	return cust, rates
 }
 
+func buildTOTPKeyring(cfg Config) (*kcrypto.Keyring, []config.Secret) {
+	secret := cfg.TOTPEncryptionKey.ExposeSecret()
+	if strings.TrimSpace(secret) == "" {
+		return nil, nil
+	}
+	if len(strings.TrimSpace(secret)) < minTOTPEncryptionKeyLen {
+		panic("iam: totp_encryption_key must be at least 32 characters")
+	}
+	kid := strings.TrimSpace(cfg.TOTPKeyID)
+	if kid == "" {
+		kid = defaultTOTPKeyID
+	}
+	legacy := make([]config.Secret, 0, 1+len(cfg.PreviousTOTPKeys))
+	legacy = append(legacy, cfg.TOTPEncryptionKey)
+	var prev map[string]string
+	if len(cfg.PreviousTOTPKeys) > 0 {
+		prev = make(map[string]string, len(cfg.PreviousTOTPKeys))
+		for _, prevKID := range slices.Sorted(maps.Keys(cfg.PreviousTOTPKeys)) {
+			prevSecret := cfg.PreviousTOTPKeys[prevKID]
+			prev[strings.TrimSpace(prevKID)] = prevSecret.ExposeSecret()
+			legacy = append(legacy, prevSecret)
+		}
+	}
+	kr, err := kcrypto.NewKeyringFromSecret(kid, secret, prev)
+	if err != nil {
+		panic(fmt.Sprintf("iam: build TOTP keyring: %v", err))
+	}
+	return kr, legacy
+}
+
 // CredentialResolver returns the public listener's inbound credential authenticator.
 func (m *Module) CredentialResolver() public.CredentialResolver {
 	return m.credSvc
@@ -372,6 +425,32 @@ func (m *Module) CredentialResolver() public.CredentialResolver {
 // StaffSessionResolver returns the isolated admin listener's session authenticator.
 func (m *Module) StaffSessionResolver() public.StaffSessionResolver {
 	return m.federationSvc
+}
+
+// RegisteredOAuthProviders returns the sorted lowercase names of all customer-plane
+// external identity providers registered in IAM's IdentityProviderRegistry.
+func (m *Module) RegisteredOAuthProviders() []string {
+	if m == nil || m.providers == nil {
+		return nil
+	}
+	return m.providers.Names(iamspi.IdentityPlaneCustomer)
+}
+
+// CustomerAuthMethods returns the deterministic list of customer sign-in methods
+// advertised by this IAM module (email_otp, optional passkey, and oauth_<provider>
+// for every registered customer-plane IdentityProvider).
+func (m *Module) CustomerAuthMethods() []string {
+	methods := []string{metrics.AuthnMethodEmailOTP}
+	if m == nil {
+		return methods
+	}
+	if m.webAuthnEnabled {
+		methods = append(methods, metrics.AuthnMethodPasskey)
+	}
+	for _, name := range m.RegisteredOAuthProviders() {
+		methods = append(methods, metrics.AuthnMethodOAuthPrefix+name)
+	}
+	return methods
 }
 
 // GetTeamSummary retrieves both the Team record and its primary OWNER inside a single team-scoped FORCE RLS read transaction.

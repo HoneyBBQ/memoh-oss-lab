@@ -286,6 +286,20 @@ func TestAdminFailClosedAuditorZeroPIIWaitlistEventAndPagination(t *testing.T) {
 		t.Fatalf("P1-09: expected zero-PII WaitlistApprovedV1 with EntryID=%s, got %+v", entryID, envs[0].Data)
 	}
 
+	// 2b. DecideWaitlistEntry delegates reason validation to authctx.RequireAuditReason -> auth.invalid_audit_reason.
+	for _, badReason := range []string{"", "   ", "ok"} {
+		_, reasonErr := svc.DecideWaitlistEntry(t.Context(), public.DecideWaitlistInput{
+			EntryID:  entryID,
+			StaffID:  staffID,
+			Approved: true,
+			Reason:   badReason,
+		})
+		ae, ok := errors.AsType[*apperr.Error](reasonErr)
+		if !ok || ae.Kind != apperr.KindInvalidInput || ae.Code != authctx.CodeInvalidAuditReason {
+			t.Fatalf("DecideWaitlistEntry(reason=%q) = %v, want KindInvalidInput / %s", badReason, reasonErr, authctx.CodeInvalidAuditReason)
+		}
+	}
+
 	// 3. ListWaitlistEntries rejects legacy Offset != 0 and supports keyset cursors.
 	_, err = svc.ListWaitlistEntries(t.Context(), public.ListWaitlistInput{Offset: 5, Reason: "audit"})
 	if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Kind != apperr.KindInvalidInput {

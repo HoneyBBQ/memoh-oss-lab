@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -90,6 +91,8 @@ const (
 // Sampler reads live waitlist and team counts for observable OTel gauges.
 type Sampler func(context.Context) (ports.StateMetricsSnapshot, error)
 
+type leaderLocker func(ctx context.Context, lockName string, fn func(context.Context) error) (bool, error)
+
 // Recorder wraps all IAM OTel counters, histograms, and the leader-elected state gauge poller.
 type Recorder struct {
 	authEvents                metric.Int64Counter
@@ -100,9 +103,11 @@ type Recorder struct {
 	accessResolveDuration     metric.Float64Histogram
 	webauthnCredRegistrations metric.Int64Counter
 
-	poller *telemetry.PolledSnapshot[ports.StateMetricsSnapshot]
-	pool   *db.Pool
-	logger *slog.Logger
+	sampler      Sampler
+	leaderLock   leaderLocker
+	poller       *telemetry.PolledSnapshot[ports.StateMetricsSnapshot]
+	activeLeader atomic.Bool
+	logger       *slog.Logger
 
 	regMu    sync.Mutex
 	stateReg metric.Registration
@@ -115,14 +120,19 @@ func New(mp metric.MeterProvider, logger *slog.Logger, pool *db.Pool, sampler Sa
 	}
 	meter := mp.Meter(iamMeterName)
 	r := &Recorder{
-		pool:   pool,
-		logger: logger,
+		sampler: sampler,
+		logger:  logger,
+	}
+	if pool != nil {
+		r.leaderLock = func(ctx context.Context, lockName string, fn func(context.Context) error) (bool, error) {
+			return db.TryAdvisoryLock(ctx, pool, lockName, fn)
+		}
 	}
 	r.initInstruments(meter, logger)
 
 	if sampler != nil {
-		r.poller = telemetry.NewPolledSnapshot(defaultStatePollInterval, defaultStatePollQueryTimeout, logger, sampler)
-		r.stateReg = registerStateGauges(meter, logger, r.poller)
+		r.poller = telemetry.NewPolledSnapshot(defaultStatePollInterval, defaultStatePollQueryTimeout, logger, r.sampleStateMetrics)
+		r.stateReg = r.registerStateGauges(meter, logger)
 	}
 	return r
 }
@@ -135,38 +145,14 @@ func (r *Recorder) SampleOnce(ctx context.Context) error {
 	return r.poller.SampleOnce(ctx)
 }
 
-// RunStatePoller executes the 15s IAM state gauge poller under PostgreSQL advisory lock leader election
-// so only one API replica queries iam_waitlist_entries and iam_teams at a time.
+// RunStatePoller executes periodic IAM state gauge polling using per-tick bounded PostgreSQL
+// advisory locks so only the active leader queries state tables and emits gauges without pinning
+// a pooled database connection across intervals.
 func (r *Recorder) RunStatePoller(ctx context.Context) error {
 	if r == nil || r.poller == nil {
 		return nil
 	}
-	if r.pool == nil {
-		return r.poller.Run(ctx, "iam_state_metrics")
-	}
-	for {
-		acquired, err := db.TryAdvisoryLock(ctx, r.pool, LeaderLockName, func(lockCtx context.Context) error {
-			return r.poller.Run(lockCtx, "iam_state_metrics")
-		})
-		select {
-		case <-ctx.Done():
-			return nil
-		default:
-		}
-		if err != nil && r.logger != nil {
-			r.logger.WarnContext(ctx, "iam_metrics_leader_lock_failed", slog.String("error", err.Error()))
-		}
-		if acquired && err == nil {
-			return nil
-		}
-		timer := time.NewTimer(defaultStatePollInterval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil
-		case <-timer.C:
-		}
-	}
+	return r.poller.Run(ctx, "iam_state_metrics")
 }
 
 // Close idempotently unregisters the OTel state gauge callback.
@@ -362,12 +348,33 @@ func (r *Recorder) initInstruments(meter metric.Meter, logger *slog.Logger) {
 	logMetricErr(logger, metricWebAuthnCredRegistrations, err)
 }
 
-func registerStateGauges(
-	meter metric.Meter,
-	logger *slog.Logger,
-	poller *telemetry.PolledSnapshot[ports.StateMetricsSnapshot],
-) metric.Registration {
-	if poller == nil {
+func (r *Recorder) sampleStateMetrics(ctx context.Context) (ports.StateMetricsSnapshot, error) {
+	if r.sampler == nil {
+		return ports.StateMetricsSnapshot{}, nil
+	}
+	if r.leaderLock == nil {
+		snap, err := r.sampler(ctx)
+		if err == nil {
+			r.activeLeader.Store(true)
+		}
+		return snap, err
+	}
+	var snap ports.StateMetricsSnapshot
+	acquired, err := r.leaderLock(ctx, LeaderLockName, func(lockCtx context.Context) error {
+		var readErr error
+		snap, readErr = r.sampler(lockCtx)
+		return readErr
+	})
+	if err != nil {
+		r.activeLeader.Store(false)
+		return ports.StateMetricsSnapshot{}, err
+	}
+	r.activeLeader.Store(acquired)
+	return snap, nil
+}
+
+func (r *Recorder) registerStateGauges(meter metric.Meter, logger *slog.Logger) metric.Registration {
+	if r.poller == nil {
 		return nil
 	}
 	waitlistGauge, err := meter.Int64ObservableGauge(
@@ -395,34 +402,50 @@ func registerStateGauges(
 		return nil
 	}
 	reg, regErr := meter.RegisterCallback(func(_ context.Context, obs metric.Observer) error {
-		snap, ok := poller.Load()
+		if !r.activeLeader.Load() {
+			return nil
+		}
+		snap, ok := r.poller.Load()
 		if !ok {
 			return nil
 		}
-		for _, st := range []public.WaitlistStatus{
-			public.WaitlistWaiting,
-			public.WaitlistApproved,
-			public.WaitlistConverted,
-			public.WaitlistRejected,
-		} {
-			obs.ObserveInt64(waitlistGauge, snap.WaitlistByStatus[st], metric.WithAttributes(
-				attribute.String(metricAttrStatus, string(st)),
-			))
-		}
-		obs.ObserveFloat64(oldestAgeGauge, snap.OldestWaitingAgeSeconds)
-		for _, st := range []public.TeamStatus{
-			public.TeamActive,
-			public.TeamSuspended,
-			public.TeamPendingDeletion,
-		} {
-			obs.ObserveInt64(teamsGauge, snap.TeamsByStatus[st], metric.WithAttributes(
-				attribute.String(metricAttrStatus, string(st)),
-			))
-		}
+		observeStateSnapshot(obs, waitlistGauge, oldestAgeGauge, teamsGauge, snap)
 		return nil
 	}, waitlistGauge, oldestAgeGauge, teamsGauge)
 	logMetricErr(logger, "iam.state_gauges.callback", regErr)
+	if regErr != nil {
+		return nil
+	}
 	return reg
+}
+
+func observeStateSnapshot(
+	obs metric.Observer,
+	waitlistGauge metric.Int64ObservableGauge,
+	oldestAgeGauge metric.Float64ObservableGauge,
+	teamsGauge metric.Int64ObservableGauge,
+	snap ports.StateMetricsSnapshot,
+) {
+	for _, st := range []public.WaitlistStatus{
+		public.WaitlistWaiting,
+		public.WaitlistApproved,
+		public.WaitlistConverted,
+		public.WaitlistRejected,
+	} {
+		obs.ObserveInt64(waitlistGauge, snap.WaitlistByStatus[st], metric.WithAttributes(
+			attribute.String(metricAttrStatus, string(st)),
+		))
+	}
+	obs.ObserveFloat64(oldestAgeGauge, snap.OldestWaitingAgeSeconds)
+	for _, st := range []public.TeamStatus{
+		public.TeamActive,
+		public.TeamSuspended,
+		public.TeamPendingDeletion,
+	} {
+		obs.ObserveInt64(teamsGauge, snap.TeamsByStatus[st], metric.WithAttributes(
+			attribute.String(metricAttrStatus, string(st)),
+		))
+	}
 }
 
 func logMetricErr(logger *slog.Logger, instrument string, err error) {

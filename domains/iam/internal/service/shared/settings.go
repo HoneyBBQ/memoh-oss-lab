@@ -7,6 +7,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/config"
+	kcrypto "github.com/felinics/memoh/v2/kernel/crypto"
 )
 
 const (
@@ -56,7 +57,8 @@ type CustomerSettings struct {
 	PATRotationGraceSet     bool
 	PATMaxRotationGrace     time.Duration
 	TOTPIssuer              string
-	TOTPEncryptionKey       config.Secret
+	TOTPKeyring             *kcrypto.Keyring
+	LegacyTOTPKeys          []config.Secret
 	StepUpWindow            time.Duration
 	DefaultPersonalTeamName string
 	DefaultPasskeyNickname  string
@@ -205,6 +207,20 @@ func (s CustomerSettings) PATMaxRotationGraceOrDefault() time.Duration {
 		return s.PATMaxRotationGrace
 	}
 	return defaultPATMaxRotationGrace
+}
+
+// ExposeLegacyTOTPKeys exposes configured legacy raw TOTP secret materials for read-only fallback decryption.
+func (s CustomerSettings) ExposeLegacyTOTPKeys() []string {
+	if len(s.LegacyTOTPKeys) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(s.LegacyTOTPKeys))
+	for _, secret := range s.LegacyTOTPKeys {
+		if raw := secret.ExposeSecret(); raw != "" {
+			out = append(out, raw)
+		}
+	}
+	return out
 }
 
 func (s FederationSettings) StateTTLOrDefault() time.Duration {
