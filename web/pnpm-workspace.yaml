@@ -1,0 +1,13 @@
+packages:
+  - "packages/*"
+
+allowBuilds:
+  "@bufbuild/buf": true
+
+minimumReleaseAgeExclude:
+  - '@sentry/browser-utils@11.23.0'
+  - '@sentry/browser@11.23.0'
+  - '@sentry/core@11.23.0'
+  - '@sentry/feedback@11.23.0'
+  - '@sentry/replay-canvas@11.23.0'
+  - '@sentry/replay@11.23.0'

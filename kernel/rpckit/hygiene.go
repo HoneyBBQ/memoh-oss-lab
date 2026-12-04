@@ -1,0 +1,168 @@
+package rpckit
+
+import (
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"connectrpc.com/connect"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+
+	"github.com/felinics/memoh/v2/kernel/apperr"
+)
+
+const (
+	// CodeInvalidString is the canonical apperr code returned when an inbound protobuf string contains
+	// a NUL byte or malformed UTF-8.
+	CodeInvalidString = "rpc.invalid_string"
+
+	maxProtoHygieneDepth   = 64
+	maxViolationMapKeySize = 64
+	invalidStringMessage   = "request contains invalid NUL byte or malformed UTF-8"
+	violationInvalidString = "invalid_string"
+	violationInvalidDesc   = "must not contain NUL bytes or malformed UTF-8"
+	violationMaxDepth      = "max_depth"
+	violationMaxDepthDesc  = "nested message depth exceeds limit"
+)
+
+type hygieneStreamingHandlerConn struct {
+	connect.StreamingHandlerConn
+}
+
+// ValidateProtoMessage recursively verifies that every populated protobuf string field
+// (including nested messages, repeated lists, and map keys/values) is valid UTF-8 free of NUL bytes.
+func ValidateProtoMessage(msg proto.Message) error {
+	if msg == nil {
+		return nil
+	}
+	rm := msg.ProtoReflect()
+	if !rm.IsValid() {
+		return nil
+	}
+	return validateReflectMessage(rm, "", 0)
+}
+
+func (c *hygieneStreamingHandlerConn) Receive(msg any) error {
+	if err := c.StreamingHandlerConn.Receive(msg); err != nil {
+		return err
+	}
+	return validateInboundMessage(msg)
+}
+
+func validateInboundMessage(anyMsg any) error {
+	pm, ok := anyMsg.(proto.Message)
+	if !ok || pm == nil {
+		return nil
+	}
+	return ValidateProtoMessage(pm)
+}
+
+func validateReflectMessage(m protoreflect.Message, prefix string, depth int) error {
+	if !m.IsValid() {
+		return nil
+	}
+	if depth > maxProtoHygieneDepth {
+		field := prefix
+		if field == "" {
+			field = "request"
+		}
+		return apperr.New(apperr.KindInvalidInput, CodeInvalidString, invalidStringMessage).
+			WithViolation(field, violationMaxDepth, violationMaxDepthDesc)
+	}
+	var firstErr error
+	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		if err := validateReflectField(fd, v, joinFieldPath(prefix, string(fd.Name())), depth); err != nil {
+			firstErr = err
+			return false
+		}
+		return true
+	})
+	return firstErr
+}
+
+func validateReflectField(fd protoreflect.FieldDescriptor, v protoreflect.Value, path string, depth int) error {
+	if fd.IsList() {
+		return validateReflectList(fd, v.List(), path, depth)
+	}
+	if fd.IsMap() {
+		return validateReflectMap(fd, v.Map(), path, depth)
+	}
+	return validateReflectValue(fd.Kind(), v, path, depth)
+}
+
+func validateReflectList(fd protoreflect.FieldDescriptor, list protoreflect.List, path string, depth int) error {
+	kind := fd.Kind()
+	if kind != protoreflect.StringKind && kind != protoreflect.MessageKind && kind != protoreflect.GroupKind {
+		return nil
+	}
+	for i := range list.Len() {
+		itemPath := path + "[" + strconv.Itoa(i) + "]"
+		if err := validateReflectValue(kind, list.Get(i), itemPath, depth); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateReflectMap(fd protoreflect.FieldDescriptor, mp protoreflect.Map, path string, depth int) error {
+	keyKind := fd.MapKey().Kind()
+	valKind := fd.MapValue().Kind()
+	checkKey := keyKind == protoreflect.StringKind
+	checkVal := valKind == protoreflect.StringKind || valKind == protoreflect.MessageKind || valKind == protoreflect.GroupKind
+	if !checkKey && !checkVal {
+		return nil
+	}
+	var firstErr error
+	mp.Range(func(k protoreflect.MapKey, mv protoreflect.Value) bool {
+		if checkKey {
+			if err := validateProtoString(k.String(), path+".key"); err != nil {
+				firstErr = err
+				return false
+			}
+		}
+		if checkVal {
+			entryPath := formatMapEntryPath(path, k)
+			if err := validateReflectValue(valKind, mv, entryPath, depth); err != nil {
+				firstErr = err
+				return false
+			}
+		}
+		return true
+	})
+	return firstErr
+}
+
+func validateReflectValue(kind protoreflect.Kind, v protoreflect.Value, path string, depth int) error {
+	switch kind {
+	case protoreflect.StringKind:
+		return validateProtoString(v.String(), path)
+	case protoreflect.MessageKind, protoreflect.GroupKind:
+		return validateReflectMessage(v.Message(), path, depth+1)
+	default:
+		return nil
+	}
+}
+
+func validateProtoString(s, path string) error {
+	if strings.IndexByte(s, 0) < 0 && utf8.ValidString(s) {
+		return nil
+	}
+	return apperr.New(apperr.KindInvalidInput, CodeInvalidString, invalidStringMessage).
+		WithViolation(path, violationInvalidString, violationInvalidDesc)
+}
+
+func joinFieldPath(prefix, name string) string {
+	if prefix == "" {
+		return name
+	}
+	return prefix + "." + name
+}
+
+func formatMapEntryPath(path string, k protoreflect.MapKey) string {
+	keyStr := k.String()
+	if keyStr == "" || len(keyStr) > maxViolationMapKeySize || strings.IndexByte(keyStr, 0) >= 0 || !utf8.ValidString(keyStr) {
+		return path + ".value"
+	}
+	return path + "." + keyStr
+}

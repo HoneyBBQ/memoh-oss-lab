@@ -1,0 +1,101 @@
+package public
+
+// Stable machine-readable error codes owned by the IAM domain.
+const (
+	// CodeInvalidInput indicates invalid caller parameters in IAM.
+	CodeInvalidInput = "iam.invalid_input"
+	// CodeEmailTaken indicates the normalized email address is already registered.
+	CodeEmailTaken = "iam.email_taken"
+	// CodeTeamSlugTaken indicates the requested team slug is already in use.
+	CodeTeamSlugTaken = "iam.team_slug_taken"
+	// CodeTeamNotFound indicates the target team does not exist.
+	CodeTeamNotFound = "iam.team_not_found"
+	// CodeUserNotFound indicates the target user does not exist.
+	CodeUserNotFound = "iam.user_not_found"
+	// CodeMemberAlreadyExists indicates the user already belongs to the team.
+	CodeMemberAlreadyExists = "iam.member_already_exists"
+	// CodeTeamLimitExceeded indicates the user has reached the maximum owned team quota.
+	CodeTeamLimitExceeded = "iam.team_limit_exceeded"
+	// CodeRegistrationDisabled indicates self-service signup is currently disabled.
+	CodeRegistrationDisabled = "iam.registration_disabled"
+	// CodeStoreFailed indicates an unexpected persistence failure in IAM.
+	CodeStoreFailed = "iam.store_failed"
+	// CodeMemberNotFound indicates the target team membership does not exist.
+	CodeMemberNotFound = "iam.member_not_found"
+	// CodeOTPChallengeNotFound indicates the email OTP challenge does not exist or expired.
+	CodeOTPChallengeNotFound = "iam.otp_challenge_not_found"
+	// CodeWaitlistNotFound indicates the waitlist entry does not exist.
+	CodeWaitlistNotFound = "iam.waitlist_not_found"
+	// CodeWaitlistNotDecidable indicates the waitlist entry has already been decided.
+	CodeWaitlistNotDecidable = "iam.waitlist_not_decidable"
+	// CodeSessionNotFound indicates the requested session does not exist or is revoked.
+	CodeSessionNotFound = "iam.session_not_found"
+	// CodeInviteNotFound indicates the invitation does not exist or is no longer actionable.
+	CodeInviteNotFound = "iam.invite_not_found"
+	// CodeInvitationAlreadyPending indicates an unexpired pending invitation already exists for the email in the team.
+	CodeInvitationAlreadyPending = "iam.invitation_already_pending"
+	// CodeInviteNotPending indicates the invitation is not in PENDING state and cannot be resent.
+	CodeInviteNotPending = "iam.invite_not_pending"
+	// CodeKeyNotFound indicates the requested machine credential does not exist.
+	CodeKeyNotFound = "iam.key_not_found"
+	// CodeKeyNotRotatable indicates the credential state does not permit rotation.
+	CodeKeyNotRotatable = "iam.key_not_rotatable"
+)
+
+// Customer admission and lifecycle errors.
+const (
+	// CodeOTPInvalid indicates the submitted one-time code did not match.
+	CodeOTPInvalid = "iam.otp_invalid"
+	// CodeAdmissionDenied indicates signup admission policy rejected the caller.
+	CodeAdmissionDenied = "iam.admission_denied"
+	// CodeRateLimited indicates the operation exceeded its authentication rate limit.
+	CodeRateLimited = "iam.rate_limited"
+	// CodeRateLimiterUnavailable indicates the backing rate limiter could not be reached.
+	CodeRateLimiterUnavailable = "iam.rate_limiter_unavailable"
+	// CodeTeamForbidden indicates the caller lacks permission to act on the team.
+	CodeTeamForbidden = "iam.team_forbidden"
+	// CodeLastOwner indicates an action would leave the team without an active OWNER.
+	CodeLastOwner = "iam.last_owner"
+	// CodeUserInactive indicates the target user account is suspended or deleted.
+	CodeUserInactive = "iam.user_inactive"
+)
+
+// Identity lifecycle, factor and assurance errors.
+const (
+	// CodeStepUpRequired indicates a recent multi-factor verification is required to proceed.
+	CodeStepUpRequired = "iam.step_up_required"
+	// CodeEmailChangeInvalid indicates the email change token or verification code is invalid.
+	CodeEmailChangeInvalid = "iam.email_change_invalid"
+	// CodeEmailUnavailable indicates the requested email address cannot be claimed.
+	CodeEmailUnavailable = "iam.email_unavailable"
+	// CodeTeamRestoreUnavailable indicates the team is outside its restoration grace window.
+	CodeTeamRestoreUnavailable = "iam.team_restore_unavailable"
+	// CodeTeamInvalidState indicates the team lifecycle state prohibits the operation.
+	CodeTeamInvalidState = "iam.team_invalid_state"
+	// CodeUserInvalidState indicates the user lifecycle state prohibits the operation.
+	CodeUserInvalidState = "iam.user_invalid_state"
+	// CodeSoleOwnerMustTransferOrDeleteTeam indicates the user must transfer or delete owned teams first.
+	CodeSoleOwnerMustTransferOrDeleteTeam = "iam.sole_owner_must_transfer_or_delete_team"
+	// CodePasskeyCloned indicates WebAuthn sign-count verification detected a cloned authenticator.
+	CodePasskeyCloned = "iam.passkey_cloned" //nolint:gosec // Error code identifier, not a credential.
+	// CodePasskeyInvalid indicates a WebAuthn assertion or registration payload failed verification.
+	CodePasskeyInvalid = "iam.passkey_invalid"
+	// CodePasskeyNotFound indicates the passkey credential does not exist.
+	CodePasskeyNotFound = "iam.passkey_not_found"
+	// CodePasskeyAlreadyRegistered indicates the WebAuthn credential ID is already bound.
+	CodePasskeyAlreadyRegistered = "iam.passkey_already_registered" //nolint:gosec // Error code identifier, not a credential.
+	// CodeTOTPAlreadyEnabled indicates TOTP is already enrolled on the account.
+	CodeTOTPAlreadyEnabled = "iam.totp_already_enabled"
+	// CodeTOTPNotEnabled indicates the account has no active TOTP enrollment.
+	CodeTOTPNotEnabled = "iam.totp_not_enabled"
+	// CodeMFAInvalid indicates the submitted MFA verification response failed validation.
+	CodeMFAInvalid = "iam.mfa_invalid"
+	// CodeAntiLockout indicates the operation would remove the caller's last login method.
+	CodeAntiLockout = "iam.anti_lockout"
+	// CodeLastSuperadminProtected indicates an action would disable or demote the last active SUPERADMIN.
+	CodeLastSuperadminProtected = "iam.last_superadmin_protected"
+	// CodeStaffSelfMutationForbidden indicates a staff operator attempted to disable or demote their own account.
+	CodeStaffSelfMutationForbidden = "iam.staff_self_mutation_forbidden"
+	// CodeStaffRoleDominance indicates a staff operator attempted to mutate or assign a role outranking their own.
+	CodeStaffRoleDominance = "iam.staff_role_dominance"
+)

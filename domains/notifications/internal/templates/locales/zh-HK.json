@@ -1,0 +1,96 @@
+{
+  "_meta": {
+    "dir": "ltr"
+  },
+  "email": {
+    "common": {
+      "contact_help": "需要協助？請聯絡 {email}。",
+      "unsubscribe_notice": "您收到此郵件是因為您使用了 {app_name}。",
+      "unsubscribe_link": "退訂",
+      "cancel_change_link": "取消變更並登出所有裝置"
+    },
+    "auth_otp": {
+      "subject": "登入 {app_name} — 驗證碼 {code}",
+      "heading": "登入 {app_name}",
+      "lead": "輸入以下驗證碼完成登入。",
+      "text_code_line": "您的驗證碼為：{code}",
+      "expiry_note": {
+        "other": "驗證碼 {count} 分鐘內有效。如果這不是你本人的操作，可忽略此郵件。"
+      }
+    },
+    "email_change": {
+      "subject": "確認更換您的綁定電郵地址",
+      "heading": "確認更換綁定電郵",
+      "lead": "請輸入以下驗證碼以確認將帳號綁定電郵變更為 {new_email}。",
+      "text_code_line": "確認驗證碼：{code}",
+      "text_target_line": "目標電郵：{new_email}",
+      "expiry_note": {
+        "other": "驗證碼 {count} 分鐘內有效。如非本人發起，請立即檢查帳號安全設定並撤銷異常工作階段。"
+      }
+    },
+    "security_alert": {
+      "subject": "您的帳號發生安全變更",
+      "heading": "安全變更通知",
+      "lead": "您的帳號剛發生重要安全變更。",
+      "label_event": "變更摘要",
+      "label_time": "發生時間（UTC）",
+      "advice": "若非本人操作，請立即重設憑證並登出所有活躍工作階段。"
+    },
+    "break_glass": {
+      "subject": "[緊急] 職員 Break-Glass 緊急自批觸發",
+      "heading": "緊急：Break-Glass 緊急自批觸發",
+      "lead": "系統偵測到職員緊急 Break-Glass 自批操作。",
+      "label_operator": "操作員 ID",
+      "label_reason": "操作原因",
+      "review_note": "請於 24 小時內完成強制雙人獨立覆核。"
+    },
+    "team_invited": {
+      "subject_with_inviter": "{inviter_name} 邀請您加入 {app_name} 團隊「{team_name}」",
+      "subject_no_inviter": "邀請您加入 {app_name} 團隊「{team_name}」",
+      "heading": "加入 {app_name} 團隊「{team_name}」",
+      "body_with_inviter": "{inviter_name} 邀請您加入 {app_name} 上的團隊「{team_name}」。加入後，您可以和團隊成員一起協作。",
+      "body_no_inviter": "您獲邀加入 {app_name} 上的團隊「{team_name}」。加入後，您可以和團隊成員一起協作。",
+      "text_lead_with_inviter": "{inviter_name} 邀請您加入 {app_name} 上的團隊「{team_name}」。",
+      "text_lead_no_inviter": "您獲邀加入 {app_name} 上的團隊「{team_name}」。",
+      "cta": "接受邀請",
+      "ignore_note": "如果您不認識邀請人，可以忽略此郵件。"
+    },
+    "operational_notice": {
+      "default_cta": "查看詳情"
+    },
+    "waitlist_joined": {
+      "subject": "您已加入 {app_name} 候補名單",
+      "heading": "您已加入 {app_name} 候補名單",
+      "body": "感謝您註冊 {app_name}。我們正在分批開放存取。您的帳號開通後，我們會發郵件到這個電郵地址通知您。",
+      "cta": "了解 {app_name}",
+      "no_action_note": "在此期間，您不需要做任何事。"
+    },
+    "waitlist_approved": {
+      "subject": "您已通過 {app_name} 候補名單審核",
+      "heading": "您已通過 {app_name} 候補名單審核",
+      "body": "您早前加入了 {app_name} 的候補名單，現在帳號已經開通。用收到這封郵件的電郵地址登入，就能開始使用。",
+      "text_lead": "您已通過 {app_name} 候補名單審核，現在帳號已經開通。用收到這封郵件的電郵地址登入，就能開始使用。",
+      "cta": "登入 {app_name}",
+      "thanks_note": "感謝您的耐心等候。"
+    }
+  },
+  "inbox": {
+    "security_alert": {
+      "title": "您的 {app_name} 帳號發生安全變更",
+      "body": "{summary}（UTC：{occurred_at}）。如非本人操作，請立即登出活躍工作階段。"
+    }
+  },
+  "security_alert": {
+    "summary": {
+      "email_change_collision": "收到一次帳號電郵變更嘗試，但目標電郵已被其他帳號使用，申請已自動拒絕。",
+      "email_change_requested": "有人請求將您的登入電郵更改為 {new_email}。",
+      "email_changed": "您的主要登入電郵已成功變更為 {new_email}。",
+      "oauth_linked": "已連結第三方登入方式：{provider}。",
+      "oauth_unlinked": "已解除第三方登入方式：{provider}。",
+      "passkey_added": "您的帳號已新增一把通行密鑰（Passkey）。",
+      "passkey_removed": "您帳號上的一把通行密鑰（Passkey）已被移除。",
+      "totp_enabled": "已啟用雙重身分驗證器（TOTP）。",
+      "totp_disabled": "已停用雙重身分驗證器（TOTP）。"
+    }
+  }
+}

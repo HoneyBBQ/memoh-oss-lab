@@ -1,0 +1,26 @@
+{{- define "layout" -}}<!DOCTYPE html>
+<html lang="{{ .Locale }}" dir="{{ .Dir }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<title>{{ block "title" . }}{{ .Brand.AppName }}{{ end }}</title>
+</head>
+<body class="email-body">
+{{ if .Preheader }}<div class="preheader">{{ .Preheader }}</div>{{ end }}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" class="email-wrapper">
+<tbody>
+<tr><td align="center">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" class="email-container">
+<tbody>
+{{ block "content" . }}{{ end }}
+{{ template "footer" . }}
+</tbody>
+</table>
+</td></tr>
+</tbody>
+</table>
+</body>
+</html>
+{{- end -}}

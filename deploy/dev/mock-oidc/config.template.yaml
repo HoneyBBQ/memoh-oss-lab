@@ -1,0 +1,50 @@
+# Local development OIDC provider configuration template (Dex).
+# Placeholders (__MOCK_OIDC_PORT__, __PUBLIC_PORT__, __ADMIN_PORT__) are rendered
+# by the mock-oidc container entrypoint from environment variables.
+# Development use only -- never use these static credentials outside local/dev.
+
+issuer: http://127.0.0.1:__MOCK_OIDC_PORT__/default
+
+storage:
+  type: memory
+
+web:
+  http: 0.0.0.0:8080
+
+oauth2:
+  skipApprovalScreen: true
+
+enablePasswordDB: true
+
+# Default password for all local dev accounts below is: password
+staticPasswords:
+  - email: "superadmin@dev.memoh.ai"
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: "superadmin"
+    userID: "01900000-0000-7000-8000-000000000001"
+  - email: "founder@dev.memoh.ai"
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: "founder"
+    userID: "01900000-0000-7000-8000-000000000002"
+  - email: "admin@dev.memoh.ai"
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: "admin"
+    userID: "01900000-0000-7000-8000-000000000003"
+  - email: "member@dev.memoh.ai"
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: "member"
+    userID: "01900000-0000-7000-8000-000000000004"
+
+staticClients:
+  - id: memoh-staff-dev
+    name: "Memoh Dev Staff OIDC"
+    secret: dev-only-oidc-client-secret
+    redirectURIs:
+      - "http://localhost:__ADMIN_PORT__/admin/auth/v1/oidc/callback"
+      - "http://127.0.0.1:__ADMIN_PORT__/admin/auth/v1/oidc/callback"
+  - id: memoh-customer-dev
+    name: "Memoh Dev Customer OIDC"
+    secret: dev-only-oidc-client-secret
+    redirectURIs:
+      - "http://localhost:__PUBLIC_PORT__/auth/v1/oauth/oidc/callback"
+      - "http://127.0.0.1:__PUBLIC_PORT__/auth/v1/oauth/oidc/callback"

@@ -1,5 +1,8 @@
-# Public + cluster-internal OSS Protobuf modules.
-# Public/admin contracts live under proto/; S2S internal contracts live under proto_internal/.
+# Buf workspace for Memoh OSS Protobuf schemas.
+# - proto/: public customer-facing and staff-admin published API schemas.
+# - proto_internal/: cluster-internal service-to-service (S2S) schemas, split
+#   into a dedicated module with capability-named packages (e.g., memoh.iam.authz.v1)
+#   to avoid cross-language reserved keywords (internal/private/public).
 version: v2
 modules:
   - path: proto

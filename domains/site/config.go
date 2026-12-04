@@ -1,0 +1,84 @@
+// Package site implements the standalone edge capability discovery domain serving SiteService.GetSiteMeta.
+package site
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"unicode"
+
+	sitepub "github.com/felinics/memoh/v2/domains/site/public"
+	"github.com/felinics/memoh/v2/kernel/i18n"
+)
+
+// DefaultEdition is the standalone open-source edition identifier advertised by DefaultConfig.
+const DefaultEdition = "oss"
+
+// Config configures static deployment metadata served by SiteService.GetSiteMeta.
+type Config struct {
+	// Edition identifies the deployment distribution (defaults to DefaultEdition).
+	Edition string `json:"edition"`
+	// CellID optionally identifies the regional deployment cell; empty is valid in standalone OSS mode.
+	CellID string `json:"cell_id,omitzero"`
+	// DefaultLocale is the canonical default BCP-47 locale tag (defaults to en-US).
+	DefaultLocale string `json:"default_locale"`
+	// SupportedLocales lists all supported BCP-47 locale tags (defaults to [en-US, zh-CN]).
+	SupportedLocales []string `json:"supported_locales"`
+	// WaitlistEnabled sets the static fallback waitlist flag when no dynamic resolver is injected.
+	WaitlistEnabled bool `json:"waitlist_enabled,omitzero"`
+	// AuthMethods lists the advertised authentication methods (defaults to [email_otp]).
+	AuthMethods []string `json:"auth_methods"`
+	// Features lists static capability feature identifiers merged with module-contributed features.
+	Features []string `json:"features,omitzero"`
+	// ErrorTracking configures optional public client-side error tracking settings.
+	ErrorTracking *sitepub.ErrorTrackingConfig `json:"error_tracking,omitempty"`
+}
+
+// DefaultConfig returns production-safe standalone OSS defaults for the site domain.
+func DefaultConfig() Config {
+	return Config{
+		Edition:          DefaultEdition,
+		DefaultLocale:    i18n.LocaleEnUS,
+		SupportedLocales: []string{i18n.LocaleEnUS, i18n.LocaleZhCN},
+		AuthMethods:      []string{"email_otp"},
+	}
+}
+
+// Validate enforces site metadata invariants while keeping CellID optional in standalone OSS mode.
+func (c Config) Validate() error {
+	var errs []error
+	if strings.TrimSpace(c.Edition) == "" {
+		errs = append(errs, errors.New("site: edition is required"))
+	}
+	if cellID := strings.TrimSpace(c.CellID); cellID != "" && hasWhitespaceOrControl(cellID) {
+		errs = append(errs, fmt.Errorf("site: invalid cell_id %q", c.CellID))
+	}
+	defaultLocale := strings.TrimSpace(c.DefaultLocale)
+	if defaultLocale == "" {
+		errs = append(errs, errors.New("site: default_locale is required"))
+	} else if len(c.SupportedLocales) > 0 && !containsFoldTrimmed(c.SupportedLocales, defaultLocale) {
+		errs = append(errs, fmt.Errorf("site: default_locale %q must be present in supported_locales", c.DefaultLocale))
+	}
+	if c.ErrorTracking != nil {
+		if c.ErrorTracking.SampleRate < 0 || c.ErrorTracking.SampleRate > 1 {
+			errs = append(errs, errors.New("site: error_tracking.sample_rate must be between 0 and 1"))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func hasWhitespaceOrControl(s string) bool {
+	for _, r := range s {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsFoldTrimmed(list []string, target string) bool {
+	return slices.ContainsFunc(list, func(item string) bool {
+		return strings.EqualFold(strings.TrimSpace(item), target)
+	})
+}

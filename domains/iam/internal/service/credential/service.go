@@ -1,0 +1,113 @@
+// Package credential implements Team API keys, Personal Access Tokens, and inbound credential resolution.
+package credential
+
+import (
+	"crypto/sha256"
+	"sync"
+	"time"
+
+	"github.com/felinics/memoh/v2/domains/iam/internal/metrics"
+	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
+	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
+	"github.com/felinics/memoh/v2/kernel/db"
+)
+
+const (
+	credentialTouchWindow = time.Minute
+	credentialTouchLimit  = 4096
+	defaultCredListLimit  = 50
+	maxCredListLimit      = 200
+)
+
+type credentialTouches struct {
+	mu        sync.Mutex
+	until     map[[sha256.Size]byte]time.Time
+	nextSweep time.Time
+}
+
+// Deps bundles the narrow dependencies required by the credential service.
+type Deps struct {
+	Tx          db.TeamTransactor
+	GlobalTx    db.GlobalTransactor
+	GlobalRead  db.GlobalReader
+	GlobalExec  db.GlobalExec
+	Teams       ports.TeamRepository
+	Credentials ports.CredentialRepository
+	NegCache    ports.NegativeCache
+	Sessions    *shared.SessionHelper
+	Security    *shared.SecurityRecorder
+	Policy      *shared.Policy
+	Metrics     *metrics.Recorder
+	Clock       shared.Clock
+	Settings    shared.CustomerSettings
+}
+
+// Service orchestrates Team API keys, Personal Access Tokens, and inbound credential/access resolution.
+type Service struct {
+	tx          db.TeamTransactor
+	globalTx    db.GlobalTransactor
+	globalRead  db.GlobalReader
+	globalExec  db.GlobalExec
+	teams       ports.TeamRepository
+	credentials ports.CredentialRepository
+	negCache    ports.NegativeCache
+	sessions    *shared.SessionHelper
+	security    *shared.SecurityRecorder
+	policy      *shared.Policy
+	metrics     *metrics.Recorder
+	clock       shared.Clock
+	settings    shared.CustomerSettings
+	lastUsed    credentialTouches
+}
+
+func (t *credentialTouches) allow(digest [sha256.Size]byte, now time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if now.Before(t.until[digest]) {
+		return false
+	}
+	if !now.Before(t.nextSweep) {
+		for key, until := range t.until {
+			if !now.Before(until) {
+				delete(t.until, key)
+			}
+		}
+		t.nextSweep = now.Add(credentialTouchWindow)
+	}
+	if _, tracked := t.until[digest]; !tracked && len(t.until) >= credentialTouchLimit {
+		return false
+	}
+	if t.until == nil {
+		t.until = make(map[[sha256.Size]byte]time.Time)
+	}
+	t.until[digest] = now.Add(credentialTouchWindow)
+	return true
+}
+
+func (t *credentialTouches) forget(digest []byte) {
+	if len(digest) != sha256.Size {
+		return
+	}
+	t.mu.Lock()
+	delete(t.until, [sha256.Size]byte(digest))
+	t.mu.Unlock()
+}
+
+// New constructs a credential Service.
+func New(d Deps) *Service {
+	return &Service{
+		tx:          d.Tx,
+		globalTx:    d.GlobalTx,
+		globalRead:  d.GlobalRead,
+		globalExec:  d.GlobalExec,
+		teams:       d.Teams,
+		credentials: d.Credentials,
+		negCache:    d.NegCache,
+		sessions:    d.Sessions,
+		security:    d.Security,
+		policy:      d.Policy,
+		metrics:     d.Metrics,
+		clock:       d.Clock,
+		settings:    d.Settings,
+	}
+}

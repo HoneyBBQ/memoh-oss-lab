@@ -1,0 +1,96 @@
+{
+  "_meta": {
+    "dir": "ltr"
+  },
+  "email": {
+    "common": {
+      "contact_help": "需要帮助？请联系 {email}。",
+      "unsubscribe_notice": "您收到此邮件是因为您使用了 {app_name}。",
+      "unsubscribe_link": "退订",
+      "cancel_change_link": "取消换绑并退出所有设备"
+    },
+    "auth_otp": {
+      "subject": "登录 {app_name} — 验证码 {code}",
+      "heading": "登录 {app_name}",
+      "lead": "输入以下验证码完成登录。",
+      "text_code_line": "您的验证码为：{code}",
+      "expiry_note": {
+        "other": "验证码 {count} 分钟内有效。如果这不是你本人的操作，可忽略此邮件。"
+      }
+    },
+    "email_change": {
+      "subject": "确认更换您的绑定邮箱",
+      "heading": "确认更换绑定邮箱",
+      "lead": "请输入以下验证码以确认将账号绑定邮箱变更为 {new_email}。",
+      "text_code_line": "确认验证码：{code}",
+      "text_target_line": "目标邮箱：{new_email}",
+      "expiry_note": {
+        "other": "验证码 {count} 分钟内有效。如非本人发起，请立即检查账号安全设置并吊销异常会话。"
+      }
+    },
+    "security_alert": {
+      "subject": "您的账号发生安全变更",
+      "heading": "安全变更告警",
+      "lead": "您的账号刚刚发生重要安全变更。",
+      "label_event": "变更摘要",
+      "label_time": "发生时间（UTC）",
+      "advice": "若非本人操作，请立即重置凭证并清理活跃登录会话。"
+    },
+    "break_glass": {
+      "subject": "[紧急] 职员 Break-Glass 紧急自批触发",
+      "heading": "紧急：Break-Glass 紧急自批触发",
+      "lead": "系统检测到职员紧急 Break-Glass 自批操作。",
+      "label_operator": "操作员 ID",
+      "label_reason": "操作原因",
+      "review_note": "请在 24 小时内完成强制双人独立复核。"
+    },
+    "team_invited": {
+      "subject_with_inviter": "{inviter_name} 邀请您加入 {app_name} 团队「{team_name}」",
+      "subject_no_inviter": "邀请您加入 {app_name} 团队「{team_name}」",
+      "heading": "加入 {app_name} 团队「{team_name}」",
+      "body_with_inviter": "{inviter_name} 邀请您加入 {app_name} 上的团队「{team_name}」。加入后，您可以和团队成员一起协作。",
+      "body_no_inviter": "您受邀加入 {app_name} 上的团队「{team_name}」。加入后，您可以和团队成员一起协作。",
+      "text_lead_with_inviter": "{inviter_name} 邀请您加入团队「{team_name}」（{app_name}）。",
+      "text_lead_no_inviter": "有人邀请您加入团队「{team_name}」（{app_name}）。",
+      "cta": "接受邀请",
+      "ignore_note": "如果您不认识邀请人，可以忽略此邮件。"
+    },
+    "operational_notice": {
+      "default_cta": "查看详情"
+    },
+    "waitlist_joined": {
+      "subject": "您已加入 {app_name} 候补名单",
+      "heading": "您已加入 {app_name} 候补名单",
+      "body": "感谢您注册 {app_name}。我们正在分批开放访问。您的账号开通后，我们会发邮件到这个地址通知您。",
+      "cta": "了解 {app_name}",
+      "no_action_note": "在此期间，您不需要做任何事。"
+    },
+    "waitlist_approved": {
+      "subject": "您已通过 {app_name} 候补名单审核",
+      "heading": "您已通过 {app_name} 候补名单审核",
+      "body": "您之前加入了 {app_name} 的候补名单，现在账号已经开通。用收到这封邮件的邮箱登录，就能开始使用。",
+      "text_lead": "您已通过 {app_name} 候补名单审核，访问申请已通过，现在账号已经开通。用收到这封邮件的邮箱登录，就能开始使用。",
+      "cta": "登录 {app_name}",
+      "thanks_note": "感谢您的耐心等待。"
+    }
+  },
+  "inbox": {
+    "security_alert": {
+      "title": "您的 {app_name} 账号发生安全变更",
+      "body": "{summary}（UTC：{occurred_at}）。如非本人操作，请立即清理活跃登录会话。"
+    }
+  },
+  "security_alert": {
+    "summary": {
+      "email_change_collision": "收到一次账号邮箱换绑尝试，但目标邮箱已被其他账号占用，申请已自动拒绝。",
+      "email_change_requested": "有人请求将您的登录邮箱更改为 {new_email}。",
+      "email_changed": "您的主登录邮箱已成功变更为 {new_email}。",
+      "oauth_linked": "已关联第三方登录方式：{provider}。",
+      "oauth_unlinked": "已解除第三方登录方式：{provider}。",
+      "passkey_added": "您的账号已新增一把通行密钥（Passkey）。",
+      "passkey_removed": "您账号上的一把通行密钥（Passkey）已被移除。",
+      "totp_enabled": "已启用双因素身份验证器（TOTP）。",
+      "totp_disabled": "已停用双因素身份验证器（TOTP）。"
+    }
+  }
+}

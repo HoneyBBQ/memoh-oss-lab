@@ -1,14 +1,789 @@
-[tasks.test]
-description = "Run OSS Go tests"
-run = "GOWORK=off go test -race -count=1 ./..."
+# Standalone task runner and toolchain manifest for Memoh (github.com/felinics/memoh/v2).
+# Works identically inside the monorepo and when exported standalone via `git archive`.
 
-[tasks."proto:lint"]
-description = "Lint and format-check OSS protos"
-run = """
+[tools]
+go = "1.27.4"
+node = "26"
+pnpm = "11.5.2"
+buf = "1.72.0"
+sqlc = "1.31.1"
+golangci-lint = "2.15.0"
+"go:github.com/air-verse/air" = "1.65.3"
+"go:golang.org/x/vuln/cmd/govulncheck" = "1.6.0"
+"aqua:gitleaks/gitleaks" = "8.30.1"
+"aqua:google/osv-scanner" = "2.7.1"
+"aqua:rhysd/actionlint" = "1.7.12"
+"aqua:hadolint/hadolint" = "2.15.1"
+"aqua:zizmorcore/zizmor" = "1.33.1"
+
+[env]
+GOWORK = "off"
+PAGER = "cat"
+_.file = [".worktree.env", ".env.local"]
+
+# ---------------------------------------------------------------------------
+# Onboarding & Local Infrastructure
+# ---------------------------------------------------------------------------
+
+[tasks.setup]
+description = "Install web dependencies, configure local Git hooks, and verify toolchain health"
+run = [
+  "pnpm --dir web install --frozen-lockfile",
+  { task = "hooks:install" },
+  { task = "doctor" },
+]
+
+[tasks.doctor]
+description = "Check installed toolchain versions, Docker status, and active local port overrides"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "=== Memoh Toolchain Doctor (GOWORK=${GOWORK:-unset}) ==="
+missing=0
+for tool in go node pnpm buf sqlc golangci-lint air govulncheck git docker; do
+  if command -v "${tool}" >/dev/null 2>&1; then
+    case "${tool}" in
+      go)            ver="$(go version)" ;;
+      node)          ver="$(node --version)" ;;
+      pnpm)          ver="pnpm $(pnpm --version)" ;;
+      buf)           ver="buf $(buf --version)" ;;
+      sqlc)          ver="sqlc $(sqlc version)" ;;
+      golangci-lint) ver="$(golangci-lint --version | head -n 1)" ;;
+      air)           ver="air $(air -v 2>&1 | grep -Eo 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || echo installed)" ;;
+      govulncheck)   ver="$(govulncheck -version 2>&1 | tr '\n' ' ' | sed -E 's/[[:space:]]+/ /g; s/ $//' || echo installed)" ;;
+      git)           ver="$(git --version)" ;;
+      docker)        ver="$(docker --version)" ;;
+    esac
+    printf "  [ok]   %-15s %s\n" "${tool}" "${ver}"
+  else
+    printf "  [miss] %-15s not found in PATH\n" "${tool}"
+    missing=1
+  fi
+done
+
+if command -v docker >/dev/null 2>&1; then
+  if docker compose version >/dev/null 2>&1; then
+    printf "  [ok]   %-15s %s\n" "docker-compose" "$(docker compose version --short 2>/dev/null || docker compose version | head -n 1)"
+  else
+    printf "  [warn] %-15s docker compose plugin not available\n" "docker-compose"
+  fi
+  if docker info >/dev/null 2>&1; then
+    printf "  [ok]   %-15s daemon reachable\n" "docker-daemon"
+  else
+    printf "  [warn] %-15s daemon not running (required for dev stack and integration tests)\n" "docker-daemon"
+  fi
+fi
+
+if [ -f .worktree.env ]; then
+  printf "  [info] %-15s loaded (%s)\n" ".worktree.env" "${COMPOSE_PROJECT_NAME:-memoh-dev}"
+else
+  printf "  [info] %-15s default ports (run 'mise run worktree:env' for parallel worktrees)\n" "ports"
+fi
+
+if [ "${missing}" -ne 0 ]; then
+  echo "doctor: one or more required tools are missing; run 'mise install'" >&2
+  exit 1
+fi
+'''
+
+[tasks.dev]
+description = "Start local PG18 (6 roles), Redis 8, Mailpit, RustFS S3, and Mock OIDC"
+run = "docker compose -f deploy/dev/compose.yaml up -d --wait"
+
+[tasks."dev:obs"]
+description = "Start local dev stack plus Grafana OTEL-LGTM observability profile"
+run = "docker compose -f deploy/dev/compose.yaml --profile obs up -d --wait"
+
+[tasks."dev:docker"]
+description = "Build and start the containerized memoh-oss app profile alongside local dependencies"
+run = "docker compose -f deploy/dev/compose.yaml --profile app up -d --build"
+
+[tasks."dev:down"]
+description = "Stop local dev, observability, and containerized app services"
+run = "docker compose -f deploy/dev/compose.yaml --profile obs --profile app down"
+
+[tasks."dev:logs"]
+description = "Tail local Docker Compose logs (optional SERVICE=<name>)"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+if [ -n "${SERVICE:-}" ]; then
+  exec docker compose -f deploy/dev/compose.yaml --profile obs --profile app logs -f --tail=100 "${SERVICE}"
+fi
+exec docker compose -f deploy/dev/compose.yaml --profile obs --profile app logs -f --tail=100
+'''
+
+[tasks."dev:urls"]
+description = "Print local service endpoints and web UI URLs (honors .worktree.env)"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+cat <<EOF
+=== Memoh Local Endpoints (${COMPOSE_PROJECT_NAME:-memoh-dev}) ===
+  Public API   : http://127.0.0.1:${DEV_PUBLIC_PORT:-18080}  (/healthz, /readyz)
+  Admin API    : http://127.0.0.1:${DEV_ADMIN_PORT:-18081}
+  Internal RPC : http://127.0.0.1:${DEV_INTERNAL_PORT:-19090}
+  pprof        : http://127.0.0.1:${DEV_PPROF_PORT:-6060}/debug/pprof/
+  PostgreSQL   : postgres://role_app_tenant:app_tenant_dev@127.0.0.1:${DEV_PG_PORT:-15432}/memoh?sslmode=disable
+  Redis        : 127.0.0.1:${DEV_REDIS_PORT:-16379}
+  Mailpit UI   : http://127.0.0.1:${DEV_MAILPIT_HTTP_PORT:-18025}  (SMTP 127.0.0.1:${DEV_MAILPIT_SMTP_PORT:-11025})
+  RustFS S3    : http://127.0.0.1:${DEV_S3_PORT:-19000}  (Console http://127.0.0.1:${DEV_S3_CONSOLE_PORT:-19001})
+  Mock OIDC    : http://127.0.0.1:${DEV_MOCK_OIDC_PORT:-18095}/default
+  Grafana LGTM : http://127.0.0.1:${DEV_GRAFANA_PORT:-13000}  (OTLP gRPC :${DEV_OTLP_GRPC_PORT:-14317} / HTTP :${DEV_OTLP_HTTP_PORT:-14318})
+EOF
+'''
+
+[tasks."worktree:env"]
+description = "Generate deterministic isolated ports in .worktree.env (optional SLOT=0..29)"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+
+wt_name="$(basename "$(pwd)")"
+wt_slug="$(printf '%s' "${wt_name}" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+wt_slug="${wt_slug:-default}"
+
+if [ -n "${SLOT:-}" ]; then
+  if ! [[ "${SLOT}" =~ ^[0-9]+$ ]] || [ "${SLOT}" -gt 29 ]; then
+    echo "worktree:env: SLOT must be an integer between 0 and 29 (got '${SLOT}')" >&2
+    exit 1
+  fi
+  slot="${SLOT}"
+else
+  hash_val="$(printf '%s' "${wt_name}" | cksum | awk '{print $1}')"
+  slot="$(( (hash_val % 29) + 1 ))"
+fi
+
+offset="$(( slot * 200 ))"
+pg_port="$(( 15432 + offset ))"
+redis_port="$(( 16379 + offset ))"
+mailpit_smtp_port="$(( 11025 + offset ))"
+mailpit_http_port="$(( 18025 + offset ))"
+s3_port="$(( 19000 + offset ))"
+s3_console_port="$(( 19001 + offset ))"
+mock_oidc_port="$(( 18095 + offset ))"
+public_port="$(( 18080 + offset ))"
+admin_port="$(( 18081 + offset ))"
+internal_port="$(( 19090 + offset ))"
+grafana_port="$(( 13000 + offset ))"
+otlp_grpc_port="$(( 14317 + offset ))"
+otlp_http_port="$(( 14318 + offset ))"
+pprof_port="$(( 6060 + offset ))"
+project_name="memoh-wt-${wt_slug}-s${slot}"
+
+cat > .worktree.env <<EOF
+# Generated by 'mise run worktree:env' (worktree=${wt_name}, slot=${slot}, offset=+${offset}).
+# Do not commit this file.
+COMPOSE_PROJECT_NAME=${project_name}
+DEV_PG_PORT=${pg_port}
+DEV_REDIS_PORT=${redis_port}
+DEV_MAILPIT_SMTP_PORT=${mailpit_smtp_port}
+DEV_MAILPIT_HTTP_PORT=${mailpit_http_port}
+DEV_S3_PORT=${s3_port}
+DEV_S3_CONSOLE_PORT=${s3_console_port}
+DEV_MOCK_OIDC_PORT=${mock_oidc_port}
+DEV_PUBLIC_PORT=${public_port}
+DEV_ADMIN_PORT=${admin_port}
+DEV_INTERNAL_PORT=${internal_port}
+DEV_GRAFANA_PORT=${grafana_port}
+DEV_OTLP_GRPC_PORT=${otlp_grpc_port}
+DEV_OTLP_HTTP_PORT=${otlp_http_port}
+DEV_PPROF_PORT=${pprof_port}
+MEMOH_PUBLIC_HTTP__ADDR=:${public_port}
+MEMOH_ADMIN_HTTP__ADDR=:${admin_port}
+MEMOH_INTERNAL_RPC__HTTP__ADDR=:${internal_port}
+MEMOH_DIAGNOSTICS__PPROF_ADDR=127.0.0.1:${pprof_port}
+MEMOH_DB__DSN=postgres://role_app_tenant:app_tenant_dev@127.0.0.1:${pg_port}/memoh?sslmode=disable
+MEMOH_ADMIN_DB__DSN=postgres://role_admin_ro:admin_ro_dev@127.0.0.1:${pg_port}/memoh?sslmode=disable
+MEMOH_ADMIN_RW_DB__DSN=postgres://role_admin_rw:admin_rw_dev@127.0.0.1:${pg_port}/memoh?sslmode=disable
+MEMOH_WORKER_DB__DSN=postgres://role_worker:worker_dev@127.0.0.1:${pg_port}/memoh?sslmode=disable
+MEMOH_MIGRATOR__DSN=postgres://role_migrator:migrator_dev@127.0.0.1:${pg_port}/memoh?sslmode=disable
+MEMOH_REDIS__ADDRS=127.0.0.1:${redis_port}
+MEMOH_NOTIFICATIONS__SMTP__PORT=${mailpit_smtp_port}
+MEMOH_IAM__PUBLIC_BASE_URL=http://localhost:${public_port}
+MEMOH_IAM__ADMIN_BASE_URL=http://localhost:${admin_port}
+MEMOH_NOTIFICATIONS__PUBLIC_BASE_URL=http://localhost:${public_port}
+EOF
+
+echo "Wrote .worktree.env (project=${project_name}, slot=${slot}, public=:${public_port}, pg=:${pg_port}, mailpit=:${mailpit_http_port})"
+'''
+
+[tasks."hooks:install"]
+description = "Configure Git core.hooksPath to .githooks when present"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  echo "hooks:install: not inside a Git worktree; skipping"
+  exit 0
+fi
+top="$(git rev-parse --show-toplevel)"
+if [ -d "${top}/.githooks" ]; then
+  git config core.hooksPath .githooks
+  echo "Configured git core.hooksPath=.githooks"
+else
+  echo "hooks:install: no .githooks directory found at ${top}; skipping"
+fi
+'''
+
+# ---------------------------------------------------------------------------
+# Database & Runtime
+# ---------------------------------------------------------------------------
+
+[tasks.up]
+description = "Start local infra (OBS=1 for Grafana), seed fixtures, and run memoh-oss with Air (WATCH=0 to disable reload)"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "${OBS:-0}" = "1" ]; then
+  docker compose -f deploy/dev/compose.yaml --profile obs up -d --wait
+else
+  docker compose -f deploy/dev/compose.yaml up -d --wait
+fi
+
+cfg="${CONFIG:-}"
+if [ -z "${cfg}" ]; then
+  if [ -f deploy/dev/configs/oss.local.yaml ]; then
+    cfg="deploy/dev/configs/oss.local.yaml"
+  else
+    cfg="deploy/dev/configs/oss.yaml"
+  fi
+fi
+
+export DEV_CONFIG="${cfg}"
+go run ./cmd/seed -config "${cfg}" -profile="${PROFILE:-rich}"
+
+if [ "${WATCH:-1}" = "0" ]; then
+  exec go run ./cmd/memoh-oss -config "${cfg}"
+fi
+exec air -c .air.toml
+'''
+
+[tasks.seed]
+description = "Run migrations and load idempotent dev fixtures (PROFILE=rich|minimal, JSON=1)"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+
+cfg="${CONFIG:-}"
+if [ -z "${cfg}" ]; then
+  if [ -f deploy/dev/configs/oss.local.yaml ]; then
+    cfg="deploy/dev/configs/oss.local.yaml"
+  else
+    cfg="deploy/dev/configs/oss.yaml"
+  fi
+fi
+
+args=(-config "${cfg}" -profile="${PROFILE:-rich}")
+if [ "${JSON:-0}" = "1" ]; then
+  args+=(-json)
+fi
+go run ./cmd/seed "${args[@]}"
+'''
+
+[tasks."db:reset"]
+description = "Non-interactively wipe local volumes, restart stack, and re-seed fixtures"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+docker compose -f deploy/dev/compose.yaml --profile obs --profile app down -v
+docker compose -f deploy/dev/compose.yaml up -d --wait
+mise run seed
+'''
+
+[tasks."db:query"]
+description = "Run a non-interactive SQL query against local PG18 (SQL='...', ROLE=role_admin_ro, optional TEAM_ID=...)"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ -z "${SQL:-}" ]; then
+  echo "Usage: SQL='SELECT count(*) FROM public.iam_users;' [ROLE=role_admin_ro] [TEAM_ID=<uuid>] mise run db:query" >&2
+  exit 1
+fi
+
+role="${ROLE:-role_admin_ro}"
+case "${role}" in
+  postgres)        pw="postgres_dev" ;;
+  role_migrator)   pw="migrator_dev" ;;
+  role_app_tenant) pw="app_tenant_dev" ;;
+  role_admin_ro)   pw="admin_ro_dev" ;;
+  role_admin_rw)   pw="admin_rw_dev" ;;
+  role_worker)     pw="worker_dev" ;;
+  *)
+    echo "db:query: unsupported ROLE '${role}' (expected postgres, role_migrator, role_app_tenant, role_admin_ro, role_admin_rw, or role_worker)" >&2
+    exit 1
+    ;;
+esac
+
+if [ -n "${TEAM_ID:-}" ]; then
+  exec docker compose -f deploy/dev/compose.yaml exec -T \
+    -e PAGER=cat -e PGPASSWORD="${pw}" postgres \
+    psql -X -v ON_ERROR_STOP=1 -U "${role}" -d memoh \
+    -c "BEGIN; SELECT set_config('app.team_id', '${TEAM_ID}', true); ${SQL}; COMMIT;"
+fi
+
+exec docker compose -f deploy/dev/compose.yaml exec -T \
+  -e PAGER=cat -e PGPASSWORD="${pw}" postgres \
+  psql -X -v ON_ERROR_STOP=1 -U "${role}" -d memoh -c "${SQL}"
+'''
+
+[tasks.psql]
+description = "Open interactive psql shell against local PG18 (ROLE=postgres|role_admin_ro|role_app_tenant|...)"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+role="${ROLE:-postgres}"
+case "${role}" in
+  postgres)        pw="postgres_dev" ;;
+  role_migrator)   pw="migrator_dev" ;;
+  role_app_tenant) pw="app_tenant_dev" ;;
+  role_admin_ro)   pw="admin_ro_dev" ;;
+  role_admin_rw)   pw="admin_rw_dev" ;;
+  role_worker)     pw="worker_dev" ;;
+  *)
+    echo "psql: unsupported ROLE '${role}'" >&2
+    exit 1
+    ;;
+esac
+exec docker compose -f deploy/dev/compose.yaml exec \
+  -e PAGER=cat -e PGPASSWORD="${pw}" postgres \
+  psql -X -U "${role}" -d memoh
+'''
+
+[tasks."redis:cli"]
+description = "Open interactive redis-cli against local Redis 8"
+run = "docker compose -f deploy/dev/compose.yaml exec redis redis-cli"
+
+[tasks."jobs:status"]
+description = "Inspect River background job counts by queue and state"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+docker compose -f deploy/dev/compose.yaml exec -T \
+  -e PAGER=cat -e PGPASSWORD=postgres_dev postgres \
+  psql -X -v ON_ERROR_STOP=1 -U postgres -d memoh -c \
+  "SELECT queue, state, count(*) AS jobs, min(scheduled_at) AS oldest_scheduled_at, max(attempted_at) AS latest_attempt_at FROM public.river_job GROUP BY queue, state ORDER BY queue, state;"
+'''
+
+# ---------------------------------------------------------------------------
+# Simulator & Email Pipeline
+# ---------------------------------------------------------------------------
+
+[tasks.sim]
+description = "Run devsim scenarios against local stack (SCENARIO=all|auth-onboarding|email-gallery, JSON=1)"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+
+cfg="${CONFIG:-}"
+if [ -z "${cfg}" ]; then
+  if [ -f deploy/dev/configs/oss.local.yaml ]; then
+    cfg="deploy/dev/configs/oss.local.yaml"
+  else
+    cfg="deploy/dev/configs/oss.yaml"
+  fi
+fi
+
+args=(
+  -scenario="${SCENARIO:-all}"
+  -config="${cfg}"
+  -base-url="http://127.0.0.1:${DEV_PUBLIC_PORT:-18080}"
+  -admin-url="http://127.0.0.1:${DEV_ADMIN_PORT:-18081}"
+  -internal-url="http://127.0.0.1:${DEV_INTERNAL_PORT:-19090}"
+  -mailpit-url="http://127.0.0.1:${DEV_MAILPIT_HTTP_PORT:-18025}"
+  -smtp-addr="127.0.0.1:${DEV_MAILPIT_SMTP_PORT:-11025}"
+)
+if [ "${JSON:-0}" = "1" ]; then
+  args+=(-json)
+fi
+go run ./tools/devsim "${args[@]}"
+'''
+
+[tasks."sim:load"]
+description = "Run bounded continuous devsim load against dedicated local sim-load tenant (RPS=2, DURATION=5m)"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+
+cfg="${CONFIG:-}"
+if [ -z "${cfg}" ]; then
+  if [ -f deploy/dev/configs/oss.local.yaml ]; then
+    cfg="deploy/dev/configs/oss.local.yaml"
+  else
+    cfg="deploy/dev/configs/oss.yaml"
+  fi
+fi
+
+args=(
+  -continuous
+  -rps="${RPS:-2}"
+  -duration="${DURATION:-5m}"
+  -config="${cfg}"
+  -base-url="http://127.0.0.1:${DEV_PUBLIC_PORT:-18080}"
+  -admin-url="http://127.0.0.1:${DEV_ADMIN_PORT:-18081}"
+  -internal-url="http://127.0.0.1:${DEV_INTERNAL_PORT:-19090}"
+  -mailpit-url="http://127.0.0.1:${DEV_MAILPIT_HTTP_PORT:-18025}"
+  -smtp-addr="127.0.0.1:${DEV_MAILPIT_SMTP_PORT:-11025}"
+)
+if [ "${JSON:-0}" = "1" ]; then
+  args+=(-json)
+fi
+go run ./tools/devsim "${args[@]}"
+'''
+
+[tasks."email:gen"]
+description = "Compile email templates with deterministic CSS inlining"
+sources = [
+  "domains/notifications/internal/templates/src/**/*",
+  "tools/emailcompile/**/*.go",
+]
+outputs = ["domains/notifications/internal/templates/dist/**/*"]
+run = "go run ./tools/emailcompile -src domains/notifications/internal/templates/src -out domains/notifications/internal/templates/dist"
+
+[tasks."email:check"]
+description = "Verify compiled email templates have zero drift"
+run = "go run ./tools/emailcompile -check -src domains/notifications/internal/templates/src -out domains/notifications/internal/templates/dist"
+
+[tasks."email:audit"]
+description = "Render all built-in emails to Mailpit and run caniemail HTML compatibility checks"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+
+cfg="${CONFIG:-}"
+if [ -z "${cfg}" ]; then
+  if [ -f deploy/dev/configs/oss.local.yaml ]; then
+    cfg="deploy/dev/configs/oss.local.yaml"
+  else
+    cfg="deploy/dev/configs/oss.yaml"
+  fi
+fi
+
+go run ./tools/devsim \
+  -scenario=email-gallery \
+  -json \
+  -config="${cfg}" \
+  -min-html-score="${MIN_HTML_SCORE:-85}" \
+  -mailpit-url="http://127.0.0.1:${DEV_MAILPIT_HTTP_PORT:-18025}" \
+  -smtp-addr="127.0.0.1:${DEV_MAILPIT_SMTP_PORT:-11025}"
+'''
+
+# ---------------------------------------------------------------------------
+# Code Generation & Scaffolding
+# ---------------------------------------------------------------------------
+
+[tasks.gen]
+description = "Regenerate Protobuf, Web SDK, sqlc, email templates, and config JSON schemas"
+run = [
+  { task = "proto:gen" },
+  { task = "sqlc:gen" },
+  { task = "email:gen" },
+  { task = "config-schema:gen" },
+]
+
+[tasks."proto:gen"]
+description = "Generate Go and TypeScript Protobuf/ConnectRPC stubs"
+sources = [
+  "buf.yaml",
+  "buf.gen.yaml",
+  "proto/**/*.proto",
+  "proto_internal/**/*.proto",
+]
+outputs = [
+  "gen/proto/**/*",
+  "web/packages/api-sdk/src/gen/**/*",
+]
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+buf generate
+if [ ! -d web/node_modules ]; then
+  pnpm --dir web install --frozen-lockfile
+fi
+pnpm --dir web run generate
+'''
+
+[tasks."proto:check"]
+description = "Verify buf format, buf lint, and zero drift in Go/Web generated Protobuf stubs"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
 buf format -d --exit-code
 buf lint
-"""
+if [ ! -d web/node_modules ]; then
+  pnpm --dir web install --frozen-lockfile
+fi
+tmpdir="$(mktemp -d)"
+trap 'rm -rf "${tmpdir}"' EXIT
+cp -R gen/proto "${tmpdir}/before-go"
+cp -R web/packages/api-sdk/src/gen "${tmpdir}/before-web"
+buf generate
+pnpm --dir web run generate
+diff -ru "${tmpdir}/before-go" gen/proto
+diff -ru "${tmpdir}/before-web" web/packages/api-sdk/src/gen
+'''
+
+[tasks."proto:descriptor"]
+description = "Build binary Protobuf FileDescriptorSet into tmp/oss-descriptor.binpb"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p tmp
+buf build -o tmp/oss-descriptor.binpb
+'''
+
+[tasks."sqlc:gen"]
+description = "Generate type-safe pgx/v5 store code via sqlc"
+sources = [
+  "sqlc.yaml",
+  "db/migrations/**/*.sql",
+  "domains/**/queries/**/*.sql",
+]
+outputs = ["domains/**/sqlcgen/**/*.go"]
+run = "sqlc generate"
+
+[tasks."sqlc:check"]
+description = "Verify generated sqlc query code has zero drift"
+run = "sqlc diff"
+
+[tasks."config-schema:gen"]
+description = "Export config JSON schemas into deploy/dev/configs/schemas"
+sources = [
+  "bootstrap/**/*.go",
+  "kernel/**/*.go",
+  "domains/*/config.go",
+  "cmd/config-schema-export/**/*.go",
+]
+outputs = ["deploy/dev/configs/schemas/**/*.json"]
+run = "go run ./cmd/config-schema-export -out deploy/dev/configs"
+
+[tasks."config-schema:check"]
+description = "Verify exported config JSON schemas have zero drift"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+tmpdir="$(mktemp -d)"
+trap 'rm -rf "${tmpdir}"' EXIT
+go run ./cmd/config-schema-export -out "${tmpdir}"
+diff -ru deploy/dev/configs/schemas "${tmpdir}/schemas"
+'''
+
+[tasks."migration:lint"]
+description = "Verify SQL migration lock safety, FORCE RLS, and query domain boundaries"
+run = "go run ./tools/migrationlint -migrations db/migrations -domains domains"
+
+[tasks."migration:new"]
+description = "Scaffold a timestamped Goose SQL migration under db/migrations (NAME=<slug>)"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+if [ -z "${NAME:-}" ]; then
+  echo "Usage: NAME=<snake_case_name> mise run migration:new" >&2
+  exit 1
+fi
+if ! [[ "${NAME}" =~ ^[a-z][a-z0-9_]*$ ]]; then
+  echo "migration:new: NAME must match ^[a-z][a-z0-9_]*$ (got '${NAME}')" >&2
+  exit 1
+fi
+ts="$(date -u +%Y%m%d%H%M%S)"
+file="db/migrations/${ts}_${NAME}.sql"
+cat > "${file}" <<'EOF'
+-- +goose Up
+-- +goose StatementBegin
+SET lock_timeout = '3s';
+
+-- Add forward DDL statements here.
+-- Remember: every tenant-scoped table with team_id must ENABLE and FORCE ROW LEVEL SECURITY.
+-- +goose StatementEnd
+
+-- +goose Down
+-- +goose StatementBegin
+SET lock_timeout = '3s';
+
+-- Add rollback DDL statements here.
+-- +goose StatementEnd
+EOF
+echo "Created ${file}"
+'''
+
+[tasks."domain:new"]
+description = "Scaffold a new domain and Protobuf contract from domains/_template (NAME=<domain> [PREFIX=<prefix>])"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+if [ -z "${NAME:-}" ]; then
+  echo "Usage: NAME=<domain> [PREFIX=<prefix>] mise run domain:new" >&2
+  exit 1
+fi
+args=(-name "${NAME}")
+if [ -n "${PREFIX:-}" ]; then
+  args+=(-prefix "${PREFIX}")
+fi
+go run ./tools/scaffold "${args[@]}"
+buf generate
+'''
+
+[tasks."mod-tidy:check"]
+description = "Verify go.mod and go.sum tidiness"
+run = "go mod tidy -diff"
+
+[tasks.tidy]
+description = "Run go mod tidy"
+run = "go mod tidy"
+
+# ---------------------------------------------------------------------------
+# Format, Lint, Security, Test & Web
+# ---------------------------------------------------------------------------
+
+[tasks.fmt]
+description = "Format Go sources (gofumpt/gci via golangci-lint fmt) and Protobuf schemas"
+run = [
+  "golangci-lint fmt ./...",
+  "buf format -w",
+]
+
+[tasks."fmt:check"]
+description = "Verify Go sources (gofumpt/gci) and Protobuf schemas have zero formatting drift"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+diff_out="$(golangci-lint fmt -d ./... ./domains/_template/...)"
+if [ -n "${diff_out}" ]; then
+  printf '%s\n' "${diff_out}" >&2
+  echo "fmt:check: Go formatting drift detected; run 'mise run fmt'" >&2
+  exit 1
+fi
+buf format -d --exit-code
+'''
+
+[tasks."ci:lint"]
+description = "Lint GitHub Actions workflows, Dockerfiles, and shell scripts"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+if [ -d .github/workflows ]; then
+  actionlint .github/workflows/*.yml
+  zizmor --no-progress .github/workflows
+fi
+if [ -f Dockerfile ]; then
+  hadolint Dockerfile
+fi
+if command -v shellcheck >/dev/null 2>&1; then
+  sh_files=()
+  for f in scripts/*.sh .githooks/*; do
+    [ -f "${f}" ] && sh_files+=("${f}")
+  done
+  if [ -n "${sh_files[*]:-}" ]; then
+    shellcheck "${sh_files[@]}"
+  fi
+fi
+'''
+
+[tasks.lint]
+description = "Run SQL migration lint and golangci-lint v2 (including domains/_template)"
+run = [
+  { task = "migration:lint" },
+  "golangci-lint run ./... ./domains/_template/...",
+]
+
+[tasks."lint:diff"]
+description = "Run incremental golangci-lint v2 against changed lines (BASE_REV=HEAD~1)"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+rev="${BASE_REV:-HEAD~1}"
+if ! git rev-parse --verify "${rev}" >/dev/null 2>&1; then
+  rev="HEAD"
+fi
+golangci-lint run --new-from-rev="${rev}" ./...
+'''
+
+[tasks."test:fast"]
+description = "Run fast -short -race unit, policy, and offline bootstrap tests (no Docker)"
+run = "go test -short -race ./... ./domains/_template ./domains/_template/public ./domains/_template/internal/..."
+
+[tasks.test]
+description = "Build binaries and run full -race test suite (including domains/_template and integration tests)"
+run = [
+  "go build ./cmd/...",
+  "go test -race -count=1 ./... ./domains/_template ./domains/_template/public ./domains/_template/internal/...",
+]
+
+[tasks."web:check"]
+description = "Verify frontend frozen lockfile, TypeScript typecheck, and unit tests"
+run = [
+  "pnpm --dir web install --frozen-lockfile",
+  "pnpm --dir web run typecheck",
+  "pnpm --dir web test",
+]
+
+[tasks."sec:osv"]
+description = "Scan Go modules and pnpm lockfiles against the OSV vulnerability database"
+run = "osv-scanner scan source --config .osv-scanner.toml -r ."
+
+[tasks."sec:check"]
+description = "Run Go reachability scan (govulncheck), high-severity pnpm audit, and OSV-Scanner"
+run = [
+  "go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./...",
+  "pnpm --dir web audit --audit-level=high",
+  { task = "sec:osv" },
+]
+
+[tasks."sec:secrets"]
+description = "Scan repository for leaked secrets via gitleaks (supports GITLEAKS_LOG_OPTS for PR commit ranges)"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+mode="dir"
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  mode="git"
+fi
+args=(--no-banner --config .gitleaks.toml)
+if [ "${mode}" = "git" ] && [ -n "${GITLEAKS_LOG_OPTS:-}" ]; then
+  args+=(--log-opts "${GITLEAKS_LOG_OPTS}")
+fi
+if command -v gitleaks >/dev/null 2>&1; then
+  if [ "${mode}" = "git" ]; then
+    gitleaks git "${args[@]}"
+  else
+    gitleaks dir "${args[@]}" .
+  fi
+elif command -v docker >/dev/null 2>&1; then
+  if [ "${mode}" = "git" ]; then
+    docker run --rm -v "$(pwd):/src:ro" -w /src zricethezav/gitleaks:v8.30.1 git "${args[@]}"
+  else
+    docker run --rm -v "$(pwd):/src:ro" -w /src zricethezav/gitleaks:v8.30.1 dir "${args[@]}" .
+  fi
+else
+  echo "sec:secrets: neither gitleaks nor docker is available in PATH" >&2
+  exit 1
+fi
+'''
+
+# ---------------------------------------------------------------------------
+# Full Verification Gate
+# ---------------------------------------------------------------------------
+
+[tasks."check:static"]
+description = "Run all fast static, format, lint, contract, schema, email, web, and CI hygiene gates (no Docker)"
+run = [
+  { task = "mod-tidy:check" },
+  { task = "fmt:check" },
+  { task = "lint" },
+  { task = "proto:check" },
+  { task = "sqlc:check" },
+  { task = "config-schema:check" },
+  { task = "email:check" },
+  { task = "web:check" },
+  { task = "ci:lint" },
+]
 
 [tasks.check]
-description = "Run full standalone OSS checks"
-depends = ["test", "proto:lint"]
+description = "Run full verification gate (static contracts, format, lint, web, build & race tests)"
+run = [
+  { task = "check:static" },
+  { task = "test" },
+]

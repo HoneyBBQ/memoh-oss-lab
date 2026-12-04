@@ -1,0 +1,52 @@
+syntax = "proto3";
+
+package memoh.iam.admin.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/felinics/memoh/v2/gen/proto/memoh/iam/admin/v1;iamadminv1";
+
+// WaitlistEntry represents a customer admission waitlist request.
+message WaitlistEntry {
+  string id = 1;
+  string email = 2;
+  string display_name = 3;
+  string use_case_note = 4;
+  string status = 5;
+  google.protobuf.Timestamp cooldown_until = 6;
+  string decided_by_staff_id = 7;
+  string decision_reason = 8;
+  google.protobuf.Timestamp created_at = 9;
+  google.protobuf.Timestamp updated_at = 10;
+  string locale = 11;
+}
+
+// StaffUser represents an internal operations staff principal.
+message StaffUser {
+  string id = 1;
+  string email = 2;
+  string display_name = 3;
+  string role = 4;
+  string status = 5;
+  bool is_break_glass = 6;
+  google.protobuf.Timestamp created_at = 7;
+  google.protobuf.Timestamp updated_at = 8;
+}
+
+// AuthSecurityEvent represents an immutable authentication security audit event.
+message AuthSecurityEvent {
+  string id = 1;
+  google.protobuf.Timestamp occurred_at = 2;
+  string actor_type = 3;
+  string actor_id = 4;
+  string impersonator_staff_id = 5;
+  string context_team_id = 6;
+  string action = 7;
+  string target_type = 8;
+  string target_id = 9;
+  string outcome = 10;
+  string ip_masked = 11;
+  string user_agent_summary = 12;
+  string reason = 13;
+  bytes metadata_json = 14;
+}

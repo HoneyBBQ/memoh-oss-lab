@@ -1,0 +1,242 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+	"uuid"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
+	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
+	"github.com/felinics/memoh/v2/domains/iam/internal/store/sqlcgen"
+	"github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/db/raw"
+)
+
+//nolint:gosec // G101: PostgreSQL unique constraint name, not a secret.
+const constraintPasskeyCredentialID = "iam_passkey_credentials_credential_id_key"
+
+// LockCustomer serializes login and factor mutations for this customer.
+func (s *Store) LockCustomer(ctx context.Context, tx db.GlobalExec, id public.UserID) (public.User, error) {
+	row, err := s.q.LockCustomer(ctx, raw.UnwrapGlobalExec(tx), id.UUID())
+	return toDomainUser(row), notFoundOrStoreError(err, public.CodeUserNotFound, "user not found", "failed to lock user")
+}
+
+// LockCustomerSession reads assurance and revocation under a session row lock.
+func (s *Store) LockCustomerSession(ctx context.Context, tx db.GlobalTx, id uuid.UUID) (public.Session, error) {
+	row, err := s.q.LockCustomerSession(ctx, raw.UnwrapGlobalTx(tx), id)
+	return toDomainSession(sqlcgen.CreateSessionRow(row)), sessionError(err, "failed to lock session")
+}
+
+// VerifySessionStepUp records the assurance of a successful proof.
+func (s *Store) VerifySessionStepUp(ctx context.Context, tx db.GlobalTx, id uuid.UUID, aal string, at time.Time) error {
+	return storeError(s.q.VerifySessionStepUp(ctx, raw.UnwrapGlobalTx(tx), sqlcgen.VerifySessionStepUpParams{
+		ID: id, Aal: aal, StepUpVerifiedAt: &at,
+	}), "failed to verify session step-up")
+}
+
+// ListPasskeys returns the customer's credential records, newest first.
+func (s *Store) ListPasskeys(ctx context.Context, tx db.GlobalTx, user public.UserID) ([]ports.Passkey, error) {
+	rows, err := s.q.ListPasskeys(ctx, raw.UnwrapGlobalTx(tx), user.UUID())
+	if err != nil {
+		return nil, storeError(err, "failed to list passkeys")
+	}
+	out := make([]ports.Passkey, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, toPasskey(row))
+	}
+	return out, nil
+}
+
+// InsertPasskey stores a globally unique authenticator credential.
+func (s *Store) InsertPasskey(ctx context.Context, tx db.GlobalTx, key ports.Passkey) (public.Passkey, error) {
+	row, err := s.q.InsertPasskey(ctx, raw.UnwrapGlobalTx(tx), sqlcgen.InsertPasskeyParams{
+		ID: key.ID, UserID: key.UserID.UUID(), CredentialID: key.CredentialID, PublicKey: key.PublicKey,
+		AttestationType: key.AttestationType, Aaguid: key.AAGUID, SignCount: key.SignCount, Transports: key.Transports,
+		BackupEligible: key.BackupEligible, BackupState: key.BackupState, Nickname: key.Nickname, CreatedAt: key.CreatedAt,
+	})
+	if isPgCode(err, pgerrcode.UniqueViolation) && constraintName(err) == constraintPasskeyCredentialID {
+		return public.Passkey{}, apperr.New(apperr.KindConflict, public.CodePasskeyAlreadyRegistered, "passkey already registered")
+	}
+	return toPasskey(row).Passkey, storeError(err, "failed to register passkey")
+}
+
+// FindPasskeyOwner resolves the credential ID in a discoverable assertion.
+func (s *Store) FindPasskeyOwner(ctx context.Context, tx db.GlobalTx, credentialID []byte) (public.UserID, error) {
+	id, err := s.q.FindPasskeyOwner(ctx, raw.UnwrapGlobalTx(tx), credentialID)
+	return public.UserIDFromUUID(id), notFoundOrStoreError(err, public.CodePasskeyNotFound, "passkey not found", "failed to locate passkey")
+}
+
+// UsePasskey records authenticator state after a successful assertion.
+func (s *Store) UsePasskey(ctx context.Context, tx db.GlobalTx, key ports.Passkey, at time.Time) error {
+	return storeError(s.q.UsePasskey(ctx, raw.UnwrapGlobalTx(tx), sqlcgen.UsePasskeyParams{
+		ID: key.ID, SignCount: key.SignCount, BackupState: key.BackupState, LastUsedAt: &at,
+	}), "failed to record passkey use")
+}
+
+// RenamePasskey updates the label of an owned credential.
+func (s *Store) RenamePasskey(ctx context.Context, tx db.GlobalTx, user public.UserID, id uuid.UUID, name string) (public.Passkey, error) {
+	row, err := s.q.RenamePasskey(ctx, raw.UnwrapGlobalTx(tx), sqlcgen.RenamePasskeyParams{UserID: user.UUID(), ID: id, Nickname: name})
+	return toPasskey(row).Passkey, notFoundOrStoreError(err, public.CodePasskeyNotFound, "passkey not found", "failed to rename passkey")
+}
+
+// DeletePasskey tentatively removes an owned credential before anti-lockout checks.
+func (s *Store) DeletePasskey(ctx context.Context, tx db.GlobalTx, user public.UserID, id uuid.UUID) error {
+	n, err := s.q.DeletePasskey(ctx, raw.UnwrapGlobalTx(tx), sqlcgen.DeletePasskeyParams{UserID: user.UUID(), ID: id})
+	if err == nil && n == 0 {
+		err = pgx.ErrNoRows
+	}
+	return notFoundOrStoreError(err, public.CodePasskeyNotFound, "passkey not found", "failed to delete passkey")
+}
+
+// HasOAuthIdentity reports whether a linked identity remains for the customer.
+func (s *Store) HasOAuthIdentity(ctx context.Context, tx db.GlobalTx, user public.UserID) (bool, error) {
+	ok, err := s.q.HasOAuthIdentity(ctx, raw.UnwrapGlobalTx(tx), user.UUID())
+	return ok, storeError(err, "failed to check linked identities")
+}
+
+func toPasskey(row sqlcgen.IamPasskeyCredential) ports.Passkey {
+	metadata := public.Passkey{
+		ID: row.ID, Nickname: row.Nickname, CreatedAt: row.CreatedAt, LastUsedAt: row.LastUsedAt,
+		BackupEligible: row.BackupEligible, BackupState: row.BackupState,
+	}
+	return ports.Passkey{
+		Passkey: metadata,
+		UserID:  public.UserIDFromUUID(row.UserID), CredentialID: row.CredentialID, PublicKey: row.PublicKey,
+		AttestationType: row.AttestationType, AAGUID: row.Aaguid, SignCount: row.SignCount, Transports: row.Transports,
+	}
+}
+
+// CreateWebAuthnChallenge persists a single browser ceremony.
+func (s *Store) CreateWebAuthnChallenge(ctx context.Context, tx db.GlobalTx, c ports.WebAuthnChallenge) error {
+	return storeError(s.q.CreateWebAuthnChallenge(ctx, raw.UnwrapGlobalTx(tx), sqlcgen.CreateWebAuthnChallengeParams{
+		ID: c.ID, Purpose: c.Purpose, UserID: c.UserID, MfaChallengeID: c.MFAChallengeID,
+		SessionDataJson: c.SessionJSON, ExpiresAt: c.ExpiresAt, CreatedAt: c.CreatedAt,
+	}), "failed to create passkey challenge")
+}
+
+// LockWebAuthnChallenge locks a ceremony only for its original purpose.
+func (s *Store) LockWebAuthnChallenge(ctx context.Context, tx db.GlobalTx, id uuid.UUID, purpose string) (ports.WebAuthnChallenge, error) {
+	row, err := s.q.LockWebAuthnChallenge(ctx, raw.UnwrapGlobalTx(tx), sqlcgen.LockWebAuthnChallengeParams{ID: id, Purpose: purpose})
+	return ports.WebAuthnChallenge{
+		ID: row.ID, Purpose: row.Purpose, UserID: row.UserID, MFAChallengeID: row.MfaChallengeID,
+		SessionJSON: row.SessionDataJson, ExpiresAt: row.ExpiresAt, ConsumedAt: row.ConsumedAt, CreatedAt: row.CreatedAt,
+	}, notFoundOrStoreError(err, public.CodePasskeyInvalid, "invalid passkey challenge", "failed to lock passkey challenge")
+}
+
+// ConsumeWebAuthnChallenge marks a locked ceremony as used.
+func (s *Store) ConsumeWebAuthnChallenge(ctx context.Context, tx db.GlobalTx, id uuid.UUID, at time.Time) error {
+	return storeError(s.q.ConsumeWebAuthnChallenge(ctx, raw.UnwrapGlobalTx(tx), sqlcgen.ConsumeWebAuthnChallengeParams{ID: id, ConsumedAt: &at}), "failed to consume passkey challenge")
+}
+
+// GetMFAStatus reads factor counts without selecting secret verifiers.
+func (s *Store) GetMFAStatus(ctx context.Context, tx db.GlobalTx, user public.UserID) (public.MFAStatus, error) {
+	row, err := s.q.GetMFAStatus(ctx, raw.UnwrapGlobalTx(tx), user.UUID())
+	return public.MFAStatus{TOTPEnabled: row.TotpEnabled, PasskeyCount: row.PasskeyCount, RecoveryCodesRemaining: row.RecoveryCodesRemaining},
+		storeError(err, "failed to get MFA status")
+}
+
+// GetTOTPFactor returns the factor, or a zero value if none was enrolled.
+func (s *Store) GetTOTPFactor(ctx context.Context, tx db.GlobalTx, user public.UserID) (ports.TOTPFactor, error) {
+	row, err := s.q.GetTOTPFactor(ctx, raw.UnwrapGlobalTx(tx), user.UUID())
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ports.TOTPFactor{}, nil
+	}
+	return ports.TOTPFactor{
+		UserID: public.UserIDFromUUID(row.UserID), SecretCiphertext: row.SecretCiphertext, Issuer: row.Issuer,
+		AccountName: row.AccountName, VerifiedAt: row.VerifiedAt, LastUsedStep: row.LastUsedStep, UpdatedAt: row.UpdatedAt,
+	}, storeError(err, "failed to get TOTP factor")
+}
+
+// UpsertPendingTOTP replaces an unverified secret without overwriting an active factor.
+func (s *Store) UpsertPendingTOTP(ctx context.Context, tx db.GlobalTx, factor ports.TOTPFactor) error {
+	n, err := s.q.UpsertPendingTOTP(ctx, raw.UnwrapGlobalTx(tx), sqlcgen.UpsertPendingTOTPParams{
+		UserID: factor.UserID.UUID(), SecretCiphertext: factor.SecretCiphertext, Issuer: factor.Issuer,
+		AccountName: factor.AccountName, CreatedAt: factor.UpdatedAt,
+	})
+	if err == nil && n == 0 {
+		return apperr.New(apperr.KindConflict, public.CodeTOTPAlreadyEnabled, "TOTP is already enabled")
+	}
+	return storeError(err, "failed to save pending TOTP factor")
+}
+
+// RecordTOTPStep advances replay state and verifies the factor on first use.
+func (s *Store) RecordTOTPStep(ctx context.Context, tx db.GlobalTx, user public.UserID, step int64, at time.Time) error {
+	return storeError(s.q.RecordTOTPStep(ctx, raw.UnwrapGlobalTx(tx), sqlcgen.RecordTOTPStepParams{
+		UserID: user.UUID(), Step: step, At: at,
+	}), "failed to record TOTP verification")
+}
+
+// DeleteTOTP removes the customer's factor, if present.
+func (s *Store) DeleteTOTP(ctx context.Context, tx db.GlobalTx, user public.UserID) (bool, error) {
+	n, err := s.q.DeleteTOTP(ctx, raw.UnwrapGlobalTx(tx), user.UUID())
+	return n != 0, storeError(err, "failed to delete TOTP factor")
+}
+
+// ListUnusedRecoveryCodes reads only unused recovery verifiers for the customer.
+func (s *Store) ListUnusedRecoveryCodes(ctx context.Context, tx db.GlobalTx, user public.UserID) ([]ports.RecoveryCode, error) {
+	rows, err := s.q.ListUnusedRecoveryCodes(ctx, raw.UnwrapGlobalTx(tx), user.UUID())
+	if err != nil {
+		return nil, storeError(err, "failed to get recovery codes")
+	}
+	out := make([]ports.RecoveryCode, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, ports.RecoveryCode{ID: row.ID, HMAC: row.CodeHmac})
+	}
+	return out, nil
+}
+
+// DeleteRecoveryCodes discards unused codes or the entire generation.
+func (s *Store) DeleteRecoveryCodes(ctx context.Context, tx db.GlobalTx, user public.UserID, unusedOnly bool) error {
+	return storeError(s.q.DeleteRecoveryCodes(ctx, raw.UnwrapGlobalTx(tx), sqlcgen.DeleteRecoveryCodesParams{
+		UserID: user.UUID(), UnusedOnly: unusedOnly,
+	}), "failed to delete recovery codes")
+}
+
+// InsertRecoveryCode stores only the code verifier, never plaintext.
+func (s *Store) InsertRecoveryCode(ctx context.Context, tx db.GlobalTx, user public.UserID, code ports.RecoveryCode, at time.Time) error {
+	return storeError(s.q.InsertRecoveryCode(ctx, raw.UnwrapGlobalTx(tx), sqlcgen.InsertRecoveryCodeParams{
+		ID: code.ID, UserID: user.UUID(), CodeHmac: code.HMAC, CreatedAt: at,
+	}), "failed to save recovery code")
+}
+
+// UseRecoveryCode marks a verifier as consumed while holding the customer lock.
+func (s *Store) UseRecoveryCode(ctx context.Context, tx db.GlobalTx, id uuid.UUID, at time.Time) error {
+	return storeError(s.q.UseRecoveryCode(ctx, raw.UnwrapGlobalTx(tx), sqlcgen.UseRecoveryCodeParams{ID: id, UsedAt: &at}), "failed to use recovery code")
+}
+
+// CreateMFAChallenge persists the digest of a pending login ticket.
+func (s *Store) CreateMFAChallenge(ctx context.Context, tx db.GlobalTx, c domain.MFAChallengeRecord, digest []byte) error {
+	return storeError(s.q.CreateMFAChallenge(ctx, raw.UnwrapGlobalTx(tx), sqlcgen.CreateMFAChallengeParams{
+		ID: c.ID, UserID: c.UserID.UUID(), TicketSha256: digest, PrimaryMethod: c.PrimaryMethod,
+		IpMasked: c.IPMasked, UserAgentSummary: c.UserAgentSummary, CreatedAt: c.CreatedAt, ExpiresAt: c.ExpiresAt,
+	}), "failed to create MFA challenge")
+}
+
+// LockMFAChallenge resolves and locks a ticket by its digest.
+func (s *Store) LockMFAChallenge(ctx context.Context, tx db.GlobalTx, digest []byte) (domain.MFAChallengeRecord, error) {
+	row, err := s.q.LockMFAChallenge(ctx, raw.UnwrapGlobalTx(tx), digest)
+	return domain.MFAChallengeRecord{
+		ID: row.ID, UserID: public.UserIDFromUUID(row.UserID), PrimaryMethod: row.PrimaryMethod, Attempts: row.Attempts,
+		MaxAttempts: row.MaxAttempts, IPMasked: row.IpMasked, UserAgentSummary: row.UserAgentSummary,
+		CreatedAt: row.CreatedAt, ExpiresAt: row.ExpiresAt, ConsumedAt: row.ConsumedAt,
+	}, notFoundOrStoreError(err, public.CodeMFAInvalid, "invalid MFA challenge", "failed to lock MFA challenge")
+}
+
+// AttemptOrConsumeMFAChallenge records failure or consumes a locked ticket.
+func (s *Store) AttemptOrConsumeMFAChallenge(ctx context.Context, tx db.GlobalTx, id uuid.UUID, at time.Time, consume bool) error {
+	return storeError(s.q.AttemptOrConsumeMFAChallenge(ctx, raw.UnwrapGlobalTx(tx), sqlcgen.AttemptOrConsumeMFAChallengeParams{
+		ID: id, At: at, Consume: consume,
+	}), "failed to update MFA challenge")
+}
+
+// LockStepUpOTP reads only a step-up challenge, never a login OTP.
+func (s *Store) LockStepUpOTP(ctx context.Context, tx db.GlobalTx, id uuid.UUID) (domain.OTPChallengeRecord, error) {
+	row, err := s.q.LockStepUpOTP(ctx, raw.UnwrapGlobalTx(tx), id)
+	return toOTPChallenge(row), notFoundOrStoreError(err, public.CodeOTPChallengeNotFound, "challenge not found", "failed to lock step-up challenge")
+}

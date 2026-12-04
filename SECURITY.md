@@ -1,0 +1,39 @@
+# Security Policy
+
+## Reporting a Vulnerability
+
+Please **do not** report security vulnerabilities through public GitHub issues, discussions, or pull requests.
+
+Instead, report suspected vulnerabilities privately using **GitHub Security Advisories** ("Report a vulnerability" in the repository's Security tab) or by contacting the maintainers at `security@memoh.io`.
+
+When reporting, please include:
+
+- A clear description of the vulnerability and its potential impact.
+- Step-by-step reproduction instructions, proof-of-concept payloads, or affected endpoints/RPCs.
+- Affected version or commit SHA and relevant deployment configuration (with secrets redacted).
+
+### Response Targets
+
+- **Acknowledgement**: within 2 business days.
+- **Initial triage & severity assessment**: within 5 business days.
+- **Coordinated disclosure**: we will work with you on remediation, release timing, and credit once a fix is verified.
+
+## Supported Versions
+
+Security fixes are backported to the active `main` branch and the latest tagged release line.
+
+| Release Line | Supported |
+| --- | --- |
+| `main` (v2.x) | Yes |
+| Older pre-release snapshots | No |
+
+## Security Architecture Baseline
+
+Memoh is built around defense-in-depth defaults for self-hosted deployments:
+
+- **Passwordless-First AuthN & Strong MFA**: No user password hashes are stored. Accounts authenticate via Email OTP, WebAuthn Passkeys, or verified OAuth/OIDC, with uniform strong-factor MFA enforcement across Passkeys and TOTP.
+- **Physical Plane Isolation**: Customer traffic (`:18080`), staff administration (`:18081`), and internal workload RPCs (`:19090`) bind separate listeners with fail-closed method authorization annotations (`memoh.common.v1.method_auth`).
+- **Database Least Privilege**: All runtime PostgreSQL roles are created `NOSUPERUSER NOBYPASSRLS`. Tenant tables enforce `ENABLE` + `FORCE ROW LEVEL SECURITY` bound to transaction-local `app.team_id`.
+- **Fail-Closed Production Startup**: Non-development environments reject placeholder development secrets, require HTTPS outside loopback, enforce mandatory TLS on outbound SMTP, and disable diagnostic endpoints (`pprof`, gRPC reflection) by default.
+- **Transport Cryptography**: Runs on Go 1.27 TLS 1.3 with hybrid post-quantum key exchange (`X25519MLKEM768`) enabled by default for modern peers.
+- **Zero-PII Logging & Suppressions**: Structured logs and OpenTelemetry telemetry pass through allowlist scrubbers; notification suppression tables store keyed HMAC-SHA256 digests instead of plaintext email addresses.

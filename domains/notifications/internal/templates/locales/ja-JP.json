@@ -1,0 +1,96 @@
+{
+  "_meta": {
+    "dir": "ltr"
+  },
+  "email": {
+    "common": {
+      "contact_help": "ご不明な点がございましたら {email} までお問い合わせください。",
+      "unsubscribe_notice": "このメールは {app_name} からお送りしています。",
+      "unsubscribe_link": "配信停止",
+      "cancel_change_link": "この変更を取り消し、すべての端末からログアウトする"
+    },
+    "auth_otp": {
+      "subject": "{app_name} にログイン — 確認コード {code}",
+      "heading": "{app_name} にログイン",
+      "lead": "以下の確認コードを入力してログインを完了してください。",
+      "text_code_line": "確認コード：{code}",
+      "expiry_note": {
+        "other": "このコードは {count} 分間有効です。お心当たりがない場合は、このメールを無視してください。"
+      }
+    },
+    "email_change": {
+      "subject": "メールアドレス変更の確認",
+      "heading": "メールアドレス変更の確認",
+      "lead": "アカウントのメールアドレスを {new_email} に変更するには、以下の確認コードを入力してください。",
+      "text_code_line": "確認コード：{code}",
+      "text_target_line": "変更先メールアドレス：{new_email}",
+      "expiry_note": {
+        "other": "このコードは {count} 分間有効です。お心当たりがない場合は、直ちにアカウントのセキュリティをご確認ください。"
+      }
+    },
+    "security_alert": {
+      "subject": "アカウントのセキュリティ通知",
+      "heading": "セキュリティ通知",
+      "lead": "アカウントで重要なセキュリティ変更が行われました。",
+      "label_event": "内容",
+      "label_time": "発生日時（UTC）",
+      "advice": "お心当たりがない場合は、直ちにアクティブなセッションを無効化し、認証情報を変更してください。"
+    },
+    "break_glass": {
+      "subject": "[緊急] スタッフによる Break-Glass 緊急操作が実行されました",
+      "heading": "緊急：Break-Glass 操作が実行されました",
+      "lead": "スタッフによる緊急 Break-Glass 承認操作が検知されました。",
+      "label_operator": "操作者 ID",
+      "label_reason": "理由",
+      "review_note": "24 時間以内に必須のピアレビューを完了してください。"
+    },
+    "team_invited": {
+      "subject_with_inviter": "{inviter_name} さんから {app_name} のチーム「{team_name}」への招待",
+      "subject_no_inviter": "{app_name} のチーム「{team_name}」への招待",
+      "heading": "{app_name} のチーム「{team_name}」に参加",
+      "body_with_inviter": "{inviter_name} さんから {app_name} のチーム「{team_name}」に招待されました。参加してチームメンバーと共同作業を始めましょう。",
+      "body_no_inviter": "{app_name} のチーム「{team_name}」に招待されました。参加してチームメンバーと共同作業を始めましょう。",
+      "text_lead_with_inviter": "{inviter_name} さんから {app_name} のチーム「{team_name}」に招待されました。",
+      "text_lead_no_inviter": "{app_name} のチーム「{team_name}」に招待されました。",
+      "cta": "招待を承諾する",
+      "ignore_note": "この招待にお心当たりがない場合は、このメールを無視してください。"
+    },
+    "operational_notice": {
+      "default_cta": "詳細を見る"
+    },
+    "waitlist_joined": {
+      "subject": "{app_name} のウェイトリストに登録されました",
+      "heading": "{app_name} のウェイトリストに登録されました",
+      "body": "{app_name} にご登録いただきありがとうございます。現在、順次アクセスを開放しています。アカウントの準備ができましたら、このメールアドレスにお知らせします。",
+      "cta": "{app_name} について",
+      "no_action_note": "それまでの間、特にご対応いただくことはありません。"
+    },
+    "waitlist_approved": {
+      "subject": "{app_name} のウェイトリスト審査を通過しました",
+      "heading": "{app_name} のウェイトリスト審査を通過しました",
+      "body": "以前ご登録いただいた {app_name} のウェイトリストについて、アカウントへのアクセスを開放しました。このメールアドレスでログインすると、すぐにご利用いただけます。",
+      "text_lead": "{app_name} のウェイトリスト審査を通過しました。アカウントへのアクセスを開放しましたので、このメールアドレスでログインしてご利用ください。",
+      "cta": "{app_name} にログイン",
+      "thanks_note": "お待たせいたしました。"
+    }
+  },
+  "inbox": {
+    "security_alert": {
+      "title": "{app_name} アカウントのセキュリティ通知",
+      "body": "{summary}（UTC：{occurred_at}）。お心当たりがない場合は、直ちにアクティブなセッションを無効化してください。"
+    }
+  },
+  "security_alert": {
+    "summary": {
+      "email_change_collision": "他のアカウントに紐づけられているメールアドレスへの変更が試行されたため、自動的に拒否されました。",
+      "email_change_requested": "アカウントのメールアドレスを {new_email} に変更するリクエストがありました。",
+      "email_changed": "メインのメールアドレスが {new_email} に変更されました。",
+      "oauth_linked": "外部 OAuth プロバイダー（{provider}）が連携されました。",
+      "oauth_unlinked": "外部 OAuth プロバイダー（{provider}）の連携が解除されました。",
+      "passkey_added": "アカウントに新しいパスキーが登録されました。",
+      "passkey_removed": "アカウントからパスキーが削除されました。",
+      "totp_enabled": "二要素認証アプリ（TOTP）が有効化されました。",
+      "totp_disabled": "二要素認証アプリ（TOTP）が無効化されました。"
+    }
+  }
+}

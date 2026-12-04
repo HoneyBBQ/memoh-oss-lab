@@ -1,0 +1,91 @@
+syntax = "proto3";
+
+package memoh.iam.admin.v1;
+
+import "google/protobuf/timestamp.proto";
+import "memoh/common/v1/options.proto";
+import "memoh/iam/v1/types.proto";
+
+option go_package = "github.com/felinics/memoh/v2/gen/proto/memoh/iam/admin/v1;iamadminv1";
+
+message ListTeamsRequest {
+  string query = 1;
+  repeated string statuses = 2;
+  google.protobuf.Timestamp created_from = 3;
+  google.protobuf.Timestamp created_to = 4;
+  int32 limit = 5;
+  string page_token = 6;
+  string reason = 7;
+}
+
+message ListTeamsResponse {
+  repeated memoh.iam.v1.Team items = 1;
+  string next_page_token = 2;
+}
+
+message GetTeamRequest {
+  string team_id = 1;
+  string reason = 2;
+}
+
+message GetTeamResponse {
+  memoh.iam.v1.Team team = 1;
+  repeated memoh.iam.v1.TeamMember members = 2;
+}
+
+message SuspendTeamRequest {
+  string team_id = 1;
+  string reason = 2;
+}
+
+message SuspendTeamResponse {
+  memoh.iam.v1.Team team = 1;
+}
+
+message UnsuspendTeamRequest {
+  string team_id = 1;
+  string reason = 2;
+}
+
+message UnsuspendTeamResponse {
+  memoh.iam.v1.Team team = 1;
+}
+
+// TeamService exposes staff-plane team directory inspection and suspension lifecycle RPCs.
+service TeamService {
+  option (memoh.common.v1.service_auth) = {plane: PLANE_STAFF};
+
+  // ListTeams searches active/suspended teams on the isolated staff plane.
+  rpc ListTeams(ListTeamsRequest) returns (ListTeamsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:read"
+    };
+  }
+
+  // GetTeam inspects a team and its members on the isolated staff plane.
+  rpc GetTeam(GetTeamRequest) returns (GetTeamResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:read"
+    };
+  }
+
+  // SuspendTeam suspends an active team and evicts active team API keys.
+  rpc SuspendTeam(SuspendTeamRequest) returns (SuspendTeamResponse) {
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:iam:write"
+    };
+  }
+
+  // UnsuspendTeam restores a suspended team back to ACTIVE.
+  rpc UnsuspendTeam(UnsuspendTeamRequest) returns (UnsuspendTeamResponse) {
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:iam:write"
+    };
+  }
+}

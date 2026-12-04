@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package memoh.template.admin.v1;
+
+import "memoh/common/v1/options.proto";
+import "memoh/template/v1/template.proto";
+
+option go_package = "github.com/felinics/memoh/v2/gen/proto/memoh/template/admin/v1;templateadminv1";
+
+// ListItemsRequest lists template items across teams on the staff plane.
+message ListItemsRequest {
+  string team_id = 1;
+  string query = 2;
+  int32 limit = 3;
+  string page_token = 4;
+  string reason = 5;
+}
+
+// ListItemsResponse returns template items across teams for staff inspection.
+message ListItemsResponse {
+  repeated memoh.template.v1.Item items = 1;
+  string next_page_token = 2;
+}
+
+// TemplateService exposes staff-plane reference ConnectRPC procedures for domains/_template.
+service TemplateService {
+  option (memoh.common.v1.service_auth) = {plane: PLANE_STAFF};
+
+  // ListItems lists template items across teams on the isolated staff read-only plane.
+  rpc ListItems(ListItemsRequest) returns (ListItemsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:read"
+    };
+  }
+}

@@ -1,0 +1,8 @@
+{{- define "title" -}}{{ t "email.auth_otp.heading" "app_name" .AppName }}{{- end -}}
+{{- define "content" -}}
+<tr><td class="cell-h1"><h1 class="heading">{{ t "email.auth_otp.heading" "app_name" .AppName }}</h1></td></tr>
+<tr><td class="cell-lead"><p class="body-text">{{ t "email.auth_otp.lead" }}</p></td></tr>
+{{ template "hero_pill" (dict "Value" .Code "Mono" true) }}
+<tr><td class="cell-muted"><p class="muted-text">{{ tPlural "email.auth_otp.expiry_note" .ValidMinutes }}</p></td></tr>
+{{- end -}}
+{{- template "layout" . -}}

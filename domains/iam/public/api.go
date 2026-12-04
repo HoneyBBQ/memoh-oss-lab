@@ -1,8 +1,109 @@
-// Package public defines consumer-safe IAM contracts.
 package public
 
-// TeamID identifies a team.
-type TeamID string
+import (
+	"context"
+	"time"
+	"uuid"
+)
 
-// UserID identifies a user.
-type UserID string
+// TeamSummary returns both the Team record and its primary OWNER in a single read transaction.
+type TeamSummary struct {
+	// Team holds the resolved team record.
+	Team Team
+	// PrimaryOwner identifies the oldest active OWNER user for Team.
+	PrimaryOwner UserID
+}
+
+// TeamReader exposes ordinary cross-context read queries without leaking db.Tx.
+type TeamReader interface {
+	// GetTeamSummary fetches the team record and its primary owner within a single read transaction.
+	GetTeamSummary(ctx context.Context, teamID TeamID) (TeamSummary, error)
+	// GetTeamByIDGlobal fetches a team record by ID outside tenant RLS scoping.
+	GetTeamByIDGlobal(ctx context.Context, teamID TeamID) (Team, error)
+	// ListTeamsByIDsGlobal batch-fetches team records keyed by TeamID outside tenant RLS scoping.
+	ListTeamsByIDsGlobal(ctx context.Context, teamIDs []TeamID) (map[TeamID]Team, error)
+	// GetTeamPrimaryOwner returns the primary OWNER user ID of teamID.
+	GetTeamPrimaryOwner(ctx context.Context, teamID TeamID) (UserID, error)
+	// ListOwnedActiveTeams returns active teams where ownerUserID holds the OWNER role.
+	ListOwnedActiveTeams(ctx context.Context, ownerUserID UserID) ([]Team, error)
+}
+
+// WaitlistReader exposes read-only waitlist entry lookup by ID for zero-PII event consumers.
+type WaitlistReader interface {
+	// GetWaitlistEntryByIDGlobal fetches a waitlist entry record by ID outside tenant RLS scoping.
+	GetWaitlistEntryByIDGlobal(ctx context.Context, entryID uuid.UUID) (WaitlistEntry, error)
+}
+
+// DirectoryReader exposes read-only customer, team, and staff profile lookups for peer platform domains.
+type DirectoryReader interface {
+	// GetUserByIDGlobal fetches a customer user record by ID.
+	GetUserByIDGlobal(ctx context.Context, userID UserID) (User, error)
+	// ListUsersByIDsGlobal batch-fetches customer user records keyed by UserID.
+	ListUsersByIDsGlobal(ctx context.Context, userIDs []UserID) (map[UserID]User, error)
+	// GetStaffUserByIDGlobal fetches a staff user record by ID.
+	GetStaffUserByIDGlobal(ctx context.Context, staffID uuid.UUID) (StaffUser, error)
+	// ListStaffUsersByIDsGlobal batch-fetches staff user records keyed by UUID.
+	ListStaffUsersByIDsGlobal(ctx context.Context, staffIDs []uuid.UUID) (map[uuid.UUID]StaffUser, error)
+	// SearchTeamsAdmin searches teams by slug or display name substring bounded by limit.
+	SearchTeamsAdmin(ctx context.Context, query string, limit int32) ([]Team, error)
+}
+
+// User represents a global customer principal stored in iam_users.
+type User struct {
+	// ID is the typed identifier of the customer user.
+	ID UserID
+	// Email is the display email stored for the user.
+	Email string
+	// EmailNormalized is the canonical lowercased/normalized email for uniqueness checks.
+	EmailNormalized string
+	// DisplayName is the user human-readable name.
+	DisplayName string
+	// Status tracks whether the user account is active, suspended, or deleted.
+	Status UserStatus
+	// ExternalID stores the linked external OIDC/OAuth subject when provisioned via SSO.
+	ExternalID *string
+	// Locale is the user preferred BCP-47 locale tag.
+	Locale string
+	// CreatedAt records when the user was created in UTC.
+	CreatedAt time.Time
+	// UpdatedAt records when the user was last modified in UTC.
+	UpdatedAt time.Time
+}
+
+// Team represents the root tenant boundary stored in iam_teams.
+type Team struct {
+	// ID is the typed identifier of the team.
+	ID TeamID
+	// Slug is the unique URL-safe identifier of the team.
+	Slug string
+	// DisplayName is the human-readable name of the team.
+	DisplayName string
+	// CreatedBy identifies the user that originally created the team.
+	CreatedBy UserID
+	// Status tracks active, suspended, or scheduled-deletion lifecycle state.
+	Status TeamStatus
+	// DeleteAfter records the hard-deletion timestamp when a team is in deletion grace.
+	DeleteAfter *time.Time
+	// CreatedAt records when the team was created in UTC.
+	CreatedAt time.Time
+	// UpdatedAt records when the team was last modified in UTC.
+	UpdatedAt time.Time
+}
+
+// TeamMember binds a User to a Team with an explicit Role in iam_team_members.
+type TeamMember struct {
+	// TeamID identifies the team.
+	TeamID TeamID
+	// UserID identifies the member user.
+	UserID UserID
+	// Role is the member assigned RBAC role in the team.
+	Role Role
+	// JoinedAt records when the membership took effect in UTC.
+	JoinedAt time.Time
+	// Email is the hydrated member email address when joined with iam_users.
+	Email string
+	// DisplayName is the hydrated member display name when joined with iam_users.
+	DisplayName string
+	// UserStatus is the hydrated member account lifecycle status when joined with iam_users.
+	UserStatus UserStatus
+}

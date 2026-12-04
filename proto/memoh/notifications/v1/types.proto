@@ -1,0 +1,70 @@
+syntax = "proto3";
+
+package memoh.notifications.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/felinics/memoh/v2/gen/proto/memoh/notifications/v1;notificationsv1";
+
+// InboxItem represents a personal in-app notification item.
+message InboxItem {
+  string id = 1;
+  string recipient_user_id = 2;
+  string scope_team_id = 3;
+  string category = 4;
+  string severity = 5;
+  string title = 6;
+  string body = 7;
+  string action_path = 8;
+  google.protobuf.Timestamp created_at = 9;
+  google.protobuf.Timestamp read_at = 10;
+  reserved 11;
+  reserved "archived_at";
+  string locale = 12;
+}
+
+// NotificationPreference represents a user's per-channel delivery preferences for a non-mandatory category.
+message NotificationPreference {
+  string category = 1;
+  string scope_team_id = 2;
+  map<string, bool> channels = 3;
+  google.protobuf.Timestamp updated_at = 4;
+}
+
+// PreferencePatch updates or resets a single category's per-channel delivery toggles.
+message PreferencePatch {
+  string category = 1;
+  map<string, bool> channels = 2;
+  bool reset_to_default = 3;
+}
+
+// PreferenceCategoryMeta describes policy, supported channels, defaults, and inheritance state
+// for a registered notification category.
+message PreferenceCategoryMeta {
+  string category = 1;
+  bool mandatory = 2;
+  repeated string supported_channels = 3;
+  bool inherited = 4;
+  map<string, bool> default_channels = 5;
+}
+
+// LocalizedAnnouncementText holds localized title and body copy for a single locale.
+message LocalizedAnnouncementText {
+  string title = 1;
+  string body = 2;
+}
+
+// Announcement represents a site-wide maintenance or release banner.
+message Announcement {
+  string id = 1;
+  string severity = 2;
+  string title = 3;
+  string body = 4;
+  string resolved_locale = 5;
+  map<string, LocalizedAnnouncementText> locales = 6;
+  string action_path = 7;
+  google.protobuf.Timestamp starts_at = 8;
+  google.protobuf.Timestamp ends_at = 9;
+  bool enabled = 10;
+  google.protobuf.Timestamp created_at = 11;
+}

@@ -1,0 +1,532 @@
+package jobs
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"io"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/felinics/memoh/v2/kernel/telemetry"
+)
+
+type sampleJobArgs struct {
+	EventID string `json:"event_id"`
+}
+
+func (sampleJobArgs) Kind() string { return "test.traced_job" }
+
+func (sampleJobArgs) InsertPolicy() InsertOpts {
+	return InsertOpts{
+		Queue:       QueueDomainEvents,
+		MaxAttempts: 5,
+		Tags:        []string{"traced"},
+		Unique: &UniqueOpts{
+			ByArgs:   true,
+			ByPeriod: time.Minute,
+			ByQueue:  true,
+			ByState:  []JobState{JobStateAvailable, JobStatePending, JobStateRunning, JobStateScheduled},
+		},
+	}
+}
+
+func TestWorkerConfigValidateAndRiverWiring(t *testing.T) {
+	t.Parallel()
+
+	reg := NewRegistry()
+	reg.DefineQueue(QueueDomainEvents, 12)
+	qCustom := reg.DefineQueue("custom_events", 6)
+	RegisterTask(reg, TaskSpec[sampleJobArgs]{
+		Timeout:  30 * time.Second,
+		Recovery: Recovery{Kind: RecoveryDisposable, Reason: "unit test traced job"},
+		Handle:   func(context.Context, Job[sampleJobArgs]) error { return nil },
+	})
+	if qCustom.Name() != "custom_events" || qCustom.IsZero() {
+		t.Fatalf("unexpected custom Queue handle: %+v", qCustom)
+	}
+
+	cfg := DefaultWorkerConfig()
+	if cfg.CompletedJobRetentionPeriod != defaultCompletedJobRetentionPeriod {
+		t.Fatalf("DefaultWorkerConfig CompletedJobRetentionPeriod = %v, want %v", cfg.CompletedJobRetentionPeriod, defaultCompletedJobRetentionPeriod)
+	}
+	cfg.DefaultQueueWorkers = 24
+	cfg.QueueWorkers = map[string]int{QueueDomainEvents: 32}
+	cfg.FetchPollInterval = 500 * time.Millisecond
+	cfg.FetchCooldown = 150 * time.Millisecond
+	cfg.JobTimeout = 2 * time.Minute
+	cfg.RescueStuckJobsAfter = 5 * time.Minute
+	cfg.DrainTimeout = 25 * time.Second
+
+	riverCfg, err := buildRiverConfig(reg, cfg)
+	if err != nil {
+		t.Fatalf("buildRiverConfig failed: %v", err)
+	}
+	if !riverCfg.PollOnly {
+		t.Fatal("expected PollOnly=true for transaction-pooling compatibility")
+	}
+	if len(riverCfg.Middleware) != 1 {
+		t.Fatalf("expected 1 OTel worker middleware in riverCfg.Middleware, got %d", len(riverCfg.Middleware))
+	}
+	if riverCfg.Queues[QueueDefault].MaxWorkers != 24 {
+		t.Fatalf("default queue MaxWorkers = %d, want 24", riverCfg.Queues[QueueDefault].MaxWorkers)
+	}
+	if riverCfg.Queues[QueueScheduler].MaxWorkers != defaultSchedulerQueueWorkers {
+		t.Fatalf("scheduler queue MaxWorkers = %d, want %d", riverCfg.Queues[QueueScheduler].MaxWorkers, defaultSchedulerQueueWorkers)
+	}
+	if riverCfg.Queues[QueueMaintenance].MaxWorkers != defaultMaintenanceQueueWorkers {
+		t.Fatalf("maintenance queue MaxWorkers = %d, want %d", riverCfg.Queues[QueueMaintenance].MaxWorkers, defaultMaintenanceQueueWorkers)
+	}
+	if riverCfg.Queues["custom_events"].MaxWorkers != 6 {
+		t.Fatalf("custom_events MaxWorkers = %d, want 6", riverCfg.Queues["custom_events"].MaxWorkers)
+	}
+	if riverCfg.Queues[QueueDomainEvents].MaxWorkers != 32 {
+		t.Fatalf("overridden domain_events MaxWorkers = %d, want 32", riverCfg.Queues[QueueDomainEvents].MaxWorkers)
+	}
+	if riverCfg.FetchPollInterval != 500*time.Millisecond ||
+		riverCfg.FetchCooldown != 150*time.Millisecond ||
+		riverCfg.JobTimeout != 2*time.Minute ||
+		riverCfg.RescueStuckJobsAfter != 5*time.Minute ||
+		riverCfg.SoftStopTimeout != 25*time.Second ||
+		riverCfg.CompletedJobRetentionPeriod != defaultCompletedJobRetentionPeriod {
+		t.Fatalf("unexpected river.Config timing fields: %+v", riverCfg)
+	}
+
+	// Zero retention defaults to 24h; -1 disables pruning; other negative values are rejected.
+	zeroRetention := cfg
+	zeroRetention.CompletedJobRetentionPeriod = 0
+	if zeroCfg, zErr := buildRiverConfig(reg, zeroRetention); zErr != nil || zeroCfg.CompletedJobRetentionPeriod != defaultCompletedJobRetentionPeriod {
+		t.Fatalf("zero CompletedJobRetentionPeriod = (%+v, %v), want default 24h", zeroCfg, zErr)
+	}
+	disabledRetention := cfg
+	disabledRetention.CompletedJobRetentionPeriod = -1
+	if disCfg, dErr := buildRiverConfig(reg, disabledRetention); dErr != nil || disCfg.CompletedJobRetentionPeriod != -1 {
+		t.Fatalf("-1 CompletedJobRetentionPeriod = (%+v, %v), want -1", disCfg, dErr)
+	}
+	badRetention := cfg
+	badRetention.CompletedJobRetentionPeriod = -5 * time.Second
+	if err := badRetention.Validate(); err == nil {
+		t.Fatal("expected Validate to reject negative completed_job_retention_period != -1")
+	}
+
+	// Rescue must not restart a job within its execution window.
+	badRescue := cfg
+	badRescue.RescueStuckJobsAfter = badRescue.JobTimeout
+	if err := badRescue.Validate(); err == nil {
+		t.Fatal("expected Validate to fail when rescue_stuck_jobs_after <= job_timeout")
+	}
+
+	// Unregistered queue override must fail fast.
+	badOverride := cfg
+	badOverride.QueueWorkers = map[string]int{"typo_queue": 4}
+	if _, err := buildRiverConfig(reg, badOverride); err == nil {
+		t.Fatal("expected buildRiverConfig to reject unregistered queue in queue_workers")
+	}
+}
+
+func TestOTelWorkerMiddlewareLinksMetadataTraceAndRecordsMetricsAndErrors(t *testing.T) {
+	memExp := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(memExp))
+	metricReader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metricReader))
+
+	prevTP := otel.GetTracerProvider()
+	prevMP := otel.GetMeterProvider()
+	otel.SetTracerProvider(tp)
+	otel.SetMeterProvider(mp)
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prevTP)
+		otel.SetMeterProvider(prevMP)
+		_ = tp.Shutdown(context.WithoutCancel(t.Context()))
+		_ = mp.Shutdown(context.WithoutCancel(t.Context()))
+	})
+
+	reg := NewRegistry()
+	reg.DefineQueue(QueueDomainEvents, 4)
+	RegisterTask(reg, TaskSpec[sampleJobArgs]{
+		Timeout:  30 * time.Second,
+		Recovery: Recovery{Kind: RecoveryDisposable, Reason: "unit test OTel worker middleware"},
+		Handle:   func(context.Context, Job[sampleJobArgs]) error { return nil },
+	})
+
+	riverCfg, err := buildRiverConfig(reg, DefaultWorkerConfig())
+	if err != nil {
+		t.Fatalf("buildRiverConfig failed: %v", err)
+	}
+	mw, ok := riverCfg.Middleware[0].(rivertype.WorkerMiddleware)
+	if !ok {
+		t.Fatalf("expected rivertype.WorkerMiddleware, got %T", riverCfg.Middleware[0])
+	}
+
+	// Capture an upstream producer traceparent + tracestate automatically into River Metadata (never EncodedArgs)
+	// and apply InsertPolicy() automatically with ZERO registry attached to Client.
+	prodCtx, prodSpan := tp.Tracer("producer").Start(t.Context(), "publish_event")
+	tsState, err := trace.ParseTraceState("vendor=val1")
+	if err != nil {
+		t.Fatalf("ParseTraceState: %v", err)
+	}
+	prodCtx = trace.ContextWithSpanContext(prodCtx, prodSpan.SpanContext().WithTraceState(tsState))
+	client := &Client{}
+	rOpts := client.buildRiverInsertOpts(prodCtx, sampleJobArgs{}, nil)
+	prodSpan.End()
+	memExp.Reset()
+
+	if rOpts == nil || len(rOpts.Metadata) == 0 {
+		t.Fatalf("expected automatic trace Metadata on River InsertOpts, got %+v", rOpts)
+	}
+	if rOpts.Queue != QueueDomainEvents || rOpts.MaxAttempts != 5 || len(rOpts.Tags) != 1 || rOpts.Tags[0] != "traced" || !rOpts.UniqueOpts.ByArgs || rOpts.UniqueOpts.ByPeriod != time.Minute || !rOpts.UniqueOpts.ByQueue || len(rOpts.UniqueOpts.ByState) != 4 {
+		t.Fatalf("expected InsertPolicy defaults propagated into river.InsertOpts without registry, got %+v", rOpts)
+	}
+
+	encodedArgs, err := json.Marshal(sampleJobArgs{EventID: "evt-1"})
+	if err != nil {
+		t.Fatalf("marshal args: %v", err)
+	}
+	jobRow := &rivertype.JobRow{
+		ID:          42,
+		Kind:        "test.traced_job",
+		Queue:       QueueDomainEvents,
+		EncodedArgs: encodedArgs,
+		Metadata:    rOpts.Metadata,
+	}
+
+	// The worker starts a separate trace linked to both the producer (via Metadata) and the ambient span.
+	ambientCtx, ambientSpan := tp.Tracer("worker_runner").Start(t.Context(), "ambient_poll")
+	ambientTraceID := ambientSpan.SpanContext().TraceID()
+
+	var innerSawValidSpan bool
+	if err := mw.Work(ambientCtx, jobRow, func(innerCtx context.Context) error {
+		innerSawValidSpan = trace.SpanFromContext(innerCtx).SpanContext().IsValid()
+		return nil
+	}); err != nil {
+		t.Fatalf("mw.Work(success) unexpected error: %v", err)
+	}
+	ambientSpan.End()
+	if !innerSawValidSpan {
+		t.Fatal("expected doInner to receive active consumer span on ctx")
+	}
+
+	boom := errors.New("downstream timeout")
+	if err := mw.Work(t.Context(), jobRow, func(context.Context) error {
+		return boom
+	}); !errors.Is(err, boom) {
+		t.Fatalf("mw.Work(failure) err = %v, want %v", err, boom)
+	}
+
+	spans := memExp.GetSpans()
+	if len(spans) != 3 {
+		t.Fatalf("exported spans = %d, want 3 (ok consumer + ambient + failed consumer)", len(spans))
+	}
+
+	okSpan := spans[0]
+	if okSpan.Name != "river.work/test.traced_job" {
+		t.Fatalf("span name = %q, want river.work/test.traced_job", okSpan.Name)
+	}
+	if okSpan.SpanKind != trace.SpanKindConsumer {
+		t.Fatalf("span kind = %v, want SpanKindConsumer", okSpan.SpanKind)
+	}
+	if okSpan.Parent.IsValid() {
+		t.Fatalf("expected consumer span to be a fresh root span (no parent), got Parent=%v", okSpan.Parent)
+	}
+	if okSpan.SpanContext.TraceID() == ambientTraceID || okSpan.SpanContext.TraceID() == prodSpan.SpanContext().TraceID() {
+		t.Fatalf("expected fresh consumer TraceID distinct from ambient (%s) and producer (%s), got %s", ambientTraceID, prodSpan.SpanContext().TraceID(), okSpan.SpanContext.TraceID())
+	}
+	var linkedProducer, linkedAmbient bool
+	for _, lnk := range okSpan.Links {
+		if lnk.SpanContext.TraceID() == prodSpan.SpanContext().TraceID() {
+			linkedProducer = true
+			if lnk.SpanContext.TraceState().Get("vendor") != "val1" {
+				t.Fatalf("expected tracestate vendor=val1 preserved in link, got %v", lnk.SpanContext.TraceState())
+			}
+		}
+		if lnk.SpanContext.TraceID() == ambientTraceID {
+			linkedAmbient = true
+		}
+	}
+	if !linkedProducer || !linkedAmbient {
+		t.Fatalf("expected span links to producer (%v) and ambient (%v), got links=%+v", linkedProducer, linkedAmbient, okSpan.Links)
+	}
+	attrs := make(map[attribute.Key]string, len(okSpan.Attributes))
+	for _, kv := range okSpan.Attributes {
+		attrs[kv.Key] = kv.Value.AsString()
+	}
+	if attrs["messaging.system"] != "river" ||
+		attrs["messaging.destination.name"] != QueueDomainEvents ||
+		attrs["messaging.operation.name"] != "process" {
+		t.Fatalf("unexpected messaging attributes: %v", attrs)
+	}
+
+	errSpan := spans[2]
+	if errSpan.Status.Code != codes.Error {
+		t.Fatalf("failed job span Status.Code = %v, want codes.Error", errSpan.Status.Code)
+	}
+	if len(errSpan.Events) == 0 {
+		t.Fatal("expected span.RecordError exception event on failed job span")
+	}
+
+	var rm metricdata.ResourceMetrics
+	if err := metricReader.Collect(t.Context(), &rm); err != nil {
+		t.Fatalf("collect metrics: %v", err)
+	}
+	foundDuration := false
+	foundErrors := false
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			switch m.Name {
+			case "messaging.process.duration":
+				foundDuration = true
+			case "messaging.process.errors":
+				foundErrors = true
+			}
+		}
+	}
+	if !foundDuration || !foundErrors {
+		t.Fatalf("expected both messaging.process.duration (%v) and messaging.process.errors (%v) metrics", foundDuration, foundErrors)
+	}
+}
+
+func TestOTelWorkerMiddlewareOutcomesAndPanicRecovery(t *testing.T) {
+	t.Parallel()
+
+	memExp := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(memExp))
+	metricReader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metricReader))
+	t.Cleanup(func() {
+		_ = tp.Shutdown(context.WithoutCancel(t.Context()))
+		_ = mp.Shutdown(context.WithoutCancel(t.Context()))
+	})
+
+	var logBuf bytes.Buffer
+	reg := NewRegistry()
+	reg.DefineQueue("critical", 2)
+	cfg := DefaultWorkerConfig()
+	cfg.MeterProvider = mp
+	cfg.TracerProvider = tp
+	cfg.Logger = telemetry.NewLogger(&logBuf, slog.LevelInfo)
+
+	riverCfg, err := buildRiverConfig(reg, cfg)
+	if err != nil {
+		t.Fatalf("buildRiverConfig failed: %v", err)
+	}
+	mw, ok := riverCfg.Middleware[0].(rivertype.WorkerMiddleware)
+	if !ok {
+		t.Fatalf("expected rivertype.WorkerMiddleware, got %T", riverCfg.Middleware[0])
+	}
+
+	// 1. completed
+	if err := mw.Work(t.Context(), &rivertype.JobRow{ID: 1, Kind: "k.ok", Queue: "critical", Attempt: 1, MaxAttempts: 3}, func(context.Context) error {
+		return nil
+	}); err != nil {
+		t.Fatalf("completed work error = %v", err)
+	}
+
+	// 2. retried
+	_ = mw.Work(t.Context(), &rivertype.JobRow{ID: 2, Kind: "k.retry", Queue: "critical", Attempt: 1, MaxAttempts: 3}, func(context.Context) error {
+		return errors.New("transient")
+	})
+
+	// 3. discarded
+	_ = mw.Work(t.Context(), &rivertype.JobRow{ID: 3, Kind: "k.discard", Queue: "critical", Attempt: 3, MaxAttempts: 3}, func(context.Context) error {
+		return errors.New("permanent")
+	})
+
+	// 4. cancelled
+	_ = mw.Work(t.Context(), &rivertype.JobRow{ID: 4, Kind: "k.cancel", Queue: "critical", Attempt: 1, MaxAttempts: 3}, func(context.Context) error {
+		return Cancel(errors.New("abort"))
+	})
+
+	// 5. panicked (must record span error + metrics + re-panic)
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		_ = mw.Work(t.Context(), &rivertype.JobRow{ID: 5, Kind: "k.panic", Queue: "critical", Attempt: 1, MaxAttempts: 3}, func(context.Context) error {
+			panic("nil pointer boom")
+		})
+	}()
+	if recovered != "nil pointer boom" {
+		t.Fatalf("expected panic to be re-panicked, got %v", recovered)
+	}
+
+	spans := memExp.GetSpans()
+	if len(spans) != 5 {
+		t.Fatalf("exported spans = %d, want 5", len(spans))
+	}
+	panicSpan := spans[4]
+	if panicSpan.Status.Code != codes.Error || len(panicSpan.Events) == 0 {
+		t.Fatalf("expected panicked span to record error status and exception event, got status=%v events=%+v", panicSpan.Status, panicSpan.Events)
+	}
+
+	var rm metricdata.ResourceMetrics
+	if err := metricReader.Collect(t.Context(), &rm); err != nil {
+		t.Fatalf("Collect metrics: %v", err)
+	}
+	outcomes := make(map[string]int64)
+	var durationCount uint64
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			switch m.Name {
+			case "messaging.river.job.outcomes":
+				if m.Unit != "{job}" {
+					t.Fatalf("messaging.river.job.outcomes Unit = %q, want {job}", m.Unit)
+				}
+				sum, ok := m.Data.(metricdata.Sum[int64])
+				if !ok {
+					t.Fatalf("unexpected outcomes metric type %T", m.Data)
+				}
+				for _, dp := range sum.DataPoints {
+					out, _ := dp.Attributes.Value("outcome")
+					kind, _ := dp.Attributes.Value("messaging.river.job.kind")
+					outcomes[kind.AsString()+"/"+out.AsString()] = dp.Value
+				}
+			case "messaging.process.duration":
+				if h, ok := m.Data.(metricdata.Histogram[float64]); ok {
+					for _, dp := range h.DataPoints {
+						durationCount += dp.Count
+					}
+				}
+			}
+		}
+	}
+	if durationCount != 5 {
+		t.Fatalf("expected 5 duration observations (including panic), got %d", durationCount)
+	}
+	for _, wantKey := range []string{
+		"k.ok/completed",
+		"k.retry/retried",
+		"k.discard/discarded",
+		"k.cancel/cancelled",
+		"k.panic/panicked",
+	} {
+		if outcomes[wantKey] != 1 {
+			t.Fatalf("expected outcome[%s]=1, got outcomes=%+v", wantKey, outcomes)
+		}
+	}
+
+	assertRiverJobExecutedLogs(t, logBuf.String())
+}
+
+func assertRiverJobExecutedLogs(t *testing.T, raw string) {
+	t.Helper()
+	type jobLog struct {
+		Level      string  `json:"level"`
+		Msg        string  `json:"msg"`
+		JobKind    string  `json:"job_kind"`
+		JobID      int64   `json:"job_id"`
+		Queue      string  `json:"queue"`
+		Attempt    int     `json:"attempt"`
+		DurationMs float64 `json:"duration_ms"`
+		Outcome    string  `json:"outcome"`
+		TraceID    string  `json:"trace_id"`
+		SpanID     string  `json:"span_id"`
+		Error      string  `json:"error"`
+	}
+	dec := jsontext.NewDecoder(strings.NewReader(raw))
+	byKind := make(map[string]jobLog)
+	for {
+		var rec jobLog
+		if err := json.UnmarshalDecode(dec, &rec); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatalf("decode river_job_executed log: %v", err)
+		}
+		if rec.Msg == "river_job_executed" {
+			byKind[rec.JobKind] = rec
+		}
+	}
+	wantLevels := map[string]struct {
+		level   string
+		outcome string
+		hasErr  bool
+	}{
+		"k.ok":      {level: "INFO", outcome: "completed", hasErr: false},
+		"k.retry":   {level: "WARN", outcome: "retried", hasErr: true},
+		"k.discard": {level: "ERROR", outcome: "discarded", hasErr: true},
+		"k.cancel":  {level: "WARN", outcome: "cancelled", hasErr: true},
+		"k.panic":   {level: "ERROR", outcome: "panicked", hasErr: true},
+	}
+	for kind, want := range wantLevels {
+		got, ok := byKind[kind]
+		if !ok {
+			t.Fatalf("missing river_job_executed log for %s (raw: %s)", kind, raw)
+		}
+		if got.Level != want.level || got.Outcome != want.outcome || got.Queue != "critical" || got.JobID <= 0 || got.TraceID == "" || got.SpanID == "" {
+			t.Fatalf("unexpected river_job_executed log for %s: %+v", kind, got)
+		}
+		if want.hasErr && got.Error == "" {
+			t.Fatalf("expected non-empty error field for %s: %+v", kind, got)
+		}
+	}
+}
+
+func TestControlFlowHelpers(t *testing.T) {
+	t.Parallel()
+
+	if IsSnooze(nil) || IsCancel(nil) {
+		t.Fatal("nil error must not match Snooze or Cancel")
+	}
+	sn := Snooze(15 * time.Second)
+	if !IsSnooze(sn) || IsCancel(sn) {
+		t.Fatalf("Snooze(15s) unexpected classification: isSnooze=%v isCancel=%v", IsSnooze(sn), IsCancel(sn))
+	}
+	if !IsSnooze(Snooze(-5 * time.Second)) {
+		t.Fatal("negative Snooze duration must clamp to 0 without panicking")
+	}
+
+	rootErr := errors.New("bad request")
+	cn := Cancel(rootErr)
+	if !IsCancel(cn) || IsSnooze(cn) || !errors.Is(cn, rootErr) {
+		t.Fatalf("Cancel(rootErr) unexpected classification: isCancel=%v isSnooze=%v wraps=%v", IsCancel(cn), IsSnooze(cn), errors.Is(cn, rootErr))
+	}
+	if !IsCancel(Cancel(nil)) {
+		t.Fatal("Cancel(nil) must still produce a valid cancel error")
+	}
+	if !IsCancel(river.JobCancel(rootErr)) {
+		t.Fatal("IsCancel must recognize raw river.JobCancel errors")
+	}
+}
+
+func TestMergeTaskInsertOptsPolicyAndOverrides(t *testing.T) {
+	t.Parallel()
+
+	// Base policy comes straight from JobArgs.InsertPolicy() with zero Registry.
+	base := mergeTaskInsertOpts(sampleJobArgs{}, nil)
+	if base.Queue != QueueDomainEvents || base.MaxAttempts != 5 || len(base.Tags) != 1 || base.Tags[0] != "traced" || base.Unique == nil || !base.Unique.ByArgs {
+		t.Fatalf("unexpected base InsertPolicy merge: %+v", base)
+	}
+
+	// Non-zero caller overrides take precedence while preserving unspecified policy fields.
+	sched := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	over := mergeTaskInsertOpts(sampleJobArgs{}, &InsertOpts{
+		Queue:       "override_q",
+		Priority:    2,
+		MaxAttempts: 9,
+		ScheduledAt: sched,
+		Tags:        []string{"urgent", "retry"},
+		Unique:      &UniqueOpts{ByQueue: true},
+	})
+	if over.Queue != "override_q" || over.Priority != 2 || over.MaxAttempts != 9 || !over.ScheduledAt.Equal(sched) {
+		t.Fatalf("unexpected overridden fields: %+v", over)
+	}
+	if len(over.Tags) != 2 || over.Tags[0] != "urgent" || over.Tags[1] != "retry" {
+		t.Fatalf("unexpected overridden Tags: %v", over.Tags)
+	}
+	if over.Unique == nil || !over.Unique.ByQueue || over.Unique.ByArgs {
+		t.Fatalf("unexpected overridden Unique: %+v", over.Unique)
+	}
+}

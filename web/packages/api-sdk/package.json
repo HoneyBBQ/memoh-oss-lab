@@ -1,0 +1,36 @@
+{
+  "name": "@memoh/api-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pure Open-Source Memoh 2.0 ConnectRPC TypeScript SDK",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./admin": "./src/admin.ts",
+    "./internal": "./src/internal.ts",
+    "./errors": "./src/errors.ts",
+    "./error-tracking": "./src/error-tracking.ts",
+    "./gen/*": "./src/gen/*"
+  },
+  "scripts": {
+    "generate": "buf generate --template buf.gen.web.yaml",
+    "typecheck": "tsc --noEmit",
+    "test": "node ./scripts/run-tests.mjs"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "^2.2.5",
+    "@connectrpc/connect": "^2.0.2",
+    "@connectrpc/connect-query": "^2.0.1",
+    "@connectrpc/connect-web": "^2.0.2",
+    "@sentry/browser": "^11.23.0"
+  },
+  "peerDependencies": {
+    "@tanstack/react-query": "^5.0.0",
+    "react": "^19.0.0"
+  },
+  "devDependencies": {
+    "@bufbuild/buf": "^1.50.0",
+    "@bufbuild/protoc-gen-es": "^2.2.5",
+    "typescript": "^5.8.0"
+  }
+}

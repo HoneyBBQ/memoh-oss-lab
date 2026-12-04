@@ -1,0 +1,109 @@
+syntax = "proto3";
+
+package memoh.iam.admin.v1;
+
+import "google/protobuf/timestamp.proto";
+import "memoh/common/v1/options.proto";
+import "memoh/iam/v1/types.proto";
+
+option go_package = "github.com/felinics/memoh/v2/gen/proto/memoh/iam/admin/v1;iamadminv1";
+
+message ListUsersRequest {
+  string query = 1;
+  repeated string statuses = 2;
+  google.protobuf.Timestamp created_from = 3;
+  google.protobuf.Timestamp created_to = 4;
+  int32 limit = 5;
+  string page_token = 6;
+  string reason = 7;
+}
+
+message ListUsersResponse {
+  repeated memoh.iam.v1.User items = 1;
+  string next_page_token = 2;
+}
+
+message GetUserRequest {
+  string user_id = 1;
+  string email = 2;
+  string reason = 3;
+}
+
+message GetUserResponse {
+  memoh.iam.v1.User user = 1;
+}
+
+message SuspendUserRequest {
+  string user_id = 1;
+  string reason = 2;
+}
+
+message SuspendUserResponse {
+  memoh.iam.v1.User user = 1;
+  int32 revoked_sessions = 2;
+}
+
+message UnsuspendUserRequest {
+  string user_id = 1;
+  string reason = 2;
+}
+
+message UnsuspendUserResponse {
+  memoh.iam.v1.User user = 1;
+}
+
+message RevokeUserSessionsRequest {
+  string user_id = 1;
+  string reason = 2;
+}
+
+message RevokeUserSessionsResponse {
+  int32 revoked_sessions = 1;
+}
+
+// AccountService exposes staff-plane customer account inspection, suspension, and session revocation RPCs.
+service AccountService {
+  option (memoh.common.v1.service_auth) = {plane: PLANE_STAFF};
+
+  // ListUsers lists customer identities on the isolated staff plane.
+  rpc ListUsers(ListUsersRequest) returns (ListUsersResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:read"
+    };
+  }
+
+  // GetUser looks up a single customer identity by user_id or email on the isolated staff plane.
+  rpc GetUser(GetUserRequest) returns (GetUserResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:read"
+    };
+  }
+
+  // SuspendUser suspends a customer account and revokes all active customer sessions.
+  rpc SuspendUser(SuspendUserRequest) returns (SuspendUserResponse) {
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:iam:write"
+    };
+  }
+
+  // UnsuspendUser restores a suspended customer account back to ACTIVE.
+  rpc UnsuspendUser(UnsuspendUserRequest) returns (UnsuspendUserResponse) {
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:iam:write"
+    };
+  }
+
+  // RevokeUserSessions revokes all active customer sessions for a user and evicts session caches.
+  rpc RevokeUserSessions(RevokeUserSessionsRequest) returns (RevokeUserSessionsResponse) {
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:iam:write"
+    };
+  }
+}

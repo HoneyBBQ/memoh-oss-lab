@@ -1,0 +1,214 @@
+package identity
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"time"
+	"uuid"
+
+	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
+	"github.com/felinics/memoh/v2/domains/iam/internal/metrics"
+	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
+	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
+	"github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/events"
+)
+
+const metricTeamActionUserDelete = "user_delete"
+
+// GetMe returns the authenticated customer's profile and active browser session step-up expiry (if any)
+// inside an actor-scoped global transaction.
+func (s *Service) GetMe(ctx context.Context, actor public.UserID, sessionID uuid.UUID) (public.User, *time.Time, error) {
+	if actor.IsZero() {
+		return public.User{}, nil, domain.Invalid("user_id is required")
+	}
+	if s.teams == nil {
+		return public.User{}, nil, shared.NotConfigured("team repository")
+	}
+	var (
+		user            public.User
+		stepUpExpiresAt *time.Time
+	)
+	err := s.sessions.WithinGlobal(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
+		if err := s.teams.SetActorID(txCtx, tx, actor); err != nil {
+			return err
+		}
+		var err error
+		user, err = s.sessions.ActiveUser(txCtx, tx, actor)
+		if err != nil {
+			return err
+		}
+		if sessionID == uuid.Nil() || s.credentials == nil {
+			return nil
+		}
+		sess, sessErr := s.credentials.GetSessionByID(txCtx, tx, actor, sessionID)
+		if shared.HasCode(sessErr, public.CodeSessionNotFound) {
+			return nil
+		}
+		if sessErr != nil {
+			return sessErr
+		}
+		now := s.clock.Now()
+		if sess.RevokedAt == nil && sess.ExpiresAt.After(now) && domain.RecentAt(sess.StepUpVerifiedAt, now, s.settings.StepUpWindow) {
+			exp := sess.StepUpVerifiedAt.UTC().Add(s.settings.StepUpWindow)
+			if exp.After(sess.ExpiresAt) {
+				exp = sess.ExpiresAt.UTC()
+			}
+			stepUpExpiresAt = &exp
+		}
+		return nil
+	})
+	if err != nil {
+		return public.User{}, nil, err
+	}
+	return user, stepUpExpiresAt, nil
+}
+
+// UpdateMyProfile updates the authenticated customer's display name and/or preferred locale.
+func (s *Service) UpdateMyProfile(ctx context.Context, in public.UpdateMyProfileInput) (public.User, error) {
+	if in.UserID.IsZero() {
+		return public.User{}, domain.Invalid("user_id is required")
+	}
+	if s.teams == nil || s.users == nil {
+		return public.User{}, shared.NotConfigured("customer database ports")
+	}
+	var canonicalLocale *string
+	if in.Locale != nil {
+		canonical, locErr := s.locale.ValidateSupported(*in.Locale)
+		if locErr != nil {
+			return public.User{}, apperr.Wrap(locErr, apperr.KindInvalidInput, public.CodeInvalidInput, "unsupported or invalid locale")
+		}
+		canonicalLocale = &canonical
+	}
+	var updated public.User
+	err := s.sessions.WithinGlobal(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
+		if err := s.teams.SetActorID(txCtx, tx, in.UserID); err != nil {
+			return err
+		}
+		user, err := s.sessions.ActiveUserForWrite(txCtx, tx, in.UserID)
+		if err != nil {
+			return err
+		}
+		userAgg := domain.RehydrateUser(user, domain.EnrolledFactors{})
+		userAgg.Record.Locale = s.locale.Normalize(user.Locale)
+		now := s.clock.Now()
+		if updateErr := userAgg.UpdateProfile(in.DisplayName, canonicalLocale, now); updateErr != nil {
+			return updateErr
+		}
+		updated, err = s.users.UpdateUserProfile(txCtx, tx, in.UserID, userAgg.Record.DisplayName, userAgg.Record.Locale, now)
+		return err
+	})
+	if err != nil {
+		return public.User{}, err
+	}
+	return updated, nil
+}
+
+// DeleteMyAccount erases personal data while retaining the opaque user UUID for historical references.
+// Expedites PENDING_DELETION sole-owned teams and detaches SUSPENDED sole-owned teams so GDPR erasure is never deadlocked (P0-13).
+func (s *Service) DeleteMyAccount(ctx context.Context, actor public.SessionActor) error {
+	if s.users == nil || s.teams == nil || s.globalEvents == nil {
+		return shared.NotConfigured("account erasure ports")
+	}
+	err := s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, session public.Session) error {
+		now := s.clock.Now()
+		if err := domain.CheckStepUp(session.StepUpVerifiedAt, s.settings.StepUpWindow, now); err != nil {
+			return err
+		}
+		soleOwned, err := s.removeCustomerMemberships(txCtx, tx, user.ID, now)
+		if err != nil {
+			return err
+		}
+		userAgg := domain.RehydrateUser(user, domain.EnrolledFactors{})
+		evt, err := userAgg.Tombstone(soleOwned, now)
+		if err != nil {
+			return err
+		}
+		if _, err := s.users.EraseCustomerCredentials(txCtx, tx, user.ID); err != nil {
+			return err
+		}
+		if err := s.users.TombstoneCustomer(txCtx, tx, userAgg.Record, now); err != nil {
+			return err
+		}
+		if err := s.globalEvents.PublishGlobalTx(txCtx, tx, events.Envelope{
+			Source: public.EventSource, Type: public.EventUserDeletedV1, Subject: user.ID.UUID().String(), Time: now,
+			Data: evt,
+		}); err != nil {
+			return err
+		}
+		return s.security.RecordEvent(txCtx, tx, ports.AuthSecurityEvent{
+			ID: uuid.NewV7(), OccurredAt: now, ActorType: shared.SecurityActorCustomer, ActorID: new(user.ID.UUID()),
+			Action: shared.AuditUserDeletedTombstone, TargetType: shared.AuditTargetUser, TargetID: user.ID.UUID().String(),
+			Outcome: shared.SecurityOutcomeSuccess,
+		})
+	})
+	if err != nil {
+		s.metrics.RecordTeamLifecycle(ctx, metricTeamActionUserDelete, metrics.OutcomeError)
+		return err
+	}
+	s.metrics.RecordTeamLifecycle(ctx, metricTeamActionUserDelete, metrics.OutcomeSuccess)
+	return nil
+}
+
+func (s *Service) removeCustomerMemberships(ctx context.Context, tx db.GlobalTx, user public.UserID, now time.Time) ([]public.TeamID, error) {
+	if err := s.teams.SetActorID(ctx, tx, user); err != nil {
+		return nil, err
+	}
+	memberships, err := s.teams.ListUserMemberships(ctx, tx, user, nil)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(memberships, func(x, y public.Membership) int { return strings.Compare(x.Team.ID.String(), y.Team.ID.String()) })
+	var soleOwned []public.TeamID
+	for _, membership := range memberships {
+		teamID := membership.Team.ID
+		if err := db.WithTeamScope(ctx, tx, teamID.UUID(), func(txCtx context.Context, teamTx db.Tx) error {
+			isSole, rmErr := s.removeCustomerFromTeam(txCtx, teamTx, public.TeamActor{TeamID: teamID, ActorID: user}, now)
+			if isSole {
+				soleOwned = append(soleOwned, teamID)
+			}
+			return rmErr
+		}); err != nil {
+			return nil, err
+		}
+		if len(soleOwned) > 0 {
+			return soleOwned, nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *Service) removeCustomerFromTeam(ctx context.Context, tx db.Tx, actor public.TeamActor, now time.Time) (bool, error) {
+	teamRec, err := s.teams.GetTeamForUpdate(ctx, tx, actor.TeamID)
+	if err != nil || teamRec.Status == public.TeamDeleted {
+		return false, err
+	}
+	members, err := s.teams.ListTeamMembers(ctx, tx, actor.TeamID)
+	if err != nil {
+		return false, err
+	}
+	teamAgg := domain.RehydrateTeam(teamRec, members)
+	if _, ok := teamAgg.Member(actor.ActorID); !ok {
+		return false, nil
+	}
+	_, expediteDeletion, detachErr := teamAgg.DetachOnAccountErasure(actor.ActorID)
+	if detachErr != nil {
+		if shared.HasCode(detachErr, public.CodeLastOwner) {
+			return true, nil
+		}
+		return false, detachErr
+	}
+	if expediteDeletion {
+		delEvt, finErr := teamAgg.FinalizeDeletion(now)
+		if finErr != nil {
+			return false, finErr
+		}
+		if _, _, persistErr := s.teamSvc.PersistTeamDeletion(ctx, tx, teamAgg.Record, delEvt); persistErr != nil {
+			return false, persistErr
+		}
+	}
+	return false, s.teamSvc.RemoveMemberTx(ctx, tx, actor, actor.ActorID, shared.AuditMemberRemovedOnAccountDelete)
+}

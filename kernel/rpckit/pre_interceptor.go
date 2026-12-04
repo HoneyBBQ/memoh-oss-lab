@@ -1,0 +1,168 @@
+package rpckit
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"net/http"
+	"strings"
+	"sync/atomic"
+
+	"connectrpc.com/connect"
+
+	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/httpkit"
+)
+
+const (
+	maxInterceptErrorBytes   = 64 << 10
+	codeUnsupportedMediaType = "http.unsupported_media_type"
+	codeVersionNotSupported  = "http.version_not_supported"
+	codeProcedureNotFound    = "rpc.procedure_not_found"
+	codeInvalidArgument      = "rpc.invalid_argument"
+)
+
+type (
+	connectCallStateKey struct{}
+	connectCallState    struct {
+		handled atomic.Bool
+	}
+	connectErrorInterceptWriter struct {
+		w            http.ResponseWriter
+		header       http.Header
+		state        *connectCallState
+		status       int
+		buf          bytes.Buffer
+		passthrough  bool
+		intercepting bool
+	}
+)
+
+func withConnectCallState(ctx context.Context) (context.Context, *connectCallState) {
+	st := &connectCallState{}
+	return context.WithValue(ctx, connectCallStateKey{}, st), st
+}
+
+func markConnectErrorHandled(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if st, ok := ctx.Value(connectCallStateKey{}).(*connectCallState); ok && st != nil {
+		st.handled.Store(true)
+	}
+}
+
+func wrapConnectHandler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, st := withConnectCallState(r.Context())
+		rec := &connectErrorInterceptWriter{
+			w:      w,
+			header: make(http.Header),
+			state:  st,
+		}
+		next.ServeHTTP(rec, r.WithContext(ctx))
+		if rec.intercepting {
+			if allow := rec.header.Get(httpkit.HeaderAllow); allow != "" {
+				w.Header().Set(httpkit.HeaderAllow, allow)
+			}
+			statusOverride, err := classifyPreInterceptorRejection(rec.status, rec.buf.Bytes())
+			httpkit.WriteConnectError(ctx, w, r, err, statusOverride)
+		}
+	})
+}
+
+func (c *connectErrorInterceptWriter) Header() http.Header {
+	if c.passthrough {
+		return c.w.Header()
+	}
+	return c.header
+}
+
+func (c *connectErrorInterceptWriter) WriteHeader(code int) {
+	if c.passthrough {
+		c.w.WriteHeader(code)
+		return
+	}
+	if c.intercepting {
+		return
+	}
+	c.status = code
+	if code < http.StatusBadRequest || c.state.handled.Load() {
+		c.passthrough = true
+		copyHeaders(c.w.Header(), c.header)
+		c.w.WriteHeader(code)
+		return
+	}
+	c.intercepting = true
+}
+
+func (c *connectErrorInterceptWriter) Write(p []byte) (int, error) {
+	if !c.passthrough && !c.intercepting {
+		c.WriteHeader(http.StatusOK)
+	}
+	if c.passthrough {
+		return c.w.Write(p)
+	}
+	if remaining := maxInterceptErrorBytes - c.buf.Len(); remaining > 0 {
+		chunk := p
+		if len(chunk) > remaining {
+			chunk = chunk[:remaining]
+		}
+		_, _ = c.buf.Write(chunk)
+	}
+	return len(p), nil
+}
+
+func (c *connectErrorInterceptWriter) Flush() {
+	if c.passthrough {
+		if f, ok := c.w.(http.Flusher); ok {
+			f.Flush()
+		}
+	}
+}
+
+func copyHeaders(dst, src http.Header) {
+	for k, vals := range src {
+		for _, v := range vals {
+			dst.Add(k, v)
+		}
+	}
+}
+
+func classifyPreInterceptorRejection(status int, body []byte) (int, error) {
+	var raw struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) > 0 {
+		_ = json.Unmarshal(trimmed, &raw)
+	}
+	switch status {
+	case http.StatusMethodNotAllowed:
+		return http.StatusMethodNotAllowed, apperr.New(apperr.KindInvalidInput, httpkit.CodeMethodNotAllowed, "method not allowed")
+	case http.StatusUnsupportedMediaType:
+		return http.StatusUnsupportedMediaType, apperr.New(apperr.KindInvalidInput, codeUnsupportedMediaType, "unsupported media type")
+	case http.StatusHTTPVersionNotSupported:
+		return http.StatusHTTPVersionNotSupported, apperr.New(apperr.KindInvalidInput, codeVersionNotSupported, "HTTP version not supported")
+	case http.StatusNotFound:
+		return http.StatusNotFound, apperr.New(apperr.KindNotFound, codeProcedureNotFound, "procedure not found")
+	case http.StatusRequestEntityTooLarge:
+		return http.StatusRequestEntityTooLarge, apperr.New(apperr.KindResourceExhausted, apperr.CodePayloadTooLarge, "request body exceeds maximum allowed size")
+	default:
+		if raw.Code == connect.CodeResourceExhausted.String() || strings.Contains(strings.ToLower(raw.Message), "max_bytes") {
+			return http.StatusRequestEntityTooLarge, apperr.New(apperr.KindResourceExhausted, apperr.CodePayloadTooLarge, "request body exceeds maximum allowed size")
+		}
+		if raw.Code == connect.CodeInvalidArgument.String() || status == http.StatusBadRequest {
+			msg := strings.TrimSpace(raw.Message)
+			if msg == "" {
+				msg = "invalid request payload"
+			}
+			return http.StatusBadRequest, apperr.New(apperr.KindInvalidInput, codeInvalidArgument, msg)
+		}
+		if raw.Code == connect.CodeUnimplemented.String() {
+			return http.StatusNotFound, apperr.New(apperr.KindNotFound, codeProcedureNotFound, "procedure not found")
+		}
+		return status, apperr.New(apperr.KindInternal, apperr.CodeInternalError, "internal server error")
+	}
+}

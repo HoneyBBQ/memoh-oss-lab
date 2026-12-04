@@ -1,0 +1,288 @@
+package shared
+
+import (
+	"context"
+	"slices"
+	"uuid"
+
+	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
+	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
+	"github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/crypto"
+	"github.com/felinics/memoh/v2/kernel/db"
+)
+
+// Assurance levels and factor method names shared across auth ceremonies.
+const (
+	AAL1           = "AAL1"
+	AAL2           = "AAL2"
+	MethodPasskey  = "passkey"
+	MethodTOTP     = "totp"
+	MethodRecovery = "recovery_code"
+	MethodEmailOTP = "email_otp"
+
+	oauthLinkedFallback = "linked"
+)
+
+// SessionHelper centralizes customer locking, live session validation, browser session issuance,
+// and enrolled factor snapshots so feature services stay small and consistent.
+type SessionHelper struct {
+	globalTx    db.GlobalTransactor
+	users       ports.UserRepository
+	teams       ports.TeamRepository
+	credentials ports.CredentialRepository
+	ceremonies  ports.CeremonyRepository
+	security    *SecurityRecorder
+	mailer      *CriticalMailer
+	rates       *RateGuard
+	clock       Clock
+	settings    CustomerSettings
+}
+
+// NewSessionHelper constructs a SessionHelper.
+func NewSessionHelper(
+	globalTx db.GlobalTransactor,
+	repos ports.Repositories,
+	security *SecurityRecorder,
+	mailer *CriticalMailer,
+	rates *RateGuard,
+	clock Clock,
+	settings CustomerSettings,
+) *SessionHelper {
+	return &SessionHelper{
+		globalTx:    globalTx,
+		users:       repos.Users,
+		teams:       repos.Teams,
+		credentials: repos.Credentials,
+		ceremonies:  repos.Ceremonies,
+		security:    security,
+		mailer:      mailer,
+		rates:       rates,
+		clock:       clock,
+		settings:    settings,
+	}
+}
+
+// WithinGlobal executes fn in a global read-write transaction.
+func (h *SessionHelper) WithinGlobal(ctx context.Context, fn func(context.Context, db.GlobalTx) error) error {
+	if h == nil || h.globalTx == nil {
+		return NotConfigured("customer database ports")
+	}
+	return h.globalTx.WithinGlobalTx(ctx, nil, fn)
+}
+
+// WithinFactors executes fn inside a global transaction after confirming factor repositories are wired.
+func (h *SessionHelper) WithinFactors(ctx context.Context, fn func(context.Context, db.GlobalTx) error) error {
+	if h == nil || h.users == nil || h.credentials == nil || h.ceremonies == nil {
+		return NotConfigured("factor database ports")
+	}
+	return h.WithinGlobal(ctx, fn)
+}
+
+// ActiveUser fetches userID and verifies it is ACTIVE.
+func (h *SessionHelper) ActiveUser(ctx context.Context, r db.GlobalReader, id public.UserID) (public.User, error) {
+	if h == nil || h.users == nil {
+		return public.User{}, NotConfigured("user repository")
+	}
+	user, err := h.users.GetUserByID(ctx, r, id)
+	if err != nil {
+		return public.User{}, err
+	}
+	if err := domain.RehydrateUser(user, domain.EnrolledFactors{}).RequireActive(); err != nil {
+		return public.User{}, err
+	}
+	return user, nil
+}
+
+// ActiveUserForWrite locks userID FOR UPDATE and verifies it is ACTIVE.
+func (h *SessionHelper) ActiveUserForWrite(ctx context.Context, exec db.GlobalExec, id public.UserID) (public.User, error) {
+	if h == nil || h.users == nil {
+		return public.User{}, NotConfigured("user repository")
+	}
+	user, err := h.users.LockCustomer(ctx, exec, id)
+	if err == nil {
+		if actErr := domain.RehydrateUser(user, domain.EnrolledFactors{}).RequireActive(); actErr != nil {
+			return public.User{}, actErr
+		}
+	}
+	return user, err
+}
+
+// LockActiveCustomer locks userID FOR UPDATE and returns CodeUserInactive if missing or inactive.
+func (h *SessionHelper) LockActiveCustomer(ctx context.Context, exec db.GlobalExec, id public.UserID) (public.User, error) {
+	if h == nil || h.users == nil {
+		return public.User{}, NotConfigured("user repository")
+	}
+	user, err := h.users.LockCustomer(ctx, exec, id)
+	if HasCode(err, public.CodeUserNotFound) || (err == nil && user.Status != public.UserActive) {
+		return public.User{}, apperr.New(apperr.KindUnauthenticated, public.CodeUserInactive, "account is not active")
+	}
+	return user, err
+}
+
+// FindUser looks up a user by normalized email, returning (false, zero, nil) if absent.
+func (h *SessionHelper) FindUser(ctx context.Context, r db.GlobalReader, email string) (bool, public.User, error) {
+	if h == nil || h.users == nil {
+		return false, public.User{}, NotConfigured("user repository")
+	}
+	user, err := h.users.GetUserByNormalizedEmail(ctx, r, email)
+	if HasCode(err, public.CodeUserNotFound) {
+		return false, public.User{}, nil
+	}
+	return err == nil, user, err
+}
+
+// LockLiveSession locks a customer browser session and verifies it is neither revoked nor expired.
+func (h *SessionHelper) LockLiveSession(ctx context.Context, tx db.GlobalTx, id uuid.UUID) (public.Session, error) {
+	session, err := h.credentials.LockCustomerSession(ctx, tx, id)
+	if err != nil && !HasCode(err, public.CodeSessionNotFound) {
+		return public.Session{}, err
+	}
+	if err != nil || session.RevokedAt != nil || !session.ExpiresAt.After(h.clock.Now()) {
+		return public.Session{}, apperr.New(apperr.KindUnauthenticated, public.CodeSessionNotFound, "session is not active")
+	}
+	return session, nil
+}
+
+// AuthenticatedFactorTx locks the customer and their live browser session in a single global transaction.
+func (h *SessionHelper) AuthenticatedFactorTx(ctx context.Context, actor public.SessionActor, fn func(context.Context, db.GlobalTx, public.User, public.Session) error) error {
+	return h.WithinFactors(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
+		user, err := h.LockActiveCustomer(txCtx, tx, actor.UserID)
+		if err != nil {
+			return err
+		}
+		session, err := h.LockLiveSession(txCtx, tx, actor.SessionID)
+		if err != nil {
+			return err
+		}
+		if session.UserID != user.ID {
+			return apperr.New(apperr.KindUnauthenticated, public.CodeSessionNotFound, "session is not active")
+		}
+		return fn(txCtx, tx, user, session)
+	})
+}
+
+// EmailLoginAvailable reports whether email OTP login is configured and usable for user.
+func (h *SessionHelper) EmailLoginAvailable(user public.User) bool {
+	if h == nil || h.settings.OTPPepper.IsEmpty() || !h.mailer.Configured() || !h.rates.Configured() {
+		return false
+	}
+	_, err := domain.NormalizeIdentityEmail(user.EmailNormalized)
+	return user.Status == public.UserActive && err == nil
+}
+
+// LoadEnrolledFactors builds the User aggregate's anti-lockout factor snapshot inside an active GlobalTx.
+func (h *SessionHelper) LoadEnrolledFactors(ctx context.Context, tx db.GlobalTx, user public.User) (domain.EnrolledFactors, error) {
+	keys, err := h.users.ListPasskeys(ctx, tx, user.ID)
+	if err != nil {
+		return domain.EnrolledFactors{}, err
+	}
+	passkeyIDs := make([]uuid.UUID, 0, len(keys))
+	for _, k := range keys {
+		passkeyIDs = append(passkeyIDs, k.ID)
+	}
+	factor, err := h.users.GetTOTPFactor(ctx, tx, user.ID)
+	if err != nil {
+		return domain.EnrolledFactors{}, err
+	}
+	var oauthProviders []string
+	if h.ceremonies != nil {
+		links, listErr := h.ceremonies.ListOAuthIdentities(ctx, tx, user.ID)
+		if listErr != nil {
+			return domain.EnrolledFactors{}, listErr
+		}
+		for _, link := range links {
+			oauthProviders = append(oauthProviders, link.Provider)
+		}
+	} else {
+		linked, hasErr := h.users.HasOAuthIdentity(ctx, tx, user.ID)
+		if hasErr != nil {
+			return domain.EnrolledFactors{}, hasErr
+		}
+		if linked {
+			oauthProviders = []string{oauthLinkedFallback}
+		}
+	}
+	return domain.EnrolledFactors{
+		PasskeyIDs:                 passkeyIDs,
+		HasVerifiedTOTP:            factor.VerifiedAt != nil,
+		OAuthProviders:             oauthProviders,
+		PrimaryEmailLoginAvailable: h.EmailLoginAvailable(user),
+	}, nil
+}
+
+// CompleteSessionLogin lists visible/restorable teams (matching ListMyTeams — P1-13) and issues a browser session.
+func (h *SessionHelper) CompleteSessionLogin(ctx context.Context, tx db.GlobalTx, user public.User, client public.LoginClient, strong bool) (public.LoginResult, error) {
+	if err := h.teams.SetActorID(ctx, tx, user.ID); err != nil {
+		return public.LoginResult{}, err
+	}
+	teams, err := h.teams.ListUserMemberships(ctx, tx, user.ID, nil)
+	if err != nil {
+		return public.LoginResult{}, err
+	}
+	out, err := h.IssueBrowserSession(ctx, tx, user, nil, client, strong)
+	if err != nil {
+		return public.LoginResult{}, err
+	}
+	out.Teams = slices.DeleteFunc(teams, func(m public.Membership) bool {
+		agg := domain.RehydrateTeam(m.Team, nil)
+		return !agg.IsReadableInLifeline() && !agg.CanRestore(m.Member.Role)
+	})
+	return out, nil
+}
+
+// IssueBrowserSession mints a new browser session token, persists its digest, and records the security event.
+func (h *SessionHelper) IssueBrowserSession(
+	ctx context.Context,
+	tx db.GlobalExec,
+	user public.User,
+	membership *public.Membership,
+	client public.LoginClient,
+	strong bool,
+) (public.LoginResult, error) {
+	now := h.clock.Now()
+	token, err := crypto.RandomBase62(public.SessionTokenLength)
+	if err != nil {
+		return public.LoginResult{}, apperr.Wrap(err, apperr.KindInternal, public.CodeStoreFailed, "failed to generate session")
+	}
+	digest := crypto.SHA256Sum(token)
+	metadata := public.Session{
+		ID:               uuid.NewV4(),
+		UserID:           user.ID,
+		UserAgentSummary: domain.SummarizeUserAgent(client.UserAgent),
+		IPMasked:         domain.MaskIP(client.ClientIP),
+		CreatedAt:        now,
+		ExpiresAt:        now.Add(h.settings.SessionTTL),
+		AAL:              AAL1,
+	}
+	if strong {
+		metadata.AAL = AAL2
+		metadata.StepUpVerifiedAt = &now
+	}
+	session, err := h.credentials.CreateSession(ctx, tx, metadata, digest[:])
+	if err != nil {
+		return public.LoginResult{}, err
+	}
+	if err := h.security.RecordEvent(ctx, tx, ports.AuthSecurityEvent{
+		ID:               uuid.NewV7(),
+		OccurredAt:       now,
+		ActorType:        SecurityActorCustomer,
+		ActorID:          new(user.ID.UUID()),
+		Action:           AuditSessionAuthenticated,
+		TargetType:       AuditTargetSession,
+		TargetID:         session.ID.String(),
+		Outcome:          SecurityOutcomeSuccess,
+		IPMasked:         session.IPMasked,
+		UserAgentSummary: session.UserAgentSummary,
+	}); err != nil {
+		return public.LoginResult{}, err
+	}
+	return public.LoginResult{
+		Outcome:      public.LoginAuthenticated,
+		User:         user,
+		Membership:   membership,
+		Session:      session,
+		SessionToken: token,
+	}, nil
+}

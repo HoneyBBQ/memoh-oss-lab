@@ -1,0 +1,202 @@
+// Package domain contains pure IAM aggregate roots, value objects, and domain invariants
+// with zero SQL, HTTP, or Protobuf dependencies.
+package domain
+
+import (
+	"net/mail"
+	"net/netip"
+	"net/url"
+	"strings"
+	"unicode"
+
+	"github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
+)
+
+const (
+	maxEmailLen            = 254
+	minSlugLen             = 2
+	maxSlugLen             = 63
+	ipv6MaskPrefixBits     = 48
+	ipv4MaskPrefixBits     = 24
+	maxUserAgentSummaryLen = 120
+	maxReturnPathLen       = 2048
+	maskedLiteral          = "***"
+	rateLimitUnknownIP     = "unknown"
+)
+
+// NormalizeEmail trims and lowercases an email address and checks basic RFC syntax.
+func NormalizeEmail(rawEmail string) (string, error) {
+	cleaned := strings.ToLower(strings.TrimSpace(rawEmail))
+	at := strings.IndexByte(cleaned, '@')
+	if at <= 0 || at == len(cleaned)-1 || strings.ContainsAny(cleaned, " \t\r\n") {
+		return "", apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "valid email address is required")
+	}
+	return cleaned, nil
+}
+
+// NormalizeIdentityEmail enforces strict RFC 5322 address matching and length limits for customer identities.
+func NormalizeIdentityEmail(raw string) (string, error) {
+	email, err := NormalizeEmail(raw)
+	if err != nil {
+		return "", err
+	}
+	address, err := mail.ParseAddress(email)
+	if err != nil || address.Address != email || len(email) > maxEmailLen {
+		return "", Invalid("valid email address is required")
+	}
+	return email, nil
+}
+
+// NormalizeSlug validates and canonicalizes a team slug.
+func NormalizeSlug(rawSlug string) (string, error) {
+	cleaned := strings.ToLower(strings.TrimSpace(rawSlug))
+	if len(cleaned) < minSlugLen || len(cleaned) > maxSlugLen {
+		return "", apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "team_slug must be 2 to 63 characters")
+	}
+	for i := range len(cleaned) {
+		ch := cleaned[i]
+		isLower := ch >= 'a' && ch <= 'z'
+		isDigit := ch >= '0' && ch <= '9'
+		isHyphen := ch == '-' && i > 0 && i < len(cleaned)-1
+		if !isLower && !isDigit && !isHyphen {
+			return "", apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "team_slug may contain only lowercase letters, digits, and interior hyphens")
+		}
+	}
+	return cleaned, nil
+}
+
+// OrdinaryRole reports whether role is assignable via normal membership or invitation flows
+// (any valid non-OWNER team role, including extension-registered roles).
+func OrdinaryRole(role public.Role) bool {
+	return role.Valid() && role != public.RoleOwner
+}
+
+// MaskEmail masks the local part of an email address for non-PII security notifications.
+func MaskEmail(email string) string {
+	local, domain, ok := strings.Cut(email, "@")
+	if !ok || local == "" {
+		return maskedLiteral
+	}
+	for _, first := range local {
+		return string(first) + maskedLiteral + "@" + domain
+	}
+	return maskedLiteral
+}
+
+// RateIPKey normalizes a client IP for rate-limit bucketing.
+func RateIPKey(ip string) string {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
+	if err != nil {
+		return rateLimitUnknownIP
+	}
+	return addr.Unmap().WithZone("").String()
+}
+
+// MaskIP masks an IP address to /24 (IPv4) or /48 (IPv6) for audit trails.
+func MaskIP(ip string) string {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
+	if err != nil {
+		return ""
+	}
+	addr = addr.Unmap().WithZone("")
+	bits := ipv6MaskPrefixBits
+	if addr.Is4() {
+		bits = ipv4MaskPrefixBits
+	}
+	return netip.PrefixFrom(addr, bits).Masked().String()
+}
+
+// SummarizeUserAgent strips control characters and bounds length to 120 bytes.
+func SummarizeUserAgent(raw string) string {
+	var out strings.Builder
+	for _, r := range raw {
+		if out.Len() >= maxUserAgentSummaryLen {
+			break
+		}
+		if !unicode.IsControl(r) {
+			out.WriteRune(r)
+		}
+	}
+	return out.String()
+}
+
+// SafeReturnPath ensures an OAuth return_to target is a safe local relative path.
+func SafeReturnPath(raw string) string {
+	if len(raw) > maxReturnPathLen || !strings.HasPrefix(raw, "/") || strings.ContainsFunc(raw, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return "/"
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host != "" || parsed.IsAbs() || parsed.User != nil || strings.HasPrefix(parsed.Path, "//") || strings.ContainsRune(parsed.Path, '\\') || strings.ContainsFunc(parsed.Path, unicode.IsControl) {
+		return "/"
+	}
+	if strings.HasPrefix(raw, "//") {
+		return "/"
+	}
+	return parsed.String()
+}
+
+// Invalid constructs a KindInvalidInput domain error.
+func Invalid(message string) error {
+	return apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, message)
+}
+
+// TeamNotFound constructs a KindNotFound team error.
+func TeamNotFound() error {
+	return apperr.New(apperr.KindNotFound, public.CodeTeamNotFound, "team not found")
+}
+
+// TeamForbidden constructs a KindPermissionDenied team error.
+func TeamForbidden() error {
+	return apperr.New(apperr.KindPermissionDenied, public.CodeTeamForbidden, "insufficient team permissions")
+}
+
+// OwnerChangeRequired constructs a KindPrecondition error when an operation would violate the sole-owner invariant.
+func OwnerChangeRequired() error {
+	return apperr.New(apperr.KindPrecondition, public.CodeLastOwner, "transfer team ownership or delete the team before removing an owner")
+}
+
+// AntiLockout constructs a KindPrecondition error when removing a factor would leave no usable login method.
+func AntiLockout() error {
+	return apperr.New(apperr.KindPrecondition, public.CodeAntiLockout, "account must retain a usable login method")
+}
+
+// OTPInvalid constructs an unauthenticated generic OTP error.
+func OTPInvalid() error {
+	return apperr.New(apperr.KindUnauthenticated, public.CodeOTPInvalid, "invalid or expired verification challenge")
+}
+
+// MFAInvalid constructs an unauthenticated generic MFA error.
+func MFAInvalid() error {
+	return apperr.New(apperr.KindUnauthenticated, public.CodeMFAInvalid, "invalid or expired MFA proof")
+}
+
+// AdmissionDenied constructs a permission-denied admission error.
+func AdmissionDenied() error {
+	return apperr.New(apperr.KindPermissionDenied, public.CodeAdmissionDenied, "admission is not available for this email")
+}
+
+// InvitationUnavailable constructs a not-found invitation error.
+func InvitationUnavailable() error {
+	return apperr.New(apperr.KindNotFound, public.CodeInviteNotFound, "team invitation not found or no longer eligible")
+}
+
+// EmailChangeInvalid constructs an unauthenticated email change error.
+func EmailChangeInvalid() error {
+	return apperr.New(apperr.KindUnauthenticated, public.CodeEmailChangeInvalid, "invalid or expired email change challenge")
+}
+
+// PasskeyInvalid constructs an unauthenticated passkey error.
+func PasskeyInvalid() error {
+	return apperr.New(apperr.KindUnauthenticated, public.CodePasskeyInvalid, "invalid or expired passkey proof")
+}
+
+// PasskeyNotFound constructs a not-found passkey error.
+func PasskeyNotFound() error {
+	return apperr.New(apperr.KindNotFound, public.CodePasskeyNotFound, "passkey not found")
+}
+
+// DeviceExpired constructs an invalid/expired device authorization error.
+func DeviceExpired() error {
+	return apperr.New(apperr.KindInvalidInput, public.CodeDeviceExpiredToken, "invalid or expired device code")
+}

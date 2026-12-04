@@ -1,0 +1,284 @@
+package spi_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"testing"
+
+	iampub "github.com/felinics/memoh/v2/domains/iam/public"
+	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
+	"github.com/felinics/memoh/v2/kernel/app"
+	"github.com/felinics/memoh/v2/kernel/authctx"
+	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/db/dbtest"
+)
+
+type stubIdentityProvider struct {
+	name            string
+	plane           iamspi.IdentityPlane
+	callbackMethod  string
+	crossSitePost   bool
+	authEmail       bool
+	autoLink        bool
+	origins         []string
+	hints           map[string]string
+	authorizeTarget string
+}
+
+type roleProviderStub struct {
+	set app.RolePermissionSet
+}
+
+type customRoleContributor struct {
+	roles []iamspi.StaffRoleSpec
+}
+
+func (p stubIdentityProvider) Name() string                      { return p.name }
+func (p stubIdentityProvider) Plane() iamspi.IdentityPlane       { return p.plane }
+func (p stubIdentityProvider) CallbackMethod() string            { return p.callbackMethod }
+func (p stubIdentityProvider) AllowsCrossSitePost() bool         { return p.crossSitePost }
+func (p stubIdentityProvider) AuthoritativeEmail() bool          { return p.authEmail }
+func (p stubIdentityProvider) AllowsAutoLink() bool              { return p.autoLink }
+func (p stubIdentityProvider) AllowedAuthorizeOrigins() []string { return p.origins }
+
+func (p stubIdentityProvider) ExtractCallbackHints(params map[string]string) map[string]string {
+	if p.hints != nil {
+		return p.hints
+	}
+	if name := params["display_name"]; name != "" {
+		return map[string]string{iamspi.CallbackHintDisplayName: name}
+	}
+	return nil
+}
+
+func (p stubIdentityProvider) AuthURL(_ context.Context, _, _, _ string) (string, error) {
+	return p.authorizeTarget, nil
+}
+
+func (p stubIdentityProvider) Exchange(_ context.Context, _, _, _ string) (iamspi.ExternalAuthIdentity, error) {
+	return iamspi.ExternalAuthIdentity{Subject: "sub-1", Email: "user@example.com", EmailVerified: true}, nil
+}
+
+func (r roleProviderStub) RolePermissions() app.RolePermissionSet { return r.set }
+
+func (customRoleContributor) ExtraTeamPermissions(iampub.Role) []authctx.Permission { return nil }
+func (customRoleContributor) ExtraStaffPermissions(iampub.StaffRole) []authctx.Permission {
+	return nil
+}
+func (customRoleContributor) ExtraAccountPermissions() []authctx.Permission      { return nil }
+func (c customRoleContributor) ExtraStaffRoles() []iamspi.StaffRoleSpec          { return c.roles }
+func (customRoleContributor) SuspendedLifelinePermissions() []authctx.Permission { return nil }
+
+func TestTeamAdmissionMiddlewaresRunSameTxInOrder(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	scope := dbtest.FakeScopedReader()
+	reader := dbtest.FakeReadTx()
+	userID := iampub.NewUserID()
+	teamID := iampub.NewTeamID()
+	existingTeamID := iampub.NewTeamID()
+	toOwnerID := iampub.NewUserID()
+	ownedTeamIDs := []iampub.TeamID{existingTeamID}
+	toOwnerTeamIDs := []iampub.TeamID{existingTeamID, teamID}
+
+	var trace []string
+	mws := iamspi.MergeTeamAdmissionMiddlewares(
+		iamspi.TeamAdmissionMiddlewares{
+			CreateTeam: []iamspi.CreateTeamMiddleware{
+				nil,
+				func(ctx context.Context, sc db.ScopedReader, owner iampub.UserID, owned []iampub.TeamID, next func(context.Context) error) error {
+					if sc != scope || owner != userID || !slices.Equal(owned, ownedTeamIDs) {
+						t.Fatalf("unexpected create args: %v %v %v", sc, owner, owned)
+					}
+					owned[0] = iampub.NewTeamID() // Mutating local slice copy must not affect subsequent middlewares.
+					trace = append(trace, "create-1")
+					return next(ctx)
+				},
+			},
+			TransferOwnership: []iamspi.TransferOwnershipMiddleware{
+				func(ctx context.Context, sc db.ScopedReader, tid iampub.TeamID, from, to iampub.UserID, toTeams []iampub.TeamID, next func(context.Context) error) error {
+					if sc != scope || tid != teamID || from != userID || to != toOwnerID || !slices.Equal(toTeams, toOwnerTeamIDs) {
+						t.Fatalf("unexpected transfer args")
+					}
+					trace = append(trace, "transfer-1")
+					return next(ctx)
+				},
+			},
+			DeleteTeam: []iamspi.DeleteTeamMiddleware{
+				func(ctx context.Context, r db.Reader, tid iampub.TeamID, actor iampub.UserID, next func(context.Context) error) error {
+					if r != reader || tid != teamID || actor != userID {
+						t.Fatalf("unexpected delete args")
+					}
+					trace = append(trace, "delete-1")
+					return next(ctx)
+				},
+			},
+		},
+		iamspi.TeamAdmissionMiddlewares{
+			CreateTeam: []iamspi.CreateTeamMiddleware{
+				func(ctx context.Context, _ db.ScopedReader, _ iampub.UserID, owned []iampub.TeamID, next func(context.Context) error) error {
+					if !slices.Equal(owned, ownedTeamIDs) {
+						t.Fatalf("expected isolated ownedTeamIDs slice, got %v want %v", owned, ownedTeamIDs)
+					}
+					trace = append(trace, "create-2")
+					return next(ctx)
+				},
+			},
+		},
+	)
+
+	if err := mws.RunCreateTeam(ctx, scope, userID, ownedTeamIDs, func(context.Context) error {
+		trace = append(trace, "create-final")
+		return nil
+	}); err != nil {
+		t.Fatalf("RunCreateTeam failed: %v", err)
+	}
+	if err := mws.RunTransferOwnership(ctx, scope, teamID, userID, toOwnerID, toOwnerTeamIDs, func(context.Context) error {
+		trace = append(trace, "transfer-final")
+		return nil
+	}); err != nil {
+		t.Fatalf("RunTransferOwnership failed: %v", err)
+	}
+	if err := mws.RunDeleteTeam(ctx, reader, teamID, userID, func(context.Context) error {
+		trace = append(trace, "delete-final")
+		return nil
+	}); err != nil {
+		t.Fatalf("RunDeleteTeam failed: %v", err)
+	}
+
+	want := []string{"create-1", "create-2", "create-final", "transfer-1", "transfer-final", "delete-1", "delete-final"}
+	if !slices.Equal(trace, want) {
+		t.Fatalf("middleware execution order = %v, want %v", trace, want)
+	}
+}
+
+func TestStaffRoleRegistryAndTeamRolePolicy(t *testing.T) {
+	t.Parallel()
+
+	staffReg, err := iamspi.NewStaffRoleRegistry(
+		iamspi.StaffRoleSpec{Name: "readonly", Priority: 10, Permissions: []authctx.Permission{authctx.StaffReadOnly}},
+		iamspi.StaffRoleSpec{Name: "ops", Priority: 30, Permissions: []authctx.Permission{authctx.StaffReadOnly, authctx.StaffWrite}},
+	)
+	if err != nil {
+		t.Fatalf("NewStaffRoleRegistry failed: %v", err)
+	}
+	if dupErr := staffReg.Register(iamspi.StaffRoleSpec{Name: "OPS", Priority: 40}); !errors.Is(dupErr, iamspi.ErrDuplicateStaffRole) {
+		t.Fatalf("expected ErrDuplicateStaffRole, got %v", dupErr)
+	}
+	if grantErr := staffReg.GrantPermissions("ops", "staff:flags:write", authctx.StaffWrite); grantErr != nil {
+		t.Fatalf("GrantPermissions failed: %v", grantErr)
+	}
+	if !staffReg.Valid("READONLY") || staffReg.Valid("UNKNOWN") {
+		t.Fatal("unexpected Valid result on StaffRoleRegistry")
+	}
+	highest, ok := staffReg.ResolveHighest([]iampub.StaffRole{"unknown", "readonly", "ops"})
+	if !ok || highest != "OPS" {
+		t.Fatalf("ResolveHighest = (%q, %v), want (OPS, true)", highest, ok)
+	}
+	if perms := staffReg.Permissions("ops"); !slices.Equal(perms, []authctx.Permission{authctx.StaffReadOnly, authctx.StaffWrite, "staff:flags:write"}) {
+		t.Fatalf("unexpected ops permissions: %v", perms)
+	}
+
+	teamPolicy, err := iamspi.NewTeamRolePolicy(
+		iamspi.TeamRoleSpec{Role: iampub.RoleOwner, IsOwner: true, Permissions: iampub.PermissionsForRole(iampub.RoleOwner)},
+		iamspi.TeamRoleSpec{Role: iampub.RoleMember, Permissions: iampub.PermissionsForRole(iampub.RoleMember)},
+		iamspi.TeamRoleSpec{Role: "AUDITOR", Permissions: []authctx.Permission{iampub.PermTeamRead}},
+	)
+	if err != nil {
+		t.Fatalf("NewTeamRolePolicy failed: %v", err)
+	}
+	if !teamPolicy.IsOwnerRole(iampub.RoleOwner) || teamPolicy.IsOwnerRole("AUDITOR") {
+		t.Fatal("unexpected IsOwnerRole behavior")
+	}
+	if _, err := iamspi.NewTeamRolePolicy(iamspi.TeamRoleSpec{Role: iampub.RoleOwner, IsOwner: false}); !errors.Is(err, iamspi.ErrOwnerRoleInvariant) {
+		t.Fatalf("expected ErrOwnerRoleInvariant, got %v", err)
+	}
+}
+
+func TestPermissionContributorInteropAndMerge(t *testing.T) {
+	t.Parallel()
+
+	c1 := iamspi.FromRolePermissionContributor(roleProviderStub{set: app.RolePermissionSet{
+		TenantRoles:       map[string][]authctx.Permission{"owner": {"demo:read", "demo:write"}},
+		StaffRoles:        map[string][]authctx.Permission{"ops": {"staff:demo:read"}},
+		AccountPerms:      []authctx.Permission{"demo:account:read"},
+		SuspendedLifeline: []authctx.Permission{"demo:read"},
+	}})
+	c2 := customRoleContributor{roles: []iamspi.StaffRoleSpec{
+		{Name: "reviewer", Priority: 20, Permissions: []authctx.Permission{authctx.StaffReadOnly, "staff:demo:review"}},
+	}}
+	merged := iamspi.MergePermissionContributors(nil, c1, c2)
+
+	if got := merged.ExtraTeamPermissions(iampub.RoleOwner); !slices.Equal(got, []authctx.Permission{"demo:read", "demo:write"}) {
+		t.Fatalf("ExtraTeamPermissions = %v", got)
+	}
+	if got := merged.ExtraStaffPermissions("OPS"); !slices.Equal(got, []authctx.Permission{"staff:demo:read"}) {
+		t.Fatalf("ExtraStaffPermissions = %v", got)
+	}
+	if got := merged.ExtraAccountPermissions(); !slices.Equal(got, []authctx.Permission{"demo:account:read"}) {
+		t.Fatalf("ExtraAccountPermissions = %v", got)
+	}
+	if got := merged.SuspendedLifelinePermissions(); !slices.Equal(got, []authctx.Permission{"demo:read"}) {
+		t.Fatalf("SuspendedLifelinePermissions = %v", got)
+	}
+	if roles := merged.ExtraStaffRoles(); len(roles) != 1 || roles[0].Name != "REVIEWER" {
+		t.Fatalf("ExtraStaffRoles = %+v", roles)
+	}
+}
+
+func TestIdentityProviderRegistryAndExtensionMerge(t *testing.T) {
+	t.Parallel()
+
+	google := stubIdentityProvider{
+		name: "Google", plane: iamspi.IdentityPlaneCustomer, callbackMethod: http.MethodGet,
+		authEmail: true, autoLink: true, origins: []string{"https://accounts.google.com"},
+	}
+	apple := stubIdentityProvider{
+		name: "apple", plane: iamspi.IdentityPlaneCustomer, callbackMethod: http.MethodPost,
+		crossSitePost: true, authEmail: true, autoLink: true, origins: []string{"https://appleid.apple.com"},
+	}
+	github := stubIdentityProvider{
+		name: "github", plane: iamspi.IdentityPlaneCustomer, callbackMethod: http.MethodGet,
+		authEmail: false, autoLink: false, origins: []string{"https://github.com"},
+	}
+	staffOIDC := stubIdentityProvider{
+		name: "oidc", plane: iamspi.IdentityPlaneStaff, callbackMethod: http.MethodGet,
+		authEmail: true, autoLink: false, origins: []string{"https://idp.example.com"},
+	}
+
+	reg, err := iamspi.NewIdentityProviderRegistry(google, apple, github, staffOIDC)
+	if err != nil {
+		t.Fatalf("NewIdentityProviderRegistry failed: %v", err)
+	}
+	if err := reg.Register(google); !errors.Is(err, iamspi.ErrDuplicateIdentityProvider) {
+		t.Fatalf("expected ErrDuplicateIdentityProvider, got %v", err)
+	}
+	if got := reg.Names(iamspi.IdentityPlaneCustomer); !slices.Equal(got, []string{"apple", "github", "google"}) {
+		t.Fatalf("Names(CUSTOMER) = %v", got)
+	}
+	if got := reg.AllowedAuthorizeOrigins(iamspi.IdentityPlaneCustomer); !slices.Equal(got, []string{
+		"https://accounts.google.com", "https://appleid.apple.com", "https://github.com",
+	}) {
+		t.Fatalf("AllowedAuthorizeOrigins = %v", got)
+	}
+	p, ok := reg.Lookup(iamspi.IdentityPlaneCustomer, "github")
+	if !ok || p.AllowsAutoLink() || p.AuthoritativeEmail() {
+		t.Fatalf("expected github to disallow auto-link and authoritative email")
+	}
+	a, ok := reg.Lookup(iamspi.IdentityPlaneCustomer, "apple")
+	if !ok || !a.AllowsCrossSitePost() || a.CallbackMethod() != http.MethodPost {
+		t.Fatalf("expected apple to declare cross-site POST callback")
+	}
+
+	auditor := authctx.NewDefaultAdminAuditor()
+	ext := iamspi.MergeExtensions(
+		iamspi.Extension{IdentityProviders: []iamspi.IdentityProvider{google}},
+		iamspi.Extension{IdentityProviders: []iamspi.IdentityProvider{nil, staffOIDC}, StaffAuditor: auditor},
+	)
+	if len(ext.IdentityProviders) != 2 || ext.StaffAuditor == nil {
+		t.Fatalf("unexpected merged extension: %+v", ext)
+	}
+}

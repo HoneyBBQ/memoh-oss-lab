@@ -1,0 +1,243 @@
+package iam_test
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/felinics/memoh/v2/domains/iam"
+	"github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/config"
+)
+
+func devTestConfig() iam.Config {
+	cfg := iam.DefaultConfig()
+	cfg.OTPPepper = config.NewSecret("dev-iam-otp-pepper-change-me")
+	cfg.TOTPEncryptionKey = config.NewSecret("dev-only-totp-encryption-key-32bytes!")
+	return cfg
+}
+
+func TestConfigValidate(t *testing.T) {
+	t.Parallel()
+
+	// DefaultConfig intentionally ships empty secrets (DEV-03) and requires explicit secret provisioning.
+	if err := iam.DefaultConfig().Validate(); err == nil {
+		t.Fatal("expected DefaultConfig().Validate() to reject empty OTPPepper")
+	}
+
+	cfg := devTestConfig()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("devTestConfig().Validate() failed: %v", err)
+	}
+
+	badCookie := cfg
+	badCookie.SessionCookieName = " "
+	if err := badCookie.Validate(); err == nil {
+		t.Fatalf("expected empty SessionCookieName to fail validation")
+	}
+
+	badTTL := cfg
+	badTTL.SessionTTLHours = 0
+	if err := badTTL.Validate(); err == nil {
+		t.Fatalf("expected zero SessionTTLHours to fail validation")
+	}
+
+	// MaxTeamsPerUser == 0 means unlimited (valid); negative values fail closed.
+	unlimited := cfg
+	unlimited.MaxTeamsPerUser = 0
+	if err := unlimited.Validate(); err != nil {
+		t.Fatalf("expected MaxTeamsPerUser=0 (unlimited) to succeed: %v", err)
+	}
+	negMax := cfg
+	negMax.MaxTeamsPerUser = -1
+	if err := negMax.Validate(); err == nil {
+		t.Fatalf("expected negative MaxTeamsPerUser to fail validation")
+	}
+
+	// Open-set credential environment accepts lowercase identifier and rejects invalid syntax.
+	customEnv := cfg
+	customEnv.CredentialEnvironment = "staging"
+	if err := customEnv.Validate(); err != nil {
+		t.Fatalf("expected valid open-set CredentialEnvironment to succeed: %v", err)
+	}
+	badEnv := cfg
+	badEnv.CredentialEnvironment = "INVALID!"
+	if err := badEnv.Validate(); err == nil {
+		t.Fatalf("expected invalid CredentialEnvironment to fail validation")
+	}
+
+	// Explicit 0 PATRotationGraceMinutes is preserved and valid (P1-10); negative fails.
+	zeroGrace := cfg
+	zeroGrace.PATRotationGraceMinutes = new(0)
+	if err := zeroGrace.Validate(); err != nil {
+		t.Fatalf("expected PATRotationGraceMinutes=0 to succeed: %v", err)
+	}
+	negGrace := cfg
+	negGrace.PATRotationGraceMinutes = new(-1)
+	if err := negGrace.Validate(); err == nil {
+		t.Fatalf("expected negative PATRotationGraceMinutes to fail validation")
+	}
+
+	shortPepper := cfg
+	shortPepper.OTPPepper = config.NewSecret("too-short")
+	if err := shortPepper.Validate(); err == nil {
+		t.Fatalf("expected short OTPPepper to fail validation")
+	}
+
+	shortTOTP := cfg
+	shortTOTP.TOTPEncryptionKey = config.NewSecret("too-short-totp-key")
+	if err := shortTOTP.Validate(); err == nil {
+		t.Fatalf("expected short TOTPEncryptionKey to fail validation")
+	}
+
+	badRoute := cfg
+	badRoute.Routes.LoginPath = "https://evil.example/login"
+	if err := badRoute.Validate(); err == nil {
+		t.Fatalf("expected absolute URL route to fail validation")
+	}
+
+	// Open-set staff OIDC role mapping accepts extension roles matching ^[A-Z][A-Z0-9_]{1,63}$ (P0-06)
+	// and rejects malformed role names.
+	customStaff := cfg
+	customStaff.StaffAuth.OIDC = iam.StaffOIDCConfig{
+		Enabled:                 true,
+		IssuerURL:               "https://idp.example.com/oauth2/default",
+		ClientID:                "memoh-staff",
+		ClientSecret:            config.NewSecret("super-secret-client-value"),
+		GroupsClaim:             "roles",
+		AllowedAuthorizeOrigins: []string{"https://login.example.com"},
+		GroupRoleMapping:        map[string]string{"ext-auditors": "BILLING_AUDIT"},
+	}
+	if err := customStaff.Validate(); err != nil {
+		t.Fatalf("expected open-set staff role and custom authorize origin to validate: %v", err)
+	}
+
+	badStaffRole := customStaff
+	badStaffRole.StaffAuth.OIDC.GroupRoleMapping = map[string]string{"bad": "not valid!"}
+	if err := badStaffRole.Validate(); err == nil {
+		t.Fatalf("expected invalid staff role syntax to fail validation")
+	}
+
+	badOrigin := customStaff
+	badOrigin.StaffAuth.OIDC.AllowedAuthorizeOrigins = []string{"http://insecure.example.com"}
+	if err := badOrigin.Validate(); err == nil {
+		t.Fatalf("expected non-HTTPS allowed_authorize_origins outside loopback to fail validation")
+	}
+
+	validAlgs := customStaff
+	validAlgs.StaffAuth.OIDC.AllowedSigningAlgs = []string{"RS384", "ES384"}
+	if err := validAlgs.Validate(); err != nil {
+		t.Fatalf("expected valid allowed_signing_algs to pass validation: %v", err)
+	}
+	for _, badAlg := range []string{"none", "HS256", ""} {
+		badAlgs := customStaff
+		badAlgs.StaffAuth.OIDC.AllowedSigningAlgs = []string{badAlg}
+		if err := badAlgs.Validate(); err == nil {
+			t.Errorf("expected disallowed OIDC signing algorithm %q to fail validation", badAlg)
+		}
+	}
+
+	// GitOps staff_auth.custom_roles syntax validation.
+	validCustomRoles := customStaff
+	validCustomRoles.StaffAuth.CustomRoles = []iam.StaffRoleConfig{
+		{Name: "BILLING_AUDIT", Priority: 25, Permissions: []string{"staff:readonly", "staff:iam:write"}},
+	}
+	if err := validCustomRoles.Validate(); err != nil {
+		t.Fatalf("expected valid staff_auth.custom_roles to succeed: %v", err)
+	}
+	for _, tc := range []struct {
+		name  string
+		roles []iam.StaffRoleConfig
+	}{
+		{"invalid_role_name", []iam.StaffRoleConfig{{Name: "billing_audit", Priority: 20, Permissions: []string{"staff:readonly"}}}},
+		{"duplicate_role_name", []iam.StaffRoleConfig{
+			{Name: "AUDIT_ONE", Priority: 20, Permissions: []string{"staff:readonly"}},
+			{Name: "AUDIT_ONE", Priority: 30, Permissions: []string{"staff:readonly"}},
+		}},
+		{"zero_priority", []iam.StaffRoleConfig{{Name: "AUDIT_ONE", Priority: 0, Permissions: []string{"staff:readonly"}}}},
+		{"negative_priority", []iam.StaffRoleConfig{{Name: "AUDIT_ONE", Priority: -5, Permissions: []string{"staff:readonly"}}}},
+		{"empty_permissions", []iam.StaffRoleConfig{{Name: "AUDIT_ONE", Priority: 20}}},
+		{"non_staff_prefix", []iam.StaffRoleConfig{{Name: "AUDIT_ONE", Priority: 20, Permissions: []string{"iam:team:read"}}}},
+		{"bare_staff_prefix", []iam.StaffRoleConfig{{Name: "AUDIT_ONE", Priority: 20, Permissions: []string{"staff:"}}}},
+		{"wildcard_permission", []iam.StaffRoleConfig{{Name: "AUDIT_ONE", Priority: 20, Permissions: []string{"staff:*"}}}},
+		{"whitespace_permission", []iam.StaffRoleConfig{{Name: "AUDIT_ONE", Priority: 20, Permissions: []string{"staff:iam: write"}}}},
+		{"duplicate_permission", []iam.StaffRoleConfig{{Name: "AUDIT_ONE", Priority: 20, Permissions: []string{"staff:readonly", "staff:readonly"}}}},
+	} {
+		bad := customStaff
+		bad.StaffAuth.CustomRoles = tc.roles
+		if err := bad.Validate(); err == nil {
+			t.Errorf("custom_roles case %s: expected validation error, got nil", tc.name)
+		}
+	}
+}
+
+func TestConfigValidateEnv(t *testing.T) {
+	t.Parallel()
+
+	cfg := devTestConfig()
+	if err := cfg.ValidateEnv(true); err != nil {
+		t.Fatalf("ValidateEnv(isDev=true) failed on explicit dev secrets: %v", err)
+	}
+
+	// Non-dev must reject empty, dev-prefixed, change-me, and placeholder OTPPepper values.
+	for _, weak := range []string{
+		"",
+		"dev-iam-otp-pepper-1234567890",
+		"prod-otp-change-me-1234567890",
+		"my-placeholder-secret-123456",
+	} {
+		bad := cfg
+		bad.OTPPepper = config.NewSecret(weak)
+		bad.TOTPEncryptionKey = config.NewSecret(strings.Repeat("k", 32))
+		if err := bad.ValidateEnv(false); err == nil {
+			t.Errorf("ValidateEnv(isDev=false) unexpectedly accepted OTPPepper %q", weak)
+		}
+	}
+
+	// Non-dev must reject empty, dev-prefixed, change-me, and placeholder TOTPEncryptionKey values.
+	for _, weak := range []string{
+		"",
+		"dev-only-totp-encryption-key-32bytes!",
+		"totp-key-with-change-me-32bytes!!",
+		"totp-key-with-placeholder-32bytes",
+	} {
+		bad := cfg
+		bad.OTPPepper = config.NewSecret(strings.Repeat("p", 32))
+		bad.TOTPEncryptionKey = config.NewSecret(weak)
+		if err := bad.ValidateEnv(false); err == nil {
+			t.Errorf("ValidateEnv(isDev=false) unexpectedly accepted TOTPEncryptionKey %q", weak)
+		}
+	}
+
+	// Non-dev passes when both secrets use strong non-dev entropy.
+	prod := cfg
+	prod.OTPPepper = config.NewSecret(strings.Repeat("p", 32))
+	prod.TOTPEncryptionKey = config.NewSecret(strings.Repeat("k", 32))
+	if err := prod.ValidateEnv(false); err != nil {
+		t.Fatalf("ValidateEnv(isDev=false) failed with custom secrets: %v", err)
+	}
+}
+
+func TestCustomerConfigDefaultsAndDocTags(t *testing.T) {
+	t.Parallel()
+	cfg := iam.DefaultConfig()
+	if cfg.AdmissionMode != public.AdmissionOpen || cfg.OTPTTLMinutes != 10 || cfg.OTPMaxAttempts != 5 ||
+		cfg.DefaultPATExpiryDays != 90 || cfg.MaxPATExpiryDays != 365 || cfg.TeamDeleteGraceDays != 7 ||
+		cfg.MaxTeamsPerUser != 0 || cfg.CredentialEnvironment != public.EnvLive ||
+		cfg.PATRotationGraceMinutes == nil || *cfg.PATRotationGraceMinutes != 5 ||
+		cfg.WebAuthn.AllowLegacyES256 == nil || !*cfg.WebAuthn.AllowLegacyES256 ||
+		!cfg.OTPPepper.IsEmpty() || !cfg.TOTPEncryptionKey.IsEmpty() {
+		t.Fatalf("unexpected IAM customer defaults: %+v", cfg)
+	}
+	for _, typ := range []reflect.Type{
+		reflect.TypeFor[iam.RoutesConfig](),
+		reflect.TypeFor[iam.WebAuthnConfig](),
+		reflect.TypeFor[iam.StaffRoleConfig](),
+	} {
+		for field := range typ.Fields() {
+			if field.Tag.Get("doc") == "" {
+				t.Errorf("%s.%s is missing doc struct tag", typ.Name(), field.Name)
+			}
+		}
+	}
+}

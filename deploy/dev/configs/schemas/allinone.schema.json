@@ -1,0 +1,1273 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Memoh 2.0 AllInOneConfig",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "admin_db": {
+      "description": "Optional read-only PostgreSQL pool (role_admin_ro) for staff admin reads",
+      "$ref": "#/$defs/DbPoolConfig"
+    },
+    "admin_http": {
+      "description": "Isolated staff admin HTTP listener configuration (:18081)",
+      "$ref": "#/$defs/HttpkitServerConfig"
+    },
+    "admin_rw_db": {
+      "description": "Optional read-write PostgreSQL pool (role_admin_rw) for staff admin mutations",
+      "$ref": "#/$defs/DbPoolConfig"
+    },
+    "cell_id": {
+      "description": "Optional share-nothing deployment cell identifier (empty for standalone OSS)",
+      "type": "string"
+    },
+    "db": {
+      "description": "Primary OLTP PostgreSQL tenant connection pool (role_app_tenant)",
+      "$ref": "#/$defs/DbPoolConfig"
+    },
+    "diagnostics": {
+      "description": "Optional fail-closed runtime diagnostics listener configuration (loopback-only pprof)",
+      "$ref": "#/$defs/HttpkitDiagnosticsConfig"
+    },
+    "edge": {
+      "description": "CSRF, CORS, reverse-proxy CIDR, and edge request metadata configuration",
+      "$ref": "#/$defs/HttpkitEdgeConfig"
+    },
+    "env": {
+      "description": "Lowercase deployment environment name (^[a-z][a-z0-9_-]{1,31}$); dev modes: dev, development, local, test",
+      "type": "string"
+    },
+    "i18n": {
+      "description": "Platform BCP 47 locale negotiation and default fallback configuration",
+      "$ref": "#/$defs/I18nConfig"
+    },
+    "iam": {
+      "description": "IAM domain configuration",
+      "$ref": "#/$defs/IamConfig"
+    },
+    "internal_rpc": {
+      "description": "Internal ConnectRPC H2C server configuration (:19090)",
+      "$ref": "#/$defs/RpckitServerConfig"
+    },
+    "migrator": {
+      "description": "Primary OLTP PostgreSQL Goose and River schema migration configuration",
+      "$ref": "#/$defs/DbMigrateConfig"
+    },
+    "notifications": {
+      "description": "Notifications email delivery, inbox, and suppression configuration",
+      "$ref": "#/$defs/NotificationsConfig"
+    },
+    "public_http": {
+      "description": "Public customer HTTP/SSE listener configuration (:18080)",
+      "$ref": "#/$defs/HttpkitServerConfig"
+    },
+    "redis": {
+      "description": "Redis/Valkey connection pool and namespace configuration",
+      "$ref": "#/$defs/RedisConfig"
+    },
+    "storage": {
+      "description": "Optional S3/R2/MinIO object storage configuration",
+      "$ref": "#/$defs/StorageConfig"
+    },
+    "telemetry": {
+      "description": "Structured logging and OpenTelemetry tracing configuration",
+      "$ref": "#/$defs/TelemetryConfig"
+    },
+    "worker": {
+      "description": "River worker polling and queue concurrency settings",
+      "$ref": "#/$defs/JobsWorkerConfig"
+    },
+    "worker_db": {
+      "description": "Optional PostgreSQL pool (role_worker) for River workers and system reads",
+      "$ref": "#/$defs/DbPoolConfig"
+    }
+  },
+  "$defs": {
+    "DbMigrateConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connect_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "dsn": {
+          "type": "string",
+          "writeOnly": true
+        },
+        "lock_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "statement_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "tls_allow_tls12": {
+          "type": "boolean"
+        }
+      }
+    },
+    "DbPoolConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connect_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "disable_pool_stats": {
+          "type": "boolean"
+        },
+        "dsn": {
+          "type": "string",
+          "writeOnly": true
+        },
+        "extra_reset_gucs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "health_check_period": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "idle_in_tx_session_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "lock_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "max_conn_idle_time": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "max_conn_lifetime": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "max_conn_lifetime_jitter": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "max_conns": {
+          "type": "integer"
+        },
+        "min_conns": {
+          "type": "integer"
+        },
+        "pool_name": {
+          "type": "string"
+        },
+        "rollback_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "statement_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "tls_allow_tls12": {
+          "type": "boolean"
+        }
+      }
+    },
+    "HttpclientConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allow_tls12": {
+          "type": "boolean"
+        },
+        "dial_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "idle_conn_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "keep_alive": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "max_idle_conns": {
+          "type": "integer"
+        },
+        "max_idle_conns_per_host": {
+          "type": "integer"
+        },
+        "response_header_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "tls_handshake_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        }
+      }
+    },
+    "HttpkitDiagnosticsConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pprof_addr": {
+          "description": "Listen address for dedicated pprof diagnostics server (default 127.0.0.1:6060; must be loopback in non-dev)",
+          "type": "string"
+        },
+        "pprof_enabled": {
+          "description": "Enable dedicated loopback-only net/http/pprof diagnostics listener (default false)",
+          "type": "boolean"
+        }
+      }
+    },
+    "HttpkitEdgeConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allow_local_plain_http": {
+          "description": "Allow loopback plain HTTP to downgrade Secure cookies in local development only",
+          "type": "boolean"
+        },
+        "team_header": {
+          "type": "string"
+        },
+        "trusted_origins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "trusted_proxy_cidrs": {
+          "description": "Reverse-proxy CIDR ranges trusted to supply X-Forwarded-For client IP hops",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "HttpkitServerConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "addr": {
+          "type": "string"
+        },
+        "drain_delay": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "grpc_reflection_enabled": {
+          "description": "Enable gRPC Server Reflection v1/v1alpha for ConnectRPC services on this listener (default false; forbidden on public plane in non-dev)",
+          "type": "boolean"
+        },
+        "idle_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "max_body_bytes": {
+          "type": "integer"
+        },
+        "max_header_bytes": {
+          "type": "integer"
+        },
+        "max_header_count": {
+          "type": "integer"
+        },
+        "read_header_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "read_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "shutdown_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "write_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        }
+      }
+    },
+    "I18nConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default_locale": {
+          "description": "Fallback canonical BCP 47 locale tag when no user or request preference matches",
+          "type": "string"
+        },
+        "supported_locales": {
+          "description": "Ordered list of supported canonical BCP 47 locale tags",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "IamAppleOAuthConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allowed_authorize_origins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "allowed_signing_algs": {
+          "description": "Allowed Apple ID token JWS signing algorithms (defaults to RS384, RS512, PS384, PS512, ES384, ES512, RS256; excludes ES256 and EdDSA by default)",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "issuer_url": {
+          "type": "string"
+        },
+        "key_id": {
+          "type": "string"
+        },
+        "private_key_pem": {
+          "type": "string",
+          "writeOnly": true
+        },
+        "team_id": {
+          "type": "string"
+        }
+      }
+    },
+    "IamBreakGlassAccountConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "display_name": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "token_sha256_hex": {
+          "type": "string"
+        }
+      }
+    },
+    "IamBreakGlassConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IamBreakGlassAccountConfig"
+          }
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "IamConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "admin_base_url": {
+          "type": "string"
+        },
+        "admin_frontend_base_url": {
+          "type": "string"
+        },
+        "admission_mode": {
+          "type": "string",
+          "enum": [
+            "OPEN",
+            "WAITLIST",
+            "INVITE_ONLY"
+          ]
+        },
+        "auth_action_rate_limit": {
+          "type": "integer"
+        },
+        "cleanup_interval": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "cleanup_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "credential_environment": {
+          "description": "Active credential environment enforced for PAT and Team API key issuance/resolution (defaults to live)",
+          "type": "string"
+        },
+        "default_cli_client_name": {
+          "type": "string"
+        },
+        "default_passkey_nickname": {
+          "type": "string"
+        },
+        "default_personal_team_name": {
+          "type": "string"
+        },
+        "device_code_ttl_minutes": {
+          "type": "integer"
+        },
+        "device_poll_interval_seconds": {
+          "type": "integer"
+        },
+        "email_change_ttl_minutes": {
+          "type": "integer"
+        },
+        "factor_alert_ttl_hours": {
+          "type": "integer"
+        },
+        "factor_challenge_ttl_minutes": {
+          "type": "integer"
+        },
+        "first_factor_window_minutes": {
+          "type": "integer"
+        },
+        "frontend_base_url": {
+          "type": "string"
+        },
+        "invitation_ttl_hours": {
+          "type": "integer"
+        },
+        "invite_rate_limit": {
+          "type": "integer"
+        },
+        "max_teams_per_user": {
+          "description": "Optional maximum owned active teams per user (0 means unlimited)",
+          "type": "integer"
+        },
+        "oauth": {
+          "$ref": "#/$defs/IamCustomerOAuthConfig"
+        },
+        "oauth_state_ttl_minutes": {
+          "type": "integer"
+        },
+        "otp_max_attempts": {
+          "type": "integer"
+        },
+        "otp_pepper": {
+          "description": "Required to enable email OTP; provision a secret shared by API replicas",
+          "type": "string",
+          "writeOnly": true
+        },
+        "otp_ttl_minutes": {
+          "type": "integer"
+        },
+        "outbound_http": {
+          "$ref": "#/$defs/HttpclientConfig"
+        },
+        "pat_default_ttl_days": {
+          "type": "integer"
+        },
+        "pat_max_rotation_grace_hours": {
+          "type": "integer"
+        },
+        "pat_max_ttl_days": {
+          "type": "integer"
+        },
+        "pat_rotation_grace_minutes": {
+          "description": "Default overlap minutes after PAT/API key rotation (0 = immediate cutover; nil defaults to 5)",
+          "type": "integer"
+        },
+        "public_base_url": {
+          "type": "string"
+        },
+        "public_rate_limit_per_email": {
+          "type": "integer"
+        },
+        "public_rate_limit_per_ip": {
+          "type": "integer"
+        },
+        "routes": {
+          "$ref": "#/$defs/IamRoutesConfig"
+        },
+        "session_cookie_name": {
+          "type": "string"
+        },
+        "session_ttl_hours": {
+          "type": "integer"
+        },
+        "staff_auth": {
+          "$ref": "#/$defs/IamStaffAuthConfig"
+        },
+        "step_up_window_minutes": {
+          "type": "integer"
+        },
+        "team_deletion_grace_days": {
+          "type": "integer"
+        },
+        "totp_encryption_key": {
+          "description": "32+ char secret key used to derive AES-256-GCM key for TOTP secrets at rest",
+          "type": "string",
+          "writeOnly": true
+        },
+        "totp_issuer": {
+          "type": "string"
+        },
+        "waitlist_cooldown_hours": {
+          "type": "integer"
+        },
+        "webauthn": {
+          "$ref": "#/$defs/IamWebAuthnConfig"
+        }
+      }
+    },
+    "IamCustomerOAuthConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "apple": {
+          "$ref": "#/$defs/IamAppleOAuthConfig"
+        },
+        "github": {
+          "$ref": "#/$defs/IamGitHubOAuthConfig"
+        },
+        "google": {
+          "$ref": "#/$defs/IamOIDCProviderConfig"
+        }
+      }
+    },
+    "IamGitHubOAuthConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allowed_authorize_origins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "api_base_url": {
+          "type": "string"
+        },
+        "auth_url": {
+          "type": "string"
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "client_secret": {
+          "type": "string",
+          "writeOnly": true
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "token_url": {
+          "type": "string"
+        }
+      }
+    },
+    "IamOIDCProviderConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allowed_authorize_origins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "allowed_signing_algs": {
+          "description": "Allowed OIDC ID token JWS signing algorithms (defaults to RS384, RS512, PS384, PS512, ES384, ES512, RS256; excludes ES256 and EdDSA by default)",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "client_secret": {
+          "type": "string",
+          "writeOnly": true
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "groups_claim": {
+          "type": "string"
+        },
+        "issuer_url": {
+          "type": "string"
+        }
+      }
+    },
+    "IamRoutesConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "device_verify_path": {
+          "description": "Frontend relative path for RFC 8628 CLI device authorization verification",
+          "type": "string"
+        },
+        "email_change_cancel_path": {
+          "description": "Public backend relative path handling emergency email change cancellation links",
+          "type": "string"
+        },
+        "email_change_result_path": {
+          "description": "Frontend relative path displaying email change cancellation status",
+          "type": "string"
+        },
+        "login_path": {
+          "description": "Frontend relative path for customer sign-in redirects",
+          "type": "string"
+        },
+        "mfa_path": {
+          "description": "Frontend relative path for second-factor MFA challenge redirects",
+          "type": "string"
+        },
+        "team_invite_path_prefix": {
+          "description": "Frontend relative path prefix prepended to team invitation tokens in email links",
+          "type": "string"
+        },
+        "waitlist_path": {
+          "description": "Frontend relative path for waitlist and invite-only admission redirects",
+          "type": "string"
+        }
+      }
+    },
+    "IamStaffAuthConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "break_glass": {
+          "$ref": "#/$defs/IamBreakGlassConfig"
+        },
+        "custom_roles": {
+          "description": "Optional GitOps-defined additive staff roles",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/IamStaffRoleConfig"
+          }
+        },
+        "oidc": {
+          "$ref": "#/$defs/IamStaffOIDCConfig"
+        },
+        "session_ttl_hours": {
+          "type": "integer"
+        }
+      }
+    },
+    "IamStaffOIDCConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allowed_authorize_origins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "allowed_signing_algs": {
+          "description": "Allowed workforce OIDC ID token JWS signing algorithms (defaults to RS384, RS512, PS384, PS512, ES384, ES512, RS256; excludes ES256 and EdDSA by default)",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "client_secret": {
+          "type": "string",
+          "writeOnly": true
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "group_role_mapping": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "groups_claim": {
+          "type": "string"
+        },
+        "issuer_url": {
+          "type": "string"
+        }
+      }
+    },
+    "IamStaffRoleConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "Uppercase role identifier matching ^[A-Z][A-Z0-9_]{1,63}$ (cannot override built-in roles)",
+          "type": "string"
+        },
+        "permissions": {
+          "description": "Atomic staff:* permissions granted to this custom role (no wildcards)",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "priority": {
+          "description": "Precedence when multiple OIDC groups match (higher wins; must be > 0)",
+          "type": "integer"
+        }
+      }
+    },
+    "IamWebAuthnConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allow_legacy_es256": {
+          "description": "Whether to append legacy ES256 (-7) at the end of WebAuthn pubKeyCredParams for older authenticators (defaults to true; set false to enforce PQC/CNSA 2.0-only algorithms)",
+          "type": "boolean"
+        },
+        "rp_display_name": {
+          "description": "Human-readable relying party name displayed in browser passkey prompts",
+          "type": "string"
+        },
+        "rp_id": {
+          "description": "WebAuthn relying party identifier (effective domain without scheme or port)",
+          "type": "string"
+        },
+        "rp_origins": {
+          "description": "Allowed browser origins permitted to complete WebAuthn passkey ceremonies",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "JobsWorkerConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "completed_job_retention_period": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "default_queue_workers": {
+          "type": "integer"
+        },
+        "drain_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "event_deliver_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "fetch_cooldown": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "fetch_poll_interval": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "job_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "queue_workers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
+        },
+        "rescue_stuck_jobs_after": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        }
+      }
+    },
+    "NotificationsConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "announcement_cache_ttl": {
+          "description": "In-memory cache TTL for active site-wide banner queries (0 disables caching)",
+          "type": "string"
+        },
+        "app_name": {
+          "description": "Brand application name injected into notification templates",
+          "type": "string"
+        },
+        "brand": {
+          "description": "Parameterized email branding (logo, tagline, legal notice, address, and footer links)",
+          "$ref": "#/$defs/SpiBrandConfig"
+        },
+        "cleanup_batch_limit": {
+          "description": "Maximum rows deleted per bounded cleanup batch",
+          "type": "integer"
+        },
+        "cleanup_interval": {
+          "description": "Periodic interval for purging expired cooldowns, aged dedup rows, and aged delivery logs",
+          "type": "string"
+        },
+        "cleanup_max_batches": {
+          "description": "Maximum bounded cleanup batches executed per periodic run",
+          "type": "integer"
+        },
+        "cleanup_timeout": {
+          "description": "Execution timeout for periodic notifications cleanup jobs",
+          "type": "string"
+        },
+        "critical_max_workers": {
+          "description": "Worker concurrency for notifications_critical queue",
+          "type": "integer"
+        },
+        "critical_worker_timeout": {
+          "description": "Execution timeout for critical notification jobs",
+          "type": "string"
+        },
+        "dedup_lease_ttl": {
+          "description": "Lease duration for in-flight delivery dedup locks before stale retry reclaim",
+          "type": "string"
+        },
+        "dedup_retention": {
+          "description": "Retention age for completed delivery dedup records before periodic purge",
+          "type": "string"
+        },
+        "default_max_workers": {
+          "description": "Worker concurrency for notifications_default queue",
+          "type": "integer"
+        },
+        "default_page_size": {
+          "description": "Default page size for paginated notification list queries",
+          "type": "integer"
+        },
+        "default_worker_timeout": {
+          "description": "Execution timeout for default notification jobs",
+          "type": "string"
+        },
+        "delivery_retention": {
+          "description": "Retention age for notification delivery log records before periodic purge",
+          "type": "string"
+        },
+        "frontend_base_url": {
+          "description": "Customer frontend base URL used to construct interactive email CTA links",
+          "type": "string"
+        },
+        "hard_bounce_probe_eligibility": {
+          "description": "Minimum age before a hard-bounced address allows critical auth recovery probes",
+          "type": "string"
+        },
+        "hard_bounce_probe_interval": {
+          "description": "Minimum interval between consecutive critical auth recovery probes",
+          "type": "string"
+        },
+        "job_payload_encryption_key": {
+          "description": "Master secret used to derive AEAD keys for encrypting sensitive notification job payloads at rest",
+          "type": "string",
+          "writeOnly": true
+        },
+        "job_payload_encryption_key_id": {
+          "description": "Active key identifier (kid) for job payload AEAD encryption (defaults to v1)",
+          "type": "string"
+        },
+        "locale_override_dir": {
+          "description": "Optional directory overlaying or extending i18n JSON locale catalogs (<bcp47>.json)",
+          "type": "string"
+        },
+        "max_active_announcements": {
+          "description": "Maximum active site-wide banners returned per query",
+          "type": "integer"
+        },
+        "max_page_size": {
+          "description": "Maximum page size for paginated notification list queries",
+          "type": "integer"
+        },
+        "previous_job_payload_encryption_keys": {
+          "description": "Optional prior job payload encryption secrets keyed by kid for zero-downtime key rotation",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "provider": {
+          "description": "Active email transport driver registered in spi.EmailProviderRegistry (defaults to smtp)",
+          "type": "string"
+        },
+        "provider_config": {
+          "description": "Driver-specific configuration forwarded to custom EmailProviderFactory registrations",
+          "type": "object",
+          "additionalProperties": {}
+        },
+        "public_base_url": {
+          "description": "Public API base URL used for backend webhooks such as RFC 8058 one-click unsubscribe links",
+          "type": "string"
+        },
+        "security_alert_ttl": {
+          "description": "Expiration window for critical security alert email delivery jobs",
+          "type": "string"
+        },
+        "smtp": {
+          "description": "Built-in SMTP email driver settings",
+          "$ref": "#/$defs/NotificationsSMTPConfig"
+        },
+        "stream_senders": {
+          "description": "RFC 5322 sender addresses keyed by notification stream (critical_auth, transactional, operational_digest, and custom streams)",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "support_email": {
+          "description": "Optional support contact email injected into notification templates",
+          "type": "string"
+        },
+        "suppression_pepper": {
+          "description": "HMAC-SHA256 secret pepper for zero-PII email suppression digests",
+          "type": "string",
+          "writeOnly": true
+        },
+        "templates_override_dir": {
+          "description": "Optional directory overriding embedded templates (<template_id>.{subject,html,txt}.tmpl or <locale>/<template_id>.{subject,html,txt}.tmpl)",
+          "type": "string"
+        },
+        "unsubscribe_rate_limit_per_ip": {
+          "description": "Per-IP requests per minute allowed on POST /webhooks/v1/unsubscribe/{token}",
+          "type": "integer"
+        },
+        "unsubscribe_rate_limit_per_token": {
+          "description": "Per-token-digest requests per minute allowed on POST /webhooks/v1/unsubscribe/{token}",
+          "type": "integer"
+        },
+        "unsubscribe_secret": {
+          "description": "HMAC-SHA256 signing secret for RFC 8058 one-click unsubscribe tokens",
+          "type": "string",
+          "writeOnly": true
+        },
+        "unsubscribe_token_ttl": {
+          "description": "Lifetime of RFC 8058 one-click unsubscribe tokens",
+          "type": "string"
+        }
+      }
+    },
+    "NotificationsSMTPConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allow_tls12": {
+          "description": "Relax outbound SMTP minimum TLS version from TLS 1.3 to TLS 1.2 for legacy MTAs",
+          "type": "boolean"
+        },
+        "host": {
+          "description": "SMTP server hostname or IP",
+          "type": "string"
+        },
+        "password": {
+          "description": "Optional SMTP AUTH password",
+          "type": "string",
+          "writeOnly": true
+        },
+        "port": {
+          "description": "SMTP server TCP port",
+          "type": "integer"
+        },
+        "timeout": {
+          "description": "Dial and send timeout per SMTP delivery",
+          "type": "string"
+        },
+        "tls_policy": {
+          "description": "TLS policy: none, opportunistic, or mandatory",
+          "type": "string",
+          "enum": [
+            "none",
+            "opportunistic",
+            "mandatory"
+          ]
+        },
+        "username": {
+          "description": "Optional SMTP AUTH username",
+          "type": "string"
+        }
+      }
+    },
+    "RedisConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "addrs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "conn_max_idle_time": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "conn_max_lifetime": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "db": {
+          "type": "integer"
+        },
+        "dial_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "key_prefix": {
+          "type": "string"
+        },
+        "master_name": {
+          "type": "string"
+        },
+        "max_retries": {
+          "type": "integer"
+        },
+        "min_idle_conns": {
+          "type": "integer"
+        },
+        "password": {
+          "type": "string",
+          "writeOnly": true
+        },
+        "pool_size": {
+          "type": "integer"
+        },
+        "pool_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "read_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "tls_allow_tls12": {
+          "type": "boolean"
+        },
+        "tls_enabled": {
+          "type": "boolean"
+        },
+        "tls_server_name": {
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        },
+        "write_timeout": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        }
+      }
+    },
+    "RpckitServerConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "http": {
+          "$ref": "#/$defs/HttpkitServerConfig"
+        },
+        "shared_secret": {
+          "type": "string",
+          "writeOnly": true
+        }
+      }
+    },
+    "SpiBrandConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "address_line": {
+          "description": "Optional mailing address line rendered in the email footer",
+          "type": "string"
+        },
+        "app_domain": {
+          "description": "Optional short display domain shown for AppURL",
+          "type": "string"
+        },
+        "app_name": {
+          "description": "Brand application display name injected into notification templates",
+          "type": "string"
+        },
+        "app_url": {
+          "description": "Optional primary brand website URL",
+          "type": "string"
+        },
+        "footer_links": {
+          "description": "Optional helper links rendered above the email footer divider",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SpiBrandLink"
+          }
+        },
+        "legal_notice": {
+          "description": "Optional legal or copyright notice line in the email footer",
+          "type": "string"
+        },
+        "logo_height": {
+          "description": "Optional brand logo height in pixels",
+          "type": "integer"
+        },
+        "logo_url": {
+          "description": "Optional brand logo image URL rendered in the email footer",
+          "type": "string"
+        },
+        "logo_width": {
+          "description": "Optional brand logo width in pixels",
+          "type": "integer"
+        },
+        "support_email": {
+          "description": "Optional contact email address injected into notification templates",
+          "type": "string"
+        },
+        "tagline": {
+          "description": "Optional static brand tagline rendered in the email footer",
+          "type": "string"
+        },
+        "tagline_key": {
+          "description": "Optional i18n catalog key for a localized brand tagline",
+          "type": "string"
+        }
+      }
+    },
+    "SpiBrandLink": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "description": "Display label for the footer link",
+          "type": "string"
+        },
+        "label_key": {
+          "description": "Optional i18n catalog key for the link label",
+          "type": "string"
+        },
+        "url": {
+          "description": "Destination URL for the footer link",
+          "type": "string"
+        }
+      }
+    },
+    "StorageConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "access_key_id": {
+          "type": "string"
+        },
+        "allowed_content_types": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "bucket": {
+          "type": "string"
+        },
+        "default_presign_ttl": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "endpoint": {
+          "type": "string"
+        },
+        "http": {
+          "$ref": "#/$defs/HttpclientConfig"
+        },
+        "max_presign_ttl": {
+          "description": "Go duration string (e.g. 5s, 250ms)",
+          "type": "string"
+        },
+        "max_upload_bytes": {
+          "type": "integer"
+        },
+        "public_endpoint": {
+          "type": "string"
+        },
+        "region": {
+          "type": "string"
+        },
+        "secret_access_key": {
+          "type": "string",
+          "writeOnly": true
+        },
+        "use_path_style": {
+          "type": "boolean"
+        }
+      }
+    },
+    "TelemetryConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "add_source": {
+          "type": "boolean"
+        },
+        "client_sentry_dsn": {
+          "description": "Optional public Sentry DSN advertised to browser and desktop clients",
+          "type": "string"
+        },
+        "environment": {
+          "type": "string"
+        },
+        "instance_id": {
+          "type": "string"
+        },
+        "log_format": {
+          "type": "string"
+        },
+        "log_level": {
+          "type": "string"
+        },
+        "otlp_endpoint": {
+          "type": "string"
+        },
+        "otlp_insecure": {
+          "type": "boolean"
+        },
+        "sentry_capture_dependency_errors": {
+          "description": "Whether HTTP 503 dependency outage errors are reported to Sentry",
+          "type": "boolean"
+        },
+        "sentry_dsn": {
+          "description": "Optional private Sentry DSN for backend error and panic capture",
+          "type": "string",
+          "writeOnly": true
+        },
+        "sentry_environment": {
+          "description": "Optional Sentry deployment environment override (defaults to telemetry.environment)",
+          "type": "string"
+        },
+        "sentry_release": {
+          "description": "Optional Sentry release identifier override (defaults to build VCS revision)",
+          "type": "string"
+        },
+        "sentry_sample_rate": {
+          "description": "Sentry backend error event sample rate in [0, 1]",
+          "type": "number"
+        },
+        "service_name": {
+          "type": "string"
+        },
+        "trace_sample_ratio": {
+          "type": "number"
+        }
+      }
+    }
+  }
+}

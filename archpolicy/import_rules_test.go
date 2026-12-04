@@ -1,0 +1,679 @@
+package archpolicy
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestDomainLayerAndModuleDBHandleRules(t *testing.T) {
+	t.Parallel()
+
+	const exampleHostModule = "github.com/example/host"
+
+	ossRules := Rules{
+		Module:      modulePath,
+		ContextDirs: []string{"domains", "bootstrap"},
+		ErrorDirs:   []string{"domains", "kernel", "bootstrap"},
+	}
+	hostRules := Rules{
+		Module:             exampleHostModule,
+		HostModulePrefixes: []string{exampleHostModule},
+		ContextDirs:        []string{"domains", "bootstrap"},
+		ErrorDirs:          []string{"domains", "bootstrap"},
+	}
+	extRules := Rules{
+		Module:      modulePath + "/extension",
+		ContextDirs: []string{"domains", "bootstrap"},
+		ErrorDirs:   []string{"domains", "bootstrap"},
+	}
+
+	cases := []struct {
+		name     string
+		rules    Rules
+		files    map[string]string
+		wantRule string
+	}{
+		{
+			name:  "allows_jobs_importing_kernel_jobs_and_service",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/jobs/worker.go": `package jobs
+import (
+	_ "github.com/felinics/memoh/v2/domains/iam/internal/service/auth"
+	_ "github.com/felinics/memoh/v2/kernel/jobs"
+)
+`,
+			},
+		},
+		{
+			name:  "rule_no_raw_river_allows_kernel_jobs_packages",
+			rules: ossRules,
+			files: map[string]string{
+				"kernel/jobs/jobs.go": `package jobs
+import (
+	_ "github.com/riverqueue/river"
+	_ "github.com/riverqueue/river/riverdriver/riverpgxv5"
+	_ "github.com/riverqueue/river/rivertype"
+)
+`,
+			},
+		},
+		{
+			name:  "rule_no_raw_river_rejects_domain_jobs_importing_river",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/jobs/worker.go": `package jobs
+import _ "github.com/riverqueue/river"
+`,
+			},
+			wantRule: ruleNoRawRiver,
+		},
+		{
+			name:  "rule_no_raw_river_rejects_domain_jobs_importing_rivertype",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/jobs/types.go": `package jobs
+import _ "github.com/riverqueue/river/rivertype"
+`,
+			},
+			wantRule: ruleNoRawRiver,
+		},
+		{
+			name:  "rule_no_raw_river_rejects_host_domain_jobs_importing_river",
+			rules: hostRules,
+			files: map[string]string{
+				"domains/billing/internal/jobs/renewals.go": `package jobs
+import _ "github.com/riverqueue/river"
+`,
+			},
+			wantRule: ruleNoRawRiver,
+		},
+		{
+			name:  "rule_no_raw_river_rejects_kernel_events_importing_river",
+			rules: ossRules,
+			files: map[string]string{
+				"kernel/events/worker.go": `package events
+import _ "github.com/riverqueue/river"
+`,
+			},
+			wantRule: ruleNoRawRiver,
+		},
+		{
+			name:  "rule_no_raw_river_rejects_bootstrap_importing_river",
+			rules: ossRules,
+			files: map[string]string{
+				"bootstrap/bootstrap.go": `package bootstrap
+import _ "github.com/riverqueue/river"
+`,
+			},
+			wantRule: ruleNoRawRiver,
+		},
+		{
+			name:  "rule_no_raw_river_rejects_host_bootstrap_importing_river",
+			rules: hostRules,
+			files: map[string]string{
+				"bootstrap/bootstrap.go": `package bootstrap
+import _ "github.com/riverqueue/river"
+`,
+			},
+			wantRule: ruleNoRawRiver,
+		},
+		{
+			name:  "rejects_jobs_importing_store",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/jobs/bad_store.go": `package jobs
+import _ "github.com/felinics/memoh/v2/domains/iam/internal/store"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		{
+			name:  "rejects_jobs_importing_transport",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/jobs/bad_transport.go": `package jobs
+import _ "github.com/felinics/memoh/v2/domains/iam/internal/transport"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		{
+			name:  "rejects_jobs_importing_db_raw",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/jobs/bad_raw.go": `package jobs
+import _ "github.com/felinics/memoh/v2/kernel/db/raw"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		{
+			name:  "rejects_consumer_importing_store_or_pgx",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/consumer/bad.go": `package consumer
+import _ "github.com/jackc/pgx/v5"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		{
+			name:  "rejects_arbitrary_internal_subpkg_importing_store",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/helper/bad.go": `package helper
+import _ "github.com/felinics/memoh/v2/domains/iam/internal/store"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		{
+			name:  "rejects_legacy_seed_importing_store",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/seed/bad_store.go": `package seed
+import _ "github.com/felinics/memoh/v2/domains/iam/internal/store"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		{
+			name:  "rejects_extension_module_gen_proto_in_public_via_rules_module",
+			rules: extRules,
+			files: map[string]string{
+				"domains/demo/public/bad_proto.go": `package public
+import _ "github.com/felinics/memoh/v2/extension/gen/proto/memoh/demo/v1"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		{
+			name:  "rejects_exported_module_method_taking_db_tx_in_non_module_root_file",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/federation.go": `package iam
+import (
+	"context"
+	"github.com/felinics/memoh/v2/kernel/db"
+)
+type Module struct{}
+func (m *Module) LinkTx(ctx context.Context, tx db.Tx) error { return nil }
+`,
+			},
+			wantRule: ruleCrossDomainDBTx,
+		},
+		{
+			name:  "rejects_exported_module_method_taking_db_querier",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/module.go": `package iam
+import (
+	"context"
+	"github.com/felinics/memoh/v2/kernel/db"
+)
+type Module struct{}
+func (m *Module) Check(ctx context.Context, q db.Querier) error { return nil }
+`,
+			},
+			wantRule: ruleCrossDomainDBTx,
+		},
+		{
+			name:  "rejects_public_contract_referencing_db_querier",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/public/bad_querier.go": `package public
+import (
+	"context"
+	"github.com/felinics/memoh/v2/kernel/db"
+)
+type Hook func(ctx context.Context, q db.Querier) error
+`,
+			},
+			wantRule: ruleCrossDomainDBTx,
+		},
+		{
+			name:  "rejects_ctx_with_value_smuggling_db_querier",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/service/auth/bad_ctx.go": `package auth
+import (
+	"context"
+	"github.com/felinics/memoh/v2/kernel/db"
+)
+type qKey struct{}
+func smuggle(ctx context.Context, q db.Querier) context.Context {
+	return context.WithValue(ctx, qKey{}, q)
+}
+`,
+			},
+			wantRule: "rule2_no_ctx_tx",
+		},
+		{
+			name:  "rejects_exported_module_method_returning_db_pool_in_seed_dev_file",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/seed_dev.go": `package iam
+import "github.com/felinics/memoh/v2/kernel/db"
+type Module struct{}
+func (m *Module) PoolHandle() *db.Pool { return nil }
+`,
+			},
+			wantRule: ruleCrossDomainDBTx,
+		},
+		{
+			name:  "allows_constructor_and_test_files_in_domain_root",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/wiring.go": `package iam
+import "github.com/felinics/memoh/v2/kernel/db"
+type Module struct{}
+func New(pool *db.Pool) *Module { return &Module{} }
+func (m *Module) helper(tx db.Tx) error { return nil }
+`,
+				"domains/iam/helpers_test.go": `package iam
+import "github.com/felinics/memoh/v2/kernel/db"
+func (m *Module) TestOnly(tx db.Tx) error { return nil }
+`,
+			},
+		},
+		// --- Route A SPI import rules & Single-Tx Rule ---
+		{
+			name:  "allows_spi_importing_kernel_db_querier_and_tx",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/spi/admission.go": `package spi
+import (
+	"context"
+	"github.com/felinics/memoh/v2/kernel/db"
+)
+type Hook func(ctx context.Context, q db.Querier, tx db.Tx) error
+`,
+			},
+		},
+		{
+			name:  "rejects_spi_importing_internal_or_pgx_or_raw",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/spi/bad_internal.go": `package spi
+import _ "github.com/felinics/memoh/v2/domains/iam/internal/domain"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		{
+			name:  "rejects_spi_importing_pgx",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/spi/bad_pgx.go": `package spi
+import _ "github.com/jackc/pgx/v5"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		{
+			name:  "allows_own_domain_and_bootstrap_importing_spi",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/module.go": `package iam
+import iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
+type Module struct{}
+func (m *Module) Ext() iamspi.Extension { return iamspi.Extension{} }
+`,
+				"domains/iam/internal/service/oauth/service.go": `package oauth
+import _ "github.com/felinics/memoh/v2/domains/iam/spi"
+`,
+				"bootstrap/bootstrap.go": `package bootstrap
+import _ "github.com/felinics/memoh/v2/domains/iam/spi"
+`,
+			},
+		},
+		{
+			name:  "allows_host_module_domains_and_bootstrap_importing_oss_spi",
+			rules: hostRules,
+			files: map[string]string{
+				"bootstrap/bootstrap.go": `package bootstrap
+import (
+	_ "github.com/example/host/domains/ops/spi"
+	_ "github.com/felinics/memoh/v2/domains/iam/spi"
+)
+`,
+				"domains/billing/module.go": `package billing
+import iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
+type Module struct{}
+func (m *Module) TeamAdmissionMiddlewares() iamspi.TeamAdmissionMiddlewares { return iamspi.TeamAdmissionMiddlewares{} }
+`,
+			},
+		},
+		{
+			name:  "rejects_peer_oss_domain_importing_spi",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/notifications/module.go": `package notifications
+import _ "github.com/felinics/memoh/v2/domains/iam/spi"
+`,
+			},
+			wantRule: ruleSPIImport,
+		},
+		{
+			name:  "rejects_kernel_importing_spi",
+			rules: ossRules,
+			files: map[string]string{
+				"kernel/app/bad.go": `package app
+import _ "github.com/felinics/memoh/v2/domains/iam/spi"
+`,
+			},
+			wantRule: ruleSPIImport,
+		},
+		{
+			name:  "rejects_peer_host_domain_importing_host_domain_spi",
+			rules: hostRules,
+			files: map[string]string{
+				"domains/billing/module.go": `package billing
+import _ "github.com/example/host/domains/ops/spi"
+`,
+			},
+			wantRule: ruleSPIImport,
+		},
+		{
+			name:  "rejects_public_package_importing_spi",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/public/bad_spi.go": `package public
+import _ "github.com/felinics/memoh/v2/domains/iam/spi"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		// --- Rule A: no non-test .go files directly in internal/service/ root ---
+		{
+			name:  "rule_a_rejects_non_test_file_in_service_root",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/service/service.go": `package service
+type Service struct{}
+`,
+			},
+			wantRule: ruleServiceRootNoFiles,
+		},
+		{
+			name:  "rule_a_rejects_host_service_root_file",
+			rules: hostRules,
+			files: map[string]string{
+				"domains/billing/internal/service/wallet.go": `package service
+type WalletService struct{}
+`,
+			},
+			wantRule: ruleServiceRootNoFiles,
+		},
+		{
+			name:  "rule_a_allows_service_subpackage_and_root_test_file",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/service/auth/service.go": `package auth
+type Service struct{}
+`,
+				"domains/iam/internal/service/smoke_test.go": `package service_test
+`,
+			},
+		},
+		// --- Rule B: no internal/service/**/config.go ---
+		{
+			name:  "rule_b_rejects_service_subpkg_config_go",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/service/auth/config.go": `package auth
+type Config struct{}
+`,
+			},
+			wantRule: ruleServiceNoConfig,
+		},
+		{
+			name:  "rule_b_allows_domain_root_config_go",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/config.go": `package iam
+type Config struct{}
+`,
+			},
+		},
+		// --- Rule C: internal/ports/** isolation ---
+		{
+			name:  "rule_c_allows_clean_ports_imports",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/ports/ports.go": `package ports
+import (
+	_ "github.com/felinics/memoh/v2/domains/iam/internal/domain"
+	_ "github.com/felinics/memoh/v2/domains/iam/public"
+	_ "github.com/felinics/memoh/v2/kernel/db"
+)
+`,
+			},
+		},
+		{
+			name:  "rule_c_rejects_ports_importing_metrics_or_otel_or_httpkit",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/ports/bad_metrics.go": `package ports
+import _ "github.com/felinics/memoh/v2/domains/iam/internal/metrics"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		{
+			name:  "rule_c_rejects_ports_importing_otel_metric",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/ports/bad_otel.go": `package ports
+import _ "go.opentelemetry.io/otel/metric"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		{
+			name:  "rule_c_rejects_ports_importing_httpkit",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/ports/bad_http.go": `package ports
+import _ "github.com/felinics/memoh/v2/kernel/httpkit"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		// --- Rule D: internal/metrics/** isolation ---
+		{
+			name:  "rule_d_allows_clean_metrics_imports",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/metrics/metrics.go": `package metrics
+import (
+	_ "go.opentelemetry.io/otel/metric"
+	_ "github.com/felinics/memoh/v2/domains/iam/internal/ports"
+)
+`,
+			},
+		},
+		{
+			name:  "rule_d_rejects_metrics_importing_service_or_httpkit_or_connect",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/metrics/bad_service.go": `package metrics
+import _ "github.com/felinics/memoh/v2/domains/iam/internal/service/auth"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		{
+			name:  "rule_d_rejects_metrics_importing_httpkit",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/metrics/bad_http.go": `package metrics
+import _ "github.com/felinics/memoh/v2/kernel/httpkit"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		// --- Rule E: extended internal/service/** bans ---
+		{
+			name:  "rule_e_rejects_service_importing_httpkit",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/service/auth/bad_http.go": `package auth
+import _ "github.com/felinics/memoh/v2/kernel/httpkit"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		{
+			name:  "rule_e_rejects_service_importing_otel_metric",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/service/auth/bad_otel.go": `package auth
+import _ "go.opentelemetry.io/otel/metric"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		{
+			name:  "rule_e_rejects_service_importing_webauthn",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/service/factors/bad_webauthn.go": `package factors
+import _ "github.com/go-webauthn/webauthn/webauthn"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		{
+			name:  "rule_e_rejects_host_service_importing_stripe_psp",
+			rules: hostRules,
+			files: map[string]string{
+				"domains/billing/internal/service/checkout/bad_stripe.go": `package checkout
+import _ "github.com/example/host/domains/billing/internal/psp/stripe"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		{
+			name:  "rule_e_rejects_host_service_importing_telegram",
+			rules: hostRules,
+			files: map[string]string{
+				"domains/support/internal/service/ticket/bad_tg.go": `package ticket
+import _ "github.com/example/host/domains/support/internal/telegram"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		// --- Rule G: domain root exported symbols must not reference internal/* ---
+		{
+			name:  "rule_g_allows_unexported_internal_fields_and_public_spi_exports",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/module.go": `package iam
+import (
+	"github.com/felinics/memoh/v2/domains/iam/internal/service/auth"
+	iampub "github.com/felinics/memoh/v2/domains/iam/public"
+	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
+)
+type Module struct {
+	authSvc *auth.Service
+}
+func New(ext iamspi.Extension) *Module {
+	return &Module{authSvc: auth.New()}
+}
+func (m *Module) Owner() iampub.Role { return iampub.RoleOwner }
+`,
+			},
+		},
+		{
+			name:  "rule_g_rejects_exported_func_returning_internal_type",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/module.go": `package iam
+import "github.com/felinics/memoh/v2/domains/iam/internal/service/auth"
+type Module struct{}
+func (m *Module) AuthService() *auth.Service { return nil }
+`,
+			},
+			wantRule: ruleDomainRootNoInternalExports,
+		},
+		{
+			name:  "rule_g_rejects_exported_struct_field_referencing_internal_type",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/module.go": `package iam
+import "github.com/felinics/memoh/v2/domains/iam/internal/ports"
+type Dependencies struct {
+	Store ports.Repo
+}
+`,
+			},
+			wantRule: ruleDomainRootNoInternalExports,
+		},
+		{
+			name:  "rule_g_rejects_exported_type_alias_in_host_domain_root",
+			rules: hostRules,
+			files: map[string]string{
+				"domains/billing/module.go": `package billing
+import dom "github.com/example/host/domains/billing/internal/domain"
+type Ledger = dom.Ledger
+`,
+			},
+			wantRule: ruleDomainRootNoInternalExports,
+		},
+		{
+			name:  "rule_g_rejects_exported_var_referencing_internal_pkg",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/module.go": `package iam
+import "github.com/felinics/memoh/v2/domains/iam/internal/domain"
+var DefaultPolicy = domain.DefaultPolicy
+`,
+			},
+			wantRule: ruleDomainRootNoInternalExports,
+		},
+		{
+			name:  "rule4_rejects_banned_legacy_encoding_json_v1_import",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/service/auth/bad_json.go": `package auth
+import _ "encoding/json"
+`,
+			},
+			wantRule: "rule4_banned_import",
+		},
+		{
+			name:  "rule4_allows_encoding_json_v2_and_jsontext_imports",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/service/auth/ok_json.go": `package auth
+import (
+	_ "encoding/json/jsontext"
+	_ "encoding/json/v2"
+)
+`,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := Check(tc.files, tc.rules)
+			if err != nil {
+				t.Fatalf("Check unexpected error: %v", err)
+			}
+			if tc.wantRule == "" {
+				if len(got) > 0 {
+					t.Fatalf("expected 0 violations, got %v", got)
+				}
+				return
+			}
+			if !slices.ContainsFunc(got, func(v Violation) bool { return v.Rule == tc.wantRule }) {
+				t.Fatalf("expected violation matching %q, got %v", tc.wantRule, got)
+			}
+		})
+	}
+}

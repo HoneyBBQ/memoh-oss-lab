@@ -1,0 +1,181 @@
+package domain_test
+
+import (
+	"testing"
+	"time"
+	"uuid"
+
+	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
+	"github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/authctx"
+	"github.com/felinics/memoh/v2/kernel/crypto"
+)
+
+func TestInvitationWaitlistEmailChangeAndTickets(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
+
+	// Invitation invariants
+	inv, err := domain.NewInvitation(uuid.NewV7(), public.NewTeamID(), "Bob@Example.com", public.RoleMember, public.NewUserID(), time.Hour, now)
+	if err != nil {
+		t.Fatalf("NewInvitation failed: %v", err)
+	}
+	if !inv.IsEligible("bob@example.com", now.Add(time.Minute)) {
+		t.Fatal("expected invitation to be eligible")
+	}
+	if inv.IsEligible("other@example.com", now.Add(time.Minute)) {
+		t.Fatal("expected wrong email to be ineligible")
+	}
+	if got := inv.EffectiveStatus(now.Add(time.Minute)); got != public.InvitationPending {
+		t.Fatalf("EffectiveStatus(before expiry) = %s, want PENDING", got)
+	}
+	if got := inv.EffectiveStatus(now.Add(time.Hour)); got != public.InvitationExpired {
+		t.Fatalf("EffectiveStatus(at expiry) = %s, want EXPIRED", got)
+	}
+	assertAppCode(t, inv.Accept(public.NewUserID(), "bob@example.com", now.Add(2*time.Hour)), apperr.KindNotFound, public.CodeInviteNotFound)
+	if acceptErr := inv.Accept(public.NewUserID(), "bob@example.com", now.Add(10*time.Minute)); acceptErr != nil {
+		t.Fatalf("Accept failed: %v", acceptErr)
+	}
+	if got := inv.EffectiveStatus(now.Add(2 * time.Hour)); got != public.InvitationAccepted {
+		t.Fatalf("EffectiveStatus(accepted past expiry) = %s, want ACCEPTED", got)
+	}
+
+	// Waitlist cooldown invariants
+	w, changed, err := domain.SubmitWaitlist(nil, uuid.NewV7(), "wait@example.com", "Wait User", "AI agent", "en-US", now)
+	if err != nil || !changed || w.Record.Status != public.WaitlistWaiting {
+		t.Fatalf("SubmitWaitlist failed: w=%+v changed=%v err=%v", w, changed, err)
+	}
+	until := now.Add(24 * time.Hour)
+	rejected := &domain.WaitlistEntry{Record: public.WaitlistEntry{
+		ID:              w.Record.ID,
+		EmailNormalized: w.Record.EmailNormalized,
+		Status:          public.WaitlistRejected,
+		CooldownUntil:   &until,
+	}}
+	// Resubmit during cooldown is a no-op.
+	_, changed, err = domain.SubmitWaitlist(rejected, uuid.NewV7(), "wait@example.com", "Ignored", "", "en-US", now.Add(2*time.Hour))
+	if err != nil || changed {
+		t.Fatalf("expected cooldown no-op, got changed=%v err=%v", changed, err)
+	}
+	// Resubmit after cooldown re-enters WAITING.
+	w2, changed, err := domain.SubmitWaitlist(rejected, uuid.NewV7(), "wait@example.com", "Retry User", "", "zh-CN", now.Add(48*time.Hour))
+	if err != nil || !changed || w2.Record.Status != public.WaitlistWaiting || w2.Record.DisplayName != "Retry User" {
+		t.Fatalf("expected post-cooldown resubmit to succeed: %+v changed=%v err=%v", w2, changed, err)
+	}
+
+	// EmailChange invariants
+	uid := public.NewUserID()
+	ec, err := domain.NewEmailChange(uuid.NewV4(), uid, "old@example.com", "new@example.com", true, 20*time.Minute, now)
+	if err != nil {
+		t.Fatalf("NewEmailChange failed: %v", err)
+	}
+	assertAppCode(t, ec.Complete("old@example.com", false, true, now.Add(time.Minute)), apperr.KindUnauthenticated, public.CodeEmailChangeInvalid)
+	if ec.Record.Attempts != 1 {
+		t.Fatalf("expected Attempts=1 after failed confirm, got %d", ec.Record.Attempts)
+	}
+	if completeErr := ec.Complete("old@example.com", true, true, now.Add(2*time.Minute)); completeErr != nil {
+		t.Fatalf("Complete failed: %v", completeErr)
+	}
+	if ec.Record.Status != domain.EmailChangeStatusCompleted {
+		t.Fatalf("unexpected email change status: %s", ec.Record.Status)
+	}
+	ec2, err := domain.NewEmailChange(uuid.NewV4(), uid, "old@example.com", "new2@example.com", false, 20*time.Minute, now)
+	if err != nil {
+		t.Fatalf("NewEmailChange(no old) failed: %v", err)
+	}
+	if canceled, cancelErr := ec2.Cancel(now.Add(time.Minute)); cancelErr != nil || !canceled || ec2.Record.Status != domain.EmailChangeStatusCanceled {
+		t.Fatalf("Cancel failed: canceled=%v err=%v status=%s", canceled, cancelErr, ec2.Record.Status)
+	}
+
+	// DeviceAuthorization RFC 8628 slow-down
+	code, err := domain.NormalizeUserCode("bcdf-ghjk")
+	if err != nil || code != "BCDFGHJK" {
+		t.Fatalf("NormalizeUserCode = %q, %v", code, err)
+	}
+	dev, err := domain.NewDeviceAuthorization(uuid.NewV7(), []byte{1, 2, 3}, code, "Laptop", []string{string(authctx.SelfRead)}, nil, 5, 10*time.Minute, now)
+	if err != nil {
+		t.Fatalf("NewDeviceAuthorization failed: %v", err)
+	}
+	p1 := dev.Poll(now)
+	if p1.Action != domain.PollActionPending {
+		t.Fatalf("first poll = %+v, want pending", p1)
+	}
+	p2 := dev.Poll(now.Add(time.Second))
+	if p2.Action != domain.PollActionSlowDown || p2.IntervalDelta != 5 || dev.Record.Interval != 10 {
+		t.Fatalf("fast poll = %+v interval=%d, want slow_down +5", p2, dev.Record.Interval)
+	}
+	if approveErr := dev.Approve(uid, nil, now.Add(15*time.Second)); approveErr != nil {
+		t.Fatalf("Approve failed: %v", approveErr)
+	}
+	p3 := dev.Poll(now.Add(16 * time.Second))
+	if p3.Action != domain.PollActionApproved || p3.Err != nil {
+		t.Fatalf("approved poll = %+v, want approved", p3)
+	}
+	if consumeErr := dev.Consume(now.Add(16 * time.Second)); consumeErr != nil {
+		t.Fatalf("Consume failed: %v", consumeErr)
+	}
+	p4 := dev.Poll(now.Add(27 * time.Second))
+	assertAppCode(t, p4.Err, apperr.KindPrecondition, public.CodeDeviceAlreadyConsumed)
+
+	// Credential rotation grace & revocation
+	var keyInput public.CreateTeamAPIKeyInput
+	keyInput.Name = "ci-key"
+	keyInput.Environment = "live"
+	keyInput.Scopes = []string{string(public.PermTeamRead)}
+	teamKey, err := domain.NewTeamAPIKey(uuid.NewV7(), public.NewTeamID(), uid, "mc_tk_live_abc", keyInput, []authctx.Permission{public.PermTeamRead}, now)
+	if err != nil {
+		t.Fatalf("NewTeamAPIKey failed: %v", err)
+	}
+	grace, err := domain.ComputeRotationGrace(nil, 5*time.Minute, 24*time.Hour, now)
+	if err != nil {
+		t.Fatalf("ComputeRotationGrace failed: %v", err)
+	}
+	succ, err := teamKey.Rotate(uuid.NewV7(), "mc_tk_live_def", grace, now)
+	if err != nil || succ.Record.RotatedFromID == nil || *succ.Record.RotatedFromID != teamKey.Record.ID {
+		t.Fatalf("Rotate failed: succ=%+v err=%v", succ, err)
+	}
+	// Already rotated predecessor cannot rotate again.
+	_, err = teamKey.Rotate(uuid.NewV7(), "mc_tk_live_ghi", grace, now)
+	assertAppCode(t, err, apperr.KindPrecondition, public.CodeKeyNotRotatable)
+
+	// OTPChallenge and MFAChallenge
+	otp, err := domain.NewOTPChallenge(uuid.NewV4(), "a@b.com", "LOGIN", []byte{9}, 2, 10*time.Minute, "", "en-US", now)
+	if err != nil {
+		t.Fatalf("NewOTPChallenge failed: %v", err)
+	}
+	assertAppCode(t, otp.RecordVerification("LOGIN", "a@b.com", false, now.Add(time.Minute)), apperr.KindUnauthenticated, public.CodeOTPInvalid)
+	if otpErr := otp.RecordVerification("LOGIN", "a@b.com", true, now.Add(2*time.Minute)); otpErr != nil {
+		t.Fatalf("OTP verify failed: %v", otpErr)
+	}
+	assertAppCode(t, otp.RecordVerification("LOGIN", "a@b.com", true, now.Add(3*time.Minute)), apperr.KindUnauthenticated, public.CodeOTPInvalid)
+
+	mfa := domain.RehydrateMFAChallenge(domain.MFAChallengeRecord{
+		ID: uuid.NewV4(), UserID: uid, CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute), MaxAttempts: 5,
+	})
+	// Unified strong-factor check (P0-14): pure-Passkey or TOTP accounts can complete MFA challenges.
+	if usableErr := mfa.ValidateUsable(true, now.Add(time.Minute)); usableErr != nil {
+		t.Fatalf("ValidateUsable(hasStrongFactor=true) failed: %v", usableErr)
+	}
+	assertAppCode(t, mfa.ValidateUsable(false, now.Add(time.Minute)), apperr.KindUnauthenticated, public.CodeMFAInvalid)
+	verifiedBefore := now.Add(-time.Hour)
+	if totpErr := mfa.ValidateTOTPUsable(&verifiedBefore); totpErr != nil {
+		t.Fatalf("ValidateTOTPUsable(before) failed: %v", totpErr)
+	}
+	verifiedAfter := now.Add(time.Second)
+	assertAppCode(t, mfa.ValidateTOTPUsable(&verifiedAfter), apperr.KindUnauthenticated, public.CodeMFAInvalid)
+
+	// Environment enforcement (P1-03): test credentials rejected when live is required.
+	assertAppCode(t, domain.ValidateAllowedEnvironment("test", "live"), apperr.KindInvalidInput, public.CodeInvalidInput)
+	if envErr := domain.ValidateAllowedEnvironment("live", "live"); envErr != nil {
+		t.Fatalf("ValidateAllowedEnvironment(live, live) failed: %v", envErr)
+	}
+	testPAT, _, _, err := crypto.GenerateStructuredToken("mc_pat_test", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := domain.MachineCredentialEnvironment(testPAT); got != "test" {
+		t.Fatalf("MachineCredentialEnvironment = %q, want test", got)
+	}
+}

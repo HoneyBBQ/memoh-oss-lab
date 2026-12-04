@@ -1,0 +1,211 @@
+syntax = "proto3";
+
+package memoh.notifications.admin.v1;
+
+import "google/protobuf/timestamp.proto";
+import "memoh/common/v1/options.proto";
+import "memoh/notifications/admin/v1/types.proto";
+import "memoh/notifications/v1/types.proto";
+
+option go_package = "github.com/felinics/memoh/v2/gen/proto/memoh/notifications/admin/v1;notificationsadminv1";
+
+// CreateAnnouncementRequest creates a site-wide maintenance or release banner on the staff plane.
+message CreateAnnouncementRequest {
+  string severity = 1;
+  map<string, memoh.notifications.v1.LocalizedAnnouncementText> locales = 2;
+  string action_path = 3;
+  google.protobuf.Timestamp starts_at = 4;
+  google.protobuf.Timestamp ends_at = 5;
+  string reason = 6;
+}
+
+// CreateAnnouncementResponse returns the newly created site-wide banner.
+message CreateAnnouncementResponse {
+  memoh.notifications.v1.Announcement announcement = 1;
+}
+
+// ListAnnouncementsRequest lists announcements (active, scheduled, expired, and disabled) for staff ops.
+message ListAnnouncementsRequest {
+  repeated string severities = 1;
+  optional bool enabled = 2;
+  string lifecycle_state = 3;
+  int32 limit = 4;
+  string page_token = 5;
+  string reason = 6;
+}
+
+// ListAnnouncementsResponse returns site-wide announcements for staff management.
+message ListAnnouncementsResponse {
+  repeated memoh.notifications.v1.Announcement items = 1;
+  string next_page_token = 2;
+}
+
+// UpdateAnnouncementRequest updates an existing site-wide announcement on the staff plane.
+message UpdateAnnouncementRequest {
+  string announcement_id = 1;
+  string severity = 2;
+  map<string, memoh.notifications.v1.LocalizedAnnouncementText> locales = 3;
+  string action_path = 4;
+  google.protobuf.Timestamp starts_at = 5;
+  google.protobuf.Timestamp ends_at = 6;
+  bool enabled = 7;
+  string reason = 8;
+}
+
+// UpdateAnnouncementResponse returns the updated site-wide announcement.
+message UpdateAnnouncementResponse {
+  memoh.notifications.v1.Announcement announcement = 1;
+}
+
+// DisableAnnouncementRequest disables an active or scheduled announcement on the staff plane.
+message DisableAnnouncementRequest {
+  string announcement_id = 1;
+  string reason = 2;
+}
+
+// DisableAnnouncementResponse returns the disabled announcement.
+message DisableAnnouncementResponse {
+  memoh.notifications.v1.Announcement announcement = 1;
+}
+
+// ListDeliveriesRequest filters zero-PII notification delivery logs on the staff plane.
+message ListDeliveriesRequest {
+  repeated string streams = 1;
+  repeated string statuses = 2;
+  string recipient_email = 3;
+  string template_id = 4;
+  string error_code = 5;
+  google.protobuf.Timestamp created_from = 6;
+  google.protobuf.Timestamp created_to = 7;
+  int32 limit = 8;
+  string page_token = 9;
+  string reason = 10;
+}
+
+// ListDeliveriesResponse returns matching zero-PII notification delivery records.
+message ListDeliveriesResponse {
+  repeated DeliveryRecord items = 1;
+  string next_page_token = 2;
+}
+
+// ListSuppressionsRequest filters zero-PII recipient suppression entries on the staff plane.
+message ListSuppressionsRequest {
+  string recipient_email = 1;
+  repeated string suppression_reasons = 2;
+  google.protobuf.Timestamp created_from = 3;
+  google.protobuf.Timestamp created_to = 4;
+  int32 limit = 5;
+  string page_token = 6;
+  string reason = 7;
+}
+
+// ListSuppressionsResponse returns matching recipient suppression entries.
+message ListSuppressionsResponse {
+  repeated Suppression items = 1;
+  string next_page_token = 2;
+}
+
+// DeleteSuppressionRequest removes an email suppression entry by email or raw recipient HMAC hex.
+message DeleteSuppressionRequest {
+  string recipient_email = 1;
+  string recipient_hmac_hex = 2;
+  string reason = 3;
+}
+
+// DeleteSuppressionResponse reports whether a matching suppression entry was deleted.
+message DeleteSuppressionResponse {
+  bool deleted = 1;
+}
+
+// SendOperationalNoticeRequest dispatches a bounded staff-authored operational notice email
+// using the operational.notice.v1 CommonMark template.
+message SendOperationalNoticeRequest {
+  string title = 1;
+  string markdown_body = 2;
+  string action_path = 3;
+  string action_label = 4;
+  repeated string recipient_emails = 5;
+  repeated string user_ids = 6;
+  string locale = 7;
+  bool mandatory = 8;
+  string idempotency_key = 9;
+  string reason = 10;
+}
+
+// SendOperationalNoticeResponse reports how many recipient emails were queued versus skipped.
+message SendOperationalNoticeResponse {
+  int32 enqueued_count = 1;
+  int32 skipped_count = 2;
+}
+
+// NotificationService exposes staff-plane site announcement, delivery inspection, and suppression ops RPCs.
+service NotificationService {
+  option (memoh.common.v1.service_auth) = {plane: PLANE_STAFF};
+
+  // CreateAnnouncement publishes a bounded site-wide maintenance or release announcement.
+  rpc CreateAnnouncement(CreateAnnouncementRequest) returns (CreateAnnouncementResponse) {
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:notifications:write"
+    };
+  }
+
+  // ListAnnouncements lists all announcements on the isolated staff plane.
+  rpc ListAnnouncements(ListAnnouncementsRequest) returns (ListAnnouncementsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:read"
+    };
+  }
+
+  // UpdateAnnouncement updates copy, schedule, severity, or enabled flag for an announcement.
+  rpc UpdateAnnouncement(UpdateAnnouncementRequest) returns (UpdateAnnouncementResponse) {
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:notifications:write"
+    };
+  }
+
+  // DisableAnnouncement disables an announcement by ID.
+  rpc DisableAnnouncement(DisableAnnouncementRequest) returns (DisableAnnouncementResponse) {
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:notifications:write"
+    };
+  }
+
+  // ListDeliveries lists zero-PII notification delivery logs on the isolated staff plane.
+  rpc ListDeliveries(ListDeliveriesRequest) returns (ListDeliveriesResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:read"
+    };
+  }
+
+  // ListSuppressions lists zero-PII recipient suppression records on the isolated staff plane.
+  rpc ListSuppressions(ListSuppressionsRequest) returns (ListSuppressionsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:read"
+    };
+  }
+
+  // DeleteSuppression removes an email suppression entry so delivery can resume.
+  rpc DeleteSuppression(DeleteSuppressionRequest) returns (DeleteSuppressionResponse) {
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:notifications:write"
+    };
+  }
+
+  // SendOperationalNotice dispatches a bounded staff-authored operational notice via operational.notice.v1.
+  rpc SendOperationalNotice(SendOperationalNoticeRequest) returns (SendOperationalNoticeResponse) {
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:notifications:write"
+    };
+  }
+}
