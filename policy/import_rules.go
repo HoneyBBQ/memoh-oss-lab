@@ -24,6 +24,7 @@ const (
 	ruleSPIImport                   = "rule4_spi_import"
 	ruleServiceRootNoFiles          = "rule_a_service_root_no_files"
 	ruleServiceNoConfig             = "rule_b_service_no_config"
+	ruleIntegrationTestOnly         = "rule_integration_test_only"
 	ruleDomainRootNoInternalExports = "rule_g_domain_root_no_internal_exports"
 	ruleCrossDomainDBTx             = "rule5_no_cross_domain_db_tx"
 )
@@ -303,17 +304,20 @@ func permittedInternalLayerImport(rel, pkg, owner string, rules Rules) bool {
 	case strings.HasPrefix(rel, "internal/jobs/"), strings.HasPrefix(rel, "internal/consumer/"):
 		return permittedAsyncAdapterImport(pkg, owner, rules)
 	case strings.HasPrefix(rel, "internal/transport/"):
-		return !packageWithin(pkg, owner+"/internal/store") &&
-			!packageWithin(pkg, pgxImportPath) &&
-			!packageWithin(pkg, rawImportPath)
+		return permittedTransportImport(pkg, owner)
 	case strings.HasPrefix(rel, "internal/store/"):
 		return !packageWithin(pkg, owner+"/internal/transport")
+	case strings.HasPrefix(rel, "internal/integration/"):
+		return strings.HasSuffix(rel, "_test.go") && !packageWithin(pkg, rawImportPath)
 	default:
-		return !packageWithin(pkg, owner+"/internal/store") &&
-			!packageWithin(pkg, owner+"/internal/transport") &&
-			!packageWithin(pkg, pgxImportPath) &&
-			!packageWithin(pkg, rawImportPath)
+		return permittedTransportImport(pkg, owner) && !packageWithin(pkg, owner+"/internal/transport")
 	}
+}
+
+func permittedTransportImport(pkg, owner string) bool {
+	return !packageWithin(pkg, owner+"/internal/store") &&
+		!packageWithin(pkg, pgxImportPath) &&
+		!packageWithin(pkg, rawImportPath)
 }
 
 func permittedAsyncAdapterImport(pkg, owner string, rules Rules) bool {
@@ -485,6 +489,19 @@ func checkRuleBServiceNoConfigFile(pf parsedGoFile, rules Rules) []Violation {
 		File:    pf.relPath,
 		Line:    1,
 		Message: "internal/service/ packages must not define config.go; keep configuration in domain root config.go",
+	}}
+}
+
+func checkRuleIntegrationTestOnly(pf parsedGoFile, rules Rules) []Violation {
+	_, rel, ok := domainRelPathFromFile(pf.relPath, rules.Module)
+	if !ok || !strings.HasPrefix(rel, "internal/integration/") || strings.HasSuffix(pf.relPath, "_test.go") {
+		return nil
+	}
+	return []Violation{{
+		Rule:    ruleIntegrationTestOnly,
+		File:    pf.relPath,
+		Line:    1,
+		Message: "domains/<domain>/internal/integration/ may contain only *_test.go files",
 	}}
 }
 

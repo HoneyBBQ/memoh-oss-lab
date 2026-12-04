@@ -160,6 +160,7 @@ func Check(files map[string]string, rules Rules) ([]Violation, error) {
 		violations = append(violations, checkDomainLayers(pf, rules)...)
 		violations = append(violations, checkRuleAServiceRootNoFiles(pf, rules)...)
 		violations = append(violations, checkRuleBServiceNoConfigFile(pf, rules)...)
+		violations = append(violations, checkRuleIntegrationTestOnly(pf, rules)...)
 		violations = append(violations, checkRuleGDomainRootNoInternalExports(pf, rules)...)
 		violations = append(violations, checkRule5NoCrossDomainDBTx(pf, rules)...)
 	}

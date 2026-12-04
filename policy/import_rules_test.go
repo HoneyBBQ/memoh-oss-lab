@@ -437,6 +437,49 @@ type Config struct{}
 `,
 			},
 		},
+		// --- Single-domain internal/integration/: test-only, own internals + pgx allowed, raw & cross-domain forbidden ---
+		{
+			name:  "integration_allows_test_importing_own_store_and_pgx",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/integration/lifecycle_pg_test.go": `package integration_test
+import (
+	_ "github.com/jackc/pgx/v5"
+	_ "github.com/felinics/memoh/v2/domains/iam/internal/store"
+)
+`,
+			},
+		},
+		{
+			name:  "integration_rejects_non_test_go_file",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/integration/helper.go": `package integration
+type Helper struct{}
+`,
+			},
+			wantRule: ruleIntegrationTestOnly,
+		},
+		{
+			name:  "integration_rejects_raw_db_import",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/integration/bad_raw_test.go": `package integration_test
+import _ "github.com/felinics/memoh/v2/kernel/db/raw"
+`,
+			},
+			wantRule: "rule4_db_raw_allowlist",
+		},
+		{
+			name:  "integration_rejects_cross_domain_internal_import",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/integration/bad_cross_test.go": `package integration_test
+import _ "github.com/felinics/memoh/v2/domains/notifications/internal/store"
+`,
+			},
+			wantRule: "rule4_cross_domain_import",
+		},
 		// --- Rule C: internal/ports/** isolation ---
 		{
 			name:  "rule_c_allows_clean_ports_imports",

@@ -9,6 +9,7 @@ Owns customer identities (`iam_users`), root tenant teams (`iam_teams`), role-ba
 - `internal/store/` implements aggregate-scoped PostgreSQL repositories and Redis caches (`NegativeCache`, `PendingOAuthLinkStore`).
 - `internal/jobs/` registers background team purge (`default` queue) and Type 2 batched operational cleanup (`maintenance` queue) strictly via `kernel/jobs` (zero raw `river` imports).
 - `internal/transport/` splits ConnectRPC handlers 1:1 across 9 services — `memoh.iam.v1` (`AuthService`, `AccountService`, `TeamService`, `CredentialService`), `memoh.iam.admin.v1` (`AccountService`, `AuthService`, `StaffService`, `TeamService`), and `memoh.iam.authz.v1` (`AuthzService`) — plus polymorphic SPI-driven OAuth HTTP routes.
+- `internal/integration/` hosts single-domain PostgreSQL 18 integration tests (`customer_lifecycle_pg_test.go`).
 
 ## Core Invariants
 - **Team-as-Root Isolation**: `iam_teams` (`id = app.team_id`) and `iam_team_members` (`team_id = app.team_id`) enforce `ENABLE ROW LEVEL SECURITY` + `FORCE ROW LEVEL SECURITY` for `role_app_tenant`, with explicit `SELECT` policies for `role_admin_ro` / `role_system_ro` and admin/staff mutations routed through `AdminWriter` (`role_admin_rw`).
