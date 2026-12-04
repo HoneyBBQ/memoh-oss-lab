@@ -131,23 +131,38 @@ func RequireAuditReason(reason string) (string, error) {
 func WithinAuditedGlobalTx(
 	ctx context.Context,
 	auditor AdminAuditor,
-	writer db.Transactor,
+	writer db.GlobalTransactor,
 	in AdminAuditInput,
 	fn func(context.Context, db.GlobalTx) error,
 ) error {
-	if err := checkAuditedTxDeps(auditor, writer, fn == nil); err != nil {
+	return WithinAuditedGlobalTxWithOpts(ctx, auditor, writer, nil, in, fn)
+}
+
+// WithinAuditedGlobalTxWithOpts executes fn and persists the staff audit event inside a single global transaction
+// configured with opts (for example &db.TxOptions{IsoLevel: db.IsoSerializable}) when auditor implements TxAdminAuditor,
+// ensuring mutations and staff audit records commit or roll back atomically.
+// When auditor does not implement TxAdminAuditor, it falls back to auditor.WithAdminAuditScope wrapping writer.WithinGlobalTx with opts.
+func WithinAuditedGlobalTxWithOpts(
+	ctx context.Context,
+	auditor AdminAuditor,
+	writer db.GlobalTransactor,
+	opts *db.TxOptions,
+	in AdminAuditInput,
+	fn func(context.Context, db.GlobalTx) error,
+) error {
+	if err := checkAuditedTxDeps(auditor, writer == nil, fn == nil); err != nil {
 		return err
 	}
 	txAud, ok := auditor.(TxAdminAuditor)
 	if !ok {
 		return auditor.WithAdminAuditScope(ctx, in, func(scopedCtx context.Context) error {
-			return writer.WithinGlobalTx(scopedCtx, nil, fn)
+			return writer.WithinGlobalTx(scopedCtx, opts, fn)
 		})
 	}
 	if _, _, err := validateStaffAuditInput(ctx, in); err != nil {
 		return err
 	}
-	return runAuditedGlobalTx(ctx, txAud, writer, in, fn)
+	return runAuditedGlobalTx(ctx, txAud, writer, opts, in, fn)
 }
 
 // WithinAuditedTeamTx executes fn inside a team-scoped RLS block and persists the staff audit event inside the same
@@ -161,7 +176,7 @@ func WithinAuditedTeamTx(
 	in AdminAuditInput,
 	fn func(context.Context, db.Tx) error,
 ) error {
-	if err := checkAuditedTxDeps(auditor, writer, fn == nil); err != nil {
+	if err := checkAuditedTxDeps(auditor, writer == nil, fn == nil); err != nil {
 		return err
 	}
 	txAud, ok := auditor.(TxAdminAuditor)
@@ -179,7 +194,7 @@ func WithinAuditedTeamTx(
 	if teamID == uuid.Nil() {
 		return db.ErrInvalidTeamID
 	}
-	return runAuditedGlobalTx(ctx, txAud, writer, in, func(txCtx context.Context, g db.GlobalTx) error {
+	return runAuditedGlobalTx(ctx, txAud, writer, nil, in, func(txCtx context.Context, g db.GlobalTx) error {
 		return db.WithTeamScope(txCtx, g, teamID, fn)
 	})
 }
@@ -219,14 +234,14 @@ func (defaultAdminAuditor) RecordStaffAuditGlobalTx(ctx context.Context, _ db.Gl
 func (defaultAdminAuditor) RecordStaffAuditFailureBestEffort(context.Context, AdminAuditInput, error) {
 }
 
-func checkAuditedTxDeps(auditor AdminAuditor, writer db.Transactor, fnNil bool) error {
+func checkAuditedTxDeps(auditor AdminAuditor, writerNil, fnNil bool) error {
 	if fnNil {
 		return apperr.New(apperr.KindInternal, CodeInvalidAuditScope, "audit scope callback is required")
 	}
 	if auditor == nil {
 		return apperr.New(apperr.KindInternal, CodeInvalidAuditScope, "staff auditor is not configured")
 	}
-	if writer == nil {
+	if writerNil {
 		return apperr.New(apperr.KindDependency, CodeInvalidAuditScope, "database transactor is not configured")
 	}
 	return nil
@@ -235,7 +250,8 @@ func checkAuditedTxDeps(auditor AdminAuditor, writer db.Transactor, fnNil bool) 
 func runAuditedGlobalTx(
 	ctx context.Context,
 	txAud TxAdminAuditor,
-	writer db.Transactor,
+	writer db.GlobalTransactor,
+	opts *db.TxOptions,
 	in AdminAuditInput,
 	fn func(context.Context, db.GlobalTx) error,
 ) error {
@@ -243,7 +259,7 @@ func runAuditedGlobalTx(
 		fnFailed bool
 		fnErr    error
 	)
-	txErr := writer.WithinGlobalTx(ctx, nil, func(txCtx context.Context, g db.GlobalTx) error {
+	txErr := writer.WithinGlobalTx(ctx, opts, func(txCtx context.Context, g db.GlobalTx) error {
 		fnFailed = false
 		fnErr = nil
 		if err := fn(txCtx, g); err != nil {

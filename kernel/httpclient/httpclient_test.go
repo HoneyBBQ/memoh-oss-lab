@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -430,5 +431,277 @@ func TestOutboundPQCTLSDefaultsAndCurveObservability(t *testing.T) {
 	}
 	if !sawMetricCurve {
 		t.Fatalf("expected http.client.tls.handshakes counter with tls.curve_id=%q", wantCurve)
+	}
+}
+
+func TestDisableRedirectsOnTrustedExternalAndUntrusted(t *testing.T) {
+	t.Parallel()
+
+	var followed bool
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/target" {
+			followed = true
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.Redirect(w, r, "/target", http.StatusFound)
+	}))
+	srv.Start()
+
+	trustedCfg := httpclient.DefaultTrustedConfig()
+	trustedCfg.DisableRedirects = true
+
+	untrustedCfg := httpclient.DefaultUntrustedConfig()
+	untrustedCfg.DisableRedirects = true
+	untrustedClient := httpclient.NewUntrusted(untrustedCfg)
+	untrustedClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusTemporaryRedirect,
+			Header:     http.Header{"Location": []string{"https://redirected.example.com/next"}},
+			Body:       io.NopCloser(strings.NewReader("")),
+			Request:    req,
+		}, nil
+	})
+
+	clients := []struct {
+		name       string
+		client     *http.Client
+		targetURL  string
+		wantStatus int
+		wantLoc    string
+	}{
+		{name: "trusted", client: httpclient.NewTrusted(trustedCfg), targetURL: srv.URL + "/start", wantStatus: http.StatusFound, wantLoc: "/target"},
+		{name: "external", client: httpclient.NewExternal(trustedCfg), targetURL: srv.URL + "/start", wantStatus: http.StatusFound, wantLoc: "/target"},
+		{name: "untrusted", client: untrustedClient, targetURL: "https://hook.example.com/start", wantStatus: http.StatusTemporaryRedirect, wantLoc: "https://redirected.example.com/next"},
+	}
+
+	for _, tc := range clients {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tc.targetURL, nil)
+		if err != nil {
+			t.Fatalf("%s: new request: %v", tc.name, err)
+		}
+		resp, err := tc.client.Do(req)
+		if err != nil {
+			t.Fatalf("%s: Do with DisableRedirects returned error: %v", tc.name, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.wantStatus || resp.Header.Get("Location") != tc.wantLoc {
+			t.Fatalf("%s: response = (%d, %q), want (%d, %q)", tc.name, resp.StatusCode, resp.Header.Get("Location"), tc.wantStatus, tc.wantLoc)
+		}
+	}
+	if followed {
+		t.Fatal("expected DisableRedirects clients never to follow redirect target")
+	}
+}
+
+func TestNewUntrustedAcceptsExtraOtelOptionsWithoutLeakingTraceparent(t *testing.T) {
+	t.Parallel()
+
+	memExp := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(memExp))
+	t.Cleanup(func() { _ = tp.Shutdown(context.WithoutCancel(t.Context())) })
+
+	client := httpclient.NewUntrusted(
+		httpclient.DefaultUntrustedConfig(),
+		otelhttp.WithTracerProvider(tp),
+		otelhttp.WithSpanNameFormatter(func(_ string, _ *http.Request) string { return "custom.untrusted.call" }),
+		// Even if a caller passes a propagator option, untrusted egress must still strip traceparent.
+		otelhttp.WithPropagators(propagation.TraceContext{}),
+	)
+
+	var wireTraceparent string
+	client.Transport = httpclient.WrapUntrustedTransportForTest(
+		roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			wireTraceparent = req.Header.Get("Traceparent")
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader("ok")),
+				Request:    req,
+			}, nil
+		}),
+		otelhttp.WithTracerProvider(tp),
+		otelhttp.WithSpanNameFormatter(func(_ string, _ *http.Request) string { return "custom.untrusted.call" }),
+		otelhttp.WithPropagators(propagation.TraceContext{}),
+	)
+
+	parentCtx, parentSpan := tp.Tracer("test").Start(t.Context(), "caller")
+	req, err := http.NewRequestWithContext(parentCtx, http.MethodPost, "https://hooks.example.com/deliver", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("client.Do failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	parentSpan.End()
+
+	if wireTraceparent != "" {
+		t.Fatalf("SECURITY LEAK: untrusted client with extraOpts leaked traceparent %q", wireTraceparent)
+	}
+	if !slices.ContainsFunc(memExp.GetSpans(), func(sp tracetest.SpanStub) bool {
+		return sp.Name == "custom.untrusted.call" && sp.SpanKind == trace.SpanKindClient
+	}) {
+		t.Fatalf("expected custom span name from extraOpts, got spans: %+v", memExp.GetSpans())
+	}
+}
+
+func TestIsBlockedIPAndIsLoopbackHost(t *testing.T) {
+	t.Parallel()
+
+	if !httpclient.IsBlockedIP(netip.Addr{}) {
+		t.Fatal("expected invalid zero netip.Addr to be treated as blocked")
+	}
+
+	blockedIPs := []string{
+		"0.0.0.0",
+		"10.0.0.1",
+		"100.64.0.1",
+		"127.0.0.1",
+		"127.255.255.254",
+		"169.254.169.254",
+		"172.16.0.1",
+		"192.0.0.1",
+		"192.168.1.10",
+		"198.18.0.1",
+		"224.0.0.1",
+		"::",
+		"::1",
+		"::ffff:127.0.0.1",
+		"::ffff:169.254.169.254",
+		"64:ff9b::10.0.0.1",
+		"64:ff9b::1%eth0",
+		"64:ff9b:1::1",
+		"100::1",
+		"2001:db8::1",
+		"fc00::1",
+		"fe80::1",
+		"fe80::1%eth0",
+		"ff02::1",
+	}
+	for _, raw := range blockedIPs {
+		addr := netip.MustParseAddr(raw)
+		if !httpclient.IsBlockedIP(addr) {
+			t.Errorf("IsBlockedIP(%s) = false, want true", raw)
+		}
+	}
+
+	publicIPs := []string{
+		"1.1.1.1",
+		"8.8.8.8",
+		"198.51.100.10",
+		"203.0.113.42",
+		"2606:4700:4700::1111",
+		"::ffff:1.1.1.1",
+	}
+	for _, raw := range publicIPs {
+		addr := netip.MustParseAddr(raw)
+		if httpclient.IsBlockedIP(addr) {
+			t.Errorf("IsBlockedIP(%s) = true, want false", raw)
+		}
+	}
+
+	loopbackHosts := []string{
+		"localhost",
+		"LOCALHOST",
+		"localhost.",
+		"api.localhost",
+		"sub.api.localhost:8443",
+		"localhost:18080",
+		"127.0.0.1",
+		"127.0.0.1:8080",
+		"127.42.0.9:443",
+		"::1",
+		"[::1]",
+		"[::1]:8080",
+		"::ffff:127.0.0.1",
+		"[::ffff:127.0.0.1]:8080",
+	}
+	for _, host := range loopbackHosts {
+		if !httpclient.IsLoopbackHost(host) {
+			t.Errorf("IsLoopbackHost(%q) = false, want true", host)
+		}
+	}
+
+	nonLoopbackHosts := []string{
+		"",
+		"   ",
+		"example.com",
+		"example.com:443",
+		"localhost.example.com",
+		"notlocalhost",
+		"10.0.0.1",
+		"169.254.169.254",
+		"0.0.0.0",
+		"::",
+		"1.1.1.1:443",
+		"[2606:4700:4700::1111]:443",
+	}
+	for _, host := range nonLoopbackHosts {
+		if httpclient.IsLoopbackHost(host) {
+			t.Errorf("IsLoopbackHost(%q) = true, want false", host)
+		}
+	}
+}
+
+func TestValidateExternalURL(t *testing.T) {
+	t.Parallel()
+
+	prodValid := []string{
+		"https://api.example.com",
+		"https://api.example.com:8443/v1/webhooks?mode=1",
+		"HTTPS://hooks.example.org/callback",
+		"https://198.51.100.10/hook",
+		"https://[2606:4700:4700::1111]:443/hook",
+	}
+	for _, raw := range prodValid {
+		if err := httpclient.ValidateExternalURL(raw, false); err != nil {
+			t.Errorf("ValidateExternalURL(%q, false) failed: %v", raw, err)
+		}
+		if err := httpclient.ValidateExternalURL(raw, true); err != nil {
+			t.Errorf("ValidateExternalURL(%q, true) failed: %v", raw, err)
+		}
+	}
+
+	devOnlyValid := []string{
+		"http://localhost:18080",
+		"http://api.localhost:3000/callback",
+		"http://127.0.0.1:8080/hook",
+		"https://127.0.0.1:8443/hook",
+		"https://[::1]:8443/hook",
+		"https://10.0.0.5/internal",
+		"https://169.254.169.254/latest/meta-data/",
+		"http://example.com/insecure",
+	}
+	for _, raw := range devOnlyValid {
+		if err := httpclient.ValidateExternalURL(raw, true); err != nil {
+			t.Errorf("ValidateExternalURL(%q, true) failed: %v", raw, err)
+		}
+		if err := httpclient.ValidateExternalURL(raw, false); err == nil {
+			t.Errorf("ValidateExternalURL(%q, false) = nil, want error", raw)
+		}
+	}
+
+	alwaysInvalid := []string{
+		"",
+		"   ",
+		"not-a-url",
+		"ftp://example.com/file",
+		"file:///etc/passwd",
+		"javascript:alert(1)",
+		"https:///missing-host",
+		"https://user:pass@api.example.com",
+		"https://api.example.com:0/path",
+		"https://api.example.com:70000/path",
+		"mailto:alice@example.com",
+	}
+	for _, raw := range alwaysInvalid {
+		if err := httpclient.ValidateExternalURL(raw, false); err == nil {
+			t.Errorf("ValidateExternalURL(%q, false) = nil, want error", raw)
+		}
+		if err := httpclient.ValidateExternalURL(raw, true); err == nil {
+			t.Errorf("ValidateExternalURL(%q, true) = nil, want error", raw)
+		}
 	}
 }

@@ -565,6 +565,46 @@ import _ "github.com/example/host/domains/support/internal/telegram"
 			},
 			wantRule: "rule4_domain_layer_import",
 		},
+		{
+			name:  "rule_e_rejects_host_service_importing_resend",
+			rules: hostRules,
+			files: map[string]string{
+				"domains/notifications/internal/service/email/bad_resend.go": `package email
+import _ "github.com/example/host/domains/notifications/internal/resend"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		{
+			name:  "rule_e_rejects_oss_service_importing_provider",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/notifications/internal/service/email/bad_provider.go": `package email
+import _ "github.com/felinics/memoh/v2/domains/notifications/internal/provider"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		{
+			name:  "rule_e_rejects_oss_service_importing_oauthprov",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/service/federation/bad_oauthprov.go": `package federation
+import _ "github.com/felinics/memoh/v2/domains/iam/internal/oauthprov"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
+		{
+			name:  "rule_e_rejects_host_service_importing_stripetax",
+			rules: hostRules,
+			files: map[string]string{
+				"domains/billing/internal/service/checkout/bad_tax.go": `package checkout
+import _ "github.com/example/host/domains/billing/internal/tax/stripetax"
+`,
+			},
+			wantRule: "rule4_domain_layer_import",
+		},
 		// --- Rule G: domain root exported symbols must not reference internal/* ---
 		{
 			name:  "rule_g_allows_unexported_internal_fields_and_public_spi_exports",

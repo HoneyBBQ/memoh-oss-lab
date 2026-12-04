@@ -140,8 +140,13 @@ func SHA256Hex(raw string) string {
 
 // HMACSHA256 computes HMAC-SHA256(pepper, message) for irreversible PII-free suppression keys and challenge digests.
 func HMACSHA256(pepper []byte, message string) []byte {
+	return HMACSHA256Bytes(pepper, []byte(message))
+}
+
+// HMACSHA256Bytes computes HMAC-SHA256(pepper, message) over raw byte slices for signature verification and digests.
+func HMACSHA256Bytes(pepper, message []byte) []byte {
 	mac := hmac.New(sha256.New, pepper)
-	_, _ = mac.Write([]byte(message))
+	_, _ = mac.Write(message)
 	return mac.Sum(nil)
 }
 

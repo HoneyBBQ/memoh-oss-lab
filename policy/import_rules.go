@@ -407,7 +407,11 @@ func permittedServiceImport(pkg, owner string, rules Rules) bool {
 		otelMetricImportPath,
 		owner + "/internal/psp/stripe",
 		owner + "/internal/psp/airwallex",
+		owner + "/internal/tax/stripetax",
 		owner + "/internal/telegram",
+		owner + "/internal/resend",
+		owner + "/internal/provider",
+		owner + "/internal/oauthprov",
 		webauthnImportPath,
 	} {
 		if packageWithin(pkg, forbidden) {

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -457,5 +458,271 @@ func TestRawHTTPAndRedirectEnforceUnifiedStaffAuthorization(t *testing.T) {
 	}
 	if code := send(http.MethodGet, "/admin/handoff", staffReadOnly); code != http.StatusFound {
 		t.Fatalf("staff with staff:read /admin/handoff = %d, want 302", code)
+	}
+}
+
+func TestRegisterWebhookRateLimitCheckAndInternalVerifyError(t *testing.T) {
+	t.Parallel()
+
+	verifyCalled := false
+	rt := httpkit.NewRouter()
+	rt.RegisterWebhook(
+		httpkit.WebhookSpec{
+			Provider: "email",
+			Path:     "/webhooks/rl",
+			RateLimitCheck: func(context.Context, *http.Request) error {
+				return apperr.New(apperr.KindRateLimited, "webhook.rate_limited", "too many requests").WithRetryAfter(3 * time.Second)
+			},
+		},
+		httpkit.SignatureVerifierFunc(func(*http.Request, []byte) error {
+			verifyCalled = true
+			return nil
+		}),
+		func(context.Context, http.Header, []byte) error { return nil },
+	)
+
+	rec := httptest.NewRecorder()
+	rt.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/rl", strings.NewReader("{}")))
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get(httpkit.HeaderRetryAfter) != "3" {
+		t.Fatalf("rate-limited webhook = (%d, Retry-After=%q), want 429 with Retry-After=3", rec.Code, rec.Header().Get(httpkit.HeaderRetryAfter))
+	}
+	if verifyCalled {
+		t.Fatal("expected RateLimitCheck rejection before SignatureVerifier")
+	}
+
+	rt.RegisterWebhook(
+		httpkit.WebhookSpec{Provider: "email", Path: "/webhooks/misconfigured"},
+		httpkit.SignatureVerifierFunc(func(*http.Request, []byte) error {
+			return apperr.New(apperr.KindInternal, "webhook.not_configured", "webhook secret is not configured")
+		}),
+		func(context.Context, http.Header, []byte) error { return nil },
+	)
+
+	misRec := httptest.NewRecorder()
+	rt.ServeHTTP(misRec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/misconfigured", strings.NewReader("{}")))
+	if misRec.Code != http.StatusInternalServerError {
+		t.Fatalf("misconfigured webhook verifier status = %d, want 500", misRec.Code)
+	}
+}
+
+func TestRawHTTPAndRedirectScrubParameterizedPathInWideEvent(t *testing.T) {
+	t.Parallel()
+
+	rt := httpkit.NewRouter()
+	rt.RegisterRawHTTP(
+		httpkit.RawRouteSpec{
+			OperationID: "unsubscribeByToken",
+			Method:      http.MethodPost,
+			Path:        "/webhooks/v1/unsubscribe/{token}",
+		},
+		authctx.Public,
+		func(w http.ResponseWriter, r *http.Request) {
+			if r.PathValue("token") == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		},
+	)
+	rt.RegisterRedirect(
+		httpkit.RedirectSpec{
+			OperationID: "magicLinkRedirect",
+			Method:      http.MethodGet,
+			Path:        "/auth/magic/{token}",
+		},
+		authctx.Public,
+		func(_ context.Context, _ *http.Request) (httpkit.RedirectResult, error) {
+			return httpkit.RedirectResult{Location: "/app/welcome", Status: http.StatusFound}, nil
+		},
+	)
+
+	var logBuf bytes.Buffer
+	logger := telemetry.NewLogger(&logBuf, slog.LevelInfo)
+	edge := httpkit.EdgeMiddleware(rt, httpkit.DefaultEdgeConfig(), nil, logger)
+
+	rawReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/v1/unsubscribe/tok_secret_raw_999", nil)
+	rawRec := httptest.NewRecorder()
+	edge.ServeHTTP(rawRec, rawReq)
+	if rawRec.Code != http.StatusNoContent {
+		t.Fatalf("raw parameterized route status = %d, want 204", rawRec.Code)
+	}
+
+	redirReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/auth/magic/tok_secret_redir_888", nil)
+	redirRec := httptest.NewRecorder()
+	edge.ServeHTTP(redirRec, redirReq)
+	if redirRec.Code != http.StatusFound {
+		t.Fatalf("redirect parameterized route status = %d, want 302", redirRec.Code)
+	}
+
+	logs := logBuf.String()
+	for _, secret := range []string{"tok_secret_raw_999", "tok_secret_redir_888"} {
+		if strings.Contains(logs, secret) {
+			t.Fatalf("secret path parameter %q leaked into WideEvent logs: %s", secret, logs)
+		}
+	}
+	records := readRequestLogs(t, logs)
+	if !slices.ContainsFunc(records, func(rec requestLog) bool {
+		return rec.Path == "/webhooks/v1/unsubscribe/{token}" && rec.Route == "/webhooks/v1/unsubscribe/{token}"
+	}) {
+		t.Fatalf("expected scrubbed RegisterRawHTTP path in WideEvent logs, got: %s", logs)
+	}
+	if !slices.ContainsFunc(records, func(rec requestLog) bool {
+		return rec.Path == "/auth/magic/{token}" && rec.Route == "/auth/magic/{token}"
+	}) {
+		t.Fatalf("expected scrubbed RegisterRedirect path in WideEvent logs, got: %s", logs)
+	}
+}
+
+func TestWebhookPathValueAndVerifiedObjectCarrier(t *testing.T) {
+	t.Parallel()
+
+	type verifiedBinding struct {
+		RouteKey string
+		TenantID string
+	}
+	type secondaryMarker struct {
+		Version int
+	}
+
+	// Outside a webhook context, helpers must gracefully no-op / return zero values.
+	if got := httpkit.WebhookPathValue(t.Context(), "route_key"); got != "" {
+		t.Fatalf("WebhookPathValue outside webhook = %q, want empty", got)
+	}
+	httpkit.SetWebhookVerified(t.Context(), verifiedBinding{RouteKey: "ignored"})
+	if got, ok := httpkit.WebhookVerified[verifiedBinding](t.Context()); ok || got != (verifiedBinding{}) {
+		t.Fatalf("WebhookVerified outside webhook = (%+v, %v), want (zero, false)", got, ok)
+	}
+
+	var (
+		rlRouteKey       string
+		rlToken          string
+		verifierRouteKey string
+		verifierToken    string
+		handlerRouteKey  string
+		handlerToken     string
+		handlerBinding   verifiedBinding
+		handlerBindingOK bool
+		handlerMarker    secondaryMarker
+		handlerMarkerOK  bool
+		missingFound     bool
+	)
+
+	rt := httpkit.NewRouter()
+	rt.RegisterWebhook(
+		httpkit.WebhookSpec{
+			OperationID: "handleCarrierWebhook",
+			Provider:    "carrier",
+			Path:        "/webhooks/v1/inbound/{route_key}/{token}",
+			RateLimitCheck: func(ctx context.Context, _ *http.Request) error {
+				rlRouteKey = httpkit.WebhookPathValue(ctx, "route_key")
+				rlToken = httpkit.WebhookPathValue(ctx, "token")
+				return nil
+			},
+		},
+		httpkit.SignatureVerifierFunc(func(r *http.Request, _ []byte) error {
+			verifierRouteKey = httpkit.WebhookPathValue(r.Context(), "route_key")
+			verifierToken = httpkit.WebhookPathValue(r.Context(), "token")
+			httpkit.SetWebhookVerified(r.Context(), verifiedBinding{
+				RouteKey: verifierRouteKey,
+				TenantID: "tenant_42",
+			})
+			httpkit.SetWebhookVerified(r.Context(), secondaryMarker{Version: 2})
+			return nil
+		}),
+		func(ctx context.Context, _ http.Header, _ []byte) error {
+			handlerRouteKey = httpkit.WebhookPathValue(ctx, "route_key")
+			handlerToken = httpkit.WebhookPathValue(ctx, "token")
+			handlerBinding, handlerBindingOK = httpkit.WebhookVerified[verifiedBinding](ctx)
+			handlerMarker, handlerMarkerOK = httpkit.WebhookVerified[secondaryMarker](ctx)
+			_, missingFound = httpkit.WebhookVerified[string](ctx)
+			return nil
+		},
+	)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/v1/inbound/rk_alpha/tok_beta", strings.NewReader(`{"ok":true}`))
+	rec := httptest.NewRecorder()
+	rt.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("carrier webhook status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+
+	if rlRouteKey != "rk_alpha" || rlToken != "tok_beta" {
+		t.Fatalf("RateLimitCheck path values = (%q, %q), want (rk_alpha, tok_beta)", rlRouteKey, rlToken)
+	}
+	if verifierRouteKey != "rk_alpha" || verifierToken != "tok_beta" {
+		t.Fatalf("SignatureVerifier path values = (%q, %q), want (rk_alpha, tok_beta)", verifierRouteKey, verifierToken)
+	}
+	if handlerRouteKey != "rk_alpha" || handlerToken != "tok_beta" {
+		t.Fatalf("WebhookHandler path values = (%q, %q), want (rk_alpha, tok_beta)", handlerRouteKey, handlerToken)
+	}
+	if !handlerBindingOK || handlerBinding != (verifiedBinding{RouteKey: "rk_alpha", TenantID: "tenant_42"}) {
+		t.Fatalf("WebhookVerified[verifiedBinding] = (%+v, %v), want ({rk_alpha tenant_42}, true)", handlerBinding, handlerBindingOK)
+	}
+	if !handlerMarkerOK || handlerMarker.Version != 2 {
+		t.Fatalf("WebhookVerified[secondaryMarker] = (%+v, %v), want ({2}, true)", handlerMarker, handlerMarkerOK)
+	}
+	if missingFound {
+		t.Fatal("expected unset type lookup via WebhookVerified[string] to return false")
+	}
+}
+
+func TestRegisterRedirectMaxBodyBytesEnforcesLimitAndReturns413(t *testing.T) {
+	t.Parallel()
+
+	rt := httpkit.NewRouter()
+	rt.RegisterRedirect(
+		httpkit.RedirectSpec{
+			OperationID:  "postCallbackRawRead",
+			Method:       http.MethodPost,
+			Path:         "/auth/callback/raw",
+			MaxBodyBytes: 32,
+		},
+		authctx.Public,
+		func(_ context.Context, r *http.Request) (httpkit.RedirectResult, error) {
+			if _, err := io.ReadAll(r.Body); err != nil {
+				return httpkit.RedirectResult{}, err
+			}
+			return httpkit.RedirectResult{Location: "/app/done"}, nil
+		},
+	)
+	rt.RegisterRedirect(
+		httpkit.RedirectSpec{
+			OperationID:  "postCallbackFormRead",
+			Method:       http.MethodPost,
+			Path:         "/auth/callback/form",
+			MaxBodyBytes: 32,
+		},
+		authctx.Public,
+		func(_ context.Context, r *http.Request) (httpkit.RedirectResult, error) {
+			if err := r.ParseForm(); err != nil {
+				return httpkit.RedirectResult{}, err
+			}
+			return httpkit.RedirectResult{Location: "/app/done"}, nil
+		},
+	)
+
+	// Within limit succeeds with 303 See Other.
+	okReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/auth/callback/form", strings.NewReader("code=abc123"))
+	okReq.Header.Set(httpkit.HeaderContentType, httpkit.MediaTypeFormURLEncoded)
+	okRec := httptest.NewRecorder()
+	rt.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusSeeOther || okRec.Header().Get(httpkit.HeaderLocation) != "/app/done" {
+		t.Fatalf("within-limit POST redirect = (%d, %q), want (303, /app/done)", okRec.Code, okRec.Header().Get(httpkit.HeaderLocation))
+	}
+
+	// Exceeding limit returns 413 Payload Too Large for both raw body reads and ParseForm.
+	oversized := "code=" + strings.Repeat("a", 64)
+	for _, target := range []string{"/auth/callback/raw", "/auth/callback/form"} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, target, strings.NewReader(oversized))
+		req.Header.Set(httpkit.HeaderContentType, httpkit.MediaTypeFormURLEncoded)
+		rec := httptest.NewRecorder()
+		rt.ServeHTTP(rec, req)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("oversized POST redirect %s status = %d, want 413; body=%s", target, rec.Code, rec.Body.String())
+		}
+		var pd httpkit.ProblemDetail
+		if err := json.Unmarshal(rec.Body.Bytes(), &pd); err != nil || pd.Code != apperr.CodePayloadTooLarge {
+			t.Fatalf("oversized POST redirect %s ProblemDetail = (%+v, %v), want code %q", target, pd, err, apperr.CodePayloadTooLarge)
+		}
 	}
 }

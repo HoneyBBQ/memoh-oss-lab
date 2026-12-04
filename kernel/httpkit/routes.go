@@ -7,8 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -44,6 +46,8 @@ type WebhookSpec struct {
 	MaxBodyBytes int64
 	// MaxInFlight limits concurrent in-flight webhook requests when positive.
 	MaxInFlight int
+	// RateLimitCheck optionally enforces inbound request rate limiting before reading the body or verifying signatures.
+	RateLimitCheck func(ctx context.Context, r *http.Request) error
 }
 
 // SignatureVerifier cryptographically verifies an inbound webhook request against its exact raw body bytes.
@@ -72,6 +76,8 @@ type RedirectSpec struct {
 	AllowCrossSitePost bool
 	// CeremonyCookies names short-lived proof cookies, never authentication cookies.
 	CeremonyCookies []string
+	// MaxBodyBytes caps inbound request body reads via http.MaxBytesReader when positive.
+	MaxBodyBytes int64
 }
 
 // RedirectResult describes the validated redirect target, HTTP status code, and cookies to set.
@@ -98,12 +104,81 @@ type RawRouteSpec struct {
 	Path string
 }
 
-type webhookReceiptKey struct{}
+type (
+	webhookReceiptKey struct{}
+	webhookStateKey   struct{}
+	webhookState      struct {
+		pathValue func(string) string
+		mu        sync.RWMutex
+		verified  map[reflect.Type]any
+	}
+)
 
 // WebhookReceiptTime is set before the router reads the request body.
 func WebhookReceiptTime(ctx context.Context) time.Time {
 	received, _ := ctx.Value(webhookReceiptKey{}).(time.Time)
 	return received
+}
+
+// WebhookPathValue returns the matched route path parameter named name for an active
+// RegisterWebhook request, or an empty string outside a webhook request context.
+func WebhookPathValue(ctx context.Context, name string) string {
+	if ctx == nil || name == "" {
+		return ""
+	}
+	st, ok := ctx.Value(webhookStateKey{}).(*webhookState)
+	if !ok || st == nil || st.pathValue == nil {
+		return ""
+	}
+	return st.pathValue(name)
+}
+
+// SetWebhookVerified stores a type-keyed verified value on the active RegisterWebhook request context
+// so SignatureVerifier implementations can pass verified domain state to WebhookHandler cleanly.
+// It is a no-op when ctx is not associated with an active webhook request.
+func SetWebhookVerified[T any](ctx context.Context, value T) {
+	if ctx == nil {
+		return
+	}
+	st, ok := ctx.Value(webhookStateKey{}).(*webhookState)
+	if !ok || st == nil {
+		return
+	}
+	key := reflect.TypeFor[T]()
+	st.mu.Lock()
+	if st.verified == nil {
+		st.verified = make(map[reflect.Type]any)
+	}
+	st.verified[key] = value
+	st.mu.Unlock()
+}
+
+// WebhookVerified retrieves a type-keyed verified value previously attached via SetWebhookVerified
+// during the active RegisterWebhook request.
+func WebhookVerified[T any](ctx context.Context) (T, bool) {
+	var zero T
+	if ctx == nil {
+		return zero, false
+	}
+	st, ok := ctx.Value(webhookStateKey{}).(*webhookState)
+	if !ok || st == nil {
+		return zero, false
+	}
+	key := reflect.TypeFor[T]()
+	st.mu.RLock()
+	raw, exists := st.verified[key]
+	st.mu.RUnlock()
+	if !exists {
+		return zero, false
+	}
+	if raw == nil {
+		return zero, true
+	}
+	val, ok := raw.(T)
+	if !ok {
+		return zero, false
+	}
+	return val, true
 }
 
 // Verify supplies fn with the exact body bytes received from the provider.
@@ -129,19 +204,22 @@ func (rt *Router) RegisterWebhook(spec WebhookSpec, verifier SignatureVerifier, 
 	}
 	rt.mux.HandleFunc(http.MethodPost+" "+path, func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(r.Context(), webhookReceiptKey{}, time.Now().UTC())
+		ctx = context.WithValue(ctx, webhookStateKey{}, &webhookState{pathValue: r.PathValue})
 		r = r.WithContext(ctx)
 		RecordRoute(ctx, r.Method, path)
-		if strings.Contains(path, "{") {
-			if we := telemetry.WideEventFromContext(ctx); we != nil {
-				we.Set("path", path)
-			}
-		}
+		scrubParameterizedPath(ctx, path)
 		if inflight != nil {
 			select {
 			case inflight <- struct{}{}:
 				defer func() { <-inflight }()
 			default:
 				WriteError(ctx, w, apperr.New(apperr.KindRateLimited, codeWebhookBusy, "webhook receiver is at capacity").WithRetryAfter(webhookBusyRetryAfter))
+				return
+			}
+		}
+		if spec.RateLimitCheck != nil {
+			if rlErr := spec.RateLimitCheck(ctx, r); rlErr != nil {
+				WriteError(ctx, w, rlErr)
 				return
 			}
 		}
@@ -178,8 +256,9 @@ func (rt *Router) RegisterRedirect(spec RedirectSpec, perm authctx.Permission, h
 	}
 	rt.mu.Unlock()
 
+	maxBytes := spec.MaxBodyBytes
 	rt.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-		handleRedirectRequest(w, r, path, perm, allowedOrigins, handler)
+		handleRedirectRequest(w, r, path, perm, allowedOrigins, maxBytes, handler)
 	})
 }
 
@@ -216,6 +295,7 @@ func (rt *Router) RegisterRawHTTP(spec RawRouteSpec, perm authctx.Permission, ha
 	rt.mux.HandleFunc(method+" "+path, func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		RecordRoute(ctx, r.Method, path)
+		scrubParameterizedPath(ctx, path)
 		if perm != authctx.Public {
 			if err := authctx.Authorize(ctx, perm); err != nil {
 				WriteError(ctx, w, err)
@@ -278,7 +358,7 @@ func handleWebhookRequest(
 		return
 	}
 	if verifyErr := verifier.Verify(r, rawBody); verifyErr != nil {
-		WriteError(ctx, w, apperr.Wrap(verifyErr, apperr.KindUnauthenticated, codeWebhookInvalidSignature, "invalid webhook signature"))
+		WriteError(ctx, w, wrapWebhookVerifyError(verifyErr))
 		return
 	}
 	if err := handler(ctx, r.Header.Clone(), rawBody); err != nil {
@@ -286,6 +366,17 @@ func handleWebhookRequest(
 		return
 	}
 	WriteJSON(w, http.StatusOK, statusResponse{Status: webhookStatusAccepted})
+}
+
+func wrapWebhookVerifyError(err error) error {
+	if ae, ok := errors.AsType[*apperr.Error](err); ok {
+		switch ae.Kind {
+		case apperr.KindInternal, apperr.KindDependency, apperr.KindRateLimited:
+			return ae
+		default:
+		}
+	}
+	return apperr.Wrap(err, apperr.KindUnauthenticated, codeWebhookInvalidSignature, "invalid webhook signature")
 }
 
 func validateRedirectSpec(spec RedirectSpec, perm authctx.Permission, handler RedirectHandler) (string, string, string, map[string]struct{}) {
@@ -320,16 +411,27 @@ func validateRedirectSpec(spec RedirectSpec, perm authctx.Permission, handler Re
 	return method, path, opID, allowedOrigins
 }
 
+func scrubParameterizedPath(ctx context.Context, path string) {
+	if !strings.Contains(path, "{") {
+		return
+	}
+	if we := telemetry.WideEventFromContext(ctx); we != nil {
+		we.Set("path", path)
+	}
+}
+
 func handleRedirectRequest(
 	w http.ResponseWriter,
 	r *http.Request,
 	path string,
 	perm authctx.Permission,
 	allowedOrigins map[string]struct{},
+	maxBytes int64,
 	handler RedirectHandler,
 ) {
 	ctx := r.Context()
 	RecordRoute(ctx, r.Method, path)
+	scrubParameterizedPath(ctx, path)
 	w.Header().Set(HeaderCacheControl, CacheControlNoStore)
 	w.Header().Set(HeaderReferrerPolicy, ReferrerPolicyNoReferrer)
 	if perm != authctx.Public {
@@ -337,6 +439,9 @@ func handleRedirectRequest(
 			WriteError(ctx, w, err)
 			return
 		}
+	}
+	if maxBytes > 0 && r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	}
 
 	res, err := handler(ctx, r)
@@ -349,6 +454,16 @@ func handleRedirectRequest(
 		WriteError(ctx, w, err)
 		return
 	}
+	writeRedirectResponse(ctx, w, r, res, allowedOrigins)
+}
+
+func writeRedirectResponse(
+	ctx context.Context,
+	w http.ResponseWriter,
+	r *http.Request,
+	res RedirectResult,
+	allowedOrigins map[string]struct{},
+) {
 	if !isAllowedRedirectLocation(res.Location, allowedOrigins) {
 		WriteError(ctx, w, apperr.New(apperr.KindInvalidInput, CodeUnsafeRedirect, "redirect location is not allowed"))
 		return

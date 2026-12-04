@@ -147,4 +147,26 @@ func TestHashingAndConstantTimeHelpers(t *testing.T) {
 	if crypto.ConstantTimeEqual(mac1, mac1[:16]) {
 		t.Fatal("expected different-length slices to compare unequal")
 	}
+
+	macBytes := crypto.HMACSHA256Bytes(pepper, []byte("email:alice@example.com"))
+	if !crypto.ConstantTimeEqual(mac1, macBytes) {
+		t.Fatal("expected HMACSHA256Bytes to match HMACSHA256 for identical payload")
+	}
+
+	// Verify RFC 4231 Test Case 2 (key = "Jefe", data = "what do ya want for nothing?")
+	// and binary payload support including NUL and high bytes.
+	rfcMac := crypto.HMACSHA256Bytes([]byte("Jefe"), []byte("what do ya want for nothing?"))
+	const wantRFCHex = "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+	if gotHex := hex.EncodeToString(rfcMac); gotHex != wantRFCHex {
+		t.Fatalf("RFC 4231 HMACSHA256Bytes = %s, want %s", gotHex, wantRFCHex)
+	}
+
+	binA := crypto.HMACSHA256Bytes(pepper, []byte{0x00, 0x01, 0xfe, 0xff})
+	binB := crypto.HMACSHA256Bytes(pepper, []byte{0x00, 0x01, 0xfe, 0x00})
+	if len(binA) != 32 || crypto.ConstantTimeEqual(binA, binB) {
+		t.Fatal("expected distinct 32-byte digests for distinct binary payloads")
+	}
+	if emptyMac := crypto.HMACSHA256Bytes(pepper, nil); len(emptyMac) != 32 {
+		t.Fatalf("len(HMACSHA256Bytes(nil)) = %d, want 32", len(emptyMac))
+	}
 }

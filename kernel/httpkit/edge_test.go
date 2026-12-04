@@ -31,6 +31,7 @@ import (
 )
 
 type requestLog struct {
+	Path           string `json:"path"`
 	Route          string `json:"http_route"`
 	Level          string `json:"level"`
 	Status         int    `json:"http_status"`

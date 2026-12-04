@@ -8,6 +8,9 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -44,6 +47,9 @@ const (
 	metricClientTLSObserved = "http.client.tls.handshakes"
 	metricUnitHandshake     = "{handshake}"
 	attrTLSCurveID          = "tls.curve_id"
+	schemeHTTP              = "http"
+	schemeHTTPS             = "https"
+	maxTCPPort              = 65535
 )
 
 var (
@@ -90,6 +96,8 @@ type Config struct {
 	MaxIdleConnsPerHost int `json:"max_idle_conns_per_host"`
 	// AllowTLS12 relaxes the minimum TLS version from TLS 1.3 to TLS 1.2 for legacy peers.
 	AllowTLS12 bool `json:"allow_tls12,omitzero"`
+	// DisableRedirects prevents the client from following HTTP 3xx redirects by returning http.ErrUseLastResponse.
+	DisableRedirects bool `json:"disable_redirects,omitzero"`
 }
 
 type tlsObservingRoundTripper struct {
@@ -133,10 +141,14 @@ func NewTrusted(cfg Config, extraOpts ...otelhttp.Option) *http.Client {
 		opts = append(opts, otelhttp.WithPropagators(propagation.TraceContext{}))
 	}
 	opts = append(opts, extraOpts...)
-	return &http.Client{
+	client := &http.Client{
 		Timeout:   cfg.Timeout,
 		Transport: otelhttp.NewTransport(baseTransport, opts...),
 	}
+	if cfg.DisableRedirects {
+		client.CheckRedirect = disableRedirectPolicy
+	}
+	return client
 }
 
 // NewExternal constructs an OTel-instrumented HTTP client for external third-party SaaS APIs
@@ -148,23 +160,108 @@ func NewExternal(cfg Config, extraOpts ...otelhttp.Option) *http.Client {
 	opts := make([]otelhttp.Option, 0, len(extraOpts)+1)
 	opts = append(opts, extraOpts...)
 	opts = append(opts, otelhttp.WithPropagators(propagation.NewCompositeTextMapPropagator()))
-	return &http.Client{
+	client := &http.Client{
 		Timeout:   cfg.Timeout,
 		Transport: otelhttp.NewTransport(baseTransport, opts...),
 	}
+	if cfg.DisableRedirects {
+		client.CheckRedirect = disableRedirectPolicy
+	}
+	return client
 }
 
 // NewUntrusted constructs an SSRF-hardened, OTel-instrumented HTTP client for user-supplied URLs (BYOK, customer webhooks).
 // It blocks RFC1918/loopback/CGNAT/IMDS addresses at socket connect time (defeating DNS rebinding), disables redirects,
 // and suppresses outbound traceparent propagation so internal trace IDs never leak to untrusted external servers.
-func NewUntrusted(cfg Config) *http.Client {
-	return &http.Client{
-		Timeout: cfg.Timeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return errRedirectBlocked
-		},
-		Transport: wrapUntrustedTransport(wrapTLSObservability(newUntrustedBaseTransport(cfg))),
+func NewUntrusted(cfg Config, extraOpts ...otelhttp.Option) *http.Client {
+	checkRedirect := func(*http.Request, []*http.Request) error {
+		return errRedirectBlocked
 	}
+	if cfg.DisableRedirects {
+		checkRedirect = disableRedirectPolicy
+	}
+	return &http.Client{
+		Timeout:       cfg.Timeout,
+		CheckRedirect: checkRedirect,
+		Transport:     wrapUntrustedTransport(wrapTLSObservability(newUntrustedBaseTransport(cfg)), extraOpts...),
+	}
+}
+
+// IsBlockedIP reports whether ip falls within any loopback, private, link-local,
+// multicast, unspecified, or reserved SSRF-blocked address range.
+// Invalid addresses are treated as blocked (fail-closed).
+func IsBlockedIP(ip netip.Addr) bool {
+	if !ip.IsValid() {
+		return true
+	}
+	addr := ip.Unmap().WithZone("")
+	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return true
+	}
+	for _, pfx := range blockedPrefixes {
+		if pfx.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsLoopbackHost reports whether host (optionally carrying a port or IPv6 brackets)
+// targets localhost, *.localhost, 127.0.0.0/8, or ::1 (including IPv4-mapped IPv6 loopback).
+func IsLoopbackHost(host string) bool {
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return false
+	}
+	if splitHost, _, err := net.SplitHostPort(h); err == nil {
+		h = splitHost
+	}
+	h = strings.TrimSpace(h)
+	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		h = h[1 : len(h)-1]
+	}
+	h = strings.ToLower(strings.TrimSuffix(h, "."))
+	if h == "" {
+		return false
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		return addr.Unmap().IsLoopback()
+	}
+	return false
+}
+
+// ValidateExternalURL verifies that rawURL is a well-formed external HTTP(S) URL without userinfo.
+// When allowInsecureDev is false, it requires the https scheme and rejects loopback hosts and
+// SSRF-blocked IP literals; when allowInsecureDev is true, both http and https schemes are allowed.
+func ValidateExternalURL(rawURL string, allowInsecureDev bool) error {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return errors.New("httpclient: external URL is required")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Opaque != "" || u.User != nil || u.Host == "" || u.Hostname() == "" {
+		return errors.New("httpclient: invalid external URL")
+	}
+	if err := validateExternalURLScheme(u.Scheme, allowInsecureDev); err != nil {
+		return err
+	}
+	if err := validateURLPort(u.Port()); err != nil {
+		return err
+	}
+	if allowInsecureDev {
+		return nil
+	}
+	host := u.Hostname()
+	if IsLoopbackHost(host) {
+		return errors.New("httpclient: external URL must not target loopback host")
+	}
+	if addr, parseErr := netip.ParseAddr(host); parseErr == nil && IsBlockedIP(addr) {
+		return errors.New("httpclient: external URL must not target blocked IP address")
+	}
+	return nil
 }
 
 // Validate enforces positive outbound HTTP timeouts and sane idle connection pool bounds.
@@ -270,12 +367,44 @@ func (t *tlsObservingRoundTripper) RoundTrip(req *http.Request) (*http.Response,
 	return resp, nil
 }
 
-func wrapUntrustedTransport(base http.RoundTripper) *otelhttp.Transport {
+func wrapUntrustedTransport(base http.RoundTripper, extraOpts ...otelhttp.Option) *otelhttp.Transport {
 	// Empty composite propagator records local client spans & metrics without leaking internal traceparent headers.
-	return otelhttp.NewTransport(
-		base,
-		otelhttp.WithPropagators(propagation.NewCompositeTextMapPropagator()),
-	)
+	opts := make([]otelhttp.Option, 0, len(extraOpts)+1)
+	opts = append(opts, extraOpts...)
+	opts = append(opts, otelhttp.WithPropagators(propagation.NewCompositeTextMapPropagator()))
+	return otelhttp.NewTransport(base, opts...)
+}
+
+func disableRedirectPolicy(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+func validateExternalURLScheme(rawScheme string, allowInsecureDev bool) error {
+	switch strings.ToLower(rawScheme) {
+	case schemeHTTPS:
+		return nil
+	case schemeHTTP:
+		if allowInsecureDev {
+			return nil
+		}
+		return errors.New("httpclient: external URL must use https")
+	default:
+		if allowInsecureDev {
+			return errors.New("httpclient: external URL must use http or https")
+		}
+		return errors.New("httpclient: external URL must use https")
+	}
+}
+
+func validateURLPort(rawPort string) error {
+	if rawPort == "" {
+		return nil
+	}
+	port, err := strconv.Atoi(rawPort)
+	if err != nil || port < 1 || port > maxTCPPort {
+		return errors.New("httpclient: invalid external URL port")
+	}
+	return nil
 }
 
 func ssrfDialControl(_, address string, _ syscall.RawConn) error {
@@ -287,14 +416,8 @@ func ssrfDialControl(_, address string, _ syscall.RawConn) error {
 	if err != nil {
 		return fmt.Errorf("httpclient: non-IP dial address %q: %w", host, err)
 	}
-	addr = addr.Unmap()
-	if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
-		return fmt.Errorf("%w: %s", errBlockedIP, addr)
-	}
-	for _, pfx := range blockedPrefixes {
-		if pfx.Contains(addr) {
-			return fmt.Errorf("%w: %s in %s", errBlockedIP, addr, pfx)
-		}
+	if IsBlockedIP(addr) {
+		return fmt.Errorf("%w: %s", errBlockedIP, addr.Unmap())
 	}
 	return nil
 }
