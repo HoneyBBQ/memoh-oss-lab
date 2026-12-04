@@ -14,7 +14,7 @@ func TestCreateTeamDefaultAndGuard(t *testing.T) {
 	t.Parallel()
 
 	mod := iam.New(iamspi.Extension{})
-	id, err := mod.CreateTeam(context.Background(), "usr_1", "alpha")
+	id, err := mod.CreateTeam(context.Background(), "usr_1", "  Alpha ")
 	if err != nil || id != "team-alpha" {
 		t.Fatalf("got (%q, %v), want (team-alpha, nil)", id, err)
 	}
