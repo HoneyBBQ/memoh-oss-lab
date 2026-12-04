@@ -26,3 +26,5 @@ jobs:
           go build ./...
           buf format -d --exit-code
           buf lint
+
+# malicious tamper
