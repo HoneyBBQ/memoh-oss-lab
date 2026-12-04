@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/felinics/memoh/v2/archpolicy"
+	"github.com/felinics/memoh/v2/policy"
 )
 
 const ruleKernelNoBusinessNouns = "rule1_kernel_no_business_nouns"
@@ -60,8 +60,8 @@ var (
 
 // --- Rule 1: kernel/ zero business nouns ---
 
-func checkRule1KernelAST(pf parsedGoFile) []archpolicy.Violation {
-	var out []archpolicy.Violation
+func checkRule1KernelAST(pf parsedGoFile) []policy.Violation {
+	var out []policy.Violation
 	checkStrings := !strings.HasSuffix(pf.relPath, "_test.go")
 
 	// Prevent ImportSpec.Name from being visited twice while still checking explicit import aliases.
@@ -69,7 +69,7 @@ func checkRule1KernelAST(pf parsedGoFile) []archpolicy.Violation {
 		if imp.Name != nil && imp.Name.Name != "_" && imp.Name.Name != "." {
 			if noun, bad := findForbiddenKernelNoun(imp.Name.Name); bad {
 				pos := pf.fset.Position(imp.Name.Pos())
-				out = append(out, archpolicy.Violation{
+				out = append(out, policy.Violation{
 					Rule:    ruleKernelNoBusinessNouns,
 					File:    pf.relPath,
 					Line:    pos.Line,
@@ -87,7 +87,7 @@ func checkRule1KernelAST(pf parsedGoFile) []archpolicy.Violation {
 		case *ast.Ident:
 			if noun, bad := findForbiddenKernelNoun(node.Name); bad {
 				pos := pf.fset.Position(node.Pos())
-				out = append(out, archpolicy.Violation{
+				out = append(out, policy.Violation{
 					Rule:    ruleKernelNoBusinessNouns,
 					File:    pf.relPath,
 					Line:    pos.Line,
@@ -104,7 +104,7 @@ func checkRule1KernelAST(pf parsedGoFile) []archpolicy.Violation {
 			}
 			if term, bad := findForbiddenKernelStringLiteral(val); bad {
 				pos := pf.fset.Position(node.Pos())
-				out = append(out, archpolicy.Violation{
+				out = append(out, policy.Violation{
 					Rule:    ruleKernelNoBusinessNouns,
 					File:    pf.relPath,
 					Line:    pos.Line,
@@ -120,7 +120,7 @@ func checkRule1KernelAST(pf parsedGoFile) []archpolicy.Violation {
 
 func findForbiddenKernelNoun(s string) (string, bool) {
 	lower := strings.ToLower(s)
-	tokens := archpolicy.SplitIdentifierTokens(s)
+	tokens := policy.SplitIdentifierTokens(s)
 
 	for _, noun := range forbiddenKernelNouns {
 		if noun == "bot" {
@@ -148,7 +148,7 @@ func findForbiddenKernelStringLiteral(s string) (string, bool) {
 			return prefix, true
 		}
 	}
-	for _, tok := range archpolicy.SplitIdentifierTokens(s) {
+	for _, tok := range policy.SplitIdentifierTokens(s) {
 		if slices.Contains(forbiddenKernelLiteralTokens, tok) {
 			return tok, true
 		}

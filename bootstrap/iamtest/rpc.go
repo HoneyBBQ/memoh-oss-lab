@@ -18,10 +18,10 @@ import (
 
 	"connectrpc.com/connect"
 
+	"github.com/felinics/memoh/v2/api/gen/memoh/iam/admin/v1/iamadminv1connect"
+	iamv1 "github.com/felinics/memoh/v2/api/gen/memoh/iam/v1"
+	"github.com/felinics/memoh/v2/api/gen/memoh/iam/v1/iamv1connect"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
-	"github.com/felinics/memoh/v2/gen/proto/memoh/iam/admin/v1/iamadminv1connect"
-	iamv1 "github.com/felinics/memoh/v2/gen/proto/memoh/iam/v1"
-	"github.com/felinics/memoh/v2/gen/proto/memoh/iam/v1/iamv1connect"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/rpckit"

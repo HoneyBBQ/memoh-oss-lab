@@ -16,9 +16,9 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	iamv1 "github.com/felinics/memoh/v2/api/gen/memoh/iam/v1"
+	"github.com/felinics/memoh/v2/api/gen/memoh/iam/v1/iamv1connect"
 	"github.com/felinics/memoh/v2/domains/iam/public"
-	iamv1 "github.com/felinics/memoh/v2/gen/proto/memoh/iam/v1"
-	"github.com/felinics/memoh/v2/gen/proto/memoh/iam/v1/iamv1connect"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/httpkit"

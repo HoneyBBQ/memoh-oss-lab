@@ -1,6 +1,6 @@
 # `@memoh/api-sdk`
 
-Unified TypeScript contract SDK generated from the repository-root `proto/` definitions using **Buf v2**, **`@bufbuild/protobuf` v2**, **`@bufbuild/protoc-gen-es` v2**, **`@connectrpc/connect-web` v2**, and **`@connectrpc/connect-query` v2**.
+Unified TypeScript contract SDK generated from the repository-root `api/proto/` definitions using **Buf v2**, **`@bufbuild/protobuf` v2**, **`@bufbuild/protoc-gen-es` v2**, **`@connectrpc/connect-web` v2**, and **`@connectrpc/connect-query` v2**.
 
 ## Code Generation
 

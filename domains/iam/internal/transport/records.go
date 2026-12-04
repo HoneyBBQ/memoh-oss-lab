@@ -10,10 +10,10 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	iamadminv1 "github.com/felinics/memoh/v2/api/gen/memoh/iam/admin/v1"
+	iamv1 "github.com/felinics/memoh/v2/api/gen/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/public"
-	iamadminv1 "github.com/felinics/memoh/v2/gen/proto/memoh/iam/admin/v1"
-	iamv1 "github.com/felinics/memoh/v2/gen/proto/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/httpkit"

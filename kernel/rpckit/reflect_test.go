@@ -15,7 +15,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
-	commonv1 "github.com/felinics/memoh/v2/gen/proto/memoh/common/v1"
+	commonv1 "github.com/felinics/memoh/v2/api/gen/memoh/common/v1"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
 )

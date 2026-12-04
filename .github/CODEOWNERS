@@ -2,16 +2,13 @@
 * @felinics/maintainers
 
 # Backend Go packages, Protobuf contracts, database migrations, and policy suites.
+/api/ @felinics/backend
 /bootstrap/ @felinics/backend
 /cmd/ @felinics/backend
 /db/ @felinics/backend
 /domains/ @felinics/backend
-/gen/ @felinics/backend
 /kernel/ @felinics/backend
 /policy/ @felinics/backend
-/archpolicy/ @felinics/backend
-/proto/ @felinics/backend
-/proto_internal/ @felinics/backend
 /tools/ @felinics/backend
 /go.mod @felinics/backend
 /go.sum @felinics/backend

@@ -489,11 +489,11 @@ description = "Generate Go and TypeScript Protobuf/ConnectRPC stubs"
 sources = [
   "buf.yaml",
   "buf.gen.yaml",
-  "proto/**/*.proto",
-  "proto_internal/**/*.proto",
+  "api/proto/**/*.proto",
+  "api/proto_internal/**/*.proto",
 ]
 outputs = [
-  "gen/proto/**/*",
+  "api/gen/**/*",
   "web/packages/api-sdk/src/gen/**/*",
 ]
 run = '''
@@ -518,11 +518,11 @@ if [ ! -d web/node_modules ]; then
 fi
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "${tmpdir}"' EXIT
-cp -R gen/proto "${tmpdir}/before-go"
+cp -R api/gen "${tmpdir}/before-go"
 cp -R web/packages/api-sdk/src/gen "${tmpdir}/before-web"
 buf generate
 pnpm --dir web run generate
-diff -ru "${tmpdir}/before-go" gen/proto
+diff -ru "${tmpdir}/before-go" api/gen
 diff -ru "${tmpdir}/before-web" web/packages/api-sdk/src/gen
 '''
 
@@ -673,7 +673,7 @@ if [ -f Dockerfile ]; then
 fi
 if command -v shellcheck >/dev/null 2>&1; then
   sh_files=()
-  for f in scripts/*.sh .githooks/*; do
+  for f in .github/scripts/*.sh .githooks/*; do
     [ -f "${f}" ] && sh_files+=("${f}")
   done
   if [ -n "${sh_files[*]:-}" ]; then
@@ -741,7 +741,7 @@ mode="dir"
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   mode="git"
 fi
-args=(--no-banner --config .gitleaks.toml)
+args=(--no-banner --redact --verbose --config .gitleaks.toml)
 if [ "${mode}" = "git" ] && [ -n "${GITLEAKS_LOG_OPTS:-}" ]; then
   args+=(--log-opts "${GITLEAKS_LOG_OPTS}")
 fi

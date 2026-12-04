@@ -1,0 +1,150 @@
+syntax = "proto3";
+
+package memoh.iam.admin.v1;
+
+import "google/protobuf/timestamp.proto";
+import "memoh/common/v1/options.proto";
+import "memoh/iam/admin/v1/types.proto";
+
+option go_package = "github.com/felinics/memoh/v2/api/gen/memoh/iam/admin/v1;iamadminv1";
+
+message BreakGlassLoginRequest {
+  string email = 1;
+  string emergency_token = 2;
+  string reason = 3;
+}
+
+message BreakGlassLoginResponse {
+  StaffUser staff = 1;
+  google.protobuf.Timestamp expires_at = 2;
+}
+
+message GetStaffMeRequest {
+  string reason = 1;
+}
+
+message GetStaffMeResponse {
+  StaffUser staff = 1;
+  repeated string permissions = 2;
+}
+
+message StaffLogoutRequest {
+  string reason = 1;
+}
+
+message StaffLogoutResponse {}
+
+message ListStaffUsersRequest {
+  repeated string statuses = 1;
+  repeated string roles = 2;
+  string query = 3;
+  int32 limit = 4;
+  string page_token = 5;
+  string reason = 6;
+}
+
+message ListStaffUsersResponse {
+  repeated StaffUser items = 1;
+  string next_page_token = 2;
+}
+
+message CreateStaffUserRequest {
+  string email = 1;
+  string display_name = 2;
+  string role = 3;
+  string oidc_issuer = 4;
+  string oidc_subject = 5;
+  string reason = 6;
+}
+
+message CreateStaffUserResponse {
+  StaffUser staff = 1;
+}
+
+message UpdateStaffUserStatusRequest {
+  string staff_user_id = 1;
+  string status = 2;
+  string reason = 3;
+}
+
+message UpdateStaffUserStatusResponse {
+  StaffUser staff = 1;
+}
+
+message UpdateStaffUserRoleRequest {
+  string staff_user_id = 1;
+  string role = 2;
+  string reason = 3;
+}
+
+message UpdateStaffUserRoleResponse {
+  StaffUser staff = 1;
+}
+
+message RevokeStaffSessionsRequest {
+  string staff_user_id = 1;
+  string reason = 2;
+}
+
+message RevokeStaffSessionsResponse {
+  int32 revoked_sessions = 1;
+}
+
+// StaffService exposes staff authentication, session lifecycle, and staff directory management RPCs.
+service StaffService {
+  option (memoh.common.v1.service_auth) = {plane: PLANE_STAFF};
+
+  rpc BreakGlassLogin(BreakGlassLoginRequest) returns (BreakGlassLoginResponse) {
+    option (memoh.common.v1.method_auth) = {auth: AUTH_REQUIREMENT_PUBLIC};
+  }
+
+  rpc GetStaffMe(GetStaffMeRequest) returns (GetStaffMeResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (memoh.common.v1.method_auth) = {auth: AUTH_REQUIREMENT_REQUIRED};
+  }
+
+  rpc StaffLogout(StaffLogoutRequest) returns (StaffLogoutResponse) {
+    option (memoh.common.v1.method_auth) = {auth: AUTH_REQUIREMENT_REQUIRED};
+  }
+
+  // ListStaffUsers lists internal operations staff accounts on the isolated staff plane.
+  rpc ListStaffUsers(ListStaffUsersRequest) returns (ListStaffUsersResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:read"
+    };
+  }
+
+  // CreateStaffUser creates an internal operations staff account on the isolated staff plane.
+  rpc CreateStaffUser(CreateStaffUserRequest) returns (CreateStaffUserResponse) {
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:governance:write"
+    };
+  }
+
+  // UpdateStaffUserStatus activates or disables an internal operations staff account.
+  rpc UpdateStaffUserStatus(UpdateStaffUserStatusRequest) returns (UpdateStaffUserStatusResponse) {
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:governance:write"
+    };
+  }
+
+  // UpdateStaffUserRole updates the workforce role assigned to an internal operations staff account.
+  rpc UpdateStaffUserRole(UpdateStaffUserRoleRequest) returns (UpdateStaffUserRoleResponse) {
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:governance:write"
+    };
+  }
+
+  // RevokeStaffSessions revokes all active staff sessions for a target staff account.
+  rpc RevokeStaffSessions(RevokeStaffSessionsRequest) returns (RevokeStaffSessionsResponse) {
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:governance:write"
+    };
+  }
+}

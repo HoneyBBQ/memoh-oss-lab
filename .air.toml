@@ -6,7 +6,7 @@ tmp_dir = "tmp"
   cmd = "GOWORK=off go build -o ./tmp/memoh-oss ./cmd/memoh-oss"
   full_bin = "./tmp/memoh-oss -config \"${DEV_CONFIG:-deploy/dev/configs/oss.yaml}\""
   include_ext = ["go", "yaml", "tmpl", "json"]
-  exclude_dir = ["tmp", ".air", ".git", ".github", "gen", "web", "docs", "node_modules", "deploy/dev/postgres"]
+  exclude_dir = ["tmp", ".air", ".git", ".github", "api/gen", "web", "docs", "node_modules", "deploy/dev/postgres"]
   exclude_regex = ["_test\\.go$"]
   exclude_unchanged = true
   delay = 500

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/felinics/memoh/v2/archpolicy"
+	"github.com/felinics/memoh/v2/policy"
 )
 
 func TestRepositoryArchitectureBoundaries(t *testing.T) {
@@ -345,7 +345,7 @@ import _ "encoding/json"
 import _ "github.com/jackc/pgx/v5"
 `,
 				"domains/iam/public/bad_proto.go": `package public
-import _ "github.com/felinics/memoh/v2/gen/proto/memoh/iam/v1"
+import _ "github.com/felinics/memoh/v2/api/gen/memoh/iam/v1"
 `,
 				"domains/iam/public/bad_internal.go": `package public
 import _ "github.com/felinics/memoh/v2/domains/iam/internal/domain"
@@ -507,7 +507,7 @@ import _ "github.com/felinics/memoh/v2/tools/migrationlint"
 func TestPublicAPINoLeakedTypes(t *testing.T) {
 	t.Parallel()
 
-	violations, err := archpolicy.CheckExportedAPILeaks(t.Context(), "..", "github.com/felinics/memoh/v2", true)
+	violations, err := policy.CheckExportedAPILeaks(t.Context(), "..", "github.com/felinics/memoh/v2", true)
 	if err != nil {
 		t.Fatalf("check exported API leaks: %v", err)
 	}
@@ -519,7 +519,7 @@ func TestPublicAPINoLeakedTypes(t *testing.T) {
 func TestPublicAPIGoDocCoverage(t *testing.T) {
 	t.Parallel()
 
-	violations, err := archpolicy.CheckGoDocCoverage("..", "github.com/felinics/memoh/v2", true)
+	violations, err := policy.CheckGoDocCoverage("..", "github.com/felinics/memoh/v2", true)
 	if err != nil {
 		t.Fatalf("check GoDoc coverage: %v", err)
 	}
@@ -565,7 +565,7 @@ func NewHidden() *hidden { return nil }
 		sig := types.NewSignatureType(nil, nil, nil, nil, types.NewTuple(types.NewVar(token.NoPos, pubPkg, "", secretNamed)), false)
 		pubPkg.Scope().Insert(types.NewFunc(token.NoPos, pubPkg, "LeakInternal", sig))
 
-		leaks := archpolicy.FindPackageTypeLeaks(pubPkg)
+		leaks := policy.FindPackageTypeLeaks(pubPkg)
 		if len(leaks) != 3 {
 			t.Fatalf("expected 3 leak violations, got %d: %v", len(leaks), leaks)
 		}
@@ -574,7 +574,7 @@ func NewHidden() *hidden { return nil }
 	t.Run("detects_missing_and_valid_godoc_comments", func(t *testing.T) {
 		t.Parallel()
 
-		missing, err := archpolicy.CheckPackageSourcesGoDoc("domains/demo/public", "github.com/felinics/memoh/v2/domains/demo/public", map[string]string{
+		missing, err := policy.CheckPackageSourcesGoDoc("domains/demo/public", "github.com/felinics/memoh/v2/domains/demo/public", map[string]string{
 			"api.go": `package public
 
 type Item struct {
@@ -593,7 +593,7 @@ func NewItem() Item { return Item{} }
 			t.Fatalf("expected 4 missing GoDoc violations (type, field, method, func), got %d: %v", len(missing), missing)
 		}
 
-		clean, err := archpolicy.CheckPackageSourcesGoDoc("domains/demo/public", "github.com/felinics/memoh/v2/domains/demo/public", map[string]string{
+		clean, err := policy.CheckPackageSourcesGoDoc("domains/demo/public", "github.com/felinics/memoh/v2/domains/demo/public", map[string]string{
 			"api.go": `package public
 
 // Item represents a demo item.
@@ -637,13 +637,13 @@ func TestKernelNoBusinessNouns(t *testing.T) {
 func TestProtoPackageNamingAndSources(t *testing.T) {
 	t.Parallel()
 
-	for _, v := range archpolicy.CheckProtoSources("../proto", "../proto_internal") {
+	for _, v := range policy.CheckProtoSources("../api/proto", "../api/proto_internal") {
 		t.Error(v)
 	}
-	for _, v := range archpolicy.CheckProtoPackagePrefixes("memoh.", []string{"memoh.cloud."}, "../proto", "../proto_internal") {
+	for _, v := range policy.CheckProtoPackagePrefixes("memoh.", []string{"memoh.cloud."}, "../api/proto", "../api/proto_internal") {
 		t.Error(v)
 	}
-	for _, v := range archpolicy.CheckProtoRootCollisions([]string{"../proto"}, []string{"../proto_internal"}) {
+	for _, v := range policy.CheckProtoRootCollisions([]string{"../api/proto"}, []string{"../api/proto_internal"}) {
 		t.Error(v)
 	}
 }

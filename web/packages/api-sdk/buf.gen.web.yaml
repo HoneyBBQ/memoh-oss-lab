@@ -3,7 +3,7 @@ clean: true
 inputs:
   - directory: ../../..
     exclude_paths:
-      - ../../../proto/memoh/template
+      - ../../../api/proto/memoh/template
 plugins:
   - local: protoc-gen-es
     out: src/gen

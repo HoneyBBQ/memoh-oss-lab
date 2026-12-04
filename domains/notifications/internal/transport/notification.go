@@ -12,8 +12,8 @@ import (
 
 	"connectrpc.com/connect"
 
+	notificationsv1 "github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1"
 	"github.com/felinics/memoh/v2/domains/notifications/public"
-	notificationsv1 "github.com/felinics/memoh/v2/gen/proto/memoh/notifications/v1"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 )

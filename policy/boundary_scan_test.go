@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/felinics/memoh/v2/archpolicy"
+	"github.com/felinics/memoh/v2/policy"
 )
 
 const (
@@ -25,12 +25,12 @@ type parsedGoFile struct {
 }
 
 func loadLiveRepo(rootDir string) (map[string]string, []string, error) {
-	files, paths, err := archpolicy.LoadModule(rootDir)
+	files, paths, err := policy.LoadModule(rootDir)
 	return files, slices.DeleteFunc(paths, func(name string) bool { return !isKernelPath(name) }), err
 }
 
-func evaluateBoundaries(files map[string]string, kernelPaths []string) ([]archpolicy.Violation, error) {
-	violations, err := archpolicy.Check(files, archpolicy.Rules{
+func evaluateBoundaries(files map[string]string, kernelPaths []string) ([]policy.Violation, error) {
+	violations, err := policy.Check(files, policy.Rules{
 		Module:      ossModulePath,
 		ContextDirs: []string{"domains", "bootstrap"},
 		ErrorDirs:   []string{"domains", "kernel", "bootstrap"},
@@ -53,8 +53,8 @@ func evaluateBoundaries(files map[string]string, kernelPaths []string) ([]archpo
 	return violations, nil
 }
 
-func evaluateRuleNoDevToolImports(files map[string]string) ([]archpolicy.Violation, error) {
-	var violations []archpolicy.Violation
+func evaluateRuleNoDevToolImports(files map[string]string) ([]policy.Violation, error) {
+	var violations []policy.Violation
 	for _, relPath := range slices.Sorted(maps.Keys(files)) {
 		if !isProdRuntimePath(relPath) {
 			continue
@@ -72,7 +72,7 @@ func evaluateRuleNoDevToolImports(files map[string]string) ([]archpolicy.Violati
 			if unqErr != nil || !isDevToolImportPath(pkgPath) {
 				continue
 			}
-			violations = append(violations, archpolicy.Violation{
+			violations = append(violations, policy.Violation{
 				Rule:    ruleNoDevToolImports,
 				File:    relPath,
 				Line:    fset.Position(imp.Pos()).Line,
@@ -93,7 +93,7 @@ func isProdRuntimePath(relPath string) bool {
 }
 
 func isDevToolImportPath(pkgPath string) bool {
-	for _, forbidden := range []string{ossModulePath + "/tools", ossModulePath + "/cmd/seed"} {
+	for _, forbidden := range []string{ossModulePath + "/tools", ossModulePath + "/cmd/seed", ossModulePath + "/policy"} {
 		if pkgPath == forbidden || strings.HasPrefix(pkgPath, forbidden+"/") {
 			return true
 		}
@@ -101,13 +101,13 @@ func isDevToolImportPath(pkgPath string) bool {
 	return false
 }
 
-func evaluateKernelRule1(files map[string]string, kernelPaths []string) ([]archpolicy.Violation, error) {
-	var violations []archpolicy.Violation
+func evaluateKernelRule1(files map[string]string, kernelPaths []string) ([]policy.Violation, error) {
+	var violations []policy.Violation
 	paths := slices.Clone(kernelPaths)
 	slices.Sort(paths)
 	for _, name := range paths {
 		if noun, bad := findForbiddenKernelNoun(name); bad {
-			violations = append(violations, archpolicy.Violation{
+			violations = append(violations, policy.Violation{
 				Rule:    ruleKernelNoBusinessNouns,
 				File:    name,
 				Message: fmt.Sprintf("kernel path %q contains domain-specific noun %q", name, noun),

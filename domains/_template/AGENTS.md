@@ -28,7 +28,7 @@ domains/_template/
     └── transport/            # 1 Service 1 File ConnectRPC handlers (<domain>.go, <domain>_admin.go, rpc.go)
 ```
 
-## Non-Negotiable Architecture Guardrails (Rules A–G, Enforced by `archpolicy`)
+## Non-Negotiable Architecture Guardrails (Rules A–G, Enforced by `policy`)
 
 - **Rule A (No Service Root Dumping)**: Never place non-test `.go` files directly in `internal/service/`. Every use-case package lives in a named subpackage (`internal/service/item/`).
 - **Rule B (No Config Inversion)**: Never place `config.go` inside `internal/service/**`. The domain root `config.go` is the sole configuration source of truth.
@@ -40,10 +40,10 @@ domains/_template/
 
 ## Protobuf Package Naming & 4-Axis Authorization Contract
 
-- Split Protobuf contracts by physical plane using `memoh.*` packages (enforced by `archpolicy.CheckProtoSources` / `rule_proto_package_naming`):
-  - Customer plane: `proto/memoh/template/v1/template.proto` (`package memoh.template.v1;`, `TemplateService`, `option (memoh.common.v1.service_auth) = {plane: PLANE_CUSTOMER};`)
-  - Staff plane: `proto/memoh/template/admin/v1/template.proto` (`package memoh.template.admin.v1;`, `TemplateService`, `option (memoh.common.v1.service_auth) = {plane: PLANE_STAFF};`)
-  - Cluster-internal S2S plane (when needed): `proto_internal/memoh/<domain>/<capability>/v1/` (`package memoh.<domain>.<capability>.v1;`, `PLANE_INTERNAL`)
+- Split Protobuf contracts by physical plane using `memoh.*` packages (enforced by `policy.CheckProtoSources` / `rule_proto_package_naming`):
+  - Customer plane: `api/proto/memoh/template/v1/template.proto` (`package memoh.template.v1;`, `TemplateService`, `option (memoh.common.v1.service_auth) = {plane: PLANE_CUSTOMER};`)
+  - Staff plane: `api/proto/memoh/template/admin/v1/template.proto` (`package memoh.template.admin.v1;`, `TemplateService`, `option (memoh.common.v1.service_auth) = {plane: PLANE_STAFF};`)
+  - Cluster-internal S2S plane (when needed): `api/proto_internal/memoh/<domain>/<capability>/v1/` (`package memoh.<domain>.<capability>.v1;`, `PLANE_INTERNAL`)
 - Hard package naming rules: NEVER use cross-language reserved keywords (`internal`, `private`, `public`, `protected`, `default`, `class`, `interface`, `enum`, `std`) as Protobuf package segments, and ZERO `buf:lint:ignore RPC_REQUEST_STANDARD_NAME` or `buf:lint:ignore RPC_RESPONSE_STANDARD_NAME` suppressions are permitted.
 - Annotate every RPC with 4-axis `(memoh.common.v1.method_auth)` (`auth`, `scope`, `allow_machine`, `permission`) and verify `ValidateAllAnnotated()` on plane-bound `rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER / PLANE_STAFF)`.
 - Mirror 1 Service 1 File inside `internal/transport/` (`template.go`, `template_admin.go` with a dedicated `adminHandler` struct, plus shared constructor/mappers in `rpc.go`), reading verified `TeamID`/`ActorID` solely from `authctx.RequireTeam(ctx)`.

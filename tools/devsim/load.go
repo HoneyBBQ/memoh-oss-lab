@@ -12,12 +12,12 @@ import (
 
 	"connectrpc.com/connect"
 
-	iamv1 "github.com/felinics/memoh/v2/gen/proto/memoh/iam/v1"
-	"github.com/felinics/memoh/v2/gen/proto/memoh/iam/v1/iamv1connect"
-	notifv1 "github.com/felinics/memoh/v2/gen/proto/memoh/notifications/v1"
-	"github.com/felinics/memoh/v2/gen/proto/memoh/notifications/v1/notificationsv1connect"
-	sitev1 "github.com/felinics/memoh/v2/gen/proto/memoh/site/v1"
-	"github.com/felinics/memoh/v2/gen/proto/memoh/site/v1/sitev1connect"
+	iamv1 "github.com/felinics/memoh/v2/api/gen/memoh/iam/v1"
+	"github.com/felinics/memoh/v2/api/gen/memoh/iam/v1/iamv1connect"
+	notifv1 "github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1"
+	"github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1/notificationsv1connect"
+	sitev1 "github.com/felinics/memoh/v2/api/gen/memoh/site/v1"
+	"github.com/felinics/memoh/v2/api/gen/memoh/site/v1/sitev1connect"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 )
 

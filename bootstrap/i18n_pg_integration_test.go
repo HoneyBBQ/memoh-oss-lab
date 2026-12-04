@@ -9,16 +9,16 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	iamadminv1 "github.com/felinics/memoh/v2/api/gen/memoh/iam/admin/v1"
+	iamv1 "github.com/felinics/memoh/v2/api/gen/memoh/iam/v1"
+	notificationsadminv1 "github.com/felinics/memoh/v2/api/gen/memoh/notifications/admin/v1"
+	"github.com/felinics/memoh/v2/api/gen/memoh/notifications/admin/v1/notificationsadminv1connect"
+	notificationsv1 "github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1"
+	"github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1/notificationsv1connect"
 	"github.com/felinics/memoh/v2/bootstrap"
 	"github.com/felinics/memoh/v2/bootstrap/iamtest"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	notifpub "github.com/felinics/memoh/v2/domains/notifications/public"
-	iamadminv1 "github.com/felinics/memoh/v2/gen/proto/memoh/iam/admin/v1"
-	iamv1 "github.com/felinics/memoh/v2/gen/proto/memoh/iam/v1"
-	notificationsadminv1 "github.com/felinics/memoh/v2/gen/proto/memoh/notifications/admin/v1"
-	"github.com/felinics/memoh/v2/gen/proto/memoh/notifications/admin/v1/notificationsadminv1connect"
-	notificationsv1 "github.com/felinics/memoh/v2/gen/proto/memoh/notifications/v1"
-	"github.com/felinics/memoh/v2/gen/proto/memoh/notifications/v1/notificationsv1connect"
 	"github.com/felinics/memoh/v2/kernel/flags"
 )
 

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/felinics/memoh/v2/archpolicy"
+	"github.com/felinics/memoh/v2/policy"
 )
 
 func TestValidateDomainName(t *testing.T) {
@@ -84,15 +84,15 @@ func TestScaffoldFromLiveTemplateInTempDir(t *testing.T) {
 
 	tmpRoot := t.TempDir()
 	copyLiveTemplateToTempRoot(t, filepath.Join("..", "..", "domains", "_template"), filepath.Join(tmpRoot, "domains", "_template"))
-	copyLiveTemplateToTempRoot(t, filepath.Join("..", "..", "proto", "memoh", "template"), filepath.Join(tmpRoot, "proto", "memoh", "template"))
+	copyLiveTemplateToTempRoot(t, filepath.Join("..", "..", "api", "proto", "memoh", "template"), filepath.Join(tmpRoot, "api", "proto", "memoh", "template"))
 
 	if err := Scaffold(tmpRoot, "bot"); err != nil {
 		t.Fatalf("Scaffold(bot) failed: %v", err)
 	}
 
 	botDir := filepath.Join(tmpRoot, "domains", "bot")
-	botProto := filepath.Join(tmpRoot, "proto", "memoh", "bot", "v1", "bot.proto")
-	botAdminProto := filepath.Join(tmpRoot, "proto", "memoh", "bot", "admin", "v1", "bot.proto")
+	botProto := filepath.Join(tmpRoot, "api", "proto", "memoh", "bot", "v1", "bot.proto")
+	botAdminProto := filepath.Join(tmpRoot, "api", "proto", "memoh", "bot", "admin", "v1", "bot.proto")
 	legacyProto := filepath.Join(tmpRoot, "proto", "bot", "v1", "bot.proto")
 	legacyAdminProto := filepath.Join(tmpRoot, "proto", "bot", "v1", "bot_admin.proto")
 	legacyAdminPrefixProto := filepath.Join(tmpRoot, "proto", "bot", "v1", "admin_bot.proto")
@@ -154,7 +154,7 @@ func TestScaffoldFromLiveTemplateInTempDir(t *testing.T) {
 	}
 
 	// Verify every generated Go file parses cleanly, has zero leftover template placeholders,
-	// zero raw river imports, and zero violations under archpolicy.Check + GoDoc checks.
+	// zero raw river imports, and zero violations under policy.Check + GoDoc checks.
 	botRoot, err := os.OpenRoot(botDir)
 	if err != nil {
 		t.Fatalf("open generated domain root %s: %v", botDir, err)
@@ -201,19 +201,19 @@ func TestScaffoldFromLiveTemplateInTempDir(t *testing.T) {
 		t.Fatalf("expected generated Go files in %s, found 0", botDir)
 	}
 
-	violations, err := archpolicy.Check(goFiles, archpolicy.Rules{
+	violations, err := policy.Check(goFiles, policy.Rules{
 		Module:      "github.com/felinics/memoh/v2",
 		ContextDirs: []string{"domains"},
 		ErrorDirs:   []string{"domains"},
 	})
 	if err != nil {
-		t.Fatalf("archpolicy.Check failed: %v", err)
+		t.Fatalf("policy.Check failed: %v", err)
 	}
 	if len(violations) > 0 {
-		t.Fatalf("expected 0 archpolicy violations on scaffolded domain, got %v", violations)
+		t.Fatalf("expected 0 policy violations on scaffolded domain, got %v", violations)
 	}
 
-	docViolations, err := archpolicy.CheckPackageSourcesGoDoc(
+	docViolations, err := policy.CheckPackageSourcesGoDoc(
 		"domains/bot/public",
 		"github.com/felinics/memoh/v2/domains/bot/public",
 		publicGoFiles,
@@ -225,8 +225,8 @@ func TestScaffoldFromLiveTemplateInTempDir(t *testing.T) {
 		t.Fatalf("expected 0 GoDoc violations on scaffolded public/, got %v", docViolations)
 	}
 
-	// Verify generated .proto contracts pass archpolicy.CheckProtoSources (rule_proto_package_naming).
-	if protoViolations := archpolicy.CheckProtoSources(filepath.Join(tmpRoot, "proto")); len(protoViolations) > 0 {
+	// Verify generated .proto contracts pass policy.CheckProtoSources (rule_proto_package_naming).
+	if protoViolations := policy.CheckProtoSources(filepath.Join(tmpRoot, "api", "proto")); len(protoViolations) > 0 {
 		t.Fatalf("expected 0 proto naming violations on scaffolded protos, got %v", protoViolations)
 	}
 
@@ -237,7 +237,7 @@ func TestScaffoldFromLiveTemplateInTempDir(t *testing.T) {
 	assertFileContains(t, botProto,
 		"package memoh.bot.v1;",
 		`import "memoh/common/v1/options.proto";`,
-		`option go_package = "github.com/felinics/memoh/v2/gen/proto/memoh/bot/v1;botv1";`,
+		`option go_package = "github.com/felinics/memoh/v2/api/gen/memoh/bot/v1;botv1";`,
 		"service BotService",
 		"option (memoh.common.v1.service_auth) = {plane: PLANE_CUSTOMER};",
 		"option (memoh.common.v1.method_auth) = {",
@@ -252,7 +252,7 @@ func TestScaffoldFromLiveTemplateInTempDir(t *testing.T) {
 		"package memoh.bot.admin.v1;",
 		`import "memoh/common/v1/options.proto";`,
 		`import "memoh/bot/v1/bot.proto";`,
-		`option go_package = "github.com/felinics/memoh/v2/gen/proto/memoh/bot/admin/v1;botadminv1";`,
+		`option go_package = "github.com/felinics/memoh/v2/api/gen/memoh/bot/admin/v1;botadminv1";`,
 		"message ListItemsRequest",
 		"string team_id = 1;",
 		"string query = 2;",
@@ -315,8 +315,8 @@ func TestScaffoldFromLiveTemplateInTempDir(t *testing.T) {
 		`ESCAPE '\'`,
 	)
 	assertFileContains(t, filepath.Join(botDir, "internal", "transport", "rpc.go"),
-		`"github.com/felinics/memoh/v2/gen/proto/memoh/bot/v1/botv1connect"`,
-		`"github.com/felinics/memoh/v2/gen/proto/memoh/bot/admin/v1/botadminv1connect"`,
+		`"github.com/felinics/memoh/v2/api/gen/memoh/bot/v1/botv1connect"`,
+		`"github.com/felinics/memoh/v2/api/gen/memoh/bot/admin/v1/botadminv1connect"`,
 		"botv1.File_memoh_bot_v1_bot_proto",
 		"botadminv1.File_memoh_bot_admin_v1_bot_proto",
 		"botv1connect.BotServiceHandler",
@@ -334,10 +334,10 @@ func TestScaffoldFromLiveTemplateInTempDir(t *testing.T) {
 	)
 	assertFileContains(t, filepath.Join(botDir, "AGENTS.md"),
 		"domains/bot",
-		"proto/memoh/bot/v1/bot.proto",
-		"proto/memoh/bot/admin/v1/bot.proto",
+		"api/proto/memoh/bot/v1/bot.proto",
+		"api/proto/memoh/bot/admin/v1/bot.proto",
 		"memoh.bot.admin.v1",
-		"proto_internal/memoh/",
+		"api/proto_internal/memoh/",
 		"RegisterEventSubscribers",
 		"kernel/jobs",
 		"kernel/pagination",
@@ -351,17 +351,17 @@ func TestScaffoldFallbackProtosUseMemohPackagesAndFourAxisAuth(t *testing.T) {
 
 	tmpRoot := t.TempDir()
 	copyLiveTemplateToTempRoot(t, filepath.Join("..", "..", "domains", "_template"), filepath.Join(tmpRoot, "domains", "_template"))
-	// Intentionally omit proto/memoh/template so writeScaffoldProtos uses fallback templates.
+	// Intentionally omit api/proto/memoh/template so writeScaffoldProtos uses fallback templates.
 	if err := Scaffold(tmpRoot, "widget"); err != nil {
 		t.Fatalf("Scaffold(widget) failed: %v", err)
 	}
 
-	if protoViolations := archpolicy.CheckProtoSources(filepath.Join(tmpRoot, "proto")); len(protoViolations) > 0 {
+	if protoViolations := policy.CheckProtoSources(filepath.Join(tmpRoot, "api", "proto")); len(protoViolations) > 0 {
 		t.Fatalf("expected 0 proto naming violations on fallback scaffolded protos, got %v", protoViolations)
 	}
 
-	widgetProto := filepath.Join(tmpRoot, "proto", "memoh", "widget", "v1", "widget.proto")
-	widgetAdminProto := filepath.Join(tmpRoot, "proto", "memoh", "widget", "admin", "v1", "widget.proto")
+	widgetProto := filepath.Join(tmpRoot, "api", "proto", "memoh", "widget", "v1", "widget.proto")
+	widgetAdminProto := filepath.Join(tmpRoot, "api", "proto", "memoh", "widget", "admin", "v1", "widget.proto")
 
 	assertFileContains(t, widgetProto,
 		"package memoh.widget.v1;",
@@ -390,7 +390,7 @@ func TestScaffoldWithCustomPrefix(t *testing.T) {
 
 	tmpRoot := t.TempDir()
 	copyLiveTemplateToTempRoot(t, filepath.Join("..", "..", "domains", "_template"), filepath.Join(tmpRoot, "domains", "_template"))
-	copyLiveTemplateToTempRoot(t, filepath.Join("..", "..", "proto", "memoh", "template"), filepath.Join(tmpRoot, "proto", "memoh", "template"))
+	copyLiveTemplateToTempRoot(t, filepath.Join("..", "..", "api", "proto", "memoh", "template"), filepath.Join(tmpRoot, "api", "proto", "memoh", "template"))
 
 	if err := ScaffoldWithOptions(tmpRoot, "agent", Options{Prefix: "BAD"}); err == nil {
 		t.Fatal("expected invalid prefix to be rejected")

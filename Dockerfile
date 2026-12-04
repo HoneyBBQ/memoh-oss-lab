@@ -18,7 +18,7 @@ COPY bootstrap ./bootstrap
 COPY cmd/memoh-oss ./cmd/memoh-oss
 COPY db ./db
 COPY domains ./domains
-COPY gen ./gen
+COPY api/gen ./api/gen
 COPY kernel ./kernel
 
 RUN go build -trimpath \

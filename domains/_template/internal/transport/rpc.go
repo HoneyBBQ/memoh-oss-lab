@@ -9,12 +9,12 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	templateadminv1 "github.com/felinics/memoh/v2/api/gen/memoh/template/admin/v1"
+	"github.com/felinics/memoh/v2/api/gen/memoh/template/admin/v1/templateadminv1connect"
+	templatev1 "github.com/felinics/memoh/v2/api/gen/memoh/template/v1"
+	"github.com/felinics/memoh/v2/api/gen/memoh/template/v1/templatev1connect"
 	"github.com/felinics/memoh/v2/domains/_template/internal/ports"
 	"github.com/felinics/memoh/v2/domains/_template/public"
-	templateadminv1 "github.com/felinics/memoh/v2/gen/proto/memoh/template/admin/v1"
-	"github.com/felinics/memoh/v2/gen/proto/memoh/template/admin/v1/templateadminv1connect"
-	templatev1 "github.com/felinics/memoh/v2/gen/proto/memoh/template/v1"
-	"github.com/felinics/memoh/v2/gen/proto/memoh/template/v1/templatev1connect"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
 )

@@ -11,13 +11,13 @@ import (
 
 	"connectrpc.com/connect"
 
+	commonv1 "github.com/felinics/memoh/v2/api/gen/memoh/common/v1"
+	templateadminv1 "github.com/felinics/memoh/v2/api/gen/memoh/template/admin/v1"
+	"github.com/felinics/memoh/v2/api/gen/memoh/template/admin/v1/templateadminv1connect"
+	templatev1 "github.com/felinics/memoh/v2/api/gen/memoh/template/v1"
+	"github.com/felinics/memoh/v2/api/gen/memoh/template/v1/templatev1connect"
 	template "github.com/felinics/memoh/v2/domains/_template"
 	"github.com/felinics/memoh/v2/domains/_template/public"
-	commonv1 "github.com/felinics/memoh/v2/gen/proto/memoh/common/v1"
-	templateadminv1 "github.com/felinics/memoh/v2/gen/proto/memoh/template/admin/v1"
-	"github.com/felinics/memoh/v2/gen/proto/memoh/template/admin/v1/templateadminv1connect"
-	templatev1 "github.com/felinics/memoh/v2/gen/proto/memoh/template/v1"
-	"github.com/felinics/memoh/v2/gen/proto/memoh/template/v1/templatev1connect"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"

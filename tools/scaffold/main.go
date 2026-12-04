@@ -24,7 +24,7 @@ package memoh.template.v1;
 import "google/protobuf/timestamp.proto";
 import "memoh/common/v1/options.proto";
 
-option go_package = "github.com/felinics/memoh/v2/gen/proto/memoh/template/v1;templatev1";
+option go_package = "github.com/felinics/memoh/v2/api/gen/memoh/template/v1;templatev1";
 
 // Item represents a team-scoped resource in the golden-path template domain.
 message Item {
@@ -69,7 +69,7 @@ package memoh.template.admin.v1;
 import "memoh/common/v1/options.proto";
 import "memoh/template/v1/template.proto";
 
-option go_package = "github.com/felinics/memoh/v2/gen/proto/memoh/template/admin/v1;templateadminv1";
+option go_package = "github.com/felinics/memoh/v2/api/gen/memoh/template/admin/v1;templateadminv1";
 
 // ListItemsRequest lists template items across teams on the staff plane.
 message ListItemsRequest {
@@ -134,7 +134,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "scaffold: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Printf("scaffolded domains/%s and proto/memoh/%s/{v1,admin/v1}/%s.proto from domains/_template\n", *name, *name, *name)
+	fmt.Printf("scaffolded domains/%s and api/proto/memoh/%s/{v1,admin/v1}/%s.proto from domains/_template\n", *name, *name, *name)
 }
 
 // ValidateDomainName verifies domain matches ^[a-z][a-z0-9]{1,23}$ and is neither a Go keyword
@@ -181,7 +181,7 @@ func ValidatePrefix(prefix string) error {
 	return nil
 }
 
-// Scaffold copies domains/_template under rootDir into domains/<domain> and generates proto/memoh/<domain>/{v1,admin/v1}/<domain>.proto.
+// Scaffold copies domains/_template under rootDir into domains/<domain> and generates api/proto/memoh/<domain>/{v1,admin/v1}/<domain>.proto.
 func Scaffold(rootDir, domain string) error {
 	return ScaffoldWithOptions(rootDir, domain, Options{})
 }
@@ -205,8 +205,8 @@ func ScaffoldWithOptions(rootDir, domain string, opts Options) error {
 	}
 
 	dstBase := filepath.ToSlash(filepath.Join("domains", domain))
-	protoDstFile := filepath.ToSlash(filepath.Join("proto", "memoh", domain, "v1", domain+".proto"))
-	adminProtoDstFile := filepath.ToSlash(filepath.Join("proto", "memoh", domain, "admin", "v1", domain+".proto"))
+	protoDstFile := filepath.ToSlash(filepath.Join("api", "proto", "memoh", domain, "v1", domain+".proto"))
+	adminProtoDstFile := filepath.ToSlash(filepath.Join("api", "proto", "memoh", domain, "admin", "v1", domain+".proto"))
 	if err := ensureScaffoldTargetsAbsent(root, dstBase, protoDstFile, adminProtoDstFile); err != nil {
 		return err
 	}
@@ -301,10 +301,10 @@ func copyTemplateTree(root *os.Root, replacer *strings.Replacer, srcBase, dstBas
 }
 
 func writeScaffoldProtos(root *os.Root, replacer *strings.Replacer, protoDstFile, adminProtoDstFile string) error {
-	if err := writeScaffoldProtoFile(root, replacer, "proto/memoh/template/v1/template.proto", fallbackProtoTemplate, protoDstFile); err != nil {
+	if err := writeScaffoldProtoFile(root, replacer, "api/proto/memoh/template/v1/template.proto", fallbackProtoTemplate, protoDstFile); err != nil {
 		return err
 	}
-	return writeScaffoldProtoFile(root, replacer, "proto/memoh/template/admin/v1/template.proto", fallbackAdminProtoTemplate, adminProtoDstFile)
+	return writeScaffoldProtoFile(root, replacer, "api/proto/memoh/template/admin/v1/template.proto", fallbackAdminProtoTemplate, adminProtoDstFile)
 }
 
 func writeScaffoldProtoFile(root *os.Root, replacer *strings.Replacer, srcFile, fallback, dstFile string) error {

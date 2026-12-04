@@ -16,10 +16,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/pquerna/otp/totp"
 
+	iamv1 "github.com/felinics/memoh/v2/api/gen/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/bootstrap"
 	"github.com/felinics/memoh/v2/bootstrap/iamtest"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
-	iamv1 "github.com/felinics/memoh/v2/gen/proto/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 )
 

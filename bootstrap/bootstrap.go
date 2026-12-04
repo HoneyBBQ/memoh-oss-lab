@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
+	commonv1 "github.com/felinics/memoh/v2/api/gen/memoh/common/v1"
 	"github.com/felinics/memoh/v2/domains/iam"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
@@ -22,7 +23,6 @@ import (
 	notifspi "github.com/felinics/memoh/v2/domains/notifications/spi"
 	"github.com/felinics/memoh/v2/domains/site"
 	sitepub "github.com/felinics/memoh/v2/domains/site/public"
-	commonv1 "github.com/felinics/memoh/v2/gen/proto/memoh/common/v1"
 	"github.com/felinics/memoh/v2/kernel/app"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/config"

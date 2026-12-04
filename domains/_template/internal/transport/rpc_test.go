@@ -8,10 +8,10 @@ import (
 
 	"connectrpc.com/connect"
 
+	templateadminv1 "github.com/felinics/memoh/v2/api/gen/memoh/template/admin/v1"
 	"github.com/felinics/memoh/v2/domains/_template/internal/ports"
 	"github.com/felinics/memoh/v2/domains/_template/internal/transport"
 	"github.com/felinics/memoh/v2/domains/_template/public"
-	templateadminv1 "github.com/felinics/memoh/v2/gen/proto/memoh/template/admin/v1"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 )
 

@@ -7,9 +7,9 @@ import (
 
 	"connectrpc.com/connect"
 
+	notificationsadminv1 "github.com/felinics/memoh/v2/api/gen/memoh/notifications/admin/v1"
+	notificationsv1 "github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1"
 	"github.com/felinics/memoh/v2/domains/notifications/public"
-	notificationsadminv1 "github.com/felinics/memoh/v2/gen/proto/memoh/notifications/admin/v1"
-	notificationsv1 "github.com/felinics/memoh/v2/gen/proto/memoh/notifications/v1"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 )

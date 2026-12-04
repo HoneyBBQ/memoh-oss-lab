@@ -2,10 +2,10 @@ version: v2
 clean: true
 plugins:
   - local: ["go", "tool", "protoc-gen-go"]
-    out: gen/proto
+    out: api/gen
     opt:
       - paths=source_relative
   - local: ["go", "tool", "protoc-gen-connect-go"]
-    out: gen/proto
+    out: api/gen
     opt:
       - paths=source_relative

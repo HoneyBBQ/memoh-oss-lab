@@ -12,7 +12,7 @@ formatters:
   exclusions:
     generated: strict
     paths:
-      - ^gen/proto/
+      - ^api/gen/
       - sqlcgen/
   settings:
     gofumpt:
@@ -118,7 +118,7 @@ linters:
   exclusions:
     generated: strict
     paths:
-      - ^gen/proto/
+      - ^api/gen/
       - sqlcgen/
     rules:
       # Internal package helpers are implementation details of this module.
