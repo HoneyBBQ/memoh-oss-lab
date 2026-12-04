@@ -402,7 +402,7 @@ func TestGlobalDomainErrorCodeUniqueness(t *testing.T) {
 func TestAllDevConfigsLoadAndValidateCleanly(t *testing.T) {
 	t.Parallel()
 
-	configsDir := filepath.Join("..", "deploy", "dev", "configs")
+	configsDir := filepath.Join("..", "deploy", "configs")
 	entries, err := os.ReadDir(configsDir)
 	if err != nil {
 		t.Fatalf("read %s: %v", configsDir, err)

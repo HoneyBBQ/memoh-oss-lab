@@ -31,7 +31,7 @@ policy/
 archpolicy/
 tools/
 cmd/seed/
-cmd/config-schema-export/
+tools/configschema/
 domains/_template/
 *_test.go
 *.out

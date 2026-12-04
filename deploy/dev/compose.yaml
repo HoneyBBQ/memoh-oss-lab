@@ -162,7 +162,7 @@ services:
       - "${DEV_ADMIN_PORT:-18081}:18081"
       - "${DEV_INTERNAL_PORT:-19090}:19090"
     volumes:
-      - ./configs/oss.yaml:/etc/memoh/oss.yaml:ro
+      - ../configs/oss.yaml:/etc/memoh/oss.yaml:ro
     command: ["-config", "/etc/memoh/oss.yaml"]
     environment:
       MEMOH_DB__DSN: "postgres://role_app_tenant:app_tenant_dev@postgres:5432/memoh?sslmode=disable"

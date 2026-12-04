@@ -56,7 +56,7 @@ type seedConns struct {
 }
 
 func main() {
-	cfgPath := flag.String("config", "deploy/dev/configs/oss.yaml", "path to OSS YAML configuration file")
+	cfgPath := flag.String("config", "deploy/configs/oss.yaml", "path to OSS YAML configuration file")
 	rawProfile := flag.String("profile", string(profileMinimal), "seed fixture profile (minimal or rich)")
 	jsonOut := flag.Bool("json", false, "output machine-readable JSON credentials and URLs to stdout")
 	flag.Parse()

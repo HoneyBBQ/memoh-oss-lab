@@ -245,10 +245,10 @@ fi
 
 cfg="${CONFIG:-}"
 if [ -z "${cfg}" ]; then
-  if [ -f deploy/dev/configs/oss.local.yaml ]; then
-    cfg="deploy/dev/configs/oss.local.yaml"
+  if [ -f deploy/configs/oss.local.yaml ]; then
+    cfg="deploy/configs/oss.local.yaml"
   else
-    cfg="deploy/dev/configs/oss.yaml"
+    cfg="deploy/configs/oss.yaml"
   fi
 fi
 
@@ -269,10 +269,10 @@ set -euo pipefail
 
 cfg="${CONFIG:-}"
 if [ -z "${cfg}" ]; then
-  if [ -f deploy/dev/configs/oss.local.yaml ]; then
-    cfg="deploy/dev/configs/oss.local.yaml"
+  if [ -f deploy/configs/oss.local.yaml ]; then
+    cfg="deploy/configs/oss.local.yaml"
   else
-    cfg="deploy/dev/configs/oss.yaml"
+    cfg="deploy/configs/oss.yaml"
   fi
 fi
 
@@ -380,10 +380,10 @@ set -euo pipefail
 
 cfg="${CONFIG:-}"
 if [ -z "${cfg}" ]; then
-  if [ -f deploy/dev/configs/oss.local.yaml ]; then
-    cfg="deploy/dev/configs/oss.local.yaml"
+  if [ -f deploy/configs/oss.local.yaml ]; then
+    cfg="deploy/configs/oss.local.yaml"
   else
-    cfg="deploy/dev/configs/oss.yaml"
+    cfg="deploy/configs/oss.yaml"
   fi
 fi
 
@@ -410,10 +410,10 @@ set -euo pipefail
 
 cfg="${CONFIG:-}"
 if [ -z "${cfg}" ]; then
-  if [ -f deploy/dev/configs/oss.local.yaml ]; then
-    cfg="deploy/dev/configs/oss.local.yaml"
+  if [ -f deploy/configs/oss.local.yaml ]; then
+    cfg="deploy/configs/oss.local.yaml"
   else
-    cfg="deploy/dev/configs/oss.yaml"
+    cfg="deploy/configs/oss.yaml"
   fi
 fi
 
@@ -455,10 +455,10 @@ set -euo pipefail
 
 cfg="${CONFIG:-}"
 if [ -z "${cfg}" ]; then
-  if [ -f deploy/dev/configs/oss.local.yaml ]; then
-    cfg="deploy/dev/configs/oss.local.yaml"
+  if [ -f deploy/configs/oss.local.yaml ]; then
+    cfg="deploy/configs/oss.local.yaml"
   else
-    cfg="deploy/dev/configs/oss.yaml"
+    cfg="deploy/configs/oss.yaml"
   fi
 fi
 
@@ -550,15 +550,15 @@ description = "Verify generated sqlc query code has zero drift"
 run = "sqlc diff"
 
 [tasks."config-schema:gen"]
-description = "Export config JSON schemas into deploy/dev/configs/schemas"
+description = "Export config JSON schemas into deploy/configs/schemas"
 sources = [
   "bootstrap/**/*.go",
   "kernel/**/*.go",
   "domains/*/config.go",
-  "cmd/config-schema-export/**/*.go",
+  "tools/configschema/**/*.go",
 ]
-outputs = ["deploy/dev/configs/schemas/**/*.json"]
-run = "go run ./cmd/config-schema-export -out deploy/dev/configs"
+outputs = ["deploy/configs/schemas/**/*.json"]
+run = "go run ./tools/configschema -out deploy/configs"
 
 [tasks."config-schema:check"]
 description = "Verify exported config JSON schemas have zero drift"
@@ -567,8 +567,8 @@ run = '''
 set -euo pipefail
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "${tmpdir}"' EXIT
-go run ./cmd/config-schema-export -out "${tmpdir}"
-diff -ru deploy/dev/configs/schemas "${tmpdir}/schemas"
+go run ./tools/configschema -out "${tmpdir}"
+diff -ru deploy/configs/schemas "${tmpdir}/schemas"
 '''
 
 [tasks."migration:lint"]

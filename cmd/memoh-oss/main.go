@@ -55,7 +55,7 @@ func defaultOSSConfig() bootstrap.AllInOneConfig {
 }
 
 func main() {
-	cfgPath := flag.String("config", "deploy/dev/configs/oss.yaml", "path to Memoh OSS YAML configuration file")
+	cfgPath := flag.String("config", "deploy/configs/oss.yaml", "path to Memoh OSS YAML configuration file")
 	showVersion := flag.Bool("version", false, "print binary build version metadata and exit")
 	flag.Parse()
 

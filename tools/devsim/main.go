@@ -38,7 +38,7 @@ const (
 	defaultMinHTMLScore = 85.0
 	defaultLoadRPS      = 2.0
 	defaultLoadDuration = 30 * time.Second
-	defaultOSSConfig    = "deploy/dev/configs/oss.yaml"
+	defaultOSSConfig    = "deploy/configs/oss.yaml"
 )
 
 var (

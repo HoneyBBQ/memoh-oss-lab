@@ -16,7 +16,7 @@ import (
 func TestOSSConfigAndOfflineAssembly(t *testing.T) {
 	t.Parallel()
 
-	ossYAML := filepath.Join("..", "..", "deploy", "dev", "configs", "oss.yaml")
+	ossYAML := filepath.Join("..", "..", "deploy", "configs", "oss.yaml")
 	cfg, err := config.Load(defaultOSSConfig(), []string{ossYAML}, "")
 	if err != nil {
 		t.Fatalf("load oss.yaml failed: %v", err)

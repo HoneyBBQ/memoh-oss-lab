@@ -1,4 +1,4 @@
-// Command config-schema-export generates deterministic Draft 2020-12 JSON Schemas for pure Open-Source Memoh 2.0 configs offline.
+// Command configschema generates deterministic Draft 2020-12 JSON Schemas for pure Open-Source Memoh 2.0 configs offline.
 package main
 
 import (
@@ -21,11 +21,11 @@ type schemaTarget struct {
 }
 
 func main() {
-	outPath := flag.String("out", "deploy/dev/configs", "output directory for pure OSS config JSON Schemas")
+	outPath := flag.String("out", "deploy/configs", "output directory for pure OSS config JSON Schemas")
 	flag.Parse()
 
 	if err := exportConfigSchemas(*outPath); err != nil {
-		fmt.Fprintf(os.Stderr, "config-schema-export: %v\n", err)
+		fmt.Fprintf(os.Stderr, "configschema: %v\n", err)
 		os.Exit(1)
 	}
 }

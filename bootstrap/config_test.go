@@ -26,7 +26,7 @@ func (m lifecycleTestModule) Close() error {
 func TestAPIConfigValidateRequiresInternalRPCSharedSecretAndRejectsDevDefaultInNonDev(t *testing.T) {
 	t.Parallel()
 
-	ossYAML := filepath.Join("..", "deploy", "dev", "configs", "oss.yaml")
+	ossYAML := filepath.Join("..", "deploy", "configs", "oss.yaml")
 	allCfg, err := config.Load(DefaultAllInOneConfig(), []string{ossYAML}, "")
 	if err != nil {
 		t.Fatalf("load oss.yaml into DefaultAllInOneConfig: %v", err)
@@ -163,7 +163,7 @@ func TestAssemblyLifecycleMethodsHandleNilAndContainerClose(t *testing.T) {
 func TestNonDevConfigRejectsWeakPostgresSSLModeAndWeakSMTPTLSPolicy(t *testing.T) {
 	t.Parallel()
 
-	ossYAML := filepath.Join("..", "deploy", "dev", "configs", "oss.yaml")
+	ossYAML := filepath.Join("..", "deploy", "configs", "oss.yaml")
 	allCfg, err := config.Load(DefaultAllInOneConfig(), []string{ossYAML}, "")
 	if err != nil {
 		t.Fatalf("load oss.yaml: %v", err)
@@ -264,7 +264,7 @@ func TestDiagnosticsAndReflectionFailClosedValidation(t *testing.T) {
 		t.Fatal("expected GRPCReflectionEnabled to default to false on all listeners")
 	}
 
-	ossYAML := filepath.Join("..", "deploy", "dev", "configs", "oss.yaml")
+	ossYAML := filepath.Join("..", "deploy", "configs", "oss.yaml")
 	allCfg, err := config.Load(DefaultAllInOneConfig(), []string{ossYAML}, "")
 	if err != nil {
 		t.Fatalf("load oss.yaml: %v", err)

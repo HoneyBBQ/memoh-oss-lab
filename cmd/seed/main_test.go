@@ -376,7 +376,7 @@ func verifyLiveSeededCredentials(t *testing.T, testDB *dbtest.TestDatabase, rep 
 
 func buildTestAllInOneConfig(t *testing.T, testDB *dbtest.TestDatabase) bootstrap.AllInOneConfig {
 	t.Helper()
-	ossYAML := filepath.Join("..", "..", "deploy", "dev", "configs", "oss.yaml")
+	ossYAML := filepath.Join("..", "..", "deploy", "configs", "oss.yaml")
 	cfg, err := config.Load(bootstrap.DefaultAllInOneConfig(), []string{ossYAML}, "")
 	if err != nil {
 		t.Fatalf("load oss.yaml: %v", err)
@@ -404,7 +404,7 @@ func buildTestAllInOneConfig(t *testing.T, testDB *dbtest.TestDatabase) bootstra
 
 func writeTestDevYAML(t *testing.T, testDB *dbtest.TestDatabase) string {
 	t.Helper()
-	ossYAML := filepath.Join("..", "..", "deploy", "dev", "configs", "oss.yaml")
+	ossYAML := filepath.Join("..", "..", "deploy", "configs", "oss.yaml")
 	raw, err := os.ReadFile(ossYAML)
 	if err != nil {
 		t.Fatalf("read oss.yaml: %v", err)

@@ -324,19 +324,19 @@ func closeInfraPair(ctx context.Context, pg *dbtest.TemplateCluster, rd *rediste
 	wg.Wait()
 }
 
-func resolveOSSDevDir(t *testing.T) string {
+func resolveOSSConfigsDir(t *testing.T) string {
 	t.Helper()
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("resolve harness source directory")
 	}
-	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "deploy", "dev"))
+	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "deploy", "configs"))
 }
 
 func buildStackConfig(t *testing.T, testDB *dbtest.TestDatabase, redisCfg redis.Config, preMigrated bool) Stack {
 	t.Helper()
-	devDir := resolveOSSDevDir(t)
-	all, err := config.Load(bootstrap.DefaultAllInOneConfig(), []string{filepath.Join(devDir, "configs", "oss.yaml")}, "")
+	configsDir := resolveOSSConfigsDir(t)
+	all, err := config.Load(bootstrap.DefaultAllInOneConfig(), []string{filepath.Join(configsDir, "oss.yaml")}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
