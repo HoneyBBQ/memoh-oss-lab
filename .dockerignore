@@ -28,10 +28,8 @@ web/
 docs/
 deploy/
 policy/
-archpolicy/
 tools/
 cmd/seed/
-tools/configschema/
 domains/_template/
 *_test.go
 *.out
@@ -40,7 +38,6 @@ domains/_template/
 *.pem
 *.key
 coverage.out
-Makefile
 README*.md
 CONTRIBUTING.md
 SECURITY.md

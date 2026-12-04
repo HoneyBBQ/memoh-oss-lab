@@ -1,4 +1,4 @@
-// Package harness supplies live PostgreSQL 18 and Redis 8 infrastructure for OSS and Cloud E2E tests
+// Package harness supplies live PostgreSQL 18 and Redis 8 infrastructure for Memoh and host-module E2E tests
 // using a shared pre-migrated template database and per-test Redis key prefixes.
 package harness
 

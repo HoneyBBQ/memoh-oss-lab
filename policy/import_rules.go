@@ -308,7 +308,7 @@ func permittedInternalLayerImport(rel, pkg, owner string, rules Rules) bool {
 	case strings.HasPrefix(rel, "internal/store/"):
 		return !packageWithin(pkg, owner+"/internal/transport")
 	case strings.HasPrefix(rel, "internal/integration/"):
-		return strings.HasSuffix(rel, "_test.go") && !packageWithin(pkg, rawImportPath)
+		return !packageWithin(pkg, rawImportPath) && !isBootstrapImport(pkg, rules)
 	default:
 		return permittedTransportImport(pkg, owner) && !packageWithin(pkg, owner+"/internal/transport")
 	}
@@ -450,6 +450,15 @@ func isPureDomainImport(pkg string, rules Rules) bool {
 func isGeneratedProtoImport(pkg string, rules Rules) bool {
 	for _, mod := range rules.domainModulePrefixes() {
 		if packageWithin(pkg, mod+"/api/gen") {
+			return true
+		}
+	}
+	return false
+}
+
+func isBootstrapImport(pkg string, rules Rules) bool {
+	for _, mod := range rules.domainModulePrefixes() {
+		if packageWithin(pkg, mod+"/bootstrap") {
 			return true
 		}
 	}

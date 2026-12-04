@@ -554,7 +554,7 @@ description = "Export config JSON schemas into deploy/configs/schemas"
 sources = [
   "bootstrap/**/*.go",
   "kernel/**/*.go",
-  "domains/*/config.go",
+  "domains/*/*config*.go",
   "tools/configschema/**/*.go",
 ]
 outputs = ["deploy/configs/schemas/**/*.json"]

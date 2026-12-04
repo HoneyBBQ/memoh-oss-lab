@@ -1,4 +1,4 @@
-// Package main implements the Golden Path domain scaffolding CLI (make new-domain NAME=<domain>).
+// Package main implements the Golden Path domain scaffolding CLI (NAME=<domain> mise run domain:new).
 package main
 
 import (

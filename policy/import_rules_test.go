@@ -28,10 +28,11 @@ func TestDomainLayerAndModuleDBHandleRules(t *testing.T) {
 	}
 
 	cases := []struct {
-		name     string
-		rules    Rules
-		files    map[string]string
-		wantRule string
+		name      string
+		rules     Rules
+		files     map[string]string
+		wantRule  string
+		wantCount int
 	}{
 		{
 			name:  "allows_jobs_importing_kernel_jobs_and_service",
@@ -437,7 +438,7 @@ type Config struct{}
 `,
 			},
 		},
-		// --- Single-domain internal/integration/: test-only, own internals + pgx allowed, raw & cross-domain forbidden ---
+		// --- Single-domain internal/integration/: test-only, own internals + pgx allowed, raw, bootstrap & cross-domain forbidden ---
 		{
 			name:  "integration_allows_test_importing_own_store_and_pgx",
 			rules: ossRules,
@@ -455,10 +456,12 @@ import (
 			rules: ossRules,
 			files: map[string]string{
 				"domains/iam/internal/integration/helper.go": `package integration
+import _ "context"
 type Helper struct{}
 `,
 			},
-			wantRule: ruleIntegrationTestOnly,
+			wantRule:  ruleIntegrationTestOnly,
+			wantCount: 1,
 		},
 		{
 			name:  "integration_rejects_raw_db_import",
@@ -469,6 +472,31 @@ import _ "github.com/felinics/memoh/v2/kernel/db/raw"
 `,
 			},
 			wantRule: "rule4_db_raw_allowlist",
+		},
+		{
+			name:  "integration_rejects_bootstrap_import_oss",
+			rules: ossRules,
+			files: map[string]string{
+				"domains/iam/internal/integration/bad_bootstrap_test.go": `package integration_test
+import _ "github.com/felinics/memoh/v2/bootstrap"
+`,
+			},
+			wantRule:  "rule4_domain_layer_import",
+			wantCount: 1,
+		},
+		{
+			name:  "integration_rejects_bootstrap_import_host",
+			rules: hostRules,
+			files: map[string]string{
+				"domains/billing/internal/integration/bad_bootstrap_test.go": `package integration_test
+import (
+	_ "github.com/example/host/bootstrap"
+	_ "github.com/felinics/memoh/v2/bootstrap"
+)
+`,
+			},
+			wantRule:  "rule4_domain_layer_import",
+			wantCount: 2,
 		},
 		{
 			name:  "integration_rejects_cross_domain_internal_import",
@@ -756,6 +784,11 @@ import (
 			}
 			if !slices.ContainsFunc(got, func(v Violation) bool { return v.Rule == tc.wantRule }) {
 				t.Fatalf("expected violation matching %q, got %v", tc.wantRule, got)
+			}
+			if tc.wantCount > 0 {
+				if len(got) != tc.wantCount || slices.ContainsFunc(got, func(v Violation) bool { return v.Rule != tc.wantRule }) {
+					t.Fatalf("expected exactly %d %q violation(s), got %v", tc.wantCount, tc.wantRule, got)
+				}
 			}
 		})
 	}

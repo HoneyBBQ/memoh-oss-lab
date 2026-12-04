@@ -55,7 +55,7 @@ Thank you for your interest in contributing to Memoh. This guide describes the l
 
 ### Architecture & Boundary Guardrails
 
-- **Domain Layering**: Keep domain logic pure in `internal/domain/`, repository/external contracts in `internal/ports/`, orchestration in `internal/service/<feature>/`, SQL adapters in `internal/store/`, ConnectRPC/HTTP handlers in `internal/transport/`, and background workers in `internal/jobs/`.
+- **Domain Layering**: Keep domain logic pure in `internal/domain/`, repository/external contracts in `internal/ports/`, orchestration in `internal/service/<feature>/`, SQL adapters in `internal/store/`, ConnectRPC/HTTP handlers in `internal/transport/`, background workers in `internal/jobs/`, and optional single-domain integration tests in test-only `internal/integration/`.
 - **Database Safety**: Access PostgreSQL only through `kernel/db` opaque helpers (`WithinTeamTx`, `WithinTeamRead`, `WithinGlobalTx`, `WithinSystemRead`). Never add cross-domain foreign keys or joins; every tenant-scoped table must enforce `ENABLE` and `FORCE ROW LEVEL SECURITY`.
 - **Zero `if dev` & Zero Build Tags**: Never guard dev logic with build tags or environment-name checks inside production packages. Keep seeding and simulation strictly in `cmd/seed` and `tools/devsim`.
 - **Protobuf Contracts**: Declare packages under `memoh.<domain>.v1` or `memoh.<domain>.admin.v1` in `api/proto/` (and cluster-internal S2S protos under `api/proto-internal/memoh/<domain>/<capability>/v1`). Avoid cross-language reserved keywords (`internal`, `private`, `public`, etc.) as package segments and annotate every service/RPC with `memoh.common.v1.service_auth` and `memoh.common.v1.method_auth`.

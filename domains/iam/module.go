@@ -470,7 +470,7 @@ func (m *Module) ListOwnedActiveTeams(ctx context.Context, ownerUserID public.Us
 	return m.teamSvc.ListOwnedActiveTeams(ctx, ownerUserID)
 }
 
-// GetWaitlistEntryByIDGlobal retrieves a waitlist entry by ID for zero-PII event consumers (P1-09).
+// GetWaitlistEntryByIDGlobal retrieves a waitlist entry by ID for zero-PII event consumers.
 func (m *Module) GetWaitlistEntryByIDGlobal(ctx context.Context, entryID uuid.UUID) (public.WaitlistEntry, error) {
 	return m.identitySvc.GetWaitlistEntryByIDGlobal(ctx, entryID)
 }
@@ -523,7 +523,7 @@ func (m *Module) RegisterWorkers(reg *jobs.Registry) {
 // RegisterEventSubscribers registers domain event consumers onto reg.
 func (m *Module) RegisterEventSubscribers(*events.SubscriberRegistry) {}
 
-// RegisterFlags registers IAM feature flag definitions and applies the configured AdmissionMode default (P0-07).
+// RegisterFlags registers IAM feature flag definitions and applies the configured AdmissionMode default.
 func (m *Module) RegisterFlags(reg *flags.Registry) error {
 	if reg == nil {
 		return nil

@@ -1,6 +1,6 @@
 # Domain Golden Path (`domains/_template`)
 
-Use `make new-domain NAME=<domain>` to scaffold a new domain following this uniform 6-axis orthogonal layout.
+Use `NAME=<domain> mise run domain:new` to scaffold a new domain following this uniform 6-axis orthogonal layout.
 
 ## Uniform 6-Axis Orthogonal Directory Layout
 

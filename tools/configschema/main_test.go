@@ -2,36 +2,52 @@ package main
 
 import (
 	"bytes"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/felinics/memoh/v2/bootstrap"
 	"github.com/felinics/memoh/v2/kernel/config"
 )
 
-func TestOSSConfigSchemaExportZeroEEFieldsAndDeterministic(t *testing.T) {
+func TestOSSConfigSchemaExportPropertiesAndDeterministic(t *testing.T) {
 	t.Parallel()
 
-	doc, err := config.BuildJSONSchemaDocument("Test OSS AllInOneConfig", reflect.TypeFor[bootstrap.AllInOneConfig]())
+	doc, err := config.BuildJSONSchemaDocument("Test AllInOneConfig", reflect.TypeFor[bootstrap.AllInOneConfig]())
 	if err != nil {
-		t.Fatalf("BuildSchemaDocument failed: %v", err)
+		t.Fatalf("BuildJSONSchemaDocument failed: %v", err)
 	}
 
 	if doc.Schema != "https://json-schema.org/draft/2020-12/schema" {
 		t.Fatalf("unexpected $schema: %q", doc.Schema)
 	}
-	if _, hasDB := doc.Properties["db"]; !hasDB {
-		t.Fatal("expected single primary db property on OSS AllInOneConfig")
+	wantTopLevelKeys := []string{
+		"admin_db",
+		"admin_http",
+		"admin_rw_db",
+		"cell_id",
+		"db",
+		"diagnostics",
+		"edge",
+		"env",
+		"i18n",
+		"iam",
+		"internal_rpc",
+		"migrator",
+		"notifications",
+		"public_http",
+		"redis",
+		"storage",
+		"telemetry",
+		"worker",
+		"worker_db",
 	}
-	if _, hasMigrator := doc.Properties["migrator"]; !hasMigrator {
-		t.Fatal("expected single migrator property on OSS AllInOneConfig")
-	}
-	if _, hasBilling := doc.Properties["billing"]; hasBilling {
-		t.Fatal("OSS config schema must not contain EE billing property")
+	gotTopLevelKeys := slices.Sorted(maps.Keys(doc.Properties))
+	if !slices.Equal(gotTopLevelKeys, wantTopLevelKeys) {
+		t.Fatalf("AllInOneConfig top-level properties = %v, want %v", gotTopLevelKeys, wantTopLevelKeys)
 	}
 
 	iam := doc.Defs["IamConfig"].Properties
@@ -48,12 +64,6 @@ func TestOSSConfigSchemaExportZeroEEFieldsAndDeterministic(t *testing.T) {
 	tlsPolicy := doc.Defs["NotificationsSMTPConfig"].Properties["tls_policy"]
 	if tlsPolicy == nil || !slices.Equal(tlsPolicy.Enum, []string{"none", "opportunistic", "mandatory"}) {
 		t.Fatalf("expected SMTP tls_policy enum, got %+v", tlsPolicy)
-	}
-	if _, hasAdminRW := doc.Properties["admin_rw_db"]; !hasAdminRW {
-		t.Fatal("expected admin_rw_db property on OSS AllInOneConfig")
-	}
-	if _, hasWorkerDB := doc.Properties["worker_db"]; !hasWorkerDB {
-		t.Fatal("expected worker_db property on OSS AllInOneConfig")
 	}
 
 	dirA := t.TempDir()
@@ -84,9 +94,6 @@ func TestOSSConfigSchemaExportZeroEEFieldsAndDeterministic(t *testing.T) {
 		}
 		if !bytes.Contains(bytesA, []byte(`"writeOnly": true`)) {
 			t.Fatalf("exported schema %s is missing the writeOnly annotation", rel)
-		}
-		if strings.Contains(strings.ToLower(string(bytesA)), "billing") {
-			t.Fatalf("OSS schema %s leaked EE billing field:\n%s", rel, string(bytesA))
 		}
 	}
 }
