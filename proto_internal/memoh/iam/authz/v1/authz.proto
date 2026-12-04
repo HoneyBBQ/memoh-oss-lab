@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package memoh.iam.authz.v1;
+
+import "memoh/common/v1/options.proto";
+
+option go_package = "github.com/felinics/memoh/v2/gen/proto/memoh/iam/authz/v1;iamauthzv1";
+
+message ResolveAccessRequest {
+  string token = 1;
+}
+
+message ResolveAccessResponse {
+  string subject_id = 1;
+}
+
+service AuthzService {
+  option (memoh.common.v1.service_auth) = {plane: PLANE_INTERNAL};
+  rpc ResolveAccess(ResolveAccessRequest) returns (ResolveAccessResponse);
+}

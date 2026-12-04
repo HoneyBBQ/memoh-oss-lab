@@ -1,6 +1,9 @@
+# Public + cluster-internal OSS Protobuf modules.
+# Public/admin contracts live under proto/; S2S internal contracts live under proto_internal/.
 version: v2
 modules:
   - path: proto
+  - path: proto_internal
 lint:
   use:
     - STANDARD

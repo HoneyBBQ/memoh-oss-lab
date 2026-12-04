@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package memoh.iam.v1;
+
+import "memoh/common/v1/options.proto";
+
+option go_package = "github.com/felinics/memoh/v2/gen/proto/memoh/iam/v1;iamv1";
+
+message CreateTeamRequest {
+  string slug = 1;
+}
+
+message CreateTeamResponse {
+  string team_id = 1;
+}
+
+service TeamService {
+  option (memoh.common.v1.service_auth) = {plane: PLANE_CUSTOMER};
+  rpc CreateTeam(CreateTeamRequest) returns (CreateTeamResponse);
+}

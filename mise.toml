@@ -1,0 +1,14 @@
+[tasks.test]
+description = "Run OSS Go tests"
+run = "GOWORK=off go test -race -count=1 ./..."
+
+[tasks."proto:lint"]
+description = "Lint and format-check OSS protos"
+run = """
+buf format -d --exit-code
+buf lint
+"""
+
+[tasks.check]
+description = "Run full standalone OSS checks"
+depends = ["test", "proto:lint"]
