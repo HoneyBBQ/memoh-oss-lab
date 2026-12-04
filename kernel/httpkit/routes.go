@@ -181,6 +181,26 @@ func WebhookVerified[T any](ctx context.Context) (T, bool) {
 	return val, true
 }
 
+// ParseOrigin validates and normalizes an HTTP or HTTPS origin ("scheme://host[:port]")
+// without userinfo, non-root path, query, or fragment components.
+func ParseOrigin(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("empty origin")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", err
+	}
+	if (u.Scheme != SchemeHTTP && u.Scheme != SchemeHTTPS) || u.Host == "" || u.Hostname() == "" || u.User != nil {
+		return "", errors.New("origin must be http://host[:port] or https://host[:port]")
+	}
+	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", errors.New("origin must not include path, query, or fragment")
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host), nil
+}
+
 // Verify supplies fn with the exact body bytes received from the provider.
 func (fn SignatureVerifierFunc) Verify(r *http.Request, rawBody []byte) error {
 	return fn(r, rawBody)
@@ -397,7 +417,7 @@ func validateRedirectSpec(spec RedirectSpec, perm authctx.Permission, handler Re
 
 	allowedOrigins := make(map[string]struct{}, len(spec.AllowedRedirectOrigins))
 	for _, rawOrigin := range spec.AllowedRedirectOrigins {
-		normalized, err := normalizeOrigin(rawOrigin)
+		normalized, err := ParseOrigin(rawOrigin)
 		if err != nil {
 			panic(fmt.Sprintf("httpkit: invalid AllowedRedirectOrigins entry %q: %v", rawOrigin, err))
 		}
@@ -505,24 +525,6 @@ func writeRedirectCookie(w http.ResponseWriter, r *http.Request, cookie *http.Co
 		ck.Path = "/"
 	}
 	http.SetCookie(w, &ck)
-}
-
-func normalizeOrigin(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", errors.New("empty origin")
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil {
-		return "", err
-	}
-	if (u.Scheme != SchemeHTTP && u.Scheme != SchemeHTTPS) || u.Host == "" || u.User != nil {
-		return "", errors.New("origin must be http://host[:port] or https://host[:port]")
-	}
-	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return "", errors.New("origin must not include path, query, or fragment")
-	}
-	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host), nil
 }
 
 func isAllowedRedirectLocation(loc string, allowedOrigins map[string]struct{}) bool {

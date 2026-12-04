@@ -27,6 +27,7 @@ import (
 
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/config"
+	"github.com/felinics/memoh/v2/kernel/httpclient"
 	"github.com/felinics/memoh/v2/kernel/storage"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
@@ -591,14 +592,24 @@ func TestConfigValidateEnv(t *testing.T) {
 	}{
 		{name: "http_endpoint", mutate: func(c *storage.Config) { c.Endpoint = "http://s3.internal:9000" }},
 		{name: "loopback_endpoint", mutate: func(c *storage.Config) { c.Endpoint = "https://127.0.0.1:9000" }},
+		{name: "unspecified_ipv4_endpoint", mutate: func(c *storage.Config) { c.Endpoint = "https://0.0.0.0:9000" }},
+		{name: "unspecified_ipv6_endpoint", mutate: func(c *storage.Config) { c.Endpoint = "https://[::]:9000" }},
 		{name: "localhost_endpoint", mutate: func(c *storage.Config) { c.Endpoint = "https://localhost:9000" }},
 		{name: "ipv6_loopback_endpoint", mutate: func(c *storage.Config) { c.Endpoint = "https://[::1]:9000" }},
 		{name: "http_public_endpoint", mutate: func(c *storage.Config) { c.PublicEndpoint = "http://files.example.com" }},
 		{name: "localhost_public_endpoint", mutate: func(c *storage.Config) { c.PublicEndpoint = "https://localhost:9000" }},
 		{name: "dev_prefix_access_key", mutate: func(c *storage.Config) { c.AccessKeyID = "dev-access-key" }},
 		{name: "project_dev_access_key", mutate: func(c *storage.Config) { c.AccessKeyID = "memoh_dev_access" }},
+		{name: "changeme_access_key", mutate: func(c *storage.Config) { c.AccessKeyID = "changeme" }},
+		{name: "password_access_key", mutate: func(c *storage.Config) { c.AccessKeyID = "password" }},
+		{name: "secret_access_key", mutate: func(c *storage.Config) { c.AccessKeyID = "secret" }},
+		{name: "dummy_access_key", mutate: func(c *storage.Config) { c.AccessKeyID = "dummy" }},
 		{name: "change_me_secret", mutate: func(c *storage.Config) { c.SecretAccessKey = config.NewSecret("secret-change-me") }},
 		{name: "placeholder_secret", mutate: func(c *storage.Config) { c.SecretAccessKey = config.NewSecret("PLACEHOLDER_SECRET") }},
+		{name: "changeme_secret", mutate: func(c *storage.Config) { c.SecretAccessKey = config.NewSecret("changeme") }},
+		{name: "password_secret", mutate: func(c *storage.Config) { c.SecretAccessKey = config.NewSecret("password") }},
+		{name: "secret_literal_secret", mutate: func(c *storage.Config) { c.SecretAccessKey = config.NewSecret("secret") }},
+		{name: "dummy_secret", mutate: func(c *storage.Config) { c.SecretAccessKey = config.NewSecret("dummy") }},
 	}
 	for _, tc := range cases {
 		cfg := validProd()
@@ -606,5 +617,50 @@ func TestConfigValidateEnv(t *testing.T) {
 		if err := cfg.ValidateEnv(false); err == nil {
 			t.Fatalf("case %s: expected ValidateEnv(false) error, got nil", tc.name)
 		}
+	}
+}
+
+func TestConfigResolve(t *testing.T) {
+	t.Parallel()
+
+	def := storage.DefaultConfig()
+	zeroResolved := (storage.Config{}).Resolve()
+	if zeroResolved.Region != def.Region ||
+		zeroResolved.DefaultPresignTTL != def.DefaultPresignTTL ||
+		zeroResolved.MaxPresignTTL != def.MaxPresignTTL ||
+		zeroResolved.MaxUploadBytes != def.MaxUploadBytes ||
+		zeroResolved.HTTP != def.HTTP {
+		t.Fatalf("zero Resolve() = %+v, want defaults %+v", zeroResolved, def)
+	}
+	if err := zeroResolved.ValidateEnv(false); err != nil {
+		t.Fatalf("zero Resolve().ValidateEnv(false) failed: %v", err)
+	}
+
+	partial := storage.Config{
+		Endpoint:            "https://r2.example.com",
+		Bucket:              "prod-assets",
+		AccessKeyID:         "AKIAPRODKEY123456789",
+		SecretAccessKey:     config.NewSecret("prod-real-secret-value-xyz987"),
+		AllowedContentTypes: []string{"image/png"},
+		HTTP: httpclient.Config{
+			Timeout:      30 * time.Second,
+			MaxIdleConns: 5,
+			AllowTLS12:   true,
+		},
+	}
+	resolved := partial.Resolve()
+	partial.AllowedContentTypes[0] = "text/plain"
+
+	if err := resolved.ValidateEnv(false); err != nil {
+		t.Fatalf("partial Resolve().ValidateEnv(false) failed: %v", err)
+	}
+	if resolved.Region != def.Region || resolved.DefaultPresignTTL != def.DefaultPresignTTL || resolved.MaxPresignTTL != def.MaxPresignTTL || resolved.MaxUploadBytes != def.MaxUploadBytes {
+		t.Fatalf("partial Resolve() did not fill default scalar fields: %+v", resolved)
+	}
+	if resolved.HTTP.Timeout != 30*time.Second || !resolved.HTTP.AllowTLS12 || resolved.HTTP.DialTimeout != def.HTTP.DialTimeout || resolved.HTTP.MaxIdleConns != 5 || resolved.HTTP.MaxIdleConnsPerHost != 5 {
+		t.Fatalf("partial Resolve().HTTP = %+v", resolved.HTTP)
+	}
+	if !slices.Equal(resolved.AllowedContentTypes, []string{"image/png"}) {
+		t.Fatalf("partial Resolve().AllowedContentTypes was aliased or altered: %v", resolved.AllowedContentTypes)
 	}
 }

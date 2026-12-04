@@ -20,8 +20,7 @@ func (s *Service) RecordDeliveryFeedback(ctx context.Context, fb notifspi.Delive
 	if s.store == nil {
 		return apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification store is not configured")
 	}
-	writer := s.feedbackWriter()
-	if writer == nil {
+	if s.adminWriter == nil {
 		return apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification admin writer is not configured")
 	}
 	if !isSupportedFeedbackStatus(fb.Status) {
@@ -41,7 +40,7 @@ func (s *Service) RecordDeliveryFeedback(ctx context.Context, fb notifspi.Delive
 		occurredAt = s.now()
 	}
 
-	return writer.WithinGlobalTx(ctx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
+	return s.adminWriter.WithinGlobalTx(ctx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
 		if providerMsgID != "" {
 			if _, err := s.store.UpdateDeliveryStatusByProviderMessageID(txCtx, tx, fb.Status, errCode, providerMsgID); err != nil {
 				return err
@@ -57,13 +56,6 @@ func (s *Service) RecordDeliveryFeedback(ctx context.Context, fb notifspi.Delive
 			CreatedAt:     occurredAt,
 		})
 	})
-}
-
-func (s *Service) feedbackWriter() db.GlobalTransactor {
-	if s.adminWriter != nil {
-		return s.adminWriter
-	}
-	return s.globalTx
 }
 
 func isSupportedFeedbackStatus(status public.DeliveryStatus) bool {

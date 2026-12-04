@@ -44,8 +44,9 @@ const (
 	subWaitlistApproved = "notifications.waitlist_approved"
 	subSecurityAlert    = "notifications.security_alert"
 
-	staffRoleOPS        = "OPS"
-	staffRoleSuperAdmin = "SUPERADMIN"
+	staffRoleOPS              = "OPS"
+	staffRoleSuperAdmin       = "SUPERADMIN"
+	emailProviderBuildTimeout = 5 * time.Second
 )
 
 var (
@@ -81,6 +82,8 @@ type Dependencies struct {
 	LocaleMatcher *i18n.Matcher
 	// MeterProvider optionally overrides the OpenTelemetry MeterProvider used for notifications metrics.
 	MeterProvider metric.MeterProvider
+	// DisableStateMetrics skips observable DB state gauge callback registration while preserving synchronous counters and histograms.
+	DisableStateMetrics bool
 	// TracerProvider optionally overrides the OpenTelemetry TracerProvider used for notifications spans.
 	TracerProvider trace.TracerProvider
 	// Logger optionally supplies a structured logger for notifications workers and metrics.
@@ -127,12 +130,13 @@ func New(cfg Config, deps Dependencies) *Module {
 	st := store.New()
 
 	metricsRec := metrics.New(metrics.Options{
-		MeterProvider: deps.MeterProvider,
-		Logger:        deps.Logger,
-		LeaderPool:    deps.Pool,
-		SystemReader:  deps.SystemReader,
-		GlobalReader:  firstNonNilReader(deps.AdminReader, globalRead),
-		StateReader:   st,
+		MeterProvider:      deps.MeterProvider,
+		Logger:             deps.Logger,
+		LeaderPool:         deps.Pool,
+		SystemReader:       deps.SystemReader,
+		GlobalReader:       deps.AdminReader,
+		StateReader:        st,
+		DisableStateGauges: deps.DisableStateMetrics,
 	})
 
 	emailSvc, inboxSvc, eventsSvc, adminSvc := buildDomainServices(
@@ -150,14 +154,6 @@ func New(cfg Config, deps Dependencies) *Module {
 		handler:  transport.NewHandler(inboxSvc, adminSvc, emailSvc, localeMatcher),
 		now:      deps.Now,
 	}
-}
-
-// WithStaffAuditor wires a fail-closed staff audit enforcer onto the notifications Module.
-func (m *Module) WithStaffAuditor(auditor authctx.AdminAuditor) *Module {
-	if m != nil && m.admin != nil {
-		m.admin.SetStaffAuditor(auditor)
-	}
-	return m
 }
 
 // CriticalDispatcher returns the narrow db.Tx-free CriticalDispatcher contract for peer domains.
@@ -368,7 +364,9 @@ func buildEmailProvider(cfg Config, deps Dependencies) (notifspi.EmailProvider, 
 			return nil, fmt.Errorf("register builtin smtp driver: %w", err)
 		}
 	}
-	return reg.Build(context.Background(), cfg.Provider, cfg.ProviderConfig)
+	buildCtx, cancel := context.WithTimeout(context.Background(), emailProviderBuildTimeout)
+	defer cancel()
+	return reg.Build(buildCtx, cfg.Provider, cfg.ProviderConfig)
 }
 
 func splitPoolHandles(pool *db.Pool) (db.GlobalTransactor, db.GlobalExec, db.GlobalReader, db.ActorReadRunner) {
@@ -407,7 +405,7 @@ func buildDomainServices(
 		LocaleMatcher: localeMatcher,
 		Now:           deps.Now,
 	})
-	adminSvc := buildAdminService(cfg, deps, localeMatcher, st, emailSvc, metricsRec, inboxSvc, globalTx, globalRead, pepper)
+	adminSvc := buildAdminService(cfg, deps, localeMatcher, st, emailSvc, metricsRec, inboxSvc, pepper)
 	return emailSvc, inboxSvc, eventsSvc, adminSvc
 }
 
@@ -530,8 +528,6 @@ func buildAdminService(
 	dispatcher public.DefaultDispatcher,
 	metricsRec *metrics.Recorder,
 	bannerInvalidator admin.BannerInvalidator,
-	globalTx db.GlobalTransactor,
-	globalRead db.GlobalReader,
 	pepper []byte,
 ) *admin.Service {
 	auditor := deps.StaffAuditor
@@ -545,8 +541,6 @@ func buildAdminService(
 	}, admin.Dependencies{
 		AdminRead:         deps.AdminReader,
 		AdminWrite:        deps.AdminWriter,
-		GlobalRead:        globalRead,
-		GlobalTx:          globalTx,
 		Store:             st,
 		Dispatcher:        dispatcher,
 		Users:             deps.Users,
@@ -556,13 +550,4 @@ func buildAdminService(
 		LocaleMatcher:     localeMatcher,
 		Now:               deps.Now,
 	})
-}
-
-func firstNonNilReader(readers ...db.GlobalReader) db.GlobalReader {
-	for _, r := range readers {
-		if r != nil {
-			return r
-		}
-	}
-	return nil
 }

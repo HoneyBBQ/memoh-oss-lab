@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -184,6 +184,27 @@ func New(cfg Config, opts ...Option) (*Client, error) {
 	}, nil
 }
 
+// Resolve returns a copy of c with DefaultConfig values merged over unset fields
+// so callers can normalize partial programmatic configs without reflection zero-checks.
+func (c Config) Resolve() Config {
+	def := DefaultConfig()
+	if strings.TrimSpace(c.Region) == "" {
+		c.Region = def.Region
+	}
+	if c.DefaultPresignTTL == 0 {
+		c.DefaultPresignTTL = def.DefaultPresignTTL
+	}
+	if c.MaxPresignTTL == 0 {
+		c.MaxPresignTTL = def.MaxPresignTTL
+	}
+	if c.MaxUploadBytes == 0 {
+		c.MaxUploadBytes = def.MaxUploadBytes
+	}
+	c.AllowedContentTypes = slices.Clone(c.AllowedContentTypes)
+	c.HTTP = resolveHTTPConfig(c.HTTP, def.HTTP)
+	return c
+}
+
 // Validate enforces endpoint syntax, credential presence, presign TTL bounds, upload size caps, and HTTP transport rules.
 func (c Config) Validate() error {
 	var errs []error
@@ -235,51 +256,18 @@ func appendNonDevEndpointURL(errs *[]error, field, raw string) {
 	if u.Scheme != schemeHTTPS {
 		*errs = append(*errs, fmt.Errorf("storage: %s must use https:// outside dev", field))
 	}
-	if isLoopbackHost(u.Hostname()) {
+	if httpclient.IsLoopbackOrUnspecifiedHost(u.Hostname()) {
 		*errs = append(*errs, fmt.Errorf("storage: %s must not target loopback/localhost outside dev", field))
 	}
 }
 
 func (c Config) appendNonDevCredentialErrors(errs *[]error) {
-	if isDevCredentialValue(c.AccessKeyID) {
+	if strings.TrimSpace(c.AccessKeyID) != "" && config.IsWeakDevSecret(c.AccessKeyID) {
 		*errs = append(*errs, errors.New("storage: access_key_id must not use a dev or placeholder credential outside dev"))
 	}
-	if isDevCredentialValue(c.SecretAccessKey.ExposeSecret()) {
+	if !c.SecretAccessKey.IsEmpty() && config.IsWeakDevSecret(c.SecretAccessKey.ExposeSecret()) {
 		*errs = append(*errs, errors.New("storage: secret_access_key must not use a dev or placeholder credential outside dev"))
 	}
-}
-
-func isDevCredentialValue(raw string) bool {
-	lower := strings.ToLower(strings.TrimSpace(raw))
-	if lower == "" {
-		return false
-	}
-	for _, prefix := range []string{"memoh_dev", "dev-"} {
-		if strings.HasPrefix(lower, prefix) {
-			return true
-		}
-	}
-	for _, token := range []string{"change-me", "placeholder"} {
-		if strings.Contains(lower, token) {
-			return true
-		}
-	}
-	return false
-}
-
-func isLoopbackHost(host string) bool {
-	h := strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
-	if h == "" {
-		return false
-	}
-	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
-		return true
-	}
-	if addr, err := netip.ParseAddr(h); err == nil {
-		addr = addr.Unmap()
-		return addr.IsLoopback() || addr.IsUnspecified()
-	}
-	return false
 }
 
 func (c Config) appendEndpointErrors(errs *[]error) {
@@ -342,6 +330,41 @@ func (c Config) appendLimitErrors(errs *[]error) {
 	}
 
 	*errs = append(*errs, c.HTTP.Validate())
+}
+
+func resolveHTTPConfig(cfg, def httpclient.Config) httpclient.Config {
+	if cfg == (httpclient.Config{}) {
+		return def
+	}
+	if cfg.Timeout == 0 {
+		cfg.Timeout = def.Timeout
+	}
+	if cfg.DialTimeout == 0 {
+		cfg.DialTimeout = def.DialTimeout
+	}
+	if cfg.KeepAlive == 0 {
+		cfg.KeepAlive = def.KeepAlive
+	}
+	if cfg.TLSHandshakeTimeout == 0 {
+		cfg.TLSHandshakeTimeout = def.TLSHandshakeTimeout
+	}
+	if cfg.ResponseHeaderTimeout == 0 {
+		cfg.ResponseHeaderTimeout = def.ResponseHeaderTimeout
+	}
+	if cfg.IdleConnTimeout == 0 {
+		cfg.IdleConnTimeout = def.IdleConnTimeout
+	}
+	if cfg.MaxIdleConns == 0 {
+		cfg.MaxIdleConns = def.MaxIdleConns
+	}
+	if cfg.MaxIdleConnsPerHost == 0 {
+		if cfg.MaxIdleConns > 0 {
+			cfg.MaxIdleConnsPerHost = min(def.MaxIdleConnsPerHost, cfg.MaxIdleConns)
+		} else {
+			cfg.MaxIdleConnsPerHost = def.MaxIdleConnsPerHost
+		}
+	}
+	return cfg
 }
 
 func resolveEndpoints(cfg Config) (*url.URL, *url.URL, error) {

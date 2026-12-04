@@ -175,7 +175,7 @@ func routerOrProbes(router *httpkit.Router) *httpkit.Router {
 }
 
 func adminTrustedOrigins(adminFrontendBaseURL string) []string {
-	if origin, err := parseOrigin(adminFrontendBaseURL); err == nil {
+	if origin, err := httpkit.ParseOrigin(adminFrontendBaseURL); err == nil {
 		return []string{origin}
 	}
 	return nil

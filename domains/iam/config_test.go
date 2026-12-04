@@ -223,6 +223,43 @@ func TestConfigValidate(t *testing.T) {
 			t.Errorf("custom_roles case %s: expected validation error, got nil", tc.name)
 		}
 	}
+
+	// Malformed Apple PrivateKeyPEM MUST be rejected by Config.Validate().
+	badApple := cfg
+	badApple.OAuth.Apple = iam.AppleOAuthConfig{
+		Enabled:       true,
+		IssuerURL:     "https://appleid.apple.com",
+		ClientID:      "com.memoh.web",
+		TeamID:        "TEAM123456",
+		KeyID:         "KEY1234567",
+		PrivateKeyPEM: config.NewSecret("not-a-valid-pem-private-key"),
+	}
+	if err := badApple.Validate(); err == nil {
+		t.Fatal("expected malformed Apple private_key_pem to fail Config.Validate()")
+	}
+
+	// Malformed BreakGlass token_sha256_hex MUST be rejected by Config.Validate().
+	for _, tc := range []struct {
+		name string
+		hex  string
+	}{
+		{"non_hex", "zzzz-not-hex"},
+		{"wrong_length", "deadbeef"},
+		{"empty", ""},
+	} {
+		badBG := cfg
+		badBG.StaffAuth.BreakGlass = iam.BreakGlassConfig{
+			Enabled: true,
+			Accounts: []iam.BreakGlassAccountConfig{{
+				Email:          "ops-breakglass@example.com",
+				DisplayName:    "Emergency Ops",
+				TokenSHA256Hex: tc.hex,
+			}},
+		}
+		if err := badBG.Validate(); err == nil {
+			t.Errorf("break-glass case %s: expected validation error, got nil", tc.name)
+		}
+	}
 }
 
 func TestConfigValidateEnv(t *testing.T) {

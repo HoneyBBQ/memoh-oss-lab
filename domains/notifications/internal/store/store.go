@@ -671,7 +671,12 @@ func (s *Store) ListDeliveries(ctx context.Context, r db.GlobalReader, query por
 	for _, row := range rows {
 		meta := make(map[string]string)
 		if len(row.TemplateMeta) > 0 {
-			_ = json.Unmarshal(row.TemplateMeta, &meta)
+			if unmarshalErr := json.Unmarshal(row.TemplateMeta, &meta); unmarshalErr != nil {
+				return nil, apperr.Wrap(unmarshalErr, apperr.KindInternal, public.CodeStoreFailed, "corrupt notification delivery template_meta payload")
+			}
+			if meta == nil {
+				meta = make(map[string]string)
+			}
 		}
 		out = append(out, public.DeliveryRecord{
 			CreatedAt:         row.CreatedAt,

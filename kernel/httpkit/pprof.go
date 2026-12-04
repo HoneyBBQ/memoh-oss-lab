@@ -6,10 +6,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/pprof"
-	"net/netip"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/felinics/memoh/v2/kernel/httpclient"
 )
 
 const (
@@ -89,7 +90,7 @@ func (c DiagnosticsConfig) ValidateEnv(isDev bool) error {
 	if err != nil {
 		return err
 	}
-	if !isDev && !isExplicitLoopbackHost(host) {
+	if !isDev && !httpclient.IsLoopbackHost(host) {
 		return fmt.Errorf("httpkit: pprof_addr %q must bind explicitly to a loopback host outside dev", addr)
 	}
 	return nil
@@ -114,16 +115,4 @@ func parsePprofHost(addr string) (string, error) {
 		return "", fmt.Errorf("httpkit: invalid pprof_addr %q port %q: %w", addr, port, err)
 	}
 	return host, nil
-}
-
-func isExplicitLoopbackHost(host string) bool {
-	trimmed := strings.TrimSpace(host)
-	if trimmed == "" {
-		return false
-	}
-	if strings.EqualFold(trimmed, hostLocalhost) {
-		return true
-	}
-	addr, err := netip.ParseAddr(trimmed)
-	return err == nil && addr.IsLoopback()
 }

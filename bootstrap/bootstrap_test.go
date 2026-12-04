@@ -20,6 +20,8 @@ import (
 
 	"connectrpc.com/connect"
 	"connectrpc.com/grpcreflect"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -32,12 +34,14 @@ import (
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/authz/v1/iamauthzv1connect"
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
+	notificationsadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/admin/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/admin/v1/notificationsadminv1connect"
 	sitev1 "github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1/sitev1connect"
 	"github.com/felinics/memoh/v2/bootstrap"
 	"github.com/felinics/memoh/v2/domains/iam"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
+	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
 	"github.com/felinics/memoh/v2/domains/notifications"
 	notifpub "github.com/felinics/memoh/v2/domains/notifications/public"
 	notifspi "github.com/felinics/memoh/v2/domains/notifications/spi"
@@ -59,6 +63,15 @@ var reValidOperationID = regexp.MustCompile(`^[a-z][a-zA-Z0-9]*(-[a-z0-9]+)*$`)
 type credentialResolverFunc func(context.Context, iampub.CredentialRequest) (authctx.AuthContext, error)
 
 type staffResolverFunc func(context.Context, string) (authctx.AuthContext, error)
+
+type stubWorkerCloser struct {
+	closed atomic.Int32
+}
+
+type overlayStaffAuditorStub struct {
+	calls atomic.Int32
+	err   error
+}
 
 func TestOfflineRouterRegistrarAndWorkerContracts(t *testing.T) {
 	t.Parallel()
@@ -1393,5 +1406,139 @@ func TestNewHTTPServersReflectionAndPprofConfigDriven(t *testing.T) {
 		if !slices.Contains(names, tc.wantService) {
 			t.Fatalf("%s reflection ListServices = %v, want to contain %s", tc.name, names, tc.wantService)
 		}
+	}
+}
+
+func (s *stubWorkerCloser) Close() error {
+	s.closed.Add(1)
+	return nil
+}
+
+func TestAssembleWorkersReturnsClosableAssemblyWithoutDuplicateStateGauges(t *testing.T) {
+	t.Parallel()
+
+	var nilWA *bootstrap.WorkerAssembly
+	if err := nilWA.Close(); err != nil {
+		t.Fatalf("nil WorkerAssembly.Close failed: %v", err)
+	}
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.WithoutCancel(t.Context())) })
+
+	asm, err := bootstrap.AssembleWithExtension(
+		bootstrap.DefaultAPIConfig(),
+		bootstrap.InfraDeps{MeterProvider: mp},
+		bootstrap.Extension{},
+	)
+	if err != nil {
+		t.Fatalf("AssembleWithExtension: %v", err)
+	}
+
+	closer := &stubWorkerCloser{}
+	wa, err := bootstrap.AssembleWorkersWithExtension(
+		bootstrap.InfraDeps{MeterProvider: mp},
+		bootstrap.Extension{Modules: []any{closer}},
+	)
+	if err != nil {
+		t.Fatalf("AssembleWorkersWithExtension: %v", err)
+	}
+	if wa == nil || wa.Registry == nil {
+		t.Fatal("expected non-nil WorkerAssembly and Registry")
+	}
+	for _, wantQueue := range []string{
+		bootstrap.DomainEventsQueue,
+		notifpub.CriticalQueue,
+		notifpub.DefaultQueue,
+	} {
+		if wa.Registry.Queues()[wantQueue] <= 0 {
+			t.Fatalf("expected queue %q registered on WorkerAssembly.Registry, got %v", wantQueue, wa.Registry.Queues())
+		}
+	}
+
+	// Closing the API assembly while WorkerAssembly is still open must leave zero observable state gauges
+	// on the shared MeterProvider (proving worker assembly does not double-register state gauges).
+	if err := asm.Close(); err != nil {
+		t.Fatalf("asm.Close: %v", err)
+	}
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &rm); err != nil {
+		t.Fatalf("Collect after asm.Close: %v", err)
+	}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			switch m.Name {
+			case "notifications.suppressions.active", "notifications.announcements.active",
+				"iam.waitlist.entries", "iam.waitlist.oldest_waiting_age_seconds", "iam.teams.count":
+				t.Fatalf("unexpected duplicate state gauge %s registered by WorkerAssembly", m.Name)
+			}
+		}
+	}
+
+	// Closing WorkerAssembly releases container-owned extension modules cleanly.
+	if err := wa.Close(); err != nil {
+		t.Fatalf("wa.Close: %v", err)
+	}
+	if got := closer.closed.Load(); got != 1 {
+		t.Fatalf("extension module Close calls = %d, want 1", got)
+	}
+}
+
+func (a *overlayStaffAuditorStub) WithAdminAuditScope(_ context.Context, _ authctx.AdminAuditInput, _ func(context.Context) error) error {
+	a.calls.Add(1)
+	return a.err
+}
+
+func TestBuildOverlayStaffAuditorPropagatesImmutablyToNotifications(t *testing.T) {
+	t.Parallel()
+
+	cfg := bootstrap.DefaultAPIConfig()
+	cfg.Env = "local"
+	cfg.Edge.AllowLocalPlainHTTP = true
+	cfg.Notifications.JobPayloadEncryptionKey = config.NewSecret("test-notifications-job-payload-key-0123")
+
+	auditor := &overlayStaffAuditorStub{
+		err: apperr.New(apperr.KindPermissionDenied, "audit.overlay_rejected", "overlay auditor intercepted"),
+	}
+	asm, err := bootstrap.AssembleWithExtension(cfg, bootstrap.InfraDeps{}, bootstrap.Extension{
+		BuildOverlay: func(bootstrap.CoreRuntime) bootstrap.Extension {
+			return bootstrap.Extension{
+				IAM: iamspi.Extension{StaffAuditor: auditor},
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("AssembleWithExtension: %v", err)
+	}
+	t.Cleanup(func() { _ = asm.Close() })
+
+	adminEdge := httpkit.DefaultEdgeConfig()
+	adminEdge.AllowLocalPlainHTTP = true
+	adminSrv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(
+		asm.AdminRouter,
+		adminEdge,
+		httpkit.AuthenticatorFunc(func(*http.Request) (authctx.AuthContext, error) {
+			return authctx.AuthContext{
+				Plane:          authctx.PlaneStaff,
+				CredentialKind: authctx.CredentialStaffSession,
+				ActorID:        uuid.NewV7(),
+				StaffRole:      iampub.StaffOps,
+				Permissions:    []authctx.Permission{authctx.StaffReadOnly, notifpub.PermStaffWrite},
+			}, nil
+		}),
+		nil,
+	))
+	adminSrv.Start()
+
+	client := notificationsadminv1connect.NewNotificationServiceClient(adminSrv.Client(), adminSrv.URL)
+	_, callErr := client.SendOperationalNotice(t.Context(), connect.NewRequest(&notificationsadminv1.SendOperationalNoticeRequest{
+		Title:           "Overlay Audit Probe",
+		MarkdownBody:    "Body",
+		RecipientEmails: []string{"ops@example.com"},
+		IdempotencyKey:  "overlay-audit-probe-1",
+		Reason:          "CHG-9999 verify overlay staff auditor",
+	}))
+	if connect.CodeOf(callErr) != connect.CodePermissionDenied || auditor.calls.Load() != 1 {
+		t.Fatalf("expected overlay StaffAuditor to intercept Notifications RPC once: calls=%d err=%v", auditor.calls.Load(), callErr)
 	}
 }

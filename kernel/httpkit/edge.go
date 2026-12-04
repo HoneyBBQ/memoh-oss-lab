@@ -26,6 +26,7 @@ import (
 
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
+	"github.com/felinics/memoh/v2/kernel/httpclient"
 	"github.com/felinics/memoh/v2/kernel/i18n"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
@@ -55,9 +56,6 @@ const (
 	corsExposedHeaders       = "X-Request-Id, X-Trace-Id, Retry-After, Connect-Content-Encoding, Connect-Accept-Encoding"
 
 	upgradeWebSocket = "websocket"
-	hostLocalhost    = "localhost"
-	loopbackIPv4     = "127.0.0.1"
-	loopbackIPv6     = "::1"
 
 	httpkitInstrumentationName = "github.com/felinics/memoh/v2/kernel/httpkit"
 	metricHTTPServerPanics     = "http.server.panics"
@@ -907,12 +905,7 @@ func isLocalPlainHTTP(r *http.Request) bool {
 	if !ok || !remoteAddr.IsLoopback() {
 		return false
 	}
-	host := strings.TrimSpace(r.Host)
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	host = strings.Trim(host, "[]")
-	return strings.EqualFold(host, hostLocalhost) || host == loopbackIPv4 || host == loopbackIPv6
+	return httpclient.IsLoopbackHost(r.Host)
 }
 
 func (s *statusRecorder) WriteHeader(code int) {

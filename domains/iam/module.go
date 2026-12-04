@@ -86,7 +86,7 @@ type Dependencies struct {
 	// AdminReader is the isolated read-only PostgreSQL handle (role_admin_ro) for staff read endpoints.
 	AdminReader db.GlobalReader
 	// AdminWriter is the isolated read-write PostgreSQL transactor (role_admin_rw) for staff auth and admin mutations.
-	// When nil, defaults to Pool.
+	// When nil, staff auth and admin mutations fail closed instead of falling back to Pool.
 	AdminWriter db.Transactor
 	// SystemReader executes cross-tenant read-only queries under role_system_ro for background consumers.
 	// Must be backed by a worker pool holding role_system_ro; nil leaves role_system_ro reads disabled.
@@ -112,6 +112,8 @@ type Dependencies struct {
 	LocaleMatcher *i18n.Matcher
 	// MeterProvider optionally overrides the OpenTelemetry MeterProvider used for IAM metrics.
 	MeterProvider metric.MeterProvider
+	// DisableStateMetrics skips observable DB state gauge callback registration while preserving synchronous counters and histograms.
+	DisableStateMetrics bool
 	// TracerProvider optionally overrides the OpenTelemetry TracerProvider used for IAM spans.
 	TracerProvider trace.TracerProvider
 	// Logger optionally supplies a structured logger for IAM diagnostics and security warnings.
@@ -213,9 +215,6 @@ func resolveInfra(deps Dependencies) resolvedInfra {
 		out.globalTx = deps.Pool
 		out.globalRead = deps.Pool
 		out.globalExec = deps.Pool
-		if out.adminWriter == nil {
-			out.adminWriter = deps.Pool
-		}
 	}
 	if out.limiter == nil && deps.Redis != nil && deps.Redis.Raw() != nil {
 		out.limiter = redis.NewRateLimiter(deps.Redis)
@@ -234,7 +233,7 @@ func resolveInfra(deps Dependencies) resolvedInfra {
 
 func initMetricsRecorder(deps Dependencies, reader ports.StateMetricsReader) *metrics.Recorder {
 	var sampler metrics.Sampler
-	if reader != nil {
+	if reader != nil && !deps.DisableStateMetrics {
 		switch {
 		case deps.SystemReader != nil:
 			sampler = func(ctx context.Context) (ports.StateMetricsSnapshot, error) {

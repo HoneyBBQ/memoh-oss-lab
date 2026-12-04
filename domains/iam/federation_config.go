@@ -253,7 +253,7 @@ func validateAppleConfig(a AppleOAuthConfig) error {
 	if err := validateAuthURL("Apple issuer", a.IssuerURL, true); err != nil {
 		return err
 	}
-	if a.ClientID == "" || a.TeamID == "" || a.KeyID == "" {
+	if strings.TrimSpace(a.ClientID) == "" || strings.TrimSpace(a.TeamID) == "" || strings.TrimSpace(a.KeyID) == "" {
 		return errors.New("iam: Apple client_id, team_id and key_id are required")
 	}
 	if _, err := oauthprov.ParseAppleKey(a.PrivateKeyPEM); err != nil {

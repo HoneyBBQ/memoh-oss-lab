@@ -40,7 +40,10 @@ func buildFederationWiring(
 	logger *slog.Logger,
 	nowFn func() time.Time,
 ) (*iamspi.IdentityProviderRegistry, shared.FederationSettings, transport.Options) {
-	reg, _ := iamspi.NewIdentityProviderRegistry()
+	reg, err := iamspi.NewIdentityProviderRegistry()
+	if err != nil {
+		panic(fmt.Sprintf("iam: init identity provider registry: %v", err))
+	}
 	common := oauthprov.CommonOptions{
 		HTTP: cfg.OutboundHTTP, MeterProvider: mp, TracerProvider: tp, Logger: logger, Now: nowFn,
 	}
@@ -100,15 +103,17 @@ func registerBuiltInProviders(reg *iamspi.IdentityProviderRegistry, cfg Config, 
 		}))
 	}
 	if a := cfg.OAuth.Apple; a.Enabled {
-		if key, err := oauthprov.ParseAppleKey(a.PrivateKeyPEM); err == nil {
-			register(oauthprov.NewApple(oauthprov.AppleConfig{
-				Issuer: a.IssuerURL, ClientID: a.ClientID,
-				RedirectURL: cfg.PublicBaseURL + transport.CustomerOAuthPath + "/" + providerApple + oauthCallbackSuffix,
-				TeamID:      a.TeamID, KeyID: a.KeyID, PrivateKey: key,
-				AllowedAuthorizeOrigins: a.AllowedAuthorizeOrigins, AllowedSigningAlgs: a.AllowedSigningAlgs,
-				CommonOptions: common,
-			}))
+		key, err := oauthprov.ParseAppleKey(a.PrivateKeyPEM)
+		if err != nil {
+			panic(fmt.Sprintf("iam: invalid Apple private key: %v", err))
 		}
+		register(oauthprov.NewApple(oauthprov.AppleConfig{
+			Issuer: a.IssuerURL, ClientID: a.ClientID,
+			RedirectURL: cfg.PublicBaseURL + transport.CustomerOAuthPath + "/" + providerApple + oauthCallbackSuffix,
+			TeamID:      a.TeamID, KeyID: a.KeyID, PrivateKey: key,
+			AllowedAuthorizeOrigins: a.AllowedAuthorizeOrigins, AllowedSigningAlgs: a.AllowedSigningAlgs,
+			CommonOptions: common,
+		}))
 	}
 	if o := cfg.StaffAuth.OIDC; o.Enabled {
 		register(oauthprov.NewOIDC(oauthprov.OIDCConfig{
@@ -138,11 +143,14 @@ func parseBreakGlassAccounts(cfg BreakGlassConfig) (bool, []ports.BreakGlassAcco
 	if !cfg.Enabled {
 		return false, nil
 	}
+	if len(cfg.Accounts) == 0 {
+		panic("iam: break-glass enabled without accounts")
+	}
 	accounts := make([]ports.BreakGlassAccount, 0, len(cfg.Accounts))
-	for _, account := range cfg.Accounts {
+	for i, account := range cfg.Accounts {
 		digest, err := hex.DecodeString(account.TokenSHA256Hex)
 		if err != nil || len(digest) != sha256.Size {
-			return false, nil
+			panic(fmt.Sprintf("iam: invalid break-glass account[%d] token_sha256_hex: must be a 64-char hex SHA-256 digest", i))
 		}
 		accounts = append(accounts, ports.BreakGlassAccount{
 			Email:       strings.ToLower(strings.TrimSpace(account.Email)),

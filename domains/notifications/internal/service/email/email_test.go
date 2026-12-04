@@ -859,6 +859,25 @@ func TestRecordDeliveryFeedbackUpdatesStatusAndSuppressesViaAdminWriter(t *testi
 	}); err == nil {
 		t.Fatal("expected feedback with neither provider_message_id nor recipient_email to fail")
 	}
+
+	// 7. Missing AdminWriter MUST fail closed and never silently fall back to GlobalTx (role_app_tenant).
+	svcNoAdmin := email.New(email.Options{
+		SuppressionPepper: pepper,
+	}, email.Dependencies{
+		GlobalTx: globalTx,
+		Store:    st,
+		Now:      func() time.Time { return now },
+	})
+	err := svcNoAdmin.RecordDeliveryFeedback(t.Context(), notifspi.DeliveryFeedback{
+		Provider:          "resend",
+		ProviderMessageID: "msg-delivered",
+		Status:            public.DeliveryDelivered,
+		OccurredAt:        now,
+	})
+	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
+	if globalTx.GlobalCalls != 0 {
+		t.Fatalf("RecordDeliveryFeedback must not fall back to GlobalTx, got %d calls", globalTx.GlobalCalls)
+	}
 }
 
 func TestEnqueueDefaultBatchRendersOperationalNoticeAndEnqueuesAtomically(t *testing.T) {

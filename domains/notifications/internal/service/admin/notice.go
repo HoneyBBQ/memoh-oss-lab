@@ -122,7 +122,7 @@ func (s *Service) dispatchAuditedOperationalNotice(
 	msgs []public.DefaultEmailMessage,
 	prepared []jobs.BatchItem,
 ) error {
-	if txBatch, ok := s.dispatcher.(txBatchDefaultDispatcher); ok && s.writerHandle() != nil {
+	if txBatch, ok := s.dispatcher.(txBatchDefaultDispatcher); ok && s.adminWrite != nil {
 		return s.runAuditedGlobalTx(ctx, auditIn, func(txCtx context.Context, tx db.GlobalTx) error {
 			if len(prepared) == 0 {
 				return nil

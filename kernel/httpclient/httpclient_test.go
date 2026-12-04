@@ -622,25 +622,48 @@ func TestIsBlockedIPAndIsLoopbackHost(t *testing.T) {
 		if !httpclient.IsLoopbackHost(host) {
 			t.Errorf("IsLoopbackHost(%q) = false, want true", host)
 		}
+		if !httpclient.IsLoopbackOrUnspecifiedHost(host) {
+			t.Errorf("IsLoopbackOrUnspecifiedHost(%q) = false, want true", host)
+		}
+	}
+
+	unspecifiedHosts := []string{
+		"0.0.0.0",
+		"0.0.0.0:6379",
+		"::",
+		"[::]",
+		"[::]:6379",
+		"::ffff:0.0.0.0",
+		"[::ffff:0.0.0.0]:9000",
+	}
+	for _, host := range unspecifiedHosts {
+		if httpclient.IsLoopbackHost(host) {
+			t.Errorf("IsLoopbackHost(%q) = true, want false", host)
+		}
+		if !httpclient.IsLoopbackOrUnspecifiedHost(host) {
+			t.Errorf("IsLoopbackOrUnspecifiedHost(%q) = false, want true", host)
+		}
 	}
 
 	nonLoopbackHosts := []string{
 		"",
 		"   ",
+		":6379",
 		"example.com",
 		"example.com:443",
 		"localhost.example.com",
 		"notlocalhost",
 		"10.0.0.1",
 		"169.254.169.254",
-		"0.0.0.0",
-		"::",
 		"1.1.1.1:443",
 		"[2606:4700:4700::1111]:443",
 	}
 	for _, host := range nonLoopbackHosts {
 		if httpclient.IsLoopbackHost(host) {
 			t.Errorf("IsLoopbackHost(%q) = true, want false", host)
+		}
+		if httpclient.IsLoopbackOrUnspecifiedHost(host) {
+			t.Errorf("IsLoopbackOrUnspecifiedHost(%q) = true, want false", host)
 		}
 	}
 }

@@ -51,14 +51,15 @@ var _ ports.MetricsRecorder = (*Recorder)(nil)
 
 // Options configures OpenTelemetry instrumentation and optional leader-elected DB state polling.
 type Options struct {
-	MeterProvider metric.MeterProvider
-	Logger        *slog.Logger
-	StateReader   ports.StateMetricsReader
-	SystemReader  db.SystemReadRunner
-	GlobalReader  db.GlobalReader
-	LeaderPool    *db.Pool
-	PollInterval  time.Duration
-	QueryTimeout  time.Duration
+	MeterProvider      metric.MeterProvider
+	Logger             *slog.Logger
+	StateReader        ports.StateMetricsReader
+	SystemReader       db.SystemReadRunner
+	GlobalReader       db.GlobalReader
+	LeaderPool         *db.Pool
+	PollInterval       time.Duration
+	QueryTimeout       time.Duration
+	DisableStateGauges bool
 }
 
 // Recorder implements ports.MetricsRecorder and owns notifications OTel instruments and state gauge polling.
@@ -100,21 +101,23 @@ func New(opts Options) *Recorder {
 	}
 	r.initInstruments(meter, opts.Logger)
 
-	pollInterval := opts.PollInterval
-	if pollInterval <= 0 {
-		pollInterval = defaultStatePollInterval
+	if !opts.DisableStateGauges {
+		pollInterval := opts.PollInterval
+		if pollInterval <= 0 {
+			pollInterval = defaultStatePollInterval
+		}
+		queryTimeout := opts.QueryTimeout
+		if queryTimeout <= 0 {
+			queryTimeout = defaultStatePollQueryTimeout
+		}
+		r.statePoller = telemetry.NewPolledSnapshot(
+			pollInterval,
+			queryTimeout,
+			opts.Logger,
+			r.sampleStateMetrics,
+		)
+		r.stateReg = r.registerStateGauges(meter, opts.Logger)
 	}
-	queryTimeout := opts.QueryTimeout
-	if queryTimeout <= 0 {
-		queryTimeout = defaultStatePollQueryTimeout
-	}
-	r.statePoller = telemetry.NewPolledSnapshot(
-		pollInterval,
-		queryTimeout,
-		opts.Logger,
-		r.sampleStateMetrics,
-	)
-	r.stateReg = r.registerStateGauges(meter, opts.Logger)
 	return r
 }
 

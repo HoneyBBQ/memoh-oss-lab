@@ -108,4 +108,16 @@ func TestWorkerInfraDepsDoesNotPromoteTenantPoolToSystemReader(t *testing.T) {
 	if withWorker.Pool != workerPool || withWorker.WorkerPool != workerPool || withWorker.SystemReader != workerPool {
 		t.Fatalf("expected dedicated workerPool wired across Pool/WorkerPool/SystemReader")
 	}
+
+	// Offline worker assembly returns a closable WorkerAssembly cleanly.
+	workerAsm, err := bootstrap.AssembleWorkers(buildOSSWorkerInfraDeps(cfg, nil, &ossRuntimeDeps{}, nil))
+	if err != nil {
+		t.Fatalf("AssembleWorkers failed: %v", err)
+	}
+	if workerAsm == nil || workerAsm.Registry == nil {
+		t.Fatal("expected non-nil WorkerAssembly and Registry")
+	}
+	if err := workerAsm.Close(); err != nil {
+		t.Fatalf("workerAsm.Close failed: %v", err)
+	}
 }

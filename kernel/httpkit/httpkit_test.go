@@ -726,3 +726,46 @@ func TestRegisterRedirectMaxBodyBytesEnforcesLimitAndReturns413(t *testing.T) {
 		}
 	}
 }
+
+func TestParseOrigin(t *testing.T) {
+	t.Parallel()
+
+	valid := []struct {
+		raw  string
+		want string
+	}{
+		{raw: "https://app.example.com", want: "https://app.example.com"},
+		{raw: "  HTTPS://App.Example.COM:8443/  ", want: "https://app.example.com:8443"},
+		{raw: "http://localhost:3000", want: "http://localhost:3000"},
+		{raw: "http://[::1]:8080/", want: "http://[::1]:8080"},
+	}
+	for _, tc := range valid {
+		got, err := httpkit.ParseOrigin(tc.raw)
+		if err != nil {
+			t.Errorf("ParseOrigin(%q) failed: %v", tc.raw, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("ParseOrigin(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"   ",
+		"ftp://example.com",
+		"https://",
+		"https://:443",
+		"https://user:pass@example.com",
+		"https://example.com/path",
+		"https://example.com?a=1",
+		"https://example.com?",
+		"https://example.com#frag",
+		"not-a-url",
+	}
+	for _, raw := range invalid {
+		if got, err := httpkit.ParseOrigin(raw); err == nil {
+			t.Errorf("ParseOrigin(%q) = %q, want error", raw, got)
+		}
+	}
+}

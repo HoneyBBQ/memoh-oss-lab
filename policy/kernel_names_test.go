@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"testing"
 	"unicode"
 
 	"github.com/felinics/memoh/v2/policy"
@@ -55,8 +56,24 @@ var (
 		"waitlist",
 		"sandbox",
 		"sandboxes",
+		"memoh_dev",
 	}
 )
+
+func TestKernelNamesForbidsMemohDevLiteral(t *testing.T) {
+	t.Parallel()
+
+	for _, bad := range []string{"memoh_dev", "memoh_dev_access", "MEMOH_DEV_KEY", "prefix-memoh_dev"} {
+		if term, forbidden := findForbiddenKernelStringLiteral(bad); !forbidden || term != "memoh_dev" {
+			t.Errorf("findForbiddenKernelStringLiteral(%q) = (%q, %v), want (\"memoh_dev\", true)", bad, term, forbidden)
+		}
+	}
+	for _, allowed := range []string{"X-Memoh-Team-ID", "X-Memoh-Internal-Token", "github.com/felinics/memoh/v2/kernel/storage", "memoh.crypto.keyring.v1"} {
+		if term, forbidden := findForbiddenKernelStringLiteral(allowed); forbidden {
+			t.Errorf("findForbiddenKernelStringLiteral(%q) = (%q, true), want allowed", allowed, term)
+		}
+	}
+}
 
 // --- Rule 1: kernel/ zero business nouns ---
 
@@ -148,9 +165,16 @@ func findForbiddenKernelStringLiteral(s string) (string, bool) {
 			return prefix, true
 		}
 	}
-	for _, tok := range policy.SplitIdentifierTokens(s) {
-		if slices.Contains(forbiddenKernelLiteralTokens, tok) {
-			return tok, true
+	tokens := policy.SplitIdentifierTokens(s)
+	for _, forbidden := range forbiddenKernelLiteralTokens {
+		if strings.ContainsRune(forbidden, '_') {
+			if containsBoundaryPrefix(lower, forbidden) {
+				return forbidden, true
+			}
+			continue
+		}
+		if slices.Contains(tokens, forbidden) {
+			return forbidden, true
 		}
 	}
 	return "", false

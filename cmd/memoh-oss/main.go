@@ -296,7 +296,50 @@ func serveOSSRuntime(ctx context.Context, cfg bootstrap.AllInOneConfig, logger *
 	cfg.Worker.TracerProvider = deps.tp
 	apiCfg := cfg.ToAPIConfig()
 	//nolint:contextcheck // AssembleWithExtension wires synchronous module constructors that do not accept a request context.
-	asm, err := bootstrap.AssembleWithExtension(
+	asm, err := assembleOSSAPIAssembly(apiCfg, cfg, logger, deps)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = asm.Close() }()
+
+	//nolint:contextcheck // AssembleWorkers wires synchronous module constructors that do not accept a request context.
+	workerAsm, err := assembleOSSWorkerAssembly(cfg, logger, deps)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = workerAsm.Close() }()
+
+	bgCtx, cancelBG := context.WithCancel(ctx)
+	var bgWG sync.WaitGroup
+	startOSSBackgroundCollectors(bgCtx, &bgWG, asm, workerAsm.Registry, deps, logger)
+
+	workerClient, err := startOSSWorkerClient(ctx, deps.effectiveWorkerPool(), workerAsm.Registry, cfg.Worker)
+	if err != nil {
+		cancelBG()
+		bgWG.Wait()
+		return err
+	}
+
+	servers := bootstrap.NewHTTPServers(apiCfg, asm, logger)
+	httpErr := servers.StartAndServe(ctx, logger, nil)
+	cancelBG()
+	bgWG.Wait()
+
+	stopCtx, cancelStop := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+	defer cancelStop()
+	return errors.Join(
+		httpErr,
+		workerClient.Stop(stopCtx),
+	)
+}
+
+func assembleOSSAPIAssembly(
+	apiCfg bootstrap.APIConfig,
+	cfg bootstrap.AllInOneConfig,
+	logger *slog.Logger,
+	deps *ossRuntimeDeps,
+) (*bootstrap.Assembly, error) {
+	return bootstrap.AssembleWithExtension(
 		apiCfg,
 		bootstrap.InfraDeps{
 			Pool:           deps.pool,
@@ -316,44 +359,22 @@ func serveOSSRuntime(ctx context.Context, cfg bootstrap.AllInOneConfig, logger *
 		},
 		bootstrap.Extension{},
 	)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = asm.Close() }()
+}
 
-	//nolint:contextcheck // AssembleWorkers wires synchronous module constructors that do not accept a request context.
-	workerReg, err := assembleOSSWorkerRegistry(cfg, logger, deps)
+func startOSSWorkerClient(
+	ctx context.Context,
+	pool *db.Pool,
+	reg *jobs.Registry,
+	cfg jobs.WorkerConfig,
+) (*jobs.Client, error) {
+	workerClient, err := jobs.NewWorkerClient(pool, reg, cfg)
 	if err != nil {
-		return err
-	}
-
-	bgCtx, cancelBG := context.WithCancel(ctx)
-	var bgWG sync.WaitGroup
-	startOSSBackgroundCollectors(bgCtx, &bgWG, asm, workerReg, deps, logger)
-
-	workerClient, err := jobs.NewWorkerClient(deps.effectiveWorkerPool(), workerReg, cfg.Worker)
-	if err != nil {
-		cancelBG()
-		bgWG.Wait()
-		return err
+		return nil, err
 	}
 	if startErr := workerClient.Start(context.WithoutCancel(ctx)); startErr != nil {
-		cancelBG()
-		bgWG.Wait()
-		return startErr
+		return nil, startErr
 	}
-
-	servers := bootstrap.NewHTTPServers(apiCfg, asm, logger)
-	httpErr := servers.StartAndServe(ctx, logger, nil)
-	cancelBG()
-	bgWG.Wait()
-
-	stopCtx, cancelStop := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
-	defer cancelStop()
-	return errors.Join(
-		httpErr,
-		workerClient.Stop(stopCtx),
-	)
+	return workerClient, nil
 }
 
 func buildOSSWorkerInfraDeps(
@@ -382,7 +403,7 @@ func buildOSSWorkerInfraDeps(
 	}
 }
 
-func assembleOSSWorkerRegistry(cfg bootstrap.AllInOneConfig, logger *slog.Logger, deps *ossRuntimeDeps) (*jobs.Registry, error) {
+func assembleOSSWorkerAssembly(cfg bootstrap.AllInOneConfig, logger *slog.Logger, deps *ossRuntimeDeps) (*bootstrap.WorkerAssembly, error) {
 	workerPool := deps.effectiveWorkerPool()
 	workerEnqueuer, err := jobs.NewEnqueuer(workerPool)
 	if err != nil {

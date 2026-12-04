@@ -160,46 +160,52 @@ func TestAssemblyLifecycleMethodsHandleNilAndContainerClose(t *testing.T) {
 	}
 }
 
-func TestNonDevConfigRejectsWeakPostgresSSLModeAndWeakSMTPTLSPolicy(t *testing.T) {
-	t.Parallel()
+func loadHardenedNonDevAllInOneConfig(t *testing.T) AllInOneConfig {
+	t.Helper()
 
 	ossYAML := filepath.Join("..", "deploy", "configs", "oss.yaml")
-	allCfg, err := config.Load(DefaultAllInOneConfig(), []string{ossYAML}, "")
+	cfg, err := config.Load(DefaultAllInOneConfig(), []string{ossYAML}, "")
 	if err != nil {
 		t.Fatalf("load oss.yaml: %v", err)
 	}
+	cfg.Env = "production"
+	cfg.PublicHTTP.GRPCReflectionEnabled = false
+	cfg.AdminHTTP.GRPCReflectionEnabled = false
+	cfg.InternalRPC.HTTP.GRPCReflectionEnabled = false
+	cfg.Diagnostics.PprofEnabled = false
+	cfg.Edge.AllowLocalPlainHTTP = false
+	cfg.InternalRPC.SharedSecret = config.NewSecret("rotated-internal-workload-secret-2026")
+	cfg.DB.DSN = config.NewSecret("postgres://role_app_tenant:prod-tenant-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
+	cfg.AdminDB.DSN = config.NewSecret("postgres://role_admin_ro:prod-admin-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
+	cfg.AdminRWDB.DSN = config.NewSecret("postgres://role_admin_rw:prod-admin-rw-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
+	cfg.WorkerDB.DSN = config.NewSecret("postgres://role_worker:prod-worker-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
+	cfg.Migrator.DSN = config.NewSecret("postgres://role_migrator:prod-migrator-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
+	cfg.Redis.Addrs = []string{"redis.memoh.example:6379"}
+	cfg.Redis.TLSEnabled = true
+	cfg.IAM.PublicBaseURL = "https://api.memoh.example"
+	cfg.IAM.AdminBaseURL = "https://admin-api.memoh.example"
+	cfg.IAM.FrontendBaseURL = "https://app.memoh.example"
+	cfg.IAM.AdminFrontendBaseURL = "https://admin.memoh.example"
+	cfg.IAM.WebAuthn.RPID = "app.memoh.example"
+	cfg.IAM.WebAuthn.RPOrigins = []string{"https://app.memoh.example"}
+	cfg.IAM.OTPPepper = config.NewSecret("nondev-otp-pepper-minimum-16-chars")
+	cfg.IAM.TOTPEncryptionKey = config.NewSecret("nondev-totp-key-minimum-32-chars")
+	cfg.Notifications.PublicBaseURL = "https://api.memoh.example"
+	cfg.Notifications.FrontendBaseURL = "https://app.memoh.example"
+	cfg.Notifications.SuppressionPepper = config.NewSecret("nondev-suppression-pepper-32chars")
+	cfg.Notifications.UnsubscribeSecret = config.NewSecret("nondev-unsubscribe-secret-32char")
+	cfg.Notifications.JobPayloadEncryptionKey = config.NewSecret("nondev-job-payload-enc-key-32char")
+	cfg.Notifications.SMTP.Host = "smtp.memoh.example"
+	cfg.Notifications.SMTP.Port = 587
+	cfg.Notifications.SMTP.TLSPolicy = notifications.SMTPTLSMandatory
+	return cfg
+}
 
-	makeHardenedNonDev := func() AllInOneConfig {
-		cfg := allCfg
-		cfg.Env = "production"
-		cfg.PublicHTTP.GRPCReflectionEnabled = false
-		cfg.Edge.AllowLocalPlainHTTP = false
-		cfg.InternalRPC.SharedSecret = config.NewSecret("rotated-internal-workload-secret-2026")
-		cfg.DB.DSN = config.NewSecret("postgres://role_app_tenant:prod-tenant-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
-		cfg.AdminDB.DSN = config.NewSecret("postgres://role_admin_ro:prod-admin-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
-		cfg.AdminRWDB.DSN = config.NewSecret("postgres://role_admin_rw:prod-admin-rw-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
-		cfg.WorkerDB.DSN = config.NewSecret("postgres://role_worker:prod-worker-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
-		cfg.Migrator.DSN = config.NewSecret("postgres://role_migrator:prod-migrator-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
-		cfg.Redis.Addrs = []string{"redis.memoh.example:6379"}
-		cfg.Redis.TLSEnabled = true
-		cfg.IAM.PublicBaseURL = "https://api.memoh.example"
-		cfg.IAM.AdminBaseURL = "https://admin-api.memoh.example"
-		cfg.IAM.FrontendBaseURL = "https://app.memoh.example"
-		cfg.IAM.AdminFrontendBaseURL = "https://admin.memoh.example"
-		cfg.IAM.WebAuthn.RPID = "app.memoh.example"
-		cfg.IAM.WebAuthn.RPOrigins = []string{"https://app.memoh.example"}
-		cfg.IAM.OTPPepper = config.NewSecret("nondev-otp-pepper-minimum-16-chars")
-		cfg.IAM.TOTPEncryptionKey = config.NewSecret("nondev-totp-key-minimum-32-chars")
-		cfg.Notifications.PublicBaseURL = "https://api.memoh.example"
-		cfg.Notifications.FrontendBaseURL = "https://app.memoh.example"
-		cfg.Notifications.SuppressionPepper = config.NewSecret("nondev-suppression-pepper-32chars")
-		cfg.Notifications.UnsubscribeSecret = config.NewSecret("nondev-unsubscribe-secret-32char")
-		cfg.Notifications.JobPayloadEncryptionKey = config.NewSecret("nondev-job-payload-enc-key-32char")
-		cfg.Notifications.SMTP.Host = "smtp.memoh.example"
-		cfg.Notifications.SMTP.Port = 587
-		cfg.Notifications.SMTP.TLSPolicy = notifications.SMTPTLSMandatory
-		return cfg
-	}
+func TestNonDevConfigRejectsWeakPostgresSSLModeAndWeakSMTPTLSPolicy(t *testing.T) {
+	t.Parallel()
+
+	baseCfg := loadHardenedNonDevAllInOneConfig(t)
+	makeHardenedNonDev := func() AllInOneConfig { return baseCfg }
 
 	if err := makeHardenedNonDev().Validate(); err != nil {
 		t.Fatalf("baseline hardened non-dev config failed Validate(): %v", err)
@@ -264,46 +270,8 @@ func TestDiagnosticsAndReflectionFailClosedValidation(t *testing.T) {
 		t.Fatal("expected GRPCReflectionEnabled to default to false on all listeners")
 	}
 
-	ossYAML := filepath.Join("..", "deploy", "configs", "oss.yaml")
-	allCfg, err := config.Load(DefaultAllInOneConfig(), []string{ossYAML}, "")
-	if err != nil {
-		t.Fatalf("load oss.yaml: %v", err)
-	}
-
-	makeHardenedNonDev := func() AllInOneConfig {
-		cfg := allCfg
-		cfg.Env = "production"
-		cfg.PublicHTTP.GRPCReflectionEnabled = false
-		cfg.AdminHTTP.GRPCReflectionEnabled = false
-		cfg.InternalRPC.HTTP.GRPCReflectionEnabled = false
-		cfg.Diagnostics.PprofEnabled = false
-		cfg.Edge.AllowLocalPlainHTTP = false
-		cfg.InternalRPC.SharedSecret = config.NewSecret("rotated-internal-workload-secret-2026")
-		cfg.DB.DSN = config.NewSecret("postgres://role_app_tenant:prod-tenant-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
-		cfg.AdminDB.DSN = config.NewSecret("postgres://role_admin_ro:prod-admin-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
-		cfg.AdminRWDB.DSN = config.NewSecret("postgres://role_admin_rw:prod-admin-rw-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
-		cfg.WorkerDB.DSN = config.NewSecret("postgres://role_worker:prod-worker-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
-		cfg.Migrator.DSN = config.NewSecret("postgres://role_migrator:prod-migrator-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
-		cfg.Redis.Addrs = []string{"redis.memoh.example:6379"}
-		cfg.Redis.TLSEnabled = true
-		cfg.IAM.PublicBaseURL = "https://api.memoh.example"
-		cfg.IAM.AdminBaseURL = "https://admin-api.memoh.example"
-		cfg.IAM.FrontendBaseURL = "https://app.memoh.example"
-		cfg.IAM.AdminFrontendBaseURL = "https://admin.memoh.example"
-		cfg.IAM.WebAuthn.RPID = "app.memoh.example"
-		cfg.IAM.WebAuthn.RPOrigins = []string{"https://app.memoh.example"}
-		cfg.IAM.OTPPepper = config.NewSecret("nondev-otp-pepper-minimum-16-chars")
-		cfg.IAM.TOTPEncryptionKey = config.NewSecret("nondev-totp-key-minimum-32-chars")
-		cfg.Notifications.PublicBaseURL = "https://api.memoh.example"
-		cfg.Notifications.FrontendBaseURL = "https://app.memoh.example"
-		cfg.Notifications.SuppressionPepper = config.NewSecret("nondev-suppression-pepper-32chars")
-		cfg.Notifications.UnsubscribeSecret = config.NewSecret("nondev-unsubscribe-secret-32char")
-		cfg.Notifications.JobPayloadEncryptionKey = config.NewSecret("nondev-job-payload-enc-key-32char")
-		cfg.Notifications.SMTP.Host = "smtp.memoh.example"
-		cfg.Notifications.SMTP.Port = 587
-		cfg.Notifications.SMTP.TLSPolicy = notifications.SMTPTLSMandatory
-		return cfg
-	}
+	baseCfg := loadHardenedNonDevAllInOneConfig(t)
+	makeHardenedNonDev := func() AllInOneConfig { return baseCfg }
 
 	// Non-dev rejects wildcard/non-loopback pprof_addr and accepts explicit loopback 127.0.0.1:6060.
 	for _, badAddr := range []string{"0.0.0.0:6060", ":6060"} {
@@ -350,5 +318,42 @@ func TestDiagnosticsAndReflectionFailClosedValidation(t *testing.T) {
 	badBrand.Notifications.Brand.LogoURL = "javascript:alert(1)"
 	if err := badBrand.Validate(); err == nil {
 		t.Fatal("expected invalid notifications.brand.logo_url to fail Validate()")
+	}
+}
+
+func TestNonDevConfigRejectsWeakDevSecretsAndDBPasswords(t *testing.T) {
+	t.Parallel()
+
+	baseCfg := loadHardenedNonDevAllInOneConfig(t)
+	makeHardenedNonDev := func() AllInOneConfig { return baseCfg }
+
+	if err := makeHardenedNonDev().Validate(); err != nil {
+		t.Fatalf("baseline hardened non-dev config failed Validate(): %v", err)
+	}
+
+	for _, weak := range []string{"changeme", "password", "secret", "dummy"} {
+		rpcCfg := makeHardenedNonDev()
+		rpcCfg.InternalRPC.SharedSecret = config.NewSecret(weak)
+		if rejection, ok := errors.AsType[defaultInternalRPCSecretError](rpcCfg.Validate()); !ok || rejection.env != "production" {
+			t.Fatalf("InternalRPC.SharedSecret=%q: expected defaultInternalRPCSecretError, got %v", weak, rpcCfg.Validate())
+		}
+
+		dbURICfg := makeHardenedNonDev()
+		dbURICfg.DB.DSN = config.NewSecret("postgres://role_app_tenant:" + weak + "@db.memoh.example:5432/memoh?sslmode=verify-full")
+		if err := dbURICfg.Validate(); err == nil || !strings.Contains(err.Error(), "db.dsn") {
+			t.Fatalf("DB.DSN URI password=%q: expected db.dsn password rejection, got %v", weak, err)
+		}
+
+		dbKVCfg := makeHardenedNonDev()
+		dbKVCfg.DB.DSN = config.NewSecret("host=db.memoh.example user=role_app_tenant password=" + weak + " dbname=memoh sslmode=verify-full")
+		if err := dbKVCfg.Validate(); err == nil || !strings.Contains(err.Error(), "db.dsn") {
+			t.Fatalf("DB.DSN KV password=%q: expected db.dsn password rejection, got %v", weak, err)
+		}
+
+		migCfg := makeHardenedNonDev()
+		migCfg.Migrator.DSN = config.NewSecret("postgres://role_migrator:" + weak + "@db.memoh.example:5432/memoh?sslmode=verify-full")
+		if err := migCfg.Validate(); err == nil || !strings.Contains(err.Error(), "migrator.dsn") {
+			t.Fatalf("Migrator.DSN password=%q: expected migrator.dsn password rejection, got %v", weak, err)
+		}
 	}
 }

@@ -209,26 +209,33 @@ func IsBlockedIP(ip netip.Addr) bool {
 // IsLoopbackHost reports whether host (optionally carrying a port or IPv6 brackets)
 // targets localhost, *.localhost, 127.0.0.0/8, or ::1 (including IPv4-mapped IPv6 loopback).
 func IsLoopbackHost(host string) bool {
-	h := strings.TrimSpace(host)
+	h := normalizeHost(host)
 	if h == "" {
 		return false
 	}
-	if splitHost, _, err := net.SplitHostPort(h); err == nil {
-		h = splitHost
-	}
-	h = strings.TrimSpace(h)
-	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
-		h = h[1 : len(h)-1]
-	}
-	h = strings.ToLower(strings.TrimSuffix(h, "."))
-	if h == "" {
-		return false
-	}
-	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+	if isLocalhostName(h) {
 		return true
 	}
 	if addr, err := netip.ParseAddr(h); err == nil {
 		return addr.Unmap().IsLoopback()
+	}
+	return false
+}
+
+// IsLoopbackOrUnspecifiedHost reports whether host (optionally carrying a port or IPv6 brackets)
+// targets localhost, *.localhost, a loopback IP (127.0.0.0/8 or ::1), or an unspecified address
+// (0.0.0.0 or ::, including IPv4-mapped IPv6 forms).
+func IsLoopbackOrUnspecifiedHost(host string) bool {
+	h := normalizeHost(host)
+	if h == "" {
+		return false
+	}
+	if isLocalhostName(h) {
+		return true
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		unmapped := addr.Unmap()
+		return unmapped.IsLoopback() || unmapped.IsUnspecified()
 	}
 	return false
 }
@@ -377,6 +384,25 @@ func wrapUntrustedTransport(base http.RoundTripper, extraOpts ...otelhttp.Option
 
 func disableRedirectPolicy(*http.Request, []*http.Request) error {
 	return http.ErrUseLastResponse
+}
+
+func normalizeHost(host string) string {
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return ""
+	}
+	if splitHost, _, err := net.SplitHostPort(h); err == nil {
+		h = splitHost
+	}
+	h = strings.TrimSpace(h)
+	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		h = h[1 : len(h)-1]
+	}
+	return strings.ToLower(strings.TrimSuffix(h, "."))
+}
+
+func isLocalhostName(host string) bool {
+	return host == "localhost" || strings.HasSuffix(host, ".localhost")
 }
 
 func validateExternalURLScheme(rawScheme string, allowInsecureDev bool) error {

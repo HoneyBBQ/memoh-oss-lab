@@ -2,6 +2,7 @@ package shared
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -28,7 +29,7 @@ func NewPolicy(contributors []iamspi.PermissionContributor, credEnv string) *Pol
 	}
 	merged := iamspi.MergePermissionContributors(contributors...)
 	teamPolicy := buildTeamRolePolicy(merged)
-	staffRegistry := buildStaffRoleRegistry(merged)
+	staffRegistry := buildStaffRoleRegistry(contributors, merged)
 	var extraAccount, extraLifeline []authctx.Permission
 	if merged != nil {
 		extraAccount = merged.ExtraAccountPermissions()
@@ -44,37 +45,60 @@ func NewPolicy(contributors []iamspi.PermissionContributor, credEnv string) *Pol
 }
 
 func buildTeamRolePolicy(merged iamspi.PermissionContributor) *iamspi.TeamRolePolicy {
-	teamPolicy, _ := iamspi.NewTeamRolePolicy(
+	teamPolicy, err := iamspi.NewTeamRolePolicy(
 		iamspi.TeamRoleSpec{Role: public.RoleOwner, Permissions: public.PermissionsForRole(public.RoleOwner), IsOwner: true},
 		iamspi.TeamRoleSpec{Role: public.RoleAdmin, Permissions: public.PermissionsForRole(public.RoleAdmin)},
 		iamspi.TeamRoleSpec{Role: public.RoleMember, Permissions: public.PermissionsForRole(public.RoleMember)},
 	)
+	if err != nil {
+		panic(fmt.Sprintf("iam: init built-in team role policy: %v", err))
+	}
 	if merged == nil {
 		return teamPolicy
 	}
 	for _, role := range []public.Role{public.RoleOwner, public.RoleAdmin, public.RoleMember} {
 		if extra := merged.ExtraTeamPermissions(role); len(extra) > 0 {
-			_ = teamPolicy.GrantPermissions(role, extra...)
+			if grantErr := teamPolicy.GrantPermissions(role, extra...); grantErr != nil {
+				panic(fmt.Sprintf("iam: grant extra team permissions for role %q: %v", role, grantErr))
+			}
 		}
 	}
 	return teamPolicy
 }
 
-func buildStaffRoleRegistry(merged iamspi.PermissionContributor) *iamspi.StaffRoleRegistry {
-	staffRegistry, _ := iamspi.NewStaffRoleRegistry(
+func buildStaffRoleRegistry(contributors []iamspi.PermissionContributor, merged iamspi.PermissionContributor) *iamspi.StaffRoleRegistry {
+	staffRegistry, err := iamspi.NewStaffRoleRegistry(
 		iamspi.StaffRoleSpec{Name: public.StaffSuperadmin, Priority: 100, Permissions: public.StaffPermissions(public.StaffSuperadmin)},
 		iamspi.StaffRoleSpec{Name: public.StaffOps, Priority: 50, Permissions: public.StaffPermissions(public.StaffOps)},
 		iamspi.StaffRoleSpec{Name: public.StaffReadOnly, Priority: 10, Permissions: public.StaffPermissions(public.StaffReadOnly)},
 	)
+	if err != nil {
+		panic(fmt.Sprintf("iam: init built-in staff role registry: %v", err))
+	}
+	for _, c := range contributors {
+		if c == nil {
+			continue
+		}
+		for _, spec := range c.ExtraStaffRoles() {
+			name := strings.ToUpper(strings.TrimSpace(spec.Name))
+			if !public.ValidStaffRole(name) {
+				panic(fmt.Sprintf("iam: invalid SPI staff role name %q", spec.Name))
+			}
+		}
+	}
 	if merged == nil {
 		return staffRegistry
 	}
 	for _, spec := range merged.ExtraStaffRoles() {
-		_ = staffRegistry.Register(spec)
+		if regErr := staffRegistry.Register(spec); regErr != nil {
+			panic(fmt.Sprintf("iam: register SPI staff role %q: %v", spec.Name, regErr))
+		}
 	}
 	for _, spec := range staffRegistry.List() {
 		if extra := merged.ExtraStaffPermissions(spec.Name); len(extra) > 0 {
-			_ = staffRegistry.GrantPermissions(spec.Name, extra...)
+			if grantErr := staffRegistry.GrantPermissions(spec.Name, extra...); grantErr != nil {
+				panic(fmt.Sprintf("iam: grant extra staff permissions for role %q: %v", spec.Name, grantErr))
+			}
 		}
 	}
 	return staffRegistry

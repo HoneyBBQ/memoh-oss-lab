@@ -201,7 +201,6 @@ func TestAdminWriteUsesAdminWriterAndInvalidatesBannerCache(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	st := &fakeAdminStore{}
 	adminTx := &recordingTx{}
-	globalTx := &recordingTx{}
 	invalidator := &fakeBannerInvalidator{}
 
 	svc := admin.New(admin.Options{
@@ -209,8 +208,8 @@ func TestAdminWriteUsesAdminWriterAndInvalidatesBannerCache(t *testing.T) {
 	}, admin.Dependencies{
 		AdminRead:         db.GlobalTx{},
 		AdminWrite:        adminTx,
-		GlobalTx:          globalTx,
 		Store:             st,
+		StaffAuditor:      authctx.NewDefaultAdminAuditor(),
 		BannerInvalidator: invalidator,
 		LocaleMatcher:     i18n.DefaultMatcher(),
 		Now:               func() time.Time { return now },
@@ -229,8 +228,8 @@ func TestAdminWriteUsesAdminWriterAndInvalidatesBannerCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAnnouncement: %v", err)
 	}
-	if adminTx.calls != 1 || globalTx.calls != 0 {
-		t.Fatalf("expected AdminWrite tx (calls=%d), not GlobalTx (calls=%d)", adminTx.calls, globalTx.calls)
+	if adminTx.calls != 1 {
+		t.Fatalf("expected AdminWrite tx (calls=%d)", adminTx.calls)
 	}
 	if invalidator.count != 1 {
 		t.Fatalf("expected banner cache invalidation, got %d", invalidator.count)
@@ -267,6 +266,7 @@ func TestAdminPaginatedListsAndTimeKeySuppressionCursor(t *testing.T) {
 	svc := admin.New(admin.Options{SuppressionPepper: pepper}, admin.Dependencies{
 		AdminRead:     db.GlobalTx{},
 		Store:         st,
+		StaffAuditor:  authctx.NewDefaultAdminAuditor(),
 		LocaleMatcher: i18n.DefaultMatcher(),
 		Now:           func() time.Time { return now },
 	})
@@ -370,6 +370,7 @@ func TestListAnnouncementsLifecycleFiltersExcludeDisabledFromActiveAndSupportDis
 	svc := admin.New(admin.Options{}, admin.Dependencies{
 		AdminRead:     db.GlobalTx{},
 		Store:         st,
+		StaffAuditor:  authctx.NewDefaultAdminAuditor(),
 		LocaleMatcher: i18n.DefaultMatcher(),
 		Now:           func() time.Time { return now },
 	})
@@ -856,4 +857,107 @@ func TestSendOperationalNoticeUsesAtomicAuditedGlobalTxWhenTxDispatcherAvailable
 	if auditor.calls != 1 || adminTx.calls != 1 {
 		t.Fatalf("expected 1 atomic audited global tx, got auditor.calls=%d adminTx.calls=%d", auditor.calls, adminTx.calls)
 	}
+}
+
+func TestAdminFailsClosedWhenStaffAuditorOrAdminPoolsUnconfigured(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
+	st := &fakeAdminStore{}
+	adminTx := &recordingTx{}
+	disp := &fakeBatchDispatcher{}
+	ctx := staffCtx(t)
+	staffActor := uuid.NewV7()
+	locales := map[string]public.LocalizedText{
+		i18n.LocaleEnUS: {Title: "Maintenance", Body: "Scheduled window"},
+	}
+
+	// 1. Nil StaffAuditor MUST fail closed on every staff read and mutation (never silently default).
+	noAuditor := admin.New(admin.Options{
+		SuppressionPepper: []byte("0123456789abcdef0123456789abcdef"),
+	}, admin.Dependencies{
+		AdminRead:     dbtest.FakeGlobalReader(),
+		AdminWrite:    adminTx,
+		Store:         st,
+		Dispatcher:    disp,
+		LocaleMatcher: i18n.DefaultMatcher(),
+		Now:           func() time.Time { return now },
+	})
+
+	_, err := noAuditor.CreateAnnouncement(ctx, public.CreateAnnouncementInput{
+		StaffActorID: staffActor,
+		Severity:     public.SeverityInfo,
+		Locales:      locales,
+		StartsAt:     now,
+		EndsAt:       now.Add(time.Hour),
+		AuditReason:  "audit missing test",
+	})
+	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
+
+	_, err = noAuditor.UpdateAnnouncement(ctx, public.UpdateAnnouncementInput{
+		ID:       public.NewAnnouncementID(),
+		Severity: public.SeverityInfo,
+		Locales:  locales,
+		StartsAt: now,
+		EndsAt:   now.Add(time.Hour),
+		Enabled:  true,
+		Reason:   "audit missing test",
+	})
+	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
+
+	_, err = noAuditor.DisableAnnouncement(ctx, public.NewAnnouncementID(), "audit missing test")
+	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
+
+	_, err = noAuditor.ListAnnouncements(ctx, public.ListAnnouncementsParams{Reason: "audit missing test"})
+	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
+
+	_, err = noAuditor.ListDeliveries(ctx, public.ListDeliveriesParams{Reason: "audit missing test"})
+	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
+
+	_, err = noAuditor.ListSuppressions(ctx, public.ListSuppressionsParams{Reason: "audit missing test"})
+	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
+
+	_, err = noAuditor.DeleteSuppression(ctx, "bounced@example.com", "", "audit missing test")
+	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
+
+	_, err = noAuditor.SendOperationalNotice(ctx, public.SendOperationalNoticeInput{
+		StaffActorID:    staffActor,
+		Title:           "Notice",
+		MarkdownBody:    "Body",
+		RecipientEmails: []string{"ops@example.com"},
+		IdempotencyKey:  "no-auditor-1",
+		Reason:          "audit missing test",
+	})
+	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
+	if adminTx.calls != 0 || len(st.announcements) != 0 || len(disp.batches) != 0 {
+		t.Fatalf("nil StaffAuditor must not execute side effects: tx=%d anns=%d batches=%d", adminTx.calls, len(st.announcements), len(disp.batches))
+	}
+
+	// 2. Nil AdminRead/AdminWrite MUST fail closed without downgrading to any tenant pool.
+	noPools := admin.New(admin.Options{
+		SuppressionPepper: []byte("0123456789abcdef0123456789abcdef"),
+	}, admin.Dependencies{
+		Store:         st,
+		StaffAuditor:  authctx.NewDefaultAdminAuditor(),
+		LocaleMatcher: i18n.DefaultMatcher(),
+		Now:           func() time.Time { return now },
+	})
+
+	_, err = noPools.ListAnnouncements(ctx, public.ListAnnouncementsParams{Reason: "missing read pool"})
+	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
+	_, err = noPools.ListDeliveries(ctx, public.ListDeliveriesParams{Reason: "missing read pool"})
+	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
+	_, err = noPools.ListSuppressions(ctx, public.ListSuppressionsParams{Reason: "missing read pool"})
+	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
+	_, err = noPools.CreateAnnouncement(ctx, public.CreateAnnouncementInput{
+		StaffActorID: staffActor,
+		Severity:     public.SeverityInfo,
+		Locales:      locales,
+		StartsAt:     now,
+		EndsAt:       now.Add(time.Hour),
+		AuditReason:  "missing write pool",
+	})
+	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
+	_, err = noPools.DeleteSuppression(ctx, "bounced@example.com", "", "missing write pool")
+	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
 }

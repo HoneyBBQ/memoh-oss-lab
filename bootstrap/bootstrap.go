@@ -42,8 +42,11 @@ import (
 const DomainEventsQueue = events.DefaultQueue
 
 var (
-	_ IAMPort = (*liveIAMPort)(nil)
-	_ IAMPort = (*iam.Module)(nil)
+	_ IAMPort                          = (*liveIAMPort)(nil)
+	_ IAMPort                          = (*iam.Module)(nil)
+	_ authctx.AdminAuditor             = (*liveStaffAuditor)(nil)
+	_ authctx.TxAdminAuditor           = (*liveStaffAuditor)(nil)
+	_ authctx.StaffAuditCommitObserver = (*liveStaffAuditor)(nil)
 )
 
 // IAMPort exposes read-only cross-domain IAM lookup contracts safe for overlay modules constructed before IAM finishes wiring.
@@ -149,6 +152,13 @@ type Assembly struct {
 	Notifications     *notifications.Module
 }
 
+// WorkerAssembly holds the unified River worker registry and the underlying module container
+// so worker entrypoints can release container-owned resources cleanly on shutdown.
+type WorkerAssembly struct {
+	Registry  *jobs.Registry
+	container *app.Container
+}
+
 type coreConfigs struct {
 	notifications notifications.Config
 	iam           iam.Config
@@ -180,6 +190,10 @@ type liveIAMPort struct {
 	mod *iam.Module
 }
 
+type liveStaffAuditor struct {
+	auditor authctx.AdminAuditor
+}
+
 // Assemble constructs all OSS core domain modules, app.Container, ConnectRPC registrars, HTTP routers,
 // health probes, and River worker registry, enforcing GitOps staff_auth startup validation.
 func Assemble(cfg APIConfig, deps InfraDeps) (*Assembly, error) {
@@ -200,7 +214,7 @@ func AssembleWithExtension(cfg APIConfig, deps InfraDeps, ext Extension) (*Assem
 		iam:           cfg.IAM,
 		i18n:          cfg.I18N,
 		env:           cfg.Env,
-	}, deps, ext)
+	}, deps, ext, false)
 	if err != nil {
 		return nil, err
 	}
@@ -239,14 +253,15 @@ func AssembleWithExtension(cfg APIConfig, deps InfraDeps, ext Extension) (*Assem
 	}, nil
 }
 
-// AssembleWorkers builds the unified River worker registry for worker entrypoints
+// AssembleWorkers builds the unified River worker registry and closable module container for worker entrypoints
 // without instantiating HTTP routers or requiring API-only configuration sections.
-func AssembleWorkers(deps InfraDeps) (*jobs.Registry, error) {
+func AssembleWorkers(deps InfraDeps) (*WorkerAssembly, error) {
 	return AssembleWorkersWithExtension(deps, Extension{})
 }
 
-// AssembleWorkersWithExtension builds the unified River worker registry and applies optional overlay hooks.
-func AssembleWorkersWithExtension(deps InfraDeps, ext Extension) (*jobs.Registry, error) {
+// AssembleWorkersWithExtension builds the unified River worker registry and closable module container,
+// applying optional overlay hooks.
+func AssembleWorkersWithExtension(deps InfraDeps, ext Extension) (*WorkerAssembly, error) {
 	notifCfg := notifications.DefaultConfig()
 	if deps.Notifications != nil {
 		notifCfg = *deps.Notifications
@@ -264,11 +279,14 @@ func AssembleWorkersWithExtension(deps InfraDeps, ext Extension) (*jobs.Registry
 		iam:           iamCfg,
 		i18n:          i18nCfg,
 		env:           deps.Env,
-	}, deps, ext)
+	}, deps, ext, true)
 	if err != nil {
 		return nil, err
 	}
-	return core.workers, nil
+	return &WorkerAssembly{
+		Registry:  core.workers,
+		container: core.container,
+	}, nil
 }
 
 // BuildOfflineRoutersAndWorkers constructs routers, ConnectRPC registrars, and worker registry with zero database or network I/O.
@@ -325,6 +343,14 @@ func (a *Assembly) Close() error {
 		return nil
 	}
 	return a.Container.Close()
+}
+
+// Close releases all worker assembly-owned resources in LIFO order through the module container.
+func (w *WorkerAssembly) Close() error {
+	if w == nil || w.container == nil {
+		return nil
+	}
+	return w.container.Close()
 }
 
 func (r *liveIAMPort) GetTeamSummary(ctx context.Context, teamID iampub.TeamID) (iampub.TeamSummary, error) {
@@ -415,6 +441,48 @@ func (r *liveIAMPort) IsTeamActiveTx(ctx context.Context, reader db.Reader, team
 	return r.mod.TeamActiveChecker().IsTeamActiveTx(ctx, reader, teamID)
 }
 
+func (a *liveStaffAuditor) WithAdminAuditScope(ctx context.Context, in authctx.AdminAuditInput, fn func(context.Context) error) error {
+	if a == nil || a.auditor == nil {
+		return errors.New("bootstrap: staff auditor called before bootstrap completed")
+	}
+	return a.auditor.WithAdminAuditScope(ctx, in, fn)
+}
+
+func (a *liveStaffAuditor) RecordStaffAuditGlobalTx(ctx context.Context, tx db.GlobalTx, in authctx.AdminAuditInput) (authctx.AdminAuditReceipt, error) {
+	if a == nil || a.auditor == nil {
+		return authctx.AdminAuditReceipt{}, errors.New("bootstrap: staff auditor called before bootstrap completed")
+	}
+	if txAud, ok := a.auditor.(authctx.TxAdminAuditor); ok {
+		return txAud.RecordStaffAuditGlobalTx(ctx, tx, in)
+	}
+	var receipt authctx.AdminAuditReceipt
+	if err := a.auditor.WithAdminAuditScope(ctx, in, func(scopedCtx context.Context) error {
+		receipt, _ = authctx.AdminAuditReceiptFromContext(scopedCtx)
+		return nil
+	}); err != nil {
+		return authctx.AdminAuditReceipt{}, err
+	}
+	return receipt, nil
+}
+
+func (a *liveStaffAuditor) RecordStaffAuditFailureBestEffort(ctx context.Context, in authctx.AdminAuditInput, cause error) {
+	if a == nil || a.auditor == nil {
+		return
+	}
+	if txAud, ok := a.auditor.(authctx.TxAdminAuditor); ok {
+		txAud.RecordStaffAuditFailureBestEffort(ctx, in, cause)
+	}
+}
+
+func (a *liveStaffAuditor) RecordStaffAuditCommitted(ctx context.Context, receipt authctx.AdminAuditReceipt) {
+	if a == nil || a.auditor == nil {
+		return
+	}
+	if obs, ok := a.auditor.(authctx.StaffAuditCommitObserver); ok {
+		obs.RecordStaffAuditCommitted(ctx, receipt)
+	}
+}
+
 func newAssemblyRouters(readyChecks []httpkit.ReadinessCheck) (*httpkit.Router, *httpkit.Router, *httpkit.Router) {
 	publicRouter := httpkit.NewRouter()
 	adminRouter := httpkit.NewRouter()
@@ -472,30 +540,33 @@ func internalOTelOptions(mp metric.MeterProvider, tp trace.TracerProvider) []ote
 	return opts
 }
 
-func assembleCore(cfgs coreConfigs, deps InfraDeps, ext Extension) (coreAssembly, Extension, error) {
+func assembleCore(cfgs coreConfigs, deps InfraDeps, ext Extension, disableStateMetrics bool) (coreAssembly, Extension, error) {
 	infra := resolveCoreInfra(deps)
 	eventSubscribers, publisher := initCoreEvents(deps)
 	flagReg, flagStore, flagEval := initCoreFlags(deps)
 	localeMatcher := BuildLocaleMatcher(cfgs.i18n)
 	liveIAM := &liveIAMPort{}
+	liveAuditor := &liveStaffAuditor{}
 
 	notifMod := notifications.New(cfgs.notifications, notifications.Dependencies{
-		Pool:           deps.Pool,
-		AdminReader:    infra.adminReader,
-		AdminWriter:    infra.adminWriter,
-		SystemReader:   infra.systemReader,
-		Events:         publisher,
-		Jobs:           deps.Enqueuer,
-		Limiter:        infra.limiter,
-		LocaleMatcher:  localeMatcher,
-		MeterProvider:  deps.MeterProvider,
-		TracerProvider: deps.TracerProvider,
-		Logger:         deps.Logger,
-		Now:            deps.Now,
-		Users:          liveIAM,
-		Teams:          liveIAM,
-		Waitlist:       liveIAM,
-		Extension:      ext.Notifications,
+		Pool:                deps.Pool,
+		AdminReader:         infra.adminReader,
+		AdminWriter:         infra.adminWriter,
+		SystemReader:        infra.systemReader,
+		Events:              publisher,
+		Jobs:                deps.Enqueuer,
+		StaffAuditor:        liveAuditor,
+		Limiter:             infra.limiter,
+		LocaleMatcher:       localeMatcher,
+		MeterProvider:       deps.MeterProvider,
+		DisableStateMetrics: disableStateMetrics,
+		TracerProvider:      deps.TracerProvider,
+		Logger:              deps.Logger,
+		Now:                 deps.Now,
+		Users:               liveIAM,
+		Teams:               liveIAM,
+		Waitlist:            liveIAM,
+		Extension:           ext.Notifications,
 	})
 
 	resolvedExt := resolveCoreExtension(ext, CoreRuntime{
@@ -508,9 +579,9 @@ func assembleCore(cfgs coreConfigs, deps InfraDeps, ext Extension) (coreAssembly
 	})
 
 	staffAuditor := resolveStaffAuditor(resolvedExt)
-	notifMod.WithStaffAuditor(staffAuditor)
+	liveAuditor.auditor = staffAuditor
 
-	iamMod := buildIAMModule(cfgs.iam, deps, infra, publisher, flagEval, notifMod, staffAuditor, localeMatcher, resolvedExt)
+	iamMod := buildIAMModule(cfgs.iam, deps, infra, publisher, flagEval, notifMod, staffAuditor, localeMatcher, resolvedExt, disableStateMetrics)
 	liveIAM.mod = iamMod
 
 	container := app.NewContainer(app.WithLogger(deps.Logger))
@@ -615,6 +686,7 @@ func buildIAMModule(
 	staffAuditor authctx.AdminAuditor,
 	localeMatcher *i18n.Matcher,
 	ext Extension,
+	disableStateMetrics bool,
 ) *iam.Module {
 	roleContainer := app.NewContainer()
 	roleContainer.Add(notifMod)
@@ -629,24 +701,25 @@ func buildIAMModule(
 	iamExt.StaffAuditor = staffAuditor
 
 	return iam.New(cfg, iam.Dependencies{
-		Pool:           deps.Pool,
-		AdminReader:    infra.adminReader,
-		AdminWriter:    infra.adminWriter,
-		SystemReader:   infra.systemReader,
-		Events:         publisher,
-		Jobs:           deps.Enqueuer,
-		Flags:          flagEval,
-		StaffAuditor:   staffAuditor,
-		Redis:          deps.Redis,
-		Limiter:        infra.limiter,
-		LocaleMatcher:  localeMatcher,
-		MeterProvider:  deps.MeterProvider,
-		TracerProvider: deps.TracerProvider,
-		Logger:         deps.Logger,
-		Now:            deps.Now,
-		Extension:      iamExt,
-		Critical:       notifMod.CriticalDispatcher(),
-		Default:        notifMod.DefaultDispatcher(),
+		Pool:                deps.Pool,
+		AdminReader:         infra.adminReader,
+		AdminWriter:         infra.adminWriter,
+		SystemReader:        infra.systemReader,
+		Events:              publisher,
+		Jobs:                deps.Enqueuer,
+		Flags:               flagEval,
+		StaffAuditor:        staffAuditor,
+		Redis:               deps.Redis,
+		Limiter:             infra.limiter,
+		LocaleMatcher:       localeMatcher,
+		MeterProvider:       deps.MeterProvider,
+		DisableStateMetrics: disableStateMetrics,
+		TracerProvider:      deps.TracerProvider,
+		Logger:              deps.Logger,
+		Now:                 deps.Now,
+		Extension:           iamExt,
+		Critical:            notifMod.CriticalDispatcher(),
+		Default:             notifMod.DefaultDispatcher(),
 	})
 }
 

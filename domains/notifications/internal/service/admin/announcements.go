@@ -19,8 +19,8 @@ func (s *Service) CreateAnnouncement(ctx context.Context, in public.CreateAnnoun
 	if err != nil {
 		return public.Announcement{}, err
 	}
-	if s.store == nil || s.writerHandle() == nil {
-		return public.Announcement{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification persistence is not configured")
+	if s.store == nil || s.adminWrite == nil {
+		return public.Announcement{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "admin write database pool is not configured")
 	}
 
 	var created public.Announcement
@@ -48,8 +48,7 @@ func (s *Service) CreateAnnouncement(ctx context.Context, in public.CreateAnnoun
 // ListAnnouncements returns a keyset-paginated, server-filtered page of site-wide announcements
 // under fail-closed WithAdminAuditScope.
 func (s *Service) ListAnnouncements(ctx context.Context, params public.ListAnnouncementsParams) (public.AnnouncementPage, error) {
-	reader := s.readerHandle()
-	if s.store == nil || reader == nil {
+	if s.store == nil || s.adminRead == nil {
 		return public.AnnouncementPage{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "admin read-only database pool is not configured")
 	}
 	severities, err := domain.NormalizeSeverityFilter(params.Severities)
@@ -91,7 +90,7 @@ func (s *Service) ListAnnouncements(ctx context.Context, params public.ListAnnou
 		},
 	}, func(scopedCtx context.Context) error {
 		var listErr error
-		rows, listErr = s.store.ListAnnouncements(scopedCtx, reader, query)
+		rows, listErr = s.store.ListAnnouncements(scopedCtx, s.adminRead, query)
 		return listErr
 	})
 	if err != nil {
@@ -116,8 +115,8 @@ func (s *Service) UpdateAnnouncement(ctx context.Context, in public.UpdateAnnoun
 	if err != nil {
 		return public.Announcement{}, err
 	}
-	if s.store == nil || s.writerHandle() == nil {
-		return public.Announcement{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification persistence is not configured")
+	if s.store == nil || s.adminWrite == nil {
+		return public.Announcement{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "admin write database pool is not configured")
 	}
 
 	var updated public.Announcement
@@ -148,8 +147,8 @@ func (s *Service) DisableAnnouncement(ctx context.Context, id public.Announcemen
 	if id.IsZero() {
 		return public.Announcement{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "announcement_id is required")
 	}
-	if s.store == nil || s.writerHandle() == nil {
-		return public.Announcement{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification persistence is not configured")
+	if s.store == nil || s.adminWrite == nil {
+		return public.Announcement{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "admin write database pool is not configured")
 	}
 
 	var updated public.Announcement

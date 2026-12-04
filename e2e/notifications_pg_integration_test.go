@@ -96,6 +96,7 @@ func TestNotificationsPostgres18RiverAndLoopbackSMTPIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bootstrap.Assemble: %v", err)
 	}
+	t.Cleanup(func() { _ = asm.Close() })
 	pubHandler = httpkit.EdgeMiddleware(
 		asm.PublicRouter,
 		cfg.Edge,
@@ -114,7 +115,7 @@ func TestNotificationsPostgres18RiverAndLoopbackSMTPIntegration(t *testing.T) {
 	adminSrv.Start()
 
 	workerNotifCfg := cfg.Notifications
-	workerReg, err := bootstrap.AssembleWorkers(bootstrap.InfraDeps{
+	workerAsm, err := bootstrap.AssembleWorkers(bootstrap.InfraDeps{
 		Pool:          workerPool,
 		WorkerPool:    workerPool,
 		SystemReader:  workerPool,
@@ -124,11 +125,12 @@ func TestNotificationsPostgres18RiverAndLoopbackSMTPIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bootstrap.AssembleWorkers: %v", err)
 	}
+	t.Cleanup(func() { _ = workerAsm.Close() })
 	workerCfg := jobs.DefaultWorkerConfig()
 	workerCfg.FetchPollInterval = 50 * time.Millisecond
 	workerCfg.FetchCooldown = 25 * time.Millisecond
 	workerCfg.DrainTimeout = 5 * time.Second
-	workerClient, err := jobs.NewWorkerClient(workerPool, workerReg, workerCfg)
+	workerClient, err := jobs.NewWorkerClient(workerPool, workerAsm.Registry, workerCfg)
 	if err != nil {
 		t.Fatalf("NewWorkerClient failed: %v", err)
 	}

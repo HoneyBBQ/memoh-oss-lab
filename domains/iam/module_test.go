@@ -596,4 +596,57 @@ func TestModuleDoesNotPromoteTenantPoolToSystemReader(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "not configured") {
 		t.Fatalf("expected directory read not configured when SystemReader/AdminReader absent, got err=%v", err)
 	}
+
+	// Pool (role_app_tenant) must NEVER silently downgrade AdminWriter (role_admin_rw).
+	_, staffErr := mod.StaffSessionResolver().ResolveStaffSession(t.Context(), strings.Repeat("A", public.SessionTokenLength))
+	if staffErr == nil || !strings.Contains(staffErr.Error(), "not configured") {
+		t.Fatalf("expected staff session lookup not configured when AdminWriter absent, got err=%v", staffErr)
+	}
+}
+
+func TestModuleFailsFastOnMalformedApplePEMAndBreakGlassHex(t *testing.T) {
+	t.Parallel()
+
+	assertPanics := func(t *testing.T, label string, fn func()) {
+		t.Helper()
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatalf("%s: expected panic, got nil", label)
+			}
+		}()
+		fn()
+	}
+
+	assertPanics(t, "malformed Apple PEM", func() {
+		cfg := iam.DefaultConfig()
+		cfg.OAuth.Apple = iam.AppleOAuthConfig{
+			Enabled:       true,
+			ClientID:      "com.memoh.web",
+			TeamID:        "TEAM123456",
+			KeyID:         "KEY1234567",
+			PrivateKeyPEM: config.NewSecret("not-a-valid-pem"),
+		}
+		_ = iam.New(cfg, iam.Dependencies{})
+	})
+
+	assertPanics(t, "malformed BreakGlass hex", func() {
+		cfg := iam.DefaultConfig()
+		cfg.StaffAuth.BreakGlass = iam.BreakGlassConfig{
+			Enabled: true,
+			Accounts: []iam.BreakGlassAccountConfig{{
+				Email:          "ops-breakglass@example.com",
+				DisplayName:    "Emergency Ops",
+				TokenSHA256Hex: "not-valid-sha256-hex",
+			}},
+		}
+		_ = iam.New(cfg, iam.Dependencies{})
+	})
+
+	assertPanics(t, "enabled BreakGlass without accounts", func() {
+		cfg := iam.DefaultConfig()
+		cfg.StaffAuth.BreakGlass = iam.BreakGlassConfig{
+			Enabled: true,
+		}
+		_ = iam.New(cfg, iam.Dependencies{})
+	})
 }

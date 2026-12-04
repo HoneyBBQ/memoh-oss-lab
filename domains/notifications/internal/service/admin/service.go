@@ -4,7 +4,6 @@ package admin
 
 import (
 	"context"
-	"sync"
 	"time"
 
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
@@ -44,8 +43,6 @@ type Options struct {
 type Dependencies struct {
 	AdminRead         db.GlobalReader
 	AdminWrite        db.GlobalTransactor
-	GlobalRead        db.GlobalReader
-	GlobalTx          db.GlobalTransactor
 	Store             ports.AdminStore
 	Dispatcher        public.DefaultDispatcher
 	Users             iampub.DirectoryReader
@@ -61,8 +58,6 @@ type Service struct {
 	opts              Options
 	adminRead         db.GlobalReader
 	adminWrite        db.GlobalTransactor
-	globalRead        db.GlobalReader
-	globalTx          db.GlobalTransactor
 	store             ports.AdminStore
 	dispatcher        public.DefaultDispatcher
 	users             iampub.DirectoryReader
@@ -70,9 +65,7 @@ type Service struct {
 	bannerInvalidator BannerInvalidator
 	localeMatcher     *i18n.Matcher
 	now               func() time.Time
-
-	auditorMu sync.RWMutex
-	auditor   authctx.AdminAuditor
+	auditor           authctx.AdminAuditor
 }
 
 // New constructs an admin Service with deterministic defaults.
@@ -96,17 +89,11 @@ func New(opts Options, deps Dependencies) *Service {
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
-	auditor := deps.StaffAuditor
-	if auditor == nil {
-		auditor = authctx.NewDefaultAdminAuditor()
-	}
 
 	return &Service{
 		opts:              opts,
 		adminRead:         deps.AdminRead,
 		adminWrite:        deps.AdminWrite,
-		globalRead:        deps.GlobalRead,
-		globalTx:          deps.GlobalTx,
 		store:             deps.Store,
 		dispatcher:        deps.Dispatcher,
 		users:             deps.Users,
@@ -114,33 +101,15 @@ func New(opts Options, deps Dependencies) *Service {
 		bannerInvalidator: deps.BannerInvalidator,
 		localeMatcher:     matcher,
 		now:               nowFn,
-		auditor:           auditor,
+		auditor:           deps.StaffAuditor,
 	}
-}
-
-// SetStaffAuditor replaces the staff admin auditor used by staff-plane operations.
-func (s *Service) SetStaffAuditor(auditor authctx.AdminAuditor) {
-	if auditor == nil {
-		return
-	}
-	s.auditorMu.Lock()
-	s.auditor = auditor
-	s.auditorMu.Unlock()
-}
-
-func (s *Service) currentAuditor() authctx.AdminAuditor {
-	s.auditorMu.RLock()
-	auditor := s.auditor
-	s.auditorMu.RUnlock()
-	return auditor
 }
 
 func (s *Service) runAudited(ctx context.Context, in authctx.AdminAuditInput, fn func(context.Context) error) error {
-	auditor := s.currentAuditor()
-	if auditor == nil {
+	if s.auditor == nil {
 		return apperr.New(apperr.KindInternal, public.CodeStoreFailed, "staff auditor is not configured")
 	}
-	return auditor.WithAdminAuditScope(ctx, in, fn)
+	return s.auditor.WithAdminAuditScope(ctx, in, fn)
 }
 
 func (s *Service) runAuditedGlobalTx(
@@ -148,29 +117,13 @@ func (s *Service) runAuditedGlobalTx(
 	in authctx.AdminAuditInput,
 	fn func(context.Context, db.GlobalTx) error,
 ) error {
-	auditor := s.currentAuditor()
-	if auditor == nil {
+	if s.auditor == nil {
 		return apperr.New(apperr.KindInternal, public.CodeStoreFailed, "staff auditor is not configured")
 	}
-	writer := s.writerHandle()
-	if writer == nil {
-		return apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification persistence is not configured")
+	if s.adminWrite == nil {
+		return apperr.New(apperr.KindInternal, public.CodeStoreFailed, "admin write database pool is not configured")
 	}
-	return authctx.WithinAuditedGlobalTx(ctx, auditor, writer, in, fn)
-}
-
-func (s *Service) readerHandle() db.GlobalReader {
-	if s.adminRead != nil {
-		return s.adminRead
-	}
-	return s.globalRead
-}
-
-func (s *Service) writerHandle() db.GlobalTransactor {
-	if s.adminWrite != nil {
-		return s.adminWrite
-	}
-	return s.globalTx
+	return authctx.WithinAuditedGlobalTx(ctx, s.auditor, s.adminWrite, in, fn)
 }
 
 func (s *Service) invalidateBanners() {

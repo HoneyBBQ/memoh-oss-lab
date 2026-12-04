@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
-	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +19,7 @@ import (
 
 	"github.com/felinics/memoh/v2/kernel/config"
 	kcrypto "github.com/felinics/memoh/v2/kernel/crypto"
+	"github.com/felinics/memoh/v2/kernel/httpclient"
 )
 
 const (
@@ -203,30 +202,11 @@ func (c Config) ValidateEnv(isDev bool) error {
 		if trimmed == "" {
 			continue
 		}
-		host := trimmed
-		if h, _, err := net.SplitHostPort(trimmed); err == nil {
-			host = h
-		}
-		if isLoopbackHost(host) {
+		if httpclient.IsLoopbackOrUnspecifiedHost(trimmed) {
 			errs = append(errs, fmt.Errorf("redis: addr %q must not target loopback/localhost outside dev", addr))
 		}
 	}
 	return errors.Join(errs...)
-}
-
-func isLoopbackHost(host string) bool {
-	h := strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
-	if h == "" {
-		return false
-	}
-	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
-		return true
-	}
-	if addr, err := netip.ParseAddr(h); err == nil {
-		addr = addr.Unmap()
-		return addr.IsLoopback() || addr.IsUnspecified()
-	}
-	return false
 }
 
 func (c Config) appendTopologyErrors(errs *[]error) {

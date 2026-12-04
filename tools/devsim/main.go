@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/felinics/memoh/v2/kernel/httpclient"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
@@ -201,7 +202,7 @@ func validateTargetSafety(opts simOptions) error {
 		if err != nil || u.Hostname() == "" {
 			return fmt.Errorf("devsim: invalid %s %q", label, rawURL)
 		}
-		if !isLoopbackHost(u.Hostname()) {
+		if !httpclient.IsLoopbackHost(u.Hostname()) {
 			return fmt.Errorf("%w: %s=%q", errRemoteTargetRefused, label, rawURL)
 		}
 	}
@@ -210,20 +211,11 @@ func validateTargetSafety(opts simOptions) error {
 		if err != nil || host == "" {
 			return fmt.Errorf("devsim: invalid smtp-addr %q", opts.smtpAddr)
 		}
-		if !isLoopbackHost(host) {
+		if !httpclient.IsLoopbackHost(host) {
 			return fmt.Errorf("%w: smtp-addr=%q", errRemoteTargetRefused, opts.smtpAddr)
 		}
 	}
 	return nil
-}
-
-func isLoopbackHost(host string) bool {
-	trimmed := strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
-	if trimmed == "localhost" || strings.HasSuffix(trimmed, ".localhost") {
-		return true
-	}
-	ip := net.ParseIP(trimmed)
-	return ip != nil && ip.IsLoopback()
 }
 
 func writeSimJSON(w io.Writer, report simReport) error {

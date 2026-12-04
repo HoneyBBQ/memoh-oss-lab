@@ -16,8 +16,7 @@ import (
 
 // ListDeliveries lists keyset-paginated zero-PII notification delivery logs on AdminReader under WithAdminAuditScope.
 func (s *Service) ListDeliveries(ctx context.Context, params public.ListDeliveriesParams) (public.DeliveryPage, error) {
-	reader := s.readerHandle()
-	if s.store == nil || reader == nil {
+	if s.store == nil || s.adminRead == nil {
 		return public.DeliveryPage{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "admin read-only database pool is not configured")
 	}
 
@@ -41,7 +40,7 @@ func (s *Service) ListDeliveries(ctx context.Context, params public.ListDeliveri
 		},
 	}, func(scopedCtx context.Context) error {
 		var listErr error
-		rows, listErr = s.store.ListDeliveries(scopedCtx, reader, query)
+		rows, listErr = s.store.ListDeliveries(scopedCtx, s.adminRead, query)
 		return listErr
 	})
 	if err != nil {
@@ -62,8 +61,7 @@ func (s *Service) ListDeliveries(ctx context.Context, params public.ListDeliveri
 
 // ListSuppressions lists keyset-paginated zero-PII recipient suppression records on AdminReader under WithAdminAuditScope.
 func (s *Service) ListSuppressions(ctx context.Context, params public.ListSuppressionsParams) (public.SuppressionPage, error) {
-	reader := s.readerHandle()
-	if s.store == nil || reader == nil {
+	if s.store == nil || s.adminRead == nil {
 		return public.SuppressionPage{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "admin read-only database pool is not configured")
 	}
 
@@ -85,7 +83,7 @@ func (s *Service) ListSuppressions(ctx context.Context, params public.ListSuppre
 		},
 	}, func(scopedCtx context.Context) error {
 		var listErr error
-		rows, listErr = s.store.ListSuppressions(scopedCtx, reader, query)
+		rows, listErr = s.store.ListSuppressions(scopedCtx, s.adminRead, query)
 		return listErr
 	})
 	if err != nil {
@@ -106,8 +104,8 @@ func (s *Service) ListSuppressions(ctx context.Context, params public.ListSuppre
 
 // DeleteSuppression removes an email suppression entry by email or raw HMAC hex under atomic fail-closed WithinAuditedGlobalTx.
 func (s *Service) DeleteSuppression(ctx context.Context, rawEmail, rawHMACHex, reason string) (bool, error) {
-	if s.store == nil || s.writerHandle() == nil {
-		return false, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification persistence is not configured")
+	if s.store == nil || s.adminWrite == nil {
+		return false, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "admin write database pool is not configured")
 	}
 	hmacBytes, targetID, err := s.resolveSuppressionTarget(rawEmail, rawHMACHex)
 	if err != nil {

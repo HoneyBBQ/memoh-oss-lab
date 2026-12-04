@@ -250,3 +250,33 @@ func TestModuleCloseUnregistersStateGauges(t *testing.T) {
 		}
 	}
 }
+
+func TestModuleDisableStateMetricsSkipsObservableGauges(t *testing.T) {
+	t.Parallel()
+
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.WithoutCancel(t.Context())) })
+
+	mod := notifications.New(notifications.DefaultConfig(), notifications.Dependencies{
+		MeterProvider:       mp,
+		DisableStateMetrics: true,
+	})
+	t.Cleanup(func() { _ = mod.Close() })
+
+	if err := mod.SampleMetricsOnce(t.Context()); err != nil {
+		t.Fatalf("SampleMetricsOnce with DisableStateMetrics failed: %v", err)
+	}
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(t.Context(), &rm); err != nil {
+		t.Fatalf("Collect failed: %v", err)
+	}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name == "notifications.suppressions.active" || m.Name == "notifications.announcements.active" {
+				t.Fatalf("unexpected state gauge %s when DisableStateMetrics=true", m.Name)
+			}
+		}
+	}
+}

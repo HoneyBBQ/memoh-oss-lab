@@ -4,7 +4,6 @@ package bootstrap
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/notifications"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/httpclient"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/i18n"
 	"github.com/felinics/memoh/v2/kernel/jobs"
@@ -356,7 +356,7 @@ func validateEnvAndCell(env, cellID string) error {
 }
 
 func validateAdminFrontendOrigin(raw string) error {
-	if _, err := parseOrigin(raw); err != nil {
+	if _, err := httpkit.ParseOrigin(raw); err != nil {
 		return fmt.Errorf("iam.admin_frontend_base_url origin is invalid: %w", err)
 	}
 	return nil
@@ -370,7 +370,7 @@ func validateInternalRPCSecret(env string, isDev bool, secret config.Secret) err
 		return nil
 	}
 	raw := secret.ExposeSecret()
-	if raw == DevInternalRPCSharedSecret || isWeakOrDevSecret(raw) {
+	if raw == DevInternalRPCSharedSecret || config.IsWeakDevSecret(raw) {
 		return defaultInternalRPCSecretError{env: env}
 	}
 	return nil
@@ -412,7 +412,7 @@ func validateNonDevIAMURLs(env string, iamCfg *iam.Config) []error {
 		return nil
 	}
 	var errs []error
-	if isLoopbackHost(iamCfg.WebAuthn.RPID) {
+	if httpclient.IsLoopbackHost(iamCfg.WebAuthn.RPID) {
 		errs = append(errs, fmt.Errorf("iam.webauthn.rp_id must not be localhost/loopback in %q environment", env))
 	}
 	for _, origin := range iamCfg.WebAuthn.RPOrigins {
@@ -442,7 +442,7 @@ func validateNonDevURL(env, label, rawURL string) error {
 	if err != nil {
 		return fmt.Errorf("%s is not a valid URL in %q environment: %w", label, env, err)
 	}
-	if isLoopbackHost(u.Hostname()) {
+	if httpclient.IsLoopbackHost(u.Hostname()) {
 		return fmt.Errorf("%s must not use localhost/loopback in %q environment", label, env)
 	}
 	if strings.EqualFold(u.Scheme, httpkit.SchemeHTTP) {
@@ -507,44 +507,10 @@ func isWeakSSLMode(mode string) bool {
 }
 
 func isDevDBPassword(pw string) bool {
-	lower := strings.ToLower(strings.TrimSpace(pw))
-	if lower == "" {
+	if strings.TrimSpace(pw) == "" {
 		return false
 	}
-	switch lower {
-	case "app_tenant_dev", "worker_dev", "admin_ro_dev", "admin_rw_dev", "migrator_dev", "postgres_dev":
-		return true
-	default:
-		return strings.HasSuffix(lower, "_dev") || strings.HasPrefix(lower, "dev-") || strings.Contains(lower, "change-me")
-	}
-}
-
-func isWeakOrDevSecret(raw string) bool {
-	lower := strings.ToLower(strings.TrimSpace(raw))
-	if lower == "" {
-		return true
-	}
-	return strings.HasPrefix(lower, "dev-") || strings.Contains(lower, "change-me") || strings.Contains(lower, "placeholder")
-}
-
-func parseOrigin(raw string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != httpkit.SchemeHTTP && u.Scheme != httpkit.SchemeHTTPS) || u.Host == "" || u.Hostname() == "" || u.User != nil {
-		return "", fmt.Errorf("invalid origin %q", raw)
-	}
-	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return "", fmt.Errorf("origin %q must not include path, query, or fragment", raw)
-	}
-	return strings.ToLower(u.Scheme + "://" + u.Host), nil
-}
-
-func isLoopbackHost(host string) bool {
-	trimmed := strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
-	if trimmed == "localhost" || strings.HasSuffix(trimmed, ".localhost") {
-		return true
-	}
-	ip := net.ParseIP(trimmed)
-	return ip != nil && ip.IsLoopback()
+	return config.IsWeakDevSecret(pw)
 }
 
 func hasWhitespaceOrControl(s string) bool {

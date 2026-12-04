@@ -150,8 +150,8 @@ func OpenAPI(t *testing.T, cfg bootstrap.APIConfig) bootstrap.InfraDeps {
 	}
 }
 
-// StartWorker starts River with the real role_worker role and the supplied production registry builder.
-func StartWorker(t *testing.T, cfg Stack, assemble func(bootstrap.InfraDeps) (*jobs.Registry, error)) {
+// StartWorker starts River with the real role_worker role and the supplied production worker assembly builder.
+func StartWorker(t *testing.T, cfg Stack, assemble func(bootstrap.InfraDeps) (*bootstrap.WorkerAssembly, error)) {
 	t.Helper()
 	pool := openRole(t, cfg.WorkerDB, dbtest.RoleWorker)
 	enq, err := jobs.NewEnqueuer(pool)
@@ -167,7 +167,7 @@ func StartWorker(t *testing.T, cfg Stack, assemble func(bootstrap.InfraDeps) (*j
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
-	reg, err := assemble(bootstrap.InfraDeps{
+	wa, err := assemble(bootstrap.InfraDeps{
 		Pool:          pool,
 		WorkerPool:    pool,
 		SystemReader:  pool,
@@ -182,7 +182,8 @@ func StartWorker(t *testing.T, cfg Stack, assemble func(bootstrap.InfraDeps) (*j
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker, err := jobs.NewWorkerClient(pool, reg, workerCfg)
+	t.Cleanup(func() { _ = wa.Close() })
+	worker, err := jobs.NewWorkerClient(pool, wa.Registry, workerCfg)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,8 @@ import (
 	"github.com/felinics/memoh/v2/domains/notifications/internal/ports"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/store"
 	"github.com/felinics/memoh/v2/domains/notifications/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 )
@@ -169,4 +171,22 @@ func TestUpdateDeliveryStatusByProviderMessageIDMonotonicOnPostgres(t *testing.T
 	if got := readRow(t, hmac5); got.Status != public.DeliverySuppressed {
 		t.Fatalf("SUPPRESSED row was mutated: %+v", got)
 	}
+
+	// 7. Corrupt template_meta JSONB (non-object JSON) MUST return CodeStoreFailed instead of swallowing json.Unmarshal errors.
+	corruptHMAC := domain.RecipientHMAC(pepper, "corrupt-meta@example.com")
+	if _, execErr := pools.Worker.RawPool().Exec(
+		ctx,
+		`INSERT INTO notif_deliveries (
+			created_at, id, stream, recipient_hmac, recipient_masked, template_id, template_meta, provider_message_id, status, error_code
+		) VALUES ($1, $2, $3, $4, $5, $6, '["not-an-object"]'::jsonb, $7, $8, '')`,
+		now, public.NewDeliveryID().UUID(), string(public.StreamTransactional), corruptHMAC, "c***@example.com",
+		public.TemplateTeamInvitedV1, "msg-corrupt-meta", string(public.DeliverySent),
+	); execErr != nil {
+		t.Fatalf("insert corrupt template_meta row: %v", execErr)
+	}
+	_, corruptErr := st.ListDeliveries(ctx, pools.AdminRO, ports.DeliveriesListQuery{
+		RecipientHMAC: corruptHMAC,
+		PageLimit:     10,
+	})
+	_ = apperrtest.RequireError(t, corruptErr, apperr.KindInternal, public.CodeStoreFailed)
 }
