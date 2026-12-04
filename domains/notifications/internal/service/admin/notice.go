@@ -254,9 +254,9 @@ func validateOperationalNoticeControlFields(rawKey, rawReason string) (string, s
 	if key == "" || len(key) > maxOpNoticeIdempotencyKeyLen || hasSpaceOrControl(key) {
 		return "", "", apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "idempotency_key is required, <= 128 bytes, and must not contain whitespace or control characters")
 	}
-	reason := strings.TrimSpace(rawReason)
-	if reason == "" {
-		return "", "", apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "reason is required for staff operational notices")
+	reason, err := authctx.RequireAuditReason(rawReason)
+	if err != nil {
+		return "", "", err
 	}
 	return key, reason, nil
 }

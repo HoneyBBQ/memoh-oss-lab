@@ -17,6 +17,7 @@ import (
 
 	"github.com/felinics/memoh/v2/domains/notifications/internal/provider"
 	notifspi "github.com/felinics/memoh/v2/domains/notifications/spi"
+	"github.com/felinics/memoh/v2/kernel/jobs"
 )
 
 func TestSMTPProviderMultipartUnsubscribeAndRegistryFactory(t *testing.T) {
@@ -198,6 +199,157 @@ func TestSMTPProviderPQCTLSConfigAndPolicies(t *testing.T) {
 		HTMLBody: "<p>123456</p>",
 	}); sendErr == nil {
 		t.Fatal("expected mandatory TLS policy to reject plaintext SMTP server without STARTTLS")
+	}
+}
+
+func TestSMTPProviderErrorClassificationCancelVsRetry(t *testing.T) {
+	t.Parallel()
+
+	// 1. Invalid From / To addresses must cancel immediately without burning River retries.
+	okHost, okPort, _ := startLoopbackSMTPServer(t)
+	okProv, err := provider.NewSMTPProvider(provider.SMTPOptions{
+		Host:      okHost,
+		Port:      okPort,
+		TLSPolicy: provider.TLSPolicyNone,
+		Timeout:   2 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewSMTPProvider failed: %v", err)
+	}
+	if _, fromErr := okProv.Send(t.Context(), notifspi.OutboundEmail{
+		From:     "not-a-valid-from-address",
+		To:       "alice@example.com",
+		Subject:  "Test",
+		TextBody: "body",
+		HTMLBody: "<p>body</p>",
+	}); !jobs.IsCancel(fromErr) {
+		t.Fatalf("invalid From error = %v, want jobs.Cancel", fromErr)
+	}
+	if _, toErr := okProv.Send(t.Context(), notifspi.OutboundEmail{
+		From:     "no-reply@auth.memoh.local",
+		To:       "not-a-valid-to-address",
+		Subject:  "Test",
+		TextBody: "body",
+		HTMLBody: "<p>body</p>",
+	}); !jobs.IsCancel(toErr) {
+		t.Fatalf("invalid To error = %v, want jobs.Cancel", toErr)
+	}
+
+	// 2. Permanent SMTP 5xx (RCPT TO 550 and DATA 554) must cancel immediately.
+	// 3. Temporary SMTP 4xx (RCPT TO 421, DATA 450) and mid-session TCP disconnect must remain retryable.
+	cases := []struct {
+		name       string
+		rcptReply  string
+		dataReply  string
+		dropOnRcpt bool
+		wantCancel bool
+	}{
+		{name: "permanent_550_rcpt", rcptReply: "550 5.1.1 User unknown\r\n", wantCancel: true},
+		{name: "permanent_554_data", dataReply: "554 5.7.1 Message rejected\r\n", wantCancel: true},
+		{name: "temporary_421_rcpt", rcptReply: "421 4.7.0 Service temporarily unavailable\r\n", wantCancel: false},
+		{name: "temporary_450_data", dataReply: "450 4.2.0 Try again later\r\n", wantCancel: false},
+		{name: "network_eof_mid_session", dropOnRcpt: true, wantCancel: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			host, port := startCustomLoopbackSMTPServer(t, tc.rcptReply, tc.dataReply, tc.dropOnRcpt)
+			prov, newErr := provider.NewSMTPProvider(provider.SMTPOptions{
+				Host:      host,
+				Port:      port,
+				TLSPolicy: provider.TLSPolicyNone,
+				Timeout:   2 * time.Second,
+			})
+			if newErr != nil {
+				t.Fatalf("NewSMTPProvider: %v", newErr)
+			}
+			_, sendErr := prov.Send(t.Context(), notifspi.OutboundEmail{
+				From:     "no-reply@auth.memoh.local",
+				To:       "alice@example.com",
+				Subject:  "Test",
+				TextBody: "body",
+				HTMLBody: "<p>body</p>",
+			})
+			if sendErr == nil {
+				t.Fatal("expected SMTP error, got nil")
+			}
+			if gotCancel := jobs.IsCancel(sendErr); gotCancel != tc.wantCancel {
+				t.Fatalf("jobs.IsCancel(%v) = %v, want %v", sendErr, gotCancel, tc.wantCancel)
+			}
+		})
+	}
+}
+
+func startCustomLoopbackSMTPServer(t *testing.T, rcptReply, dataReply string, dropOnRcpt bool) (string, int) {
+	t.Helper()
+
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen custom loopback SMTP: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	addrHost, addrPort, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatalf("split host:port: %v", err)
+	}
+	portNum, err := strconv.Atoi(addrPort)
+	if err != nil {
+		t.Fatalf("parse port: %v", err)
+	}
+
+	go func() {
+		for {
+			conn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go handleCustomSMTPConn(conn, rcptReply, dataReply, dropOnRcpt)
+		}
+	}()
+	return addrHost, portNum
+}
+
+func handleCustomSMTPConn(conn net.Conn, rcptReply, dataReply string, dropOnRcpt bool) {
+	defer func() { _ = conn.Close() }()
+	r := bufio.NewReader(conn)
+	_, _ = conn.Write([]byte("220 localhost ESMTP ready\r\n"))
+
+	for {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return
+		}
+		upper := strings.ToUpper(strings.TrimSpace(line))
+		switch {
+		case strings.HasPrefix(upper, "EHLO"), strings.HasPrefix(upper, "HELO"):
+			_, _ = conn.Write([]byte("250-localhost\r\n250 8BITMIME\r\n"))
+		case strings.HasPrefix(upper, "MAIL FROM:"):
+			_, _ = conn.Write([]byte("250 2.1.0 OK\r\n"))
+		case strings.HasPrefix(upper, "RCPT TO:"):
+			if dropOnRcpt {
+				return
+			}
+			if rcptReply != "" {
+				_, _ = conn.Write([]byte(rcptReply))
+			} else {
+				_, _ = conn.Write([]byte("250 2.1.5 OK\r\n"))
+			}
+		case upper == "DATA":
+			if dataReply != "" {
+				_, _ = conn.Write([]byte(dataReply))
+			} else {
+				_, _ = conn.Write([]byte("354 End data\r\n"))
+			}
+		case strings.HasPrefix(upper, "QUIT"):
+			_, _ = conn.Write([]byte("221 2.0.0 Bye\r\n"))
+			return
+		default:
+			_, _ = conn.Write([]byte("250 OK\r\n"))
+		}
 	}
 }
 

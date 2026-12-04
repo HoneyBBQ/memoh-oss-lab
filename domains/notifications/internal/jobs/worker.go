@@ -4,10 +4,12 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/felinics/memoh/v2/domains/notifications/internal/ports"
 	"github.com/felinics/memoh/v2/domains/notifications/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
 	kerneljobs "github.com/felinics/memoh/v2/kernel/jobs"
 )
 
@@ -57,7 +59,7 @@ func Register(reg *kerneljobs.Registry, proc EmailJobProcessor, opts Options) {
 		Timeout:  cfg.CriticalWorkerTimeout,
 		Recovery: kerneljobs.Recovery{Kind: kerneljobs.RecoveryOnDiscard},
 		Handle: func(ctx context.Context, job kerneljobs.Job[ports.CriticalEmailJobArgs]) error {
-			return proc.ProcessCriticalEmailJobAt(ctx, job.Args, job.CreatedAt)
+			return classifyDeliveryError(proc.ProcessCriticalEmailJobAt(ctx, job.Args, job.CreatedAt))
 		},
 		OnDiscard: func(ctx context.Context, job kerneljobs.Job[ports.CriticalEmailJobArgs], lastErr error) error {
 			return proc.RecordCriticalDeliveryFailed(ctx, job.Args, lastErr)
@@ -68,7 +70,7 @@ func Register(reg *kerneljobs.Registry, proc EmailJobProcessor, opts Options) {
 		Timeout:  cfg.DefaultWorkerTimeout,
 		Recovery: kerneljobs.Recovery{Kind: kerneljobs.RecoveryOnDiscard},
 		Handle: func(ctx context.Context, job kerneljobs.Job[ports.DefaultEmailJobArgs]) error {
-			return proc.ProcessDefaultEmailJobAt(ctx, job.Args, job.CreatedAt)
+			return classifyDeliveryError(proc.ProcessDefaultEmailJobAt(ctx, job.Args, job.CreatedAt))
 		},
 		OnDiscard: func(ctx context.Context, job kerneljobs.Job[ports.DefaultEmailJobArgs], lastErr error) error {
 			return proc.RecordDefaultDeliveryFailed(ctx, job.Args, lastErr)
@@ -90,6 +92,16 @@ func BuildCleanupSpec(proc EmailJobProcessor, opts Options) kerneljobs.CleanupSp
 		Now:         cfg.Now,
 		DeleteBatch: proc.PurgeOperationalStateBatch,
 	}
+}
+
+func classifyDeliveryError(err error) error {
+	if err == nil || kerneljobs.IsCancel(err) || kerneljobs.IsSnooze(err) {
+		return err
+	}
+	if ae, ok := errors.AsType[*apperr.Error](err); ok && ae.Kind == apperr.KindRateLimited && ae.RetryAfter > 0 {
+		return kerneljobs.Snooze(ae.RetryAfter)
+	}
+	return err
 }
 
 func normalizeOptions(opts Options) Options {

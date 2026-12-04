@@ -20,6 +20,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/notifications/internal/templates"
 	notifspi "github.com/felinics/memoh/v2/domains/notifications/spi"
 	kcrypto "github.com/felinics/memoh/v2/kernel/crypto"
+	"github.com/felinics/memoh/v2/kernel/jobs"
 )
 
 const (
@@ -36,6 +37,8 @@ const (
 	notificationsScopeName   = "github.com/felinics/memoh/v2/domains/notifications"
 	smtpSendSpanName         = "notifications.smtp.send"
 	providerNameSMTP         = "smtp"
+	smtpPermanentCodeMin     = 500
+	smtpPermanentCodeMax     = 599
 )
 
 var _ notifspi.EmailProvider = (*SMTPProvider)(nil)
@@ -142,12 +145,12 @@ func (p *SMTPProvider) Send(ctx context.Context, email notifspi.OutboundEmail) (
 	if err := msg.From(templates.SanitizeHeader(email.From)); err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "invalid sender address")
-		return "", fmt.Errorf("provider/smtp: invalid From address: %w", err)
+		return "", jobs.Cancel(fmt.Errorf("provider/smtp: invalid From address: %w", err))
 	}
 	if err := msg.To(templates.SanitizeHeader(email.To)); err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "invalid recipient address")
-		return "", fmt.Errorf("provider/smtp: invalid To address: %w", err)
+		return "", jobs.Cancel(fmt.Errorf("provider/smtp: invalid To address: %w", err))
 	}
 	msg.Subject(templates.SanitizeHeader(email.Subject))
 	msg.SetMessageID()
@@ -171,9 +174,20 @@ func (p *SMTPProvider) Send(ctx context.Context, email notifspi.OutboundEmail) (
 	if err := client.DialAndSendWithContext(ctx, msg); err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "smtp send failed")
-		return "", fmt.Errorf("provider/smtp: dial and send: %w", err)
+		return "", classifySMTPSendError(err)
 	}
 	return strings.Trim(msg.GetMessageID(), "<>"), nil
+}
+
+func classifySMTPSendError(err error) error {
+	wrapped := fmt.Errorf("provider/smtp: dial and send: %w", err)
+	if sendErr, ok := errors.AsType[*mail.SendError](err); ok && !sendErr.IsTemp() {
+		code := sendErr.ErrorCode()
+		if code >= smtpPermanentCodeMin && code <= smtpPermanentCodeMax {
+			return jobs.Cancel(wrapped)
+		}
+	}
+	return wrapped
 }
 
 func parseSMTPTLSPolicy(raw string) (mail.TLSPolicy, error) {

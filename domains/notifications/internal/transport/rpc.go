@@ -20,6 +20,7 @@ import (
 	notificationsv1 "github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1"
 	"github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1/notificationsv1connect"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/domains/notifications/internal/domain"
 	"github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
@@ -30,13 +31,14 @@ import (
 
 const (
 	unsubscribeRoutePath    = "/webhooks/v1/unsubscribe/{token}"
+	unsubscribeProviderName = "unsubscribe"
+	unsubscribeMaxInFlight  = 64
 	maxUnsubscribeBody      = 4096
 	serviceNotificationName = "NotificationService"
 	unsubscribeOpID         = "unsubscribeOneClick"
 	rfc8058FormKey          = "List-Unsubscribe"
 	rfc8058FormValue        = "One-Click"
 	unsubscribeTokenParam   = "token"
-	unsubscribeReplySuccess = "unsubscribed"
 )
 
 var (
@@ -72,7 +74,9 @@ type AdminService interface {
 
 // UnsubscribeService is the narrow RFC 8058 one-click unsubscribe contract invoked by the public webhook route.
 type UnsubscribeService interface {
-	HandleOneClickUnsubscribe(ctx context.Context, rawToken, clientIP string) error
+	CheckUnsubscribeRateLimit(ctx context.Context, rawToken, clientIP string) error
+	VerifyUnsubscribeToken(rawToken string) (domain.UnsubscribeClaims, error)
+	ApplyVerifiedUnsubscribe(ctx context.Context, claims domain.UnsubscribeClaims) error
 }
 
 // Handler implements customer/public memoh.notifications.v1.NotificationService, wires staff memoh.notifications.admin.v1.NotificationService, and handles RFC 8058 unsubscribe.
@@ -85,10 +89,6 @@ type Handler struct {
 
 type adminHandler struct {
 	h *Handler
-}
-
-type unsubscribeReply struct {
-	Status string `json:"status"`
 }
 
 // NewHandler constructs a notifications transport Handler backed by narrow orthogonal service interfaces.
@@ -118,14 +118,17 @@ func (h *Handler) RegisterPublic(reg *rpckit.ServiceRegistrar, router *httpkit.R
 		})
 	}
 	if router != nil {
-		router.RegisterRawHTTP(
-			httpkit.RawRouteSpec{
-				OperationID: unsubscribeOpID,
-				Method:      http.MethodPost,
-				Path:        unsubscribeRoutePath,
+		router.RegisterWebhook(
+			httpkit.WebhookSpec{
+				OperationID:    unsubscribeOpID,
+				Provider:       unsubscribeProviderName,
+				Path:           unsubscribeRoutePath,
+				MaxBodyBytes:   maxUnsubscribeBody,
+				MaxInFlight:    unsubscribeMaxInFlight,
+				RateLimitCheck: h.checkUnsubscribeRateLimit,
 			},
-			authctx.Public,
-			h.handleOneClickUnsubscribe,
+			httpkit.SignatureVerifierFunc(h.verifyUnsubscribeRequest),
+			h.applyOneClickUnsubscribe,
 		)
 	}
 }

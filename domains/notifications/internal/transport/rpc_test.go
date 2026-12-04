@@ -1,10 +1,14 @@
 package transport_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json/v2"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"uuid"
@@ -16,6 +20,7 @@ import (
 	notificationsadminv1 "github.com/felinics/memoh/v2/api/gen/memoh/notifications/admin/v1"
 	notificationsv1 "github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/domains/notifications/internal/domain"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/transport"
 	"github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
@@ -23,6 +28,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/i18n"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
 type fakeInbox struct {
@@ -41,9 +47,19 @@ type fakeAdmin struct {
 }
 
 type fakeUnsub struct {
-	lastToken string
-	lastIP    string
-	err       error
+	mu           sync.Mutex
+	lastRLToken  string
+	lastIP       string
+	lastVerToken string
+	lastClaims   domain.UnsubscribeClaims
+	rlCalls      int
+	verifyCalls  int
+	applyCalls   int
+	rlErr        error
+	verifyErr    error
+	applyErr     error
+	claims       domain.UnsubscribeClaims
+	onApply      func(context.Context)
 }
 
 func (f *fakeInbox) GetUnreadCount(context.Context, uuid.UUID, *uuid.UUID) (int64, error) {
@@ -226,10 +242,43 @@ func (f *fakeAdmin) SendOperationalNotice(_ context.Context, in public.SendOpera
 	return public.SendOperationalNoticeResult{EnqueuedCount: 2, SkippedCount: 1}, nil
 }
 
-func (f *fakeUnsub) HandleOneClickUnsubscribe(_ context.Context, rawToken, clientIP string) error {
-	f.lastToken = rawToken
+func (f *fakeUnsub) CheckUnsubscribeRateLimit(_ context.Context, rawToken, clientIP string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rlCalls++
+	f.lastRLToken = rawToken
 	f.lastIP = clientIP
-	return f.err
+	return f.rlErr
+}
+
+func (f *fakeUnsub) VerifyUnsubscribeToken(rawToken string) (domain.UnsubscribeClaims, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.verifyCalls++
+	f.lastVerToken = rawToken
+	if f.verifyErr != nil {
+		return domain.UnsubscribeClaims{}, f.verifyErr
+	}
+	if f.claims.Email != "" || f.claims.Category != "" {
+		return f.claims, nil
+	}
+	return domain.UnsubscribeClaims{
+		Email:    "verified@example.com",
+		Category: public.CategoryOperational,
+	}, nil
+}
+
+func (f *fakeUnsub) ApplyVerifiedUnsubscribe(ctx context.Context, claims domain.UnsubscribeClaims) error {
+	f.mu.Lock()
+	f.applyCalls++
+	f.lastClaims = claims
+	hook := f.onApply
+	err := f.applyErr
+	f.mu.Unlock()
+	if hook != nil {
+		hook(ctx)
+	}
+	return err
 }
 
 func TestRegisterPublicAndAdminPlaneAnnotations(t *testing.T) {
@@ -444,42 +493,185 @@ func TestPublicAndAdminPaginatedRPCsAndOpenChannels(t *testing.T) {
 func TestOneClickUnsubscribeHTTPStatusesAndClientIP(t *testing.T) {
 	t.Parallel()
 
-	unsubStub := &fakeUnsub{}
+	wantClaims := domain.UnsubscribeClaims{
+		Email:    "alice@example.com",
+		Category: public.CategoryOperational,
+	}
+	unsubStub := &fakeUnsub{claims: wantClaims}
 	h := transport.NewHandler(&fakeInbox{}, &fakeAdmin{}, unsubStub, i18n.DefaultMatcher())
 	router := httpkit.NewRouter()
 	h.RegisterPublic(nil, router)
 
-	// 1. Valid RFC 8058 POST succeeds and forwards ClientIP.
+	// 1. Valid RFC 8058 POST succeeds, forwards ClientIP, verifies once, and applies verified claims without double verification.
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/v1/unsubscribe/tok_123", strings.NewReader("List-Unsubscribe=One-Click"))
 	req = req.WithContext(httpkit.WithRequestMeta(req.Context(), httpkit.RequestMeta{ClientIP: "198.51.100.7"}))
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || unsubStub.lastToken != "tok_123" || unsubStub.lastIP != "198.51.100.7" {
-		t.Fatalf("unexpected 200 unsubscribe: status=%d token=%q ip=%q", rec.Code, unsubStub.lastToken, unsubStub.lastIP)
+	if rec.Code != http.StatusOK ||
+		unsubStub.lastRLToken != "tok_123" ||
+		unsubStub.lastVerToken != "tok_123" ||
+		unsubStub.lastIP != "198.51.100.7" ||
+		unsubStub.verifyCalls != 1 ||
+		unsubStub.applyCalls != 1 ||
+		unsubStub.lastClaims != wantClaims {
+		t.Fatalf("unexpected 200 unsubscribe: status=%d rlTok=%q verTok=%q ip=%q verify=%d apply=%d claims=%+v",
+			rec.Code, unsubStub.lastRLToken, unsubStub.lastVerToken, unsubStub.lastIP, unsubStub.verifyCalls, unsubStub.applyCalls, unsubStub.lastClaims)
+	}
+	var reply struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || reply.Status != "accepted" {
+		t.Fatalf("expected JSON status=accepted, got %q (err=%v)", rec.Body.String(), err)
 	}
 
-	// 2. Invalid form body returns 400.
+	// 2. Empty POST body with valid token is also accepted per RFC 8058.
+	emptyReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/v1/unsubscribe/tok_empty", nil)
+	emptyRec := httptest.NewRecorder()
+	router.ServeHTTP(emptyRec, emptyReq)
+	if emptyRec.Code != http.StatusOK || unsubStub.verifyCalls != 2 || unsubStub.applyCalls != 2 {
+		t.Fatalf("expected 200 on empty RFC 8058 body: status=%d verify=%d apply=%d", emptyRec.Code, unsubStub.verifyCalls, unsubStub.applyCalls)
+	}
+
+	// 3. Invalid token fails in SignatureVerifier with 401 and never invokes ApplyVerifiedUnsubscribe.
+	unsubStub.verifyErr = apperr.New(apperr.KindUnauthenticated, public.CodeInvalidUnsubscribeToken, "invalid unsubscribe token")
+	badTokReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/v1/unsubscribe/tok_bad", strings.NewReader("List-Unsubscribe=One-Click"))
+	badTokRec := httptest.NewRecorder()
+	router.ServeHTTP(badTokRec, badTokReq)
+	if badTokRec.Code != http.StatusUnauthorized || unsubStub.applyCalls != 2 {
+		t.Fatalf("expected 401 on invalid token without apply, got status=%d apply=%d", badTokRec.Code, unsubStub.applyCalls)
+	}
+	unsubStub.verifyErr = nil
+
+	// 4. Invalid form body returns 400 and never invokes ApplyVerifiedUnsubscribe.
 	badReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/v1/unsubscribe/tok_123", strings.NewReader("bad=body"))
 	badRec := httptest.NewRecorder()
 	router.ServeHTTP(badRec, badReq)
-	if badRec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 on invalid RFC 8058 body, got %d", badRec.Code)
+	if badRec.Code != http.StatusBadRequest || unsubStub.applyCalls != 2 {
+		t.Fatalf("expected 400 on invalid RFC 8058 body without apply, got status=%d apply=%d", badRec.Code, unsubStub.applyCalls)
 	}
 
-	// 3. Oversized body returns 413.
+	// 5. Oversized body returns 413 before verifier or handler.
+	verBeforeBig := unsubStub.verifyCalls
 	bigReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/v1/unsubscribe/tok_123", strings.NewReader(strings.Repeat("x", 5000)))
 	bigRec := httptest.NewRecorder()
 	router.ServeHTTP(bigRec, bigReq)
-	if bigRec.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("expected 413 on oversized body, got %d", bigRec.Code)
+	if bigRec.Code != http.StatusRequestEntityTooLarge || unsubStub.verifyCalls != verBeforeBig || unsubStub.applyCalls != 2 {
+		t.Fatalf("expected 413 on oversized body before verifier, got status=%d verify=%d apply=%d", bigRec.Code, unsubStub.verifyCalls, unsubStub.applyCalls)
 	}
 
-	// 4. Rate limited returns 429 with Retry-After.
-	unsubStub.err = apperr.New(apperr.KindRateLimited, "notifications.rate_limited", "rate limited").WithRetryAfter(30 * time.Second)
+	// 6. Rate limited returns 429 with Retry-After before body read, verifier, or handler.
+	unsubStub.rlErr = apperr.New(apperr.KindRateLimited, "notifications.rate_limited", "rate limited").WithRetryAfter(30 * time.Second)
 	rlReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/v1/unsubscribe/tok_123", nil)
 	rlRec := httptest.NewRecorder()
 	router.ServeHTTP(rlRec, rlReq)
-	if rlRec.Code != http.StatusTooManyRequests || rlRec.Header().Get("Retry-After") == "" {
-		t.Fatalf("expected 429 with Retry-After, got status=%d header=%q", rlRec.Code, rlRec.Header().Get("Retry-After"))
+	if rlRec.Code != http.StatusTooManyRequests || rlRec.Header().Get("Retry-After") == "" || unsubStub.verifyCalls != verBeforeBig {
+		t.Fatalf("expected 429 with Retry-After before verifier, got status=%d header=%q verify=%d", rlRec.Code, rlRec.Header().Get("Retry-After"), unsubStub.verifyCalls)
+	}
+}
+
+func TestOneClickUnsubscribeWideEventScrubbingAndMaxInFlight(t *testing.T) {
+	t.Parallel()
+
+	const (
+		secretToken = "tok_secret_unsubscribe_999"
+		secretEmail = "pii.victim@example.com"
+		maxInFlight = 64
+	)
+
+	unsubStub := &fakeUnsub{
+		claims: domain.UnsubscribeClaims{
+			Email:    secretEmail,
+			Category: public.CategoryOperational,
+		},
+	}
+	h := transport.NewHandler(&fakeInbox{}, &fakeAdmin{}, unsubStub, i18n.DefaultMatcher())
+	router := httpkit.NewRouter()
+	h.RegisterPublic(nil, router)
+
+	var logBuf bytes.Buffer
+	logger := telemetry.NewLogger(&logBuf, slog.LevelInfo)
+	edge := httpkit.EdgeMiddleware(router, httpkit.DefaultEdgeConfig(), nil, logger)
+
+	// 1. WideEvent must scrub raw token from "path" and never leak token or email PII.
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/v1/unsubscribe/"+secretToken, strings.NewReader("List-Unsubscribe=One-Click"))
+	req.RemoteAddr = "203.0.113.42:54321"
+	rec := httptest.NewRecorder()
+	edge.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("edge unsubscribe status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if unsubStub.lastIP != "203.0.113.42" {
+		t.Fatalf("expected ClientIP from EdgeMiddleware RequestMeta, got %q", unsubStub.lastIP)
+	}
+
+	logs := logBuf.String()
+	for _, sensitive := range []string{secretToken, secretEmail} {
+		if strings.Contains(logs, sensitive) {
+			t.Fatalf("sensitive value %q leaked into WideEvent logs: %s", sensitive, logs)
+		}
+	}
+	var wideRecord struct {
+		Path            string `json:"path"`
+		Route           string `json:"http_route"`
+		WebhookProvider string `json:"webhook_provider"`
+	}
+	var foundWide bool
+	for line := range strings.SplitSeq(strings.TrimSpace(logs), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if err := json.Unmarshal([]byte(line), &wideRecord); err == nil && wideRecord.Path != "" {
+			foundWide = true
+			break
+		}
+	}
+	if !foundWide || wideRecord.Path != "/webhooks/v1/unsubscribe/{token}" ||
+		wideRecord.Route != "/webhooks/v1/unsubscribe/{token}" ||
+		wideRecord.WebhookProvider != "unsubscribe" {
+		t.Fatalf("unexpected WideEvent fields: %+v; raw logs=%s", wideRecord, logs)
+	}
+
+	// 2. Saturate MaxInFlight (64 concurrent requests) and assert the 65th fails fast with 429 + Retry-After.
+	entered := make(chan struct{}, maxInFlight)
+	release := make(chan struct{})
+	unsubStub.mu.Lock()
+	unsubStub.onApply = func(ctx context.Context) {
+		entered <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	unsubStub.mu.Unlock()
+
+	var wg sync.WaitGroup
+	inFlightCodes := make([]int, maxInFlight)
+	for i := range maxInFlight {
+		wg.Go(func() {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/v1/unsubscribe/tok_inflight", strings.NewReader("List-Unsubscribe=One-Click"))
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, r)
+			inFlightCodes[i] = w.Code
+		})
+	}
+	for range maxInFlight {
+		<-entered
+	}
+
+	overflowReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/v1/unsubscribe/tok_overflow", strings.NewReader("List-Unsubscribe=One-Click"))
+	overflowRec := httptest.NewRecorder()
+	router.ServeHTTP(overflowRec, overflowReq)
+	if overflowRec.Code != http.StatusTooManyRequests || overflowRec.Header().Get(httpkit.HeaderRetryAfter) == "" {
+		close(release)
+		wg.Wait()
+		t.Fatalf("expected 429 with Retry-After when MaxInFlight saturated, got status=%d header=%q", overflowRec.Code, overflowRec.Header().Get(httpkit.HeaderRetryAfter))
+	}
+
+	close(release)
+	wg.Wait()
+	for i, code := range inFlightCodes {
+		if code != http.StatusOK {
+			t.Fatalf("in-flight request[%d] status = %d, want 200", i, code)
+		}
 	}
 }

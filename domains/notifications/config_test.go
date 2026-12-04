@@ -239,12 +239,15 @@ func TestConfigValidateEnvNonDevEnforcesMandatoryTLSAndHTTPS(t *testing.T) {
 		t.Fatal("expected loopback public_base_url to fail ValidateEnv(false)")
 	}
 
-	// DEV-03: Empty or dev/placeholder secrets MUST fail in non-dev.
+	// DEV-03: Empty or dev/placeholder secrets MUST fail in non-dev via config.IsWeakDevSecret.
 	for _, weak := range []string{
 		"",
 		"dev-notifications-suppression-pepper",
 		"prod-secret-change-me-0123456789",
 		"prod-placeholder-secret-01234567",
+		"prod-notifications-secret_dev",
+		"prod-replace-me-secret-012345678",
+		"prod-dummy-secret-01234567890123",
 	} {
 		badPep := prodCfg()
 		badPep.SuppressionPepper = config.NewSecret(weak)

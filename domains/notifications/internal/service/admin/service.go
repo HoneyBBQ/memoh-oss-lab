@@ -128,14 +128,32 @@ func (s *Service) SetStaffAuditor(auditor authctx.AdminAuditor) {
 	s.auditorMu.Unlock()
 }
 
-func (s *Service) runAudited(ctx context.Context, in authctx.AdminAuditInput, fn func(context.Context) error) error {
+func (s *Service) currentAuditor() authctx.AdminAuditor {
 	s.auditorMu.RLock()
 	auditor := s.auditor
 	s.auditorMu.RUnlock()
+	return auditor
+}
+
+func (s *Service) runAudited(ctx context.Context, in authctx.AdminAuditInput, fn func(context.Context) error) error {
+	auditor := s.currentAuditor()
 	if auditor == nil {
 		return apperr.New(apperr.KindInternal, public.CodeStoreFailed, "staff auditor is not configured")
 	}
 	return auditor.WithAdminAuditScope(ctx, in, fn)
+}
+
+func (s *Service) runAuditedGlobalTx(
+	ctx context.Context,
+	writer db.GlobalTransactor,
+	in authctx.AdminAuditInput,
+	fn func(context.Context, db.GlobalTx) error,
+) error {
+	auditor := s.currentAuditor()
+	if auditor == nil {
+		return apperr.New(apperr.KindInternal, public.CodeStoreFailed, "staff auditor is not configured")
+	}
+	return authctx.WithinAuditedGlobalTx(ctx, auditor, writer, in, fn)
 }
 
 func (s *Service) readerHandle() db.GlobalReader {

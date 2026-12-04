@@ -13,7 +13,7 @@ import (
 )
 
 // CreateAnnouncement creates a bounded site-wide maintenance or release banner (zero inbox fanout)
-// on the admin write handle under fail-closed WithAdminAuditScope.
+// on the admin write handle under atomic fail-closed WithinAuditedGlobalTx.
 func (s *Service) CreateAnnouncement(ctx context.Context, in public.CreateAnnouncementInput) (public.Announcement, error) {
 	annAgg, err := domain.NewAnnouncement(in, s.localeMatcher.ValidateSupported, s.localeMatcher.DefaultLocale(), s.now())
 	if err != nil {
@@ -25,7 +25,7 @@ func (s *Service) CreateAnnouncement(ctx context.Context, in public.CreateAnnoun
 	}
 
 	var created public.Announcement
-	err = s.runAudited(ctx, authctx.AdminAuditInput{
+	err = s.runAuditedGlobalTx(ctx, writer, authctx.AdminAuditInput{
 		Action:     "notifications.announcement.create",
 		TargetType: auditTargetNotifAnnouncements,
 		TargetID:   annAgg.Record.ID.String(),
@@ -33,12 +33,10 @@ func (s *Service) CreateAnnouncement(ctx context.Context, in public.CreateAnnoun
 		Metadata: map[string]any{
 			"severity": string(annAgg.Record.Severity),
 		},
-	}, func(scopedCtx context.Context) error {
-		return writer.WithinGlobalTx(scopedCtx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
-			var insertErr error
-			created, insertErr = s.store.InsertAnnouncement(txCtx, tx, annAgg.Record)
-			return insertErr
-		})
+	}, func(txCtx context.Context, tx db.GlobalTx) error {
+		var insertErr error
+		created, insertErr = s.store.InsertAnnouncement(txCtx, tx, annAgg.Record)
+		return insertErr
 	})
 	if err != nil {
 		return public.Announcement{}, err
@@ -113,7 +111,7 @@ func (s *Service) ListAnnouncements(ctx context.Context, params public.ListAnnou
 	}, nil
 }
 
-// UpdateAnnouncement updates copy, schedule, severity, and enabled flag for an announcement under fail-closed WithAdminAuditScope.
+// UpdateAnnouncement updates copy, schedule, severity, and enabled flag for an announcement under atomic fail-closed WithinAuditedGlobalTx.
 func (s *Service) UpdateAnnouncement(ctx context.Context, in public.UpdateAnnouncementInput) (public.Announcement, error) {
 	validated, err := domain.ValidateAnnouncementUpdate(in, s.localeMatcher.ValidateSupported, s.localeMatcher.DefaultLocale())
 	if err != nil {
@@ -125,7 +123,7 @@ func (s *Service) UpdateAnnouncement(ctx context.Context, in public.UpdateAnnoun
 	}
 
 	var updated public.Announcement
-	err = s.runAudited(ctx, authctx.AdminAuditInput{
+	err = s.runAuditedGlobalTx(ctx, writer, authctx.AdminAuditInput{
 		Action:     "notifications.announcement.update",
 		TargetType: auditTargetNotifAnnouncements,
 		TargetID:   validated.ID.String(),
@@ -134,12 +132,10 @@ func (s *Service) UpdateAnnouncement(ctx context.Context, in public.UpdateAnnoun
 			"severity": string(validated.Severity),
 			"enabled":  validated.Enabled,
 		},
-	}, func(scopedCtx context.Context) error {
-		return writer.WithinGlobalTx(scopedCtx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
-			var upErr error
-			updated, upErr = s.store.UpdateAnnouncement(txCtx, tx, validated)
-			return upErr
-		})
+	}, func(txCtx context.Context, tx db.GlobalTx) error {
+		var upErr error
+		updated, upErr = s.store.UpdateAnnouncement(txCtx, tx, validated)
+		return upErr
 	})
 	if err != nil {
 		return public.Announcement{}, err
@@ -149,7 +145,7 @@ func (s *Service) UpdateAnnouncement(ctx context.Context, in public.UpdateAnnoun
 	return s.resolveAnnouncementCopy(updated, s.resolveLocale(ctx)), nil
 }
 
-// DisableAnnouncement disables a site-wide banner by ID under fail-closed WithAdminAuditScope.
+// DisableAnnouncement disables a site-wide banner by ID under atomic fail-closed WithinAuditedGlobalTx.
 func (s *Service) DisableAnnouncement(ctx context.Context, id public.AnnouncementID, reason string) (public.Announcement, error) {
 	if id.IsZero() {
 		return public.Announcement{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "announcement_id is required")
@@ -160,17 +156,15 @@ func (s *Service) DisableAnnouncement(ctx context.Context, id public.Announcemen
 	}
 
 	var updated public.Announcement
-	err := s.runAudited(ctx, authctx.AdminAuditInput{
+	err := s.runAuditedGlobalTx(ctx, writer, authctx.AdminAuditInput{
 		Action:     "notifications.announcement.disable",
 		TargetType: auditTargetNotifAnnouncements,
 		TargetID:   id.String(),
 		Reason:     reason,
-	}, func(scopedCtx context.Context) error {
-		return writer.WithinGlobalTx(scopedCtx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
-			var disErr error
-			updated, disErr = s.store.DisableAnnouncement(txCtx, tx, id)
-			return disErr
-		})
+	}, func(txCtx context.Context, tx db.GlobalTx) error {
+		var disErr error
+		updated, disErr = s.store.DisableAnnouncement(txCtx, tx, id)
+		return disErr
 	})
 	if err != nil {
 		return public.Announcement{}, err

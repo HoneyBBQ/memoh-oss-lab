@@ -2,10 +2,7 @@ package transport
 
 import (
 	"context"
-	"errors"
-	"io"
 	"maps"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -13,6 +10,7 @@ import (
 	"connectrpc.com/connect"
 
 	notificationsv1 "github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1"
+	"github.com/felinics/memoh/v2/domains/notifications/internal/domain"
 	"github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
@@ -245,46 +243,41 @@ func (h *Handler) DismissAnnouncement(
 	return connect.NewResponse(&notificationsv1.DismissAnnouncementResponse{}), nil
 }
 
-func (h *Handler) handleOneClickUnsubscribe(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	limited := http.MaxBytesReader(w, r.Body, maxUnsubscribeBody)
-	defer func() { _ = limited.Close() }()
-
-	rawBody, err := io.ReadAll(limited)
-	if err != nil {
-		if _, isMax := errors.AsType[*http.MaxBytesError](err); isMax {
-			httpkit.WriteError(ctx, w, err)
-			return
-		}
-		httpkit.WriteError(ctx, w, apperr.Wrap(err, apperr.KindInvalidInput, public.CodeInvalidInput, "failed to read unsubscribe request body"))
-		return
+func (h *Handler) checkUnsubscribeRateLimit(ctx context.Context, _ *http.Request) error {
+	if h.unsub == nil {
+		return nil
 	}
+	token := strings.TrimSpace(httpkit.WebhookPathValue(ctx, unsubscribeTokenParam))
+	clientIP := strings.TrimSpace(httpkit.RequestMetaFromContext(ctx).ClientIP)
+	return h.unsub.CheckUnsubscribeRateLimit(ctx, token, clientIP)
+}
+
+func (h *Handler) verifyUnsubscribeRequest(r *http.Request, _ []byte) error {
+	if h.unsub == nil {
+		return apperr.New(apperr.KindInternal, public.CodeStoreFailed, "unsubscribe service is not configured")
+	}
+	ctx := r.Context()
+	token := strings.TrimSpace(httpkit.WebhookPathValue(ctx, unsubscribeTokenParam))
+	claims, err := h.unsub.VerifyUnsubscribeToken(token)
+	if err != nil {
+		return err
+	}
+	httpkit.SetWebhookVerified(ctx, claims)
+	return nil
+}
+
+func (h *Handler) applyOneClickUnsubscribe(ctx context.Context, _ http.Header, rawBody []byte) error {
 	// RFC 8058 §3.1: receivers send "List-Unsubscribe=One-Click" as form data in POST body; empty POST is also accepted.
 	bodyStr := strings.TrimSpace(string(rawBody))
 	if bodyStr != "" {
 		vals, parseErr := url.ParseQuery(bodyStr)
 		if parseErr != nil || vals.Get(rfc8058FormKey) != rfc8058FormValue {
-			httpkit.WriteError(ctx, w, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "RFC 8058 body must equal List-Unsubscribe=One-Click"))
-			return
+			return apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "RFC 8058 body must equal List-Unsubscribe=One-Click")
 		}
 	}
-
-	token := strings.TrimSpace(r.PathValue(unsubscribeTokenParam))
-	clientIP := resolveClientIP(r)
-	if err := h.unsub.HandleOneClickUnsubscribe(ctx, token, clientIP); err != nil {
-		httpkit.WriteError(ctx, w, err)
-		return
+	claims, ok := httpkit.WebhookVerified[domain.UnsubscribeClaims](ctx)
+	if !ok {
+		return apperr.New(apperr.KindUnauthenticated, public.CodeInvalidUnsubscribeToken, "missing verified unsubscribe token claims")
 	}
-	httpkit.WriteJSON(w, http.StatusOK, unsubscribeReply{Status: unsubscribeReplySuccess})
-}
-
-func resolveClientIP(r *http.Request) string {
-	if ip := strings.TrimSpace(httpkit.RequestMetaFromContext(r.Context()).ClientIP); ip != "" {
-		return ip
-	}
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err == nil && strings.TrimSpace(host) != "" {
-		return strings.TrimSpace(host)
-	}
-	return strings.TrimSpace(r.RemoteAddr)
+	return h.unsub.ApplyVerifiedUnsubscribe(ctx, claims)
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/notifications/public"
 	notifspi "github.com/felinics/memoh/v2/domains/notifications/spi"
 	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/i18n"
 )
 
@@ -259,6 +260,13 @@ func TestAnnouncementInvariantsAndLocaleResolution(t *testing.T) {
 	badPath.ActionPath = "https://evil.example/phish"
 	_, err = domain.NewAnnouncement(badPath, matcher.ValidateSupported, matcher.DefaultLocale(), now)
 	assertCode(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
+
+	for _, badReason := range []string{"", " ", "abc", "bad\x00reason"} {
+		badReasonIn := base
+		badReasonIn.AuditReason = badReason
+		_, err = domain.NewAnnouncement(badReasonIn, matcher.ValidateSupported, matcher.DefaultLocale(), now)
+		assertCode(t, err, apperr.KindInvalidInput, authctx.CodeInvalidAuditReason)
+	}
 
 	ann, err := domain.NewAnnouncement(base, matcher.ValidateSupported, matcher.DefaultLocale(), now)
 	if err != nil {

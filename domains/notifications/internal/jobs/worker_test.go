@@ -10,6 +10,7 @@ import (
 	notifjobs "github.com/felinics/memoh/v2/domains/notifications/internal/jobs"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/ports"
 	"github.com/felinics/memoh/v2/domains/notifications/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
 	kerneljobs "github.com/felinics/memoh/v2/kernel/jobs"
 	"github.com/felinics/memoh/v2/kernel/jobs/jobstest"
 )
@@ -17,20 +18,28 @@ import (
 type fakeProcessor struct {
 	critAttempts     int
 	critErr          error
+	critErrFn        func(attempt int) error
 	critDiscarded    []string
 	defaultAttempts  int
 	defaultErr       error
+	defaultErrFn     func(attempt int) error
 	defaultDiscarded []string
 	remainingExpired int64
 }
 
 func (p *fakeProcessor) ProcessCriticalEmailJobAt(_ context.Context, _ ports.CriticalEmailJobArgs, _ time.Time) error {
 	p.critAttempts++
+	if p.critErrFn != nil {
+		return p.critErrFn(p.critAttempts)
+	}
 	return p.critErr
 }
 
 func (p *fakeProcessor) ProcessDefaultEmailJobAt(_ context.Context, _ ports.DefaultEmailJobArgs, _ time.Time) error {
 	p.defaultAttempts++
+	if p.defaultErrFn != nil {
+		return p.defaultErrFn(p.defaultAttempts)
+	}
 	return p.defaultErr
 }
 
@@ -121,4 +130,92 @@ func TestPeriodicCleanupContract(t *testing.T) {
 		BatchLimit: 3,
 		MaxBatches: 2,
 	})
+}
+
+func TestRateLimitedProviderErrorSnoozesWithoutBurningAttempts(t *testing.T) {
+	t.Parallel()
+
+	// 1. Joined KindRateLimited with positive RetryAfter (matching email/delivery.go errors.Join) translates into Snooze.
+	rateLimitedJoined := errors.Join(
+		apperr.New(apperr.KindRateLimited, "provider.rate_limited", "HTTP 429 rate limited").WithRetryAfter(12*time.Second),
+		nil,
+	)
+	proc := &fakeProcessor{
+		critErr:    rateLimitedJoined,
+		defaultErr: rateLimitedJoined,
+	}
+	reg := kerneljobs.NewRegistry()
+	notifjobs.Register(reg, proc, notifjobs.Options{})
+
+	critErr := reg.Execute(t.Context(), ports.CriticalEmailJobArgs{DedupKey: "crit:rl"}, kerneljobs.ExecMeta{
+		Attempt:     ports.CriticalEmailMaxAttempts,
+		MaxAttempts: ports.CriticalEmailMaxAttempts,
+	})
+	if !kerneljobs.IsSnooze(critErr) || len(proc.critDiscarded) != 0 {
+		t.Fatalf("critical rate-limited err = %v discarded=%v, want jobs.Snooze with 0 discards", critErr, proc.critDiscarded)
+	}
+	defErr := reg.Execute(t.Context(), ports.DefaultEmailJobArgs{DedupKey: "def:rl"}, kerneljobs.ExecMeta{
+		Attempt:     ports.DefaultEmailMaxAttempts,
+		MaxAttempts: ports.DefaultEmailMaxAttempts,
+	})
+	if !kerneljobs.IsSnooze(defErr) || len(proc.defaultDiscarded) != 0 {
+		t.Fatalf("default rate-limited err = %v discarded=%v, want jobs.Snooze with 0 discards", defErr, proc.defaultDiscarded)
+	}
+
+	// 2. Snoozing more times than MaxAttempts completes cleanly via Drain without burning attempts or discarding.
+	drainProc := &fakeProcessor{
+		critErrFn: func(call int) error {
+			if call <= 5 {
+				return rateLimitedJoined
+			}
+			return nil
+		},
+		defaultErrFn: func(call int) error {
+			if call <= 5 {
+				return rateLimitedJoined
+			}
+			return nil
+		},
+	}
+	drainReg := kerneljobs.NewRegistry()
+	notifjobs.Register(drainReg, drainProc, notifjobs.Options{})
+	enq := jobstest.NewFakeEnqueuer(drainReg)
+	if err := enq.Insert(t.Context(), ports.CriticalEmailJobArgs{DedupKey: "crit:drain-rl"}, nil); err != nil {
+		t.Fatalf("Insert critical: %v", err)
+	}
+	if err := enq.Insert(t.Context(), ports.DefaultEmailJobArgs{DedupKey: "def:drain-rl"}, nil); err != nil {
+		t.Fatalf("Insert default: %v", err)
+	}
+	steps, err := jobstest.Drain(t.Context(), drainReg, enq, 20)
+	if err != nil {
+		t.Fatalf("Drain after rate-limit snoozes failed: %v", err)
+	}
+	if steps != 12 || drainProc.critAttempts != 6 || drainProc.defaultAttempts != 6 ||
+		len(drainProc.critDiscarded) != 0 || len(drainProc.defaultDiscarded) != 0 {
+		t.Fatalf("unexpected snooze drain outcome: steps=%d crit=%d def=%d critDisc=%v defDisc=%v",
+			steps, drainProc.critAttempts, drainProc.defaultAttempts, drainProc.critDiscarded, drainProc.defaultDiscarded)
+	}
+
+	// 3. KindRateLimited without positive RetryAfter does NOT snooze; Cancel wrapping rate-limited stays cancelled.
+	noRetryProc := &fakeProcessor{
+		critErr:    apperr.New(apperr.KindRateLimited, "provider.rate_limited", "HTTP 429 without Retry-After"),
+		defaultErr: kerneljobs.Cancel(rateLimitedJoined),
+	}
+	noRetryReg := kerneljobs.NewRegistry()
+	notifjobs.Register(noRetryReg, noRetryProc, notifjobs.Options{})
+
+	gotNoRetry := noRetryReg.Execute(t.Context(), ports.CriticalEmailJobArgs{DedupKey: "crit:no-retry-after"}, kerneljobs.ExecMeta{
+		Attempt:     1,
+		MaxAttempts: ports.CriticalEmailMaxAttempts,
+	})
+	if kerneljobs.IsSnooze(gotNoRetry) || gotNoRetry == nil {
+		t.Fatalf("expected non-snoozed retryable error when RetryAfter==0, got %v", gotNoRetry)
+	}
+	gotCancelled := noRetryReg.Execute(t.Context(), ports.DefaultEmailJobArgs{DedupKey: "def:cancel-rl"}, kerneljobs.ExecMeta{
+		Attempt:     1,
+		MaxAttempts: ports.DefaultEmailMaxAttempts,
+	})
+	if !kerneljobs.IsCancel(gotCancelled) || kerneljobs.IsSnooze(gotCancelled) {
+		t.Fatalf("expected Cancel to take precedence over Snooze, got %v", gotCancelled)
+	}
 }

@@ -104,7 +104,7 @@ func (s *Service) ListSuppressions(ctx context.Context, params public.ListSuppre
 	}, nil
 }
 
-// DeleteSuppression removes an email suppression entry by email or raw HMAC hex under fail-closed WithAdminAuditScope.
+// DeleteSuppression removes an email suppression entry by email or raw HMAC hex under atomic fail-closed WithinAuditedGlobalTx.
 func (s *Service) DeleteSuppression(ctx context.Context, rawEmail, rawHMACHex, reason string) (bool, error) {
 	writer := s.writerHandle()
 	if s.store == nil || writer == nil {
@@ -116,17 +116,15 @@ func (s *Service) DeleteSuppression(ctx context.Context, rawEmail, rawHMACHex, r
 	}
 
 	var deleted bool
-	err = s.runAudited(ctx, authctx.AdminAuditInput{
+	err = s.runAuditedGlobalTx(ctx, writer, authctx.AdminAuditInput{
 		Action:     "notifications.suppression.delete",
 		TargetType: auditTargetNotifSuppressions,
 		TargetID:   targetID,
 		Reason:     reason,
-	}, func(scopedCtx context.Context) error {
-		return writer.WithinGlobalTx(scopedCtx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
-			var delErr error
-			deleted, delErr = s.store.DeleteSuppression(txCtx, tx, hmacBytes)
-			return delErr
-		})
+	}, func(txCtx context.Context, tx db.GlobalTx) error {
+		var delErr error
+		deleted, delErr = s.store.DeleteSuppression(txCtx, tx, hmacBytes)
+		return delErr
 	})
 	if err != nil {
 		return false, err

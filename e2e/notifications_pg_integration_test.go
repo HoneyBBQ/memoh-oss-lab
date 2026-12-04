@@ -341,7 +341,7 @@ func TestNotificationsPostgres18RiverAndLoopbackSMTPIntegration(t *testing.T) {
 	var reply struct {
 		Status string `json:"status"`
 	}
-	if decErr := json.UnmarshalRead(unsubResp.Body, &reply); decErr != nil || reply.Status != "unsubscribed" {
+	if decErr := json.UnmarshalRead(unsubResp.Body, &reply); decErr != nil || reply.Status != "accepted" {
 		t.Fatalf("invalid unsubscribe reply: %+v (err=%v)", reply, decErr)
 	}
 

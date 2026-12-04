@@ -9,6 +9,7 @@ import (
 
 	"github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/authctx"
 )
 
 // Supported staff announcement lifecycle filter states.
@@ -56,8 +57,8 @@ func NewAnnouncement(
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(in.AuditReason) == "" {
-		return nil, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "reason is required for staff announcements")
+	if _, err := authctx.RequireAuditReason(in.AuditReason); err != nil {
+		return nil, err
 	}
 	return &Announcement{
 		Record: public.Announcement{

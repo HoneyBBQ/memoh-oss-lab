@@ -70,40 +70,8 @@ func (s *Service) ClearUnsubscribeSuppressionTx(ctx context.Context, exec db.Glo
 	return nil
 }
 
-// HandleOneClickUnsubscribe enforces IP/token rate limits, verifies an RFC 8058 HMAC token, and persists opt-out.
-// Account holders only disable email in notif_preferences for (user_id, scope_team_id, category);
-// non-account recipients are recorded in notif_suppressions.
-func (s *Service) HandleOneClickUnsubscribe(ctx context.Context, rawToken, clientIP string) error {
-	if err := s.enforceUnsubscribeRateLimit(ctx, rawToken, clientIP); err != nil {
-		return err
-	}
-
-	claims, err := domain.VerifyUnsubscribeToken(s.opts.UnsubscribeSecret, s.categories, s.now(), rawToken)
-	if err != nil {
-		return err
-	}
-	if s.store == nil || s.globalTx == nil {
-		return apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification persistence is not configured")
-	}
-
-	now := s.now()
-	return s.globalTx.WithinGlobalTx(ctx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
-		if claims.UserID != "" {
-			return s.applyAccountUnsubscribeTx(txCtx, tx, claims, now)
-		}
-		if err := s.store.UpsertSuppression(txCtx, tx, public.SuppressionRecord{
-			RecipientHMAC: s.RecipientHMAC(claims.Email),
-			Reason:        public.SuppressionUnsubscribe,
-			CreatedAt:     now,
-		}); err != nil {
-			return err
-		}
-		s.metrics.RecordSuppression(ctx, ports.SuppressionActionCreated, string(public.SuppressionUnsubscribe))
-		return nil
-	})
-}
-
-func (s *Service) enforceUnsubscribeRateLimit(ctx context.Context, rawToken, clientIP string) error {
+// CheckUnsubscribeRateLimit enforces per-IP and per-token-digest rate limits for RFC 8058 one-click unsubscribe requests.
+func (s *Service) CheckUnsubscribeRateLimit(ctx context.Context, rawToken, clientIP string) error {
 	if s.limiter == nil {
 		return nil
 	}
@@ -128,6 +96,50 @@ func (s *Service) enforceUnsubscribeRateLimit(ctx context.Context, rawToken, cli
 		}
 	}
 	return nil
+}
+
+// VerifyUnsubscribeToken cryptographically verifies an RFC 8058 HMAC-SHA256 unsubscribe token and returns its claims.
+func (s *Service) VerifyUnsubscribeToken(rawToken string) (domain.UnsubscribeClaims, error) {
+	return domain.VerifyUnsubscribeToken(s.opts.UnsubscribeSecret, s.categories, s.now(), rawToken)
+}
+
+// ApplyVerifiedUnsubscribe persists the opt-out for pre-verified RFC 8058 claims without re-verifying the token.
+// Account holders only disable email in notif_preferences for (user_id, scope_team_id, category);
+// non-account recipients are recorded in notif_suppressions.
+func (s *Service) ApplyVerifiedUnsubscribe(ctx context.Context, claims domain.UnsubscribeClaims) error {
+	if s.store == nil || s.globalTx == nil {
+		return apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification persistence is not configured")
+	}
+
+	now := s.now()
+	return s.globalTx.WithinGlobalTx(ctx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
+		if claims.UserID != "" {
+			return s.applyAccountUnsubscribeTx(txCtx, tx, claims, now)
+		}
+		if err := s.store.UpsertSuppression(txCtx, tx, public.SuppressionRecord{
+			RecipientHMAC: s.RecipientHMAC(claims.Email),
+			Reason:        public.SuppressionUnsubscribe,
+			CreatedAt:     now,
+		}); err != nil {
+			return err
+		}
+		s.metrics.RecordSuppression(ctx, ports.SuppressionActionCreated, string(public.SuppressionUnsubscribe))
+		return nil
+	})
+}
+
+// HandleOneClickUnsubscribe enforces IP/token rate limits, verifies an RFC 8058 HMAC token, and persists opt-out.
+// Account holders only disable email in notif_preferences for (user_id, scope_team_id, category);
+// non-account recipients are recorded in notif_suppressions.
+func (s *Service) HandleOneClickUnsubscribe(ctx context.Context, rawToken, clientIP string) error {
+	if err := s.CheckUnsubscribeRateLimit(ctx, rawToken, clientIP); err != nil {
+		return err
+	}
+	claims, err := s.VerifyUnsubscribeToken(rawToken)
+	if err != nil {
+		return err
+	}
+	return s.ApplyVerifiedUnsubscribe(ctx, claims)
 }
 
 func (s *Service) applyAccountUnsubscribeTx(ctx context.Context, tx db.GlobalTx, claims domain.UnsubscribeClaims, now time.Time) error {

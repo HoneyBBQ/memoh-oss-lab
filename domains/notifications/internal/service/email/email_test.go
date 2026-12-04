@@ -619,6 +619,65 @@ func TestOneClickUnsubscribeRateLimitAndSuppressionClear(t *testing.T) {
 	// 3rd call from same IP within window exceeds limit (2/min) -> KindRateLimited!
 	err = svc.HandleOneClickUnsubscribe(t.Context(), acctTok, "203.0.113.10")
 	_ = apperrtest.RequireError(t, err, apperr.KindRateLimited, "")
+
+	// Split 3-step webhook flow (CheckUnsubscribeRateLimit -> VerifyUnsubscribeToken -> ApplyVerifiedUnsubscribe).
+	splitTok, err := svc.MintUnsubscribeToken(nil, nil, public.CategoryOperational, "split@example.com")
+	if err != nil {
+		t.Fatalf("MintUnsubscribeToken split: %v", err)
+	}
+	if rlErr := svc.CheckUnsubscribeRateLimit(t.Context(), splitTok, "198.51.100.20"); rlErr != nil {
+		t.Fatalf("CheckUnsubscribeRateLimit: %v", rlErr)
+	}
+	claims, err := svc.VerifyUnsubscribeToken(splitTok)
+	if err != nil || claims.Email != "split@example.com" {
+		t.Fatalf("VerifyUnsubscribeToken = (%+v, %v)", claims, err)
+	}
+	if applyErr := svc.ApplyVerifiedUnsubscribe(t.Context(), claims); applyErr != nil {
+		t.Fatalf("ApplyVerifiedUnsubscribe: %v", applyErr)
+	}
+	if supRec, found, _ := st.GetSuppression(t.Context(), db.GlobalTx{}, svc.RecipientHMAC("split@example.com")); !found || supRec.Reason != public.SuppressionUnsubscribe {
+		t.Fatalf("expected UNSUBSCRIBE suppression from split flow, got found=%v rec=%+v", found, supRec)
+	}
+}
+
+func TestProviderRateLimitAndCancelPreserveClassificationAfterRollback(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
+	st := newFakeEmailStore()
+	rlErr := apperr.New(apperr.KindRateLimited, "provider.rate_limited", "rate limited").WithRetryAfter(15 * time.Second)
+	prov := &fakeProvider{failFor: 1, failErr: rlErr}
+	svc, _ := newTestEmailService(t, st, prov, func() time.Time { return now }, nil, nil, nil)
+
+	item, err := svc.PrepareDefault(t.Context(), public.DefaultEmailMessage{
+		DedupKey:    "rl:1",
+		ToEmail:     "alice@example.com",
+		Category:    public.CategoryOperational,
+		Locale:      public.LocaleEnUS,
+		CooldownKey: "cd:rl:1",
+		CooldownTTL: 5 * time.Minute,
+		Payload:     public.OperationalNoticePayload{Title: "Notice", MarkdownBody: "Body"},
+	})
+	if err != nil {
+		t.Fatalf("PrepareDefault: %v", err)
+	}
+
+	sendErr := svc.ProcessDefaultEmailJob(t.Context(), mustDefaultArgs(t, item))
+	ae, ok := errors.AsType[*apperr.Error](sendErr)
+	if !ok || ae.Kind != apperr.KindRateLimited || ae.RetryAfter != 15*time.Second {
+		t.Fatalf("expected preserved KindRateLimited with RetryAfter=15s, got %v", sendErr)
+	}
+	if !slices.Contains(st.deletedCDKeys, "cd:rl:1") {
+		t.Fatalf("expected cooldown rolled back on rate-limited send, got %v", st.deletedCDKeys)
+	}
+
+	// Permanent provider cancel error also rolls back claims and preserves jobs.IsCancel.
+	prov.failFor = 1
+	prov.failErr = jobs.Cancel(errors.New("550 5.1.1 user unknown"))
+	cancelErr := svc.ProcessDefaultEmailJob(t.Context(), mustDefaultArgs(t, item))
+	if !jobs.IsCancel(cancelErr) {
+		t.Fatalf("expected preserved jobs.Cancel from provider, got %v", cancelErr)
+	}
 }
 
 func (customPromoPayload) TemplateID() string { return "custom.promo.v1" }

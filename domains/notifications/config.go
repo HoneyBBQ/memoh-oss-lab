@@ -223,13 +223,13 @@ func (c Config) ValidateEnv(isDev bool) error {
 		return errors.Join(errs...)
 	}
 
-	if isWeakOrDevSecret(c.SuppressionPepper.ExposeSecret()) {
+	if config.IsWeakDevSecret(c.SuppressionPepper.ExposeSecret()) {
 		errs = append(errs, errors.New("notifications: suppression_pepper must not be empty or use a dev/placeholder value outside dev"))
 	}
-	if isWeakOrDevSecret(c.UnsubscribeSecret.ExposeSecret()) {
+	if config.IsWeakDevSecret(c.UnsubscribeSecret.ExposeSecret()) {
 		errs = append(errs, errors.New("notifications: unsubscribe_secret must not be empty or use a dev/placeholder value outside dev"))
 	}
-	if isWeakOrDevSecret(c.JobPayloadEncryptionKey.ExposeSecret()) {
+	if config.IsWeakDevSecret(c.JobPayloadEncryptionKey.ExposeSecret()) {
 		errs = append(errs, errors.New("notifications: job_payload_encryption_key must not be empty or use a dev/placeholder value outside dev"))
 	}
 	if err := validateNonDevHTTPSURL("public_base_url", c.PublicBaseURL); err != nil {
@@ -466,15 +466,4 @@ func isLoopbackHost(host string) bool {
 		return ip.IsLoopback()
 	}
 	return false
-}
-
-func isWeakOrDevSecret(raw string) bool {
-	lower := strings.ToLower(strings.TrimSpace(raw))
-	if lower == "" {
-		return true
-	}
-	if strings.HasPrefix(lower, "dev-") {
-		return true
-	}
-	return strings.Contains(lower, "change-me") || strings.Contains(lower, "placeholder")
 }

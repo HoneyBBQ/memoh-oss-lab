@@ -3,7 +3,9 @@ package admin_test
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +25,8 @@ import (
 	"github.com/felinics/memoh/v2/kernel/pagination"
 )
 
+var _ authctx.TxAdminAuditor = (*fakeTxAdminAuditor)(nil)
+
 type recordingTx struct {
 	calls int
 }
@@ -38,6 +42,7 @@ type fakeAdminStore struct {
 	lastAnnQ      ports.AnnouncementsListQuery
 	lastDelivQ    ports.DeliveriesListQuery
 	lastSupQ      ports.SuppressionsListQuery
+	writeErr      error
 }
 
 type fakeBatchDispatcher struct {
@@ -55,6 +60,26 @@ type recordingAuditor struct {
 	inputs []authctx.AdminAuditInput
 }
 
+type fakeTxAdminAuditor struct {
+	withScopeCalls int
+	txRecords      []authctx.AdminAuditInput
+	failRecords    []authctx.AdminAuditInput
+	failCauses     []error
+	failTxErr      error
+}
+
+type rollbackRecordingTx struct {
+	store     *fakeAdminStore
+	calls     int
+	commits   int
+	rollbacks int
+}
+
+type recordingMetrics struct {
+	ports.NopMetricsRecorder
+	suppressionEvents int
+}
+
 func (r *recordingTx) WithinGlobalTx(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalTx) error) error {
 	r.calls++
 	return fn(ctx, db.GlobalTx{})
@@ -63,6 +88,9 @@ func (r *recordingTx) WithinGlobalTx(ctx context.Context, _ *db.TxOptions, fn fu
 func (f *fakeBannerInvalidator) InvalidateBannerCache() { f.count++ }
 
 func (f *fakeAdminStore) InsertAnnouncement(_ context.Context, _ db.GlobalExec, ann public.Announcement) (public.Announcement, error) {
+	if f.writeErr != nil {
+		return public.Announcement{}, f.writeErr
+	}
 	f.announcements = append(f.announcements, ann)
 	return ann, nil
 }
@@ -86,10 +114,28 @@ func (f *fakeAdminStore) ListAnnouncements(_ context.Context, _ db.GlobalReader,
 }
 
 func (f *fakeAdminStore) UpdateAnnouncement(_ context.Context, _ db.GlobalExec, ann public.Announcement) (public.Announcement, error) {
+	if f.writeErr != nil {
+		return public.Announcement{}, f.writeErr
+	}
+	for i := range f.announcements {
+		if f.announcements[i].ID == ann.ID {
+			f.announcements[i] = ann
+			break
+		}
+	}
 	return ann, nil
 }
 
 func (f *fakeAdminStore) DisableAnnouncement(_ context.Context, _ db.GlobalExec, id public.AnnouncementID) (public.Announcement, error) {
+	if f.writeErr != nil {
+		return public.Announcement{}, f.writeErr
+	}
+	for i := range f.announcements {
+		if f.announcements[i].ID == id {
+			f.announcements[i].Enabled = false
+			return f.announcements[i], nil
+		}
+	}
 	return public.Announcement{ID: id, Enabled: false, Locales: map[string]public.LocalizedText{i18n.LocaleEnUS: {Title: "T", Body: "B"}}}, nil
 }
 
@@ -109,7 +155,16 @@ func (f *fakeAdminStore) ListSuppressions(_ context.Context, _ db.GlobalReader, 
 	return f.suppressions, nil
 }
 
-func (f *fakeAdminStore) DeleteSuppression(_ context.Context, _ db.GlobalExec, _ []byte) (bool, error) {
+func (f *fakeAdminStore) DeleteSuppression(_ context.Context, _ db.GlobalExec, hmacBytes []byte) (bool, error) {
+	if f.writeErr != nil {
+		return false, f.writeErr
+	}
+	for i, sup := range f.suppressions {
+		if slices.Equal(sup.RecipientHMAC, hmacBytes) {
+			f.suppressions = slices.Delete(f.suppressions, i, i+1)
+			return true, nil
+		}
+	}
 	return true, nil
 }
 
@@ -469,7 +524,19 @@ func TestSendOperationalNoticeValidationResolutionBatchAndAudit(t *testing.T) {
 		IdempotencyKey:  "no-reason",
 		Reason:          " ",
 	})
-	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, authctx.CodeInvalidAuditReason)
+
+	for _, badReason := range []string{"abc", "bad\x00reason"} {
+		_, err = svc.SendOperationalNotice(staffCtx(t), public.SendOperationalNoticeInput{
+			StaffActorID:    staffActor,
+			Title:           "Bad Reason",
+			MarkdownBody:    "Body",
+			RecipientEmails: []string{"bob@example.com"},
+			IdempotencyKey:  "bad-reason",
+			Reason:          badReason,
+		})
+		_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, authctx.CodeInvalidAuditReason)
+	}
 
 	svcNoUsers := admin.New(admin.Options{SuppressionPepper: pepper}, admin.Dependencies{
 		Dispatcher:    disp,
@@ -485,4 +552,221 @@ func TestSendOperationalNoticeValidationResolutionBatchAndAudit(t *testing.T) {
 		Reason:         "test precondition",
 	})
 	_ = apperrtest.RequireError(t, err, apperr.KindPrecondition, public.CodePreconditionFailed)
+}
+
+func (f *fakeTxAdminAuditor) WithAdminAuditScope(ctx context.Context, _ authctx.AdminAuditInput, fn func(context.Context) error) error {
+	f.withScopeCalls++
+	return fn(ctx)
+}
+
+func (f *fakeTxAdminAuditor) RecordStaffAuditGlobalTx(_ context.Context, _ db.GlobalTx, in authctx.AdminAuditInput) (authctx.AdminAuditReceipt, error) {
+	f.txRecords = append(f.txRecords, in)
+	if f.failTxErr != nil {
+		return authctx.AdminAuditReceipt{}, f.failTxErr
+	}
+	return authctx.AdminAuditReceipt{
+		EventID:    uuid.NewV7(),
+		Action:     in.Action,
+		OccurredAt: time.Now().UTC(),
+		Durable:    true,
+	}, nil
+}
+
+func (f *fakeTxAdminAuditor) RecordStaffAuditFailureBestEffort(_ context.Context, in authctx.AdminAuditInput, cause error) {
+	f.failRecords = append(f.failRecords, in)
+	f.failCauses = append(f.failCauses, cause)
+}
+
+func (r *rollbackRecordingTx) WithinGlobalTx(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalTx) error) error {
+	r.calls++
+	annSnap := slices.Clone(r.store.announcements)
+	supSnap := slices.Clone(r.store.suppressions)
+	if err := fn(ctx, db.GlobalTx{}); err != nil {
+		r.rollbacks++
+		r.store.announcements = annSnap
+		r.store.suppressions = supSnap
+		return err
+	}
+	r.commits++
+	return nil
+}
+
+func (m *recordingMetrics) RecordSuppression(_ context.Context, _, _ string) {
+	m.suppressionEvents++
+}
+
+func TestAdminMutationsUseAtomicWithinAuditedGlobalTxAndRollbackOnAuditFailure(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
+	pepper := []byte("0123456789abcdef0123456789abcdef")
+	supHMAC := domain.RecipientHMAC(pepper, "bounced@example.com")
+	st := &fakeAdminStore{
+		suppressions: []public.SuppressionRecord{
+			{RecipientHMAC: supHMAC, Reason: public.SuppressionHardBounce, CreatedAt: now},
+		},
+	}
+	tx := &rollbackRecordingTx{store: st}
+	txAud := &fakeTxAdminAuditor{}
+	invalidator := &fakeBannerInvalidator{}
+	metricsRec := &recordingMetrics{}
+	disp := &fakeBatchDispatcher{}
+
+	svc := admin.New(admin.Options{SuppressionPepper: pepper}, admin.Dependencies{
+		AdminRead:         db.GlobalTx{},
+		AdminWrite:        tx,
+		Store:             st,
+		Dispatcher:        disp,
+		StaffAuditor:      txAud,
+		Metrics:           metricsRec,
+		BannerInvalidator: invalidator,
+		LocaleMatcher:     i18n.DefaultMatcher(),
+		Now:               func() time.Time { return now },
+	})
+
+	ctx := staffCtx(t)
+	staffActor := uuid.NewV7()
+	locales := map[string]public.LocalizedText{
+		i18n.LocaleEnUS: {Title: "Maintenance", Body: "Scheduled window"},
+	}
+
+	// 1. All 4 DB mutations commit atomically via TxAdminAuditor without calling WithAdminAuditScope.
+	created, err := svc.CreateAnnouncement(ctx, public.CreateAnnouncementInput{
+		StaffActorID: staffActor,
+		Severity:     public.SeverityWarning,
+		Locales:      locales,
+		StartsAt:     now,
+		EndsAt:       now.Add(time.Hour),
+		AuditReason:  "CHG-1001 create maintenance banner",
+	})
+	if err != nil {
+		t.Fatalf("CreateAnnouncement: %v", err)
+	}
+
+	updated, err := svc.UpdateAnnouncement(ctx, public.UpdateAnnouncementInput{
+		ID:       created.ID,
+		Severity: public.SeverityCritical,
+		Locales:  locales,
+		StartsAt: now,
+		EndsAt:   now.Add(2 * time.Hour),
+		Enabled:  true,
+		Reason:   "CHG-1002 escalate banner severity",
+	})
+	if err != nil {
+		t.Fatalf("UpdateAnnouncement: %v", err)
+	}
+
+	if _, disErr := svc.DisableAnnouncement(ctx, updated.ID, "CHG-1003 end maintenance banner"); disErr != nil {
+		t.Fatalf("DisableAnnouncement: %v", disErr)
+	}
+
+	deleted, err := svc.DeleteSuppression(ctx, "bounced@example.com", "", "CHG-1004 clear verified bounce")
+	if err != nil || !deleted {
+		t.Fatalf("DeleteSuppression = (%v, %v), want (true, nil)", deleted, err)
+	}
+
+	if txAud.withScopeCalls != 0 {
+		t.Fatalf("DB mutations must not call WithAdminAuditScope, got %d", txAud.withScopeCalls)
+	}
+	wantActions := []string{
+		"notifications.announcement.create",
+		"notifications.announcement.update",
+		"notifications.announcement.disable",
+		"notifications.suppression.delete",
+	}
+	if len(txAud.txRecords) != len(wantActions) {
+		t.Fatalf("txRecords len = %d, want %d (%+v)", len(txAud.txRecords), len(wantActions), txAud.txRecords)
+	}
+	for i, wantAction := range wantActions {
+		if txAud.txRecords[i].Action != wantAction {
+			t.Fatalf("txRecords[%d].Action = %q, want %q", i, txAud.txRecords[i].Action, wantAction)
+		}
+	}
+	if tx.commits != 4 || tx.rollbacks != 0 || invalidator.count != 3 || metricsRec.suppressionEvents != 1 {
+		t.Fatalf("unexpected commit/side-effect counts: commits=%d rollbacks=%d inv=%d supMetrics=%d",
+			tx.commits, tx.rollbacks, invalidator.count, metricsRec.suppressionEvents)
+	}
+
+	// 2. When same-tx audit persistence fails, every mutation rolls back cleanly and skips post-commit side effects.
+	st.suppressions = []public.SuppressionRecord{
+		{RecipientHMAC: supHMAC, Reason: public.SuppressionHardBounce, CreatedAt: now},
+	}
+	auditFailErr := errors.New("audit insert failed")
+	txAud.failTxErr = auditFailErr
+
+	if _, err := svc.CreateAnnouncement(ctx, public.CreateAnnouncementInput{
+		StaffActorID: staffActor,
+		Severity:     public.SeverityInfo,
+		Locales:      locales,
+		StartsAt:     now,
+		EndsAt:       now.Add(time.Hour),
+		AuditReason:  "CHG-2001 rollback create",
+	}); !errors.Is(err, auditFailErr) {
+		t.Fatalf("CreateAnnouncement audit fail err = %v, want %v", err, auditFailErr)
+	}
+	if len(st.announcements) != 1 {
+		t.Fatalf("expected CreateAnnouncement rollback to keep 1 announcement, got %d", len(st.announcements))
+	}
+
+	if _, err := svc.UpdateAnnouncement(ctx, public.UpdateAnnouncementInput{
+		ID:       created.ID,
+		Severity: public.SeverityInfo,
+		Locales:  locales,
+		StartsAt: now,
+		EndsAt:   now.Add(3 * time.Hour),
+		Enabled:  true,
+		Reason:   "CHG-2002 rollback update",
+	}); !errors.Is(err, auditFailErr) {
+		t.Fatalf("UpdateAnnouncement audit fail err = %v, want %v", err, auditFailErr)
+	}
+	if st.announcements[0].Enabled {
+		t.Fatal("expected UpdateAnnouncement rollback to preserve enabled=false")
+	}
+
+	st.announcements[0].Enabled = true
+	if _, err := svc.DisableAnnouncement(ctx, created.ID, "CHG-2003 rollback disable"); !errors.Is(err, auditFailErr) {
+		t.Fatalf("DisableAnnouncement audit fail err = %v, want %v", err, auditFailErr)
+	}
+	if !st.announcements[0].Enabled {
+		t.Fatal("expected DisableAnnouncement rollback to preserve enabled=true")
+	}
+
+	if _, err := svc.DeleteSuppression(ctx, "bounced@example.com", "", "CHG-2004 rollback delete"); !errors.Is(err, auditFailErr) {
+		t.Fatalf("DeleteSuppression audit fail err = %v, want %v", err, auditFailErr)
+	}
+	if len(st.suppressions) != 1 {
+		t.Fatalf("expected DeleteSuppression rollback to preserve suppression row, got %d", len(st.suppressions))
+	}
+	if tx.rollbacks != 4 || invalidator.count != 3 || metricsRec.suppressionEvents != 1 || len(txAud.failRecords) != 0 {
+		t.Fatalf("audit failure rollback violated invariants: rollbacks=%d inv=%d supMetrics=%d failRecords=%d",
+			tx.rollbacks, invalidator.count, metricsRec.suppressionEvents, len(txAud.failRecords))
+	}
+
+	// 3. When the store write itself fails inside the tx, RecordStaffAuditGlobalTx is skipped and failure audit fires best-effort.
+	txAud.failTxErr = nil
+	txRecordsBeforeStoreErr := len(txAud.txRecords)
+	st.writeErr = errors.New("db write error")
+	if _, err := svc.DisableAnnouncement(ctx, created.ID, "CHG-3001 db write failure"); !errors.Is(err, st.writeErr) {
+		t.Fatalf("expected store error %v, got %v", st.writeErr, err)
+	}
+	if len(txAud.txRecords) != txRecordsBeforeStoreErr || len(txAud.failRecords) != 1 || txAud.failRecords[0].Action != "notifications.announcement.disable" {
+		t.Fatalf("expected best-effort failure audit without tx audit record, got txDelta=%d failRecords=%+v",
+			len(txAud.txRecords)-txRecordsBeforeStoreErr, txAud.failRecords)
+	}
+	st.writeErr = nil
+
+	// 4. SendOperationalNotice remains on WithAdminAuditScope (non-transactional multi-recipient fanout).
+	if _, err := svc.SendOperationalNotice(ctx, public.SendOperationalNoticeInput{
+		StaffActorID:    staffActor,
+		Title:           "Maintenance",
+		MarkdownBody:    "Scheduled update.",
+		RecipientEmails: []string{"ops@example.com"},
+		IdempotencyKey:  "chg-4001",
+		Reason:          "CHG-4001 send notice",
+	}); err != nil {
+		t.Fatalf("SendOperationalNotice: %v", err)
+	}
+	if txAud.withScopeCalls != 1 {
+		t.Fatalf("expected SendOperationalNotice to use WithAdminAuditScope (1 call), got %d", txAud.withScopeCalls)
+	}
 }
