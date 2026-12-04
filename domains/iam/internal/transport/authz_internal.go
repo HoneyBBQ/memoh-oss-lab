@@ -6,8 +6,8 @@ import (
 
 	"connectrpc.com/connect"
 
-	iamauthzv1 "github.com/felinics/memoh/v2/api/gen/memoh/iam/authz/v1"
-	"github.com/felinics/memoh/v2/api/gen/memoh/iam/authz/v1/iamauthzv1connect"
+	iamauthzv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/authz/v1"
+	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/authz/v1/iamauthzv1connect"
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 )

@@ -145,7 +145,7 @@ func (s *Service) ListItems(ctx context.Context, teamID uuid.UUID, limit int32) 
 	clamped := pagination.ClampLimit(limit, pagination.DefaultLimit, pagination.MaxLimit)
 
 	var out []public.Item
-	err := s.tx.WithinTeamRead(ctx, teamID, func(txCtx context.Context, r db.ReadTx) error {
+	err := s.tx.WithinTeamRead(ctx, teamID, func(txCtx context.Context, r db.Reader) error {
 		items, listErr := s.repo.ListItems(txCtx, r, teamID, clamped)
 		if listErr != nil {
 			return listErr

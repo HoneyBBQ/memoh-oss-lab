@@ -7,7 +7,7 @@ import "memoh/common/v1/options.proto";
 import "memoh/notifications/admin/v1/types.proto";
 import "memoh/notifications/v1/types.proto";
 
-option go_package = "github.com/felinics/memoh/v2/api/gen/memoh/notifications/admin/v1;notificationsadminv1";
+option go_package = "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/admin/v1;notificationsadminv1";
 
 // CreateAnnouncementRequest creates a site-wide maintenance or release banner on the staff plane.
 message CreateAnnouncementRequest {

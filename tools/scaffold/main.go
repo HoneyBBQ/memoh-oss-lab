@@ -24,7 +24,7 @@ package memoh.template.v1;
 import "google/protobuf/timestamp.proto";
 import "memoh/common/v1/options.proto";
 
-option go_package = "github.com/felinics/memoh/v2/api/gen/memoh/template/v1;templatev1";
+option go_package = "github.com/felinics/memoh/v2/api/gen/go/memoh/template/v1;templatev1";
 
 // Item represents a team-scoped resource in the golden-path template domain.
 message Item {
@@ -69,7 +69,7 @@ package memoh.template.admin.v1;
 import "memoh/common/v1/options.proto";
 import "memoh/template/v1/template.proto";
 
-option go_package = "github.com/felinics/memoh/v2/api/gen/memoh/template/admin/v1;templateadminv1";
+option go_package = "github.com/felinics/memoh/v2/api/gen/go/memoh/template/admin/v1;templateadminv1";
 
 // ListItemsRequest lists template items across teams on the staff plane.
 message ListItemsRequest {

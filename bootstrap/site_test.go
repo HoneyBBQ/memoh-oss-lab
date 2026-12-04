@@ -9,8 +9,8 @@ import (
 
 	"connectrpc.com/connect"
 
-	sitev1 "github.com/felinics/memoh/v2/api/gen/memoh/site/v1"
-	"github.com/felinics/memoh/v2/api/gen/memoh/site/v1/sitev1connect"
+	sitev1 "github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1"
+	"github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1/sitev1connect"
 	"github.com/felinics/memoh/v2/bootstrap"
 	"github.com/felinics/memoh/v2/domains/iam"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"

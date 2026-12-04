@@ -171,7 +171,7 @@ func (s *Service) ListInvitations(ctx context.Context, in public.ListTeamInvitat
 	}
 
 	var rows []public.TeamInvitation
-	err = s.withTeamRead(ctx, in.TeamActor, func(txCtx context.Context, tx db.ReadTx, _ public.Team) error {
+	err = s.withTeamRead(ctx, in.TeamActor, func(txCtx context.Context, tx db.Reader, _ public.Team) error {
 		if permErr := s.RequireTeamReadPermission(txCtx, tx, in.TeamActor, public.PermMemberRead); permErr != nil {
 			return permErr
 		}
@@ -288,7 +288,7 @@ func (s *Service) InspectInvitation(ctx context.Context, in public.InspectInvita
 		return public.InvitationPreview{}, err
 	}
 	var team public.Team
-	err = s.tx.WithinTeamRead(ctx, inv.TeamID.UUID(), func(txCtx context.Context, r db.ReadTx) error {
+	err = s.tx.WithinTeamRead(ctx, inv.TeamID.UUID(), func(txCtx context.Context, r db.Reader) error {
 		var readErr error
 		team, readErr = s.teams.GetTeamByID(txCtx, r, inv.TeamID)
 		if shared.HasCode(readErr, public.CodeTeamNotFound) || (readErr == nil && team.Status == public.TeamDeleted) {

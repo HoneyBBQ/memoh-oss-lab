@@ -28,7 +28,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
-	commonv1 "github.com/felinics/memoh/v2/api/gen/memoh/common/v1"
+	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 )
 
@@ -376,7 +376,7 @@ func validateProtoPackageName(file string, line int, pkg string) []Violation {
 				File: file,
 				Line: line,
 				Message: fmt.Sprintf(
-					"protobuf package %q contains cross-language reserved keyword segment %q; place cluster-internal S2S protos in api/proto_internal/ with a capability-named package such as memoh.iam.authz.v1",
+					"protobuf package %q contains cross-language reserved keyword segment %q; place cluster-internal S2S protos in api/proto-internal/ with a capability-named package such as memoh.iam.authz.v1",
 					trimmed,
 					seg,
 				),

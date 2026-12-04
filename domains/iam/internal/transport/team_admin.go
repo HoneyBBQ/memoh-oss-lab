@@ -5,8 +5,8 @@ import (
 
 	"connectrpc.com/connect"
 
-	iamadminv1 "github.com/felinics/memoh/v2/api/gen/memoh/iam/admin/v1"
-	"github.com/felinics/memoh/v2/api/gen/memoh/iam/admin/v1/iamadminv1connect"
+	iamadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
+	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1/iamadminv1connect"
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 )
 

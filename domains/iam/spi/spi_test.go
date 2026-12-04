@@ -76,7 +76,7 @@ func TestTeamAdmissionMiddlewaresRunSameTxInOrder(t *testing.T) {
 
 	ctx := t.Context()
 	scope := dbtest.FakeScopedReader()
-	reader := dbtest.FakeReadTx()
+	reader := dbtest.FakeReader()
 	userID := iampub.NewUserID()
 	teamID := iampub.NewTeamID()
 	existingTeamID := iampub.NewTeamID()

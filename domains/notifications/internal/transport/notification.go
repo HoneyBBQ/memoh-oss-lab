@@ -9,7 +9,7 @@ import (
 
 	"connectrpc.com/connect"
 
-	notificationsv1 "github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1"
+	notificationsv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/domain"
 	"github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"

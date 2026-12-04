@@ -6,7 +6,7 @@ import "google/protobuf/timestamp.proto";
 import "memoh/common/v1/options.proto";
 import "memoh/iam/admin/v1/types.proto";
 
-option go_package = "github.com/felinics/memoh/v2/api/gen/memoh/iam/admin/v1;iamadminv1";
+option go_package = "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1;iamadminv1";
 
 message ListWaitlistEntriesRequest {
   repeated string statuses = 1;

@@ -22,12 +22,12 @@ import (
 
 	"connectrpc.com/connect"
 
-	iamadminv1 "github.com/felinics/memoh/v2/api/gen/memoh/iam/admin/v1"
-	"github.com/felinics/memoh/v2/api/gen/memoh/iam/admin/v1/iamadminv1connect"
-	iamv1 "github.com/felinics/memoh/v2/api/gen/memoh/iam/v1"
-	"github.com/felinics/memoh/v2/api/gen/memoh/iam/v1/iamv1connect"
-	notifv1 "github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1"
-	"github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1/notificationsv1connect"
+	iamadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
+	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1/iamadminv1connect"
+	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
+	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
+	notifv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1"
+	"github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1/notificationsv1connect"
 	"github.com/felinics/memoh/v2/bootstrap"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	notifpub "github.com/felinics/memoh/v2/domains/notifications/public"

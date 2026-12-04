@@ -13,8 +13,8 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 
-	commonv1 "github.com/felinics/memoh/v2/api/gen/memoh/common/v1"
-	sitev1 "github.com/felinics/memoh/v2/api/gen/memoh/site/v1"
+	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
+	sitev1 "github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1"
 )
 
 func buildSyntheticFileDescriptor(t *testing.T, filePath, pkgName string) protoreflect.FileDescriptor {
@@ -326,8 +326,8 @@ func TestCheckProtoPackageNaming(t *testing.T) {
 			if v.Rule != ruleProtoPackageNaming {
 				t.Errorf("got rule %q, want %q", v.Rule, ruleProtoPackageNaming)
 			}
-			if !strings.Contains(v.Message, "api/proto_internal/") || !strings.Contains(v.Message, "memoh.iam.authz.v1") {
-				t.Errorf("expected actionable message pointing to api/proto_internal/ and memoh.iam.authz.v1, got %q", v.Message)
+			if !strings.Contains(v.Message, "api/proto-internal/") || !strings.Contains(v.Message, "memoh.iam.authz.v1") {
+				t.Errorf("expected actionable message pointing to api/proto-internal/ and memoh.iam.authz.v1, got %q", v.Message)
 			}
 		}
 	})

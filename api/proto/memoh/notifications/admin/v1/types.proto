@@ -4,7 +4,7 @@ package memoh.notifications.admin.v1;
 
 import "google/protobuf/timestamp.proto";
 
-option go_package = "github.com/felinics/memoh/v2/api/gen/memoh/notifications/admin/v1;notificationsadminv1";
+option go_package = "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/admin/v1;notificationsadminv1";
 
 // DeliveryRecord represents a zero-PII notification delivery audit record.
 message DeliveryRecord {

@@ -365,7 +365,7 @@ import _ "encoding/json"
 import _ "github.com/jackc/pgx/v5"
 `,
 				"domains/iam/public/bad_proto.go": `package public
-import _ "github.com/felinics/memoh/v2/api/gen/memoh/iam/v1"
+import _ "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
 `,
 				"domains/iam/public/bad_internal.go": `package public
 import _ "github.com/felinics/memoh/v2/domains/iam/internal/domain"
@@ -657,13 +657,13 @@ func TestKernelNoBusinessNouns(t *testing.T) {
 func TestProtoPackageNamingAndSources(t *testing.T) {
 	t.Parallel()
 
-	for _, v := range policy.CheckProtoSources("../api/proto", "../api/proto_internal") {
+	for _, v := range policy.CheckProtoSources("../api/proto", "../api/proto-internal") {
 		t.Error(v)
 	}
-	for _, v := range policy.CheckProtoPackagePrefixes("memoh.", []string{"memoh.cloud."}, "../api/proto", "../api/proto_internal") {
+	for _, v := range policy.CheckProtoPackagePrefixes("memoh.", []string{"memoh.cloud."}, "../api/proto", "../api/proto-internal") {
 		t.Error(v)
 	}
-	for _, v := range policy.CheckProtoRootCollisions([]string{"../api/proto"}, []string{"../api/proto_internal"}) {
+	for _, v := range policy.CheckProtoRootCollisions([]string{"../api/proto"}, []string{"../api/proto-internal"}) {
 		t.Error(v)
 	}
 }

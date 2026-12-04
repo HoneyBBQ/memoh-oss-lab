@@ -11,7 +11,7 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
-	commonv1 "github.com/felinics/memoh/v2/api/gen/memoh/common/v1"
+	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/domains/notifications"
 	notifpub "github.com/felinics/memoh/v2/domains/notifications/public"

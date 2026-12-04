@@ -13,10 +13,10 @@ import (
 
 	"connectrpc.com/connect"
 
-	iamv1 "github.com/felinics/memoh/v2/api/gen/memoh/iam/v1"
-	"github.com/felinics/memoh/v2/api/gen/memoh/iam/v1/iamv1connect"
-	notifv1 "github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1"
-	"github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1/notificationsv1connect"
+	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
+	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
+	notifv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1"
+	"github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1/notificationsv1connect"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/rpckit"

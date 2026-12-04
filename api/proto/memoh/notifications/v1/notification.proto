@@ -5,7 +5,7 @@ package memoh.notifications.v1;
 import "memoh/common/v1/options.proto";
 import "memoh/notifications/v1/types.proto";
 
-option go_package = "github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1;notificationsv1";
+option go_package = "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1;notificationsv1";
 
 // GetUnreadCountRequest queries the unread badge count for the authenticated user.
 message GetUnreadCountRequest {

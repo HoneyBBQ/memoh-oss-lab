@@ -6,7 +6,7 @@ import "google/protobuf/timestamp.proto";
 import "memoh/common/v1/options.proto";
 import "memoh/iam/v1/types.proto";
 
-option go_package = "github.com/felinics/memoh/v2/api/gen/memoh/iam/v1;iamv1";
+option go_package = "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1;iamv1";
 
 message SendEmailOTPRequest {
   string email = 1;

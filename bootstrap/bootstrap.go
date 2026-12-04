@@ -14,7 +14,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
 
-	commonv1 "github.com/felinics/memoh/v2/api/gen/memoh/common/v1"
+	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
 	"github.com/felinics/memoh/v2/domains/iam"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"

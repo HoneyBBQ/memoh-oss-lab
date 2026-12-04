@@ -5,7 +5,7 @@ import (
 
 	"connectrpc.com/connect"
 
-	templatev1 "github.com/felinics/memoh/v2/api/gen/memoh/template/v1"
+	templatev1 "github.com/felinics/memoh/v2/api/gen/go/memoh/template/v1"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/pagination"
 )

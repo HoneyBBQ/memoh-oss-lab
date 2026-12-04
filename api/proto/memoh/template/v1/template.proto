@@ -5,7 +5,7 @@ package memoh.template.v1;
 import "google/protobuf/timestamp.proto";
 import "memoh/common/v1/options.proto";
 
-option go_package = "github.com/felinics/memoh/v2/api/gen/memoh/template/v1;templatev1";
+option go_package = "github.com/felinics/memoh/v2/api/gen/go/memoh/template/v1;templatev1";
 
 // Item represents a team-scoped resource in the golden-path template domain.
 message Item {

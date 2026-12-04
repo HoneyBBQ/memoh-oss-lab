@@ -15,8 +15,8 @@ import (
 	"connectrpc.com/connect"
 	"github.com/jackc/pgx/v5"
 
-	iamadminv1 "github.com/felinics/memoh/v2/api/gen/memoh/iam/admin/v1"
-	iamv1 "github.com/felinics/memoh/v2/api/gen/memoh/iam/v1"
+	iamadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
+	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/bootstrap"
 	"github.com/felinics/memoh/v2/domains/iam"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"

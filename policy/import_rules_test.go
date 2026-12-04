@@ -183,7 +183,7 @@ import _ "github.com/felinics/memoh/v2/domains/iam/internal/store"
 			rules: extRules,
 			files: map[string]string{
 				"domains/demo/public/bad_proto.go": `package public
-import _ "github.com/felinics/memoh/v2/extension/api/gen/memoh/demo/v1"
+import _ "github.com/felinics/memoh/v2/extension/api/gen/go/memoh/demo/v1"
 `,
 			},
 			wantRule: "rule4_domain_layer_import",

@@ -10,9 +10,9 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
-	commonv1 "github.com/felinics/memoh/v2/api/gen/memoh/common/v1"
-	sitev1 "github.com/felinics/memoh/v2/api/gen/memoh/site/v1"
-	"github.com/felinics/memoh/v2/api/gen/memoh/site/v1/sitev1connect"
+	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
+	sitev1 "github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1"
+	"github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1/sitev1connect"
 	"github.com/felinics/memoh/v2/domains/site"
 	sitepub "github.com/felinics/memoh/v2/domains/site/public"
 	"github.com/felinics/memoh/v2/kernel/httpkit"

@@ -16,9 +16,9 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	commonv1 "github.com/felinics/memoh/v2/api/gen/memoh/common/v1"
-	notificationsadminv1 "github.com/felinics/memoh/v2/api/gen/memoh/notifications/admin/v1"
-	notificationsv1 "github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1"
+	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
+	notificationsadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/admin/v1"
+	notificationsv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/domain"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/transport"

@@ -4,7 +4,7 @@ package memoh.iam.admin.v1;
 
 import "google/protobuf/timestamp.proto";
 
-option go_package = "github.com/felinics/memoh/v2/api/gen/memoh/iam/admin/v1;iamadminv1";
+option go_package = "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1;iamadminv1";
 
 // WaitlistEntry represents a customer admission waitlist request.
 message WaitlistEntry {

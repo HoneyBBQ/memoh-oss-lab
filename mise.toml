@@ -490,10 +490,10 @@ sources = [
   "buf.yaml",
   "buf.gen.yaml",
   "api/proto/**/*.proto",
-  "api/proto_internal/**/*.proto",
+  "api/proto-internal/**/*.proto",
 ]
 outputs = [
-  "api/gen/**/*",
+  "api/gen/go/**/*",
   "web/packages/api-sdk/src/gen/**/*",
 ]
 run = '''
@@ -518,11 +518,11 @@ if [ ! -d web/node_modules ]; then
 fi
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "${tmpdir}"' EXIT
-cp -R api/gen "${tmpdir}/before-go"
+cp -R api/gen/go "${tmpdir}/before-go"
 cp -R web/packages/api-sdk/src/gen "${tmpdir}/before-web"
 buf generate
 pnpm --dir web run generate
-diff -ru "${tmpdir}/before-go" api/gen
+diff -ru "${tmpdir}/before-go" api/gen/go
 diff -ru "${tmpdir}/before-web" web/packages/api-sdk/src/gen
 '''
 

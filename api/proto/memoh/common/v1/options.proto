@@ -4,7 +4,7 @@ package memoh.common.v1;
 
 import "google/protobuf/descriptor.proto";
 
-option go_package = "github.com/felinics/memoh/v2/api/gen/memoh/common/v1;commonv1";
+option go_package = "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1;commonv1";
 
 // Plane classifies the physical listener and trust boundary a service is mounted on.
 enum Plane {

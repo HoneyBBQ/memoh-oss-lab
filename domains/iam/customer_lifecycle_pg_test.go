@@ -136,7 +136,7 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 				spiLastOwnedTeamIDs = ownedTeamIDs
 				if len(ownedTeamIDs) > 0 {
 					// Prove db.WithTeamReadScope switches FORCE RLS team scope read-only on the same tx!
-					if scopeErr := db.WithTeamReadScope(ctx, scope, ownedTeamIDs[0].UUID(), func(rCtx context.Context, r db.ReadTx) error {
+					if scopeErr := db.WithTeamReadScope(ctx, scope, ownedTeamIDs[0].UUID(), func(rCtx context.Context, r db.Reader) error {
 						_, teamErr := store.New().GetTeamByID(rCtx, r, ownedTeamIDs[0])
 						return teamErr
 					}); scopeErr != nil {

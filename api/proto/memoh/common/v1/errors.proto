@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package memoh.common.v1;
 
-option go_package = "github.com/felinics/memoh/v2/api/gen/memoh/common/v1;commonv1";
+option go_package = "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1;commonv1";
 
 // FieldViolation describes a single invalid input field on a rejected request.
 message FieldViolation {

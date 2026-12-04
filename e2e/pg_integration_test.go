@@ -22,14 +22,14 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	iamadminv1 "github.com/felinics/memoh/v2/api/gen/memoh/iam/admin/v1"
-	iamauthzv1 "github.com/felinics/memoh/v2/api/gen/memoh/iam/authz/v1"
-	"github.com/felinics/memoh/v2/api/gen/memoh/iam/authz/v1/iamauthzv1connect"
-	iamv1 "github.com/felinics/memoh/v2/api/gen/memoh/iam/v1"
-	"github.com/felinics/memoh/v2/api/gen/memoh/iam/v1/iamv1connect"
-	notifadminv1 "github.com/felinics/memoh/v2/api/gen/memoh/notifications/admin/v1"
-	notifadminv1connect "github.com/felinics/memoh/v2/api/gen/memoh/notifications/admin/v1/notificationsadminv1connect"
-	notifv1 "github.com/felinics/memoh/v2/api/gen/memoh/notifications/v1"
+	iamadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
+	iamauthzv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/authz/v1"
+	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/authz/v1/iamauthzv1connect"
+	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
+	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
+	notifadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/admin/v1"
+	notifadminv1connect "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/admin/v1/notificationsadminv1connect"
+	notifv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1"
 	"github.com/felinics/memoh/v2/bootstrap"
 	"github.com/felinics/memoh/v2/domains/iam"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
@@ -477,11 +477,11 @@ func assertForceRLSCrossTeamIsolation(
 	teamBUUID := teamB.Team.ID.UUID()
 
 	// Verify WithinTeamRead enforces non-nil TeamID and rejects nested transactions.
-	if err := tenantPool.WithinTeamRead(ctx, uuid.Nil(), func(context.Context, db.ReadTx) error { return nil }); !errors.Is(err, db.ErrInvalidTeamID) {
+	if err := tenantPool.WithinTeamRead(ctx, uuid.Nil(), func(context.Context, db.Reader) error { return nil }); !errors.Is(err, db.ErrInvalidTeamID) {
 		t.Fatalf("expected ErrInvalidTeamID, got %v", err)
 	}
-	err := tenantPool.WithinTeamRead(ctx, teamAUUID, func(innerCtx context.Context, _ db.ReadTx) error {
-		return tenantPool.WithinTeamRead(innerCtx, teamBUUID, func(context.Context, db.ReadTx) error {
+	err := tenantPool.WithinTeamRead(ctx, teamAUUID, func(innerCtx context.Context, _ db.Reader) error {
+		return tenantPool.WithinTeamRead(innerCtx, teamBUUID, func(context.Context, db.Reader) error {
 			return nil
 		})
 	})

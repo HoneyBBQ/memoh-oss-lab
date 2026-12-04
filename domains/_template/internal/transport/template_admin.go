@@ -5,7 +5,7 @@ import (
 
 	"connectrpc.com/connect"
 
-	templateadminv1 "github.com/felinics/memoh/v2/api/gen/memoh/template/admin/v1"
+	templateadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/template/admin/v1"
 	"github.com/felinics/memoh/v2/domains/_template/internal/ports"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 )

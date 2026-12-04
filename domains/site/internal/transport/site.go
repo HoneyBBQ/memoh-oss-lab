@@ -8,8 +8,8 @@ import (
 
 	"connectrpc.com/connect"
 
-	sitev1 "github.com/felinics/memoh/v2/api/gen/memoh/site/v1"
-	"github.com/felinics/memoh/v2/api/gen/memoh/site/v1/sitev1connect"
+	sitev1 "github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1"
+	"github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1/sitev1connect"
 	"github.com/felinics/memoh/v2/domains/site/internal/ports"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
