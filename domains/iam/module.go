@@ -47,8 +47,6 @@ import (
 const hoursPerDay = 24
 
 var (
-	scopedGUCsOnce sync.Once
-
 	_ app.PublicMounter      = (*Module)(nil)
 	_ app.AdminMounter       = (*Module)(nil)
 	_ app.InternalMounter    = (*Module)(nil)
@@ -91,7 +89,7 @@ type Dependencies struct {
 	// When nil, defaults to Pool.
 	AdminWriter db.Transactor
 	// SystemReader executes cross-tenant read-only queries under role_system_ro for background consumers.
-	// When nil, defaults to Pool.
+	// Must be backed by a worker pool holding role_system_ro; nil leaves role_system_ro reads disabled.
 	SystemReader db.SystemReadRunner
 	// Events publishes team-scoped transactional CloudEvents inside db.Tx.
 	Events events.Publisher
@@ -151,7 +149,6 @@ type Module struct {
 
 // New constructs IAM with explicit dependencies and an orthogonal, acyclic service graph (Rules A–G).
 func New(cfg Config, deps Dependencies) *Module {
-	registerScopedGUCs()
 	cfg = cfg.withOperationalDefaults().withFederationDefaults()
 	infra := resolveInfra(deps)
 	repos := store.New().Repositories()
@@ -202,14 +199,6 @@ func New(cfg Config, deps Dependencies) *Module {
 	}
 }
 
-func registerScopedGUCs() {
-	scopedGUCsOnce.Do(func() {
-		db.MustRegisterScopedGUC("app.iam_erasure_email")
-		db.MustRegisterScopedGUC("app.api_key_sha256")
-		db.MustRegisterScopedGUC("app.invite_token_sha256")
-	})
-}
-
 func resolveInfra(deps Dependencies) resolvedInfra {
 	out := resolvedInfra{
 		adminWriter:  deps.AdminWriter,
@@ -226,9 +215,6 @@ func resolveInfra(deps Dependencies) resolvedInfra {
 		out.globalExec = deps.Pool
 		if out.adminWriter == nil {
 			out.adminWriter = deps.Pool
-		}
-		if out.sysReader == nil && deps.AdminReader == nil {
-			out.sysReader = deps.Pool
 		}
 	}
 	if out.limiter == nil && deps.Redis != nil && deps.Redis.Raw() != nil {

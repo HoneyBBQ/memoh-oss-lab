@@ -69,7 +69,7 @@ func (s stubRegWebAuthn) FinishRegistration(public.User, []ports.Passkey, []byte
 	return s.result, nil
 }
 
-func (f *fakeFactorUsers) LockCustomer(context.Context, db.GlobalExec, public.UserID) (public.User, error) {
+func (f *fakeFactorUsers) LockCustomer(context.Context, db.WriteTx, public.UserID) (public.User, error) {
 	return f.user, nil
 }
 
@@ -134,9 +134,7 @@ func (f *fakeFactorUsers) InsertAuthSecurityEvent(context.Context, db.GlobalExec
 	return nil
 }
 
-func (fakeFactorTeams) SetActorID(context.Context, db.GlobalTx, public.UserID) error { return nil }
-
-func (fakeFactorTeams) ListUserMemberships(context.Context, db.GlobalTx, public.UserID, []string) ([]public.Membership, error) {
+func (fakeFactorTeams) ListUserMemberships(context.Context, db.GlobalReader, public.UserID, []string) ([]public.Membership, error) {
 	return nil, nil
 }
 
@@ -196,7 +194,7 @@ func (f *fakeFactorCeremonies) AttemptOrConsumeMFAChallenge(_ context.Context, _
 	return nil
 }
 
-func (f *fakeFactorCeremonies) LockOAuthSubject(context.Context, db.GlobalExec, string, string) error {
+func (f *fakeFactorCeremonies) LockOAuthSubject(context.Context, db.WriteTx, string, string) error {
 	return nil
 }
 

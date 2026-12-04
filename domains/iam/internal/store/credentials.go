@@ -53,13 +53,17 @@ func (s *Store) ListTeamAPIKeys(ctx context.Context, r db.Reader, filter ports.L
 	return out, nil
 }
 
-// GetTeamAPIKeyByHash sets the digest scope and resolves exactly one candidate key.
+// GetTeamAPIKeyByHash sets the digest scope, resolves one candidate key, and clears the private GUC before returning.
 func (s *Store) GetTeamAPIKeyByHash(ctx context.Context, tx db.GlobalTx, digest []byte) (public.TeamAPIKey, error) {
+	conn := raw.UnwrapGlobalTx(tx)
 	if err := s.SetAPIKeySHA256(ctx, tx, digest); err != nil {
 		return public.TeamAPIKey{}, err
 	}
-	row, err := s.q.GetTeamAPIKeyByHash(ctx, raw.UnwrapGlobalTx(tx), digest)
-	return toDomainTeamAPIKey(sqlcgen.CreateTeamAPIKeyRow(row)), keyError(err, "failed to query team API key")
+	row, err := s.q.GetTeamAPIKeyByHash(ctx, conn, digest)
+	outErr := clearPrivateGUC(ctx, keyError(err, "failed to query team API key"), func(clearCtx context.Context) error {
+		return s.q.SetAPIKeySHA256(clearCtx, conn, []byte{})
+	}, "failed to clear API key scope")
+	return toDomainTeamAPIKey(sqlcgen.CreateTeamAPIKeyRow(row)), outErr
 }
 
 // GetTeamAPIKeyForUpdate locks a key in the selected team.

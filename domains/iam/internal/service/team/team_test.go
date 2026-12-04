@@ -61,7 +61,7 @@ func (f *fakeTeamUsers) GetUserByID(_ context.Context, _ db.GlobalReader, id pub
 	return u, nil
 }
 
-func (f *fakeTeamUsers) LockCustomer(ctx context.Context, _ db.GlobalExec, id public.UserID) (public.User, error) {
+func (f *fakeTeamUsers) LockCustomer(ctx context.Context, _ db.WriteTx, id public.UserID) (public.User, error) {
 	return f.GetUserByID(ctx, nil, id)
 }
 
@@ -78,13 +78,11 @@ func (f *fakeTeamUsers) InsertAuthSecurityEvent(_ context.Context, _ db.GlobalEx
 	return nil
 }
 
-func (f *fakeTeamRepo) LockTeamOwner(context.Context, db.GlobalExec, public.UserID) error { return nil }
+func (f *fakeTeamRepo) LockTeamOwner(context.Context, db.WriteTx, public.UserID) error { return nil }
 
-func (f *fakeTeamRepo) LockTeamLifecycle(context.Context, db.GlobalExec, public.TeamID) error {
+func (f *fakeTeamRepo) LockTeamLifecycle(context.Context, db.WriteTx, public.TeamID) error {
 	return nil
 }
-
-func (f *fakeTeamRepo) SetActorID(context.Context, db.GlobalTx, public.UserID) error { return nil }
 
 func (f *fakeTeamRepo) InsertTeam(_ context.Context, _ db.Tx, t public.Team) (public.Team, error) {
 	if f.teams == nil {
@@ -171,7 +169,7 @@ func (f *fakeTeamRepo) ListTeamsByIDs(_ context.Context, _ db.GlobalReader, ids 
 	return out, nil
 }
 
-func (f *fakeTeamRepo) ListUserMemberships(_ context.Context, _ db.GlobalTx, userID public.UserID, statuses []string) ([]public.Membership, error) {
+func (f *fakeTeamRepo) ListUserMemberships(_ context.Context, _ db.GlobalReader, userID public.UserID, statuses []string) ([]public.Membership, error) {
 	var out []public.Membership
 	for tid, members := range f.members {
 		t := f.teams[tid]

@@ -20,6 +20,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/i18n"
 	"github.com/felinics/memoh/v2/kernel/pagination"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
@@ -48,7 +49,11 @@ type fakeTeams struct {
 }
 
 func (fakeGlobalTx) WithinGlobalTx(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalTx) error) error {
-	return fn(ctx, db.GlobalTx{})
+	return fn(ctx, dbtest.FakeGlobalTx())
+}
+
+func (fakeGlobalTx) WithinGlobalRead(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalReader) error) error {
+	return fn(ctx, dbtest.FakeGlobalReader())
 }
 
 func newFakeInboxStore() *fakeInboxStore {
@@ -59,8 +64,6 @@ func newFakeInboxStore() *fakeInboxStore {
 		dismissals:      make(map[string]map[public.AnnouncementID]time.Time),
 	}
 }
-
-func (f *fakeInboxStore) SetActorID(context.Context, db.GlobalTx, uuid.UUID) error { return nil }
 
 func (f *fakeInboxStore) InsertInboxItem(_ context.Context, _ db.GlobalExec, item public.InboxItem, dedupKey string) (public.InboxItem, error) {
 	if dedupKey != "" {

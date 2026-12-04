@@ -356,29 +356,39 @@ func serveOSSRuntime(ctx context.Context, cfg bootstrap.AllInOneConfig, logger *
 	)
 }
 
+func buildOSSWorkerInfraDeps(
+	cfg bootstrap.WorkerProcessConfig,
+	logger *slog.Logger,
+	deps *ossRuntimeDeps,
+	enqueuer jobs.Enqueuer,
+) bootstrap.InfraDeps {
+	return bootstrap.InfraDeps{
+		Pool:           deps.effectiveWorkerPool(),
+		WorkerPool:     deps.workerPool,
+		AdminROPool:    deps.adminROPool,
+		AdminRWPool:    deps.adminRWPool,
+		SystemReader:   deps.systemReader(),
+		Redis:          deps.redisClient,
+		Storage:        deps.storageClient,
+		Enqueuer:       enqueuer,
+		Logger:         logger,
+		Env:            cfg.Env,
+		Worker:         &cfg.Worker,
+		I18N:           &cfg.I18N,
+		IAM:            &cfg.IAM,
+		Notifications:  &cfg.Notifications,
+		MeterProvider:  deps.mp,
+		TracerProvider: deps.tp,
+	}
+}
+
 func assembleOSSWorkerRegistry(cfg bootstrap.AllInOneConfig, logger *slog.Logger, deps *ossRuntimeDeps) (*jobs.Registry, error) {
 	workerPool := deps.effectiveWorkerPool()
 	workerEnqueuer, err := jobs.NewEnqueuer(workerPool)
 	if err != nil {
 		return nil, err
 	}
-	workerCfg := cfg.ToWorkerProcessConfig()
-	return bootstrap.AssembleWorkers(bootstrap.InfraDeps{
-		Pool:           workerPool,
-		WorkerPool:     workerPool,
-		SystemReader:   workerPool,
-		Redis:          deps.redisClient,
-		Storage:        deps.storageClient,
-		Enqueuer:       workerEnqueuer,
-		Logger:         logger,
-		Env:            workerCfg.Env,
-		Worker:         &workerCfg.Worker,
-		I18N:           &workerCfg.I18N,
-		IAM:            &workerCfg.IAM,
-		Notifications:  &workerCfg.Notifications,
-		MeterProvider:  deps.mp,
-		TracerProvider: deps.tp,
-	})
+	return bootstrap.AssembleWorkers(buildOSSWorkerInfraDeps(cfg.ToWorkerProcessConfig(), logger, deps, workerEnqueuer))
 }
 
 func startOSSBackgroundCollectors(

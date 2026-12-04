@@ -20,31 +20,25 @@ import (
 const metricTeamActionUserDelete = "user_delete"
 
 // GetMe returns the authenticated customer's profile and active browser session step-up expiry (if any)
-// inside an actor-scoped global transaction.
+// inside an actor-scoped read-only transaction.
 func (s *Service) GetMe(ctx context.Context, actor public.UserID, sessionID uuid.UUID) (public.User, *time.Time, error) {
 	if actor.IsZero() {
 		return public.User{}, nil, domain.Invalid("user_id is required")
-	}
-	if s.teams == nil {
-		return public.User{}, nil, shared.NotConfigured("team repository")
 	}
 	var (
 		user            public.User
 		stepUpExpiresAt *time.Time
 	)
-	err := s.sessions.WithinGlobal(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
-		if err := s.teams.SetActorID(txCtx, tx, actor); err != nil {
-			return err
-		}
+	err := s.sessions.WithinActorRead(ctx, actor, func(txCtx context.Context, r db.GlobalReader) error {
 		var err error
-		user, err = s.sessions.ActiveUser(txCtx, tx, actor)
+		user, err = s.sessions.ActiveUser(txCtx, r, actor)
 		if err != nil {
 			return err
 		}
 		if sessionID == uuid.Nil() || s.credentials == nil {
 			return nil
 		}
-		sess, sessErr := s.credentials.GetSessionByID(txCtx, tx, actor, sessionID)
+		sess, sessErr := s.credentials.GetSessionByID(txCtx, r, actor, sessionID)
 		if shared.HasCode(sessErr, public.CodeSessionNotFound) {
 			return nil
 		}
@@ -85,21 +79,20 @@ func (s *Service) UpdateMyProfile(ctx context.Context, in public.UpdateMyProfile
 	}
 	var updated public.User
 	err := s.sessions.WithinGlobal(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
-		if err := s.teams.SetActorID(txCtx, tx, in.UserID); err != nil {
+		return db.WithActorScope(txCtx, tx, in.UserID.UUID(), func(aCtx context.Context) error {
+			user, err := s.sessions.ActiveUserForWrite(aCtx, tx, in.UserID)
+			if err != nil {
+				return err
+			}
+			userAgg := domain.RehydrateUser(user, domain.EnrolledFactors{})
+			userAgg.Record.Locale = s.locale.Normalize(user.Locale)
+			now := s.clock.Now()
+			if updateErr := userAgg.UpdateProfile(in.DisplayName, canonicalLocale, now); updateErr != nil {
+				return updateErr
+			}
+			updated, err = s.users.UpdateUserProfile(aCtx, tx, in.UserID, userAgg.Record.DisplayName, userAgg.Record.Locale, now)
 			return err
-		}
-		user, err := s.sessions.ActiveUserForWrite(txCtx, tx, in.UserID)
-		if err != nil {
-			return err
-		}
-		userAgg := domain.RehydrateUser(user, domain.EnrolledFactors{})
-		userAgg.Record.Locale = s.locale.Normalize(user.Locale)
-		now := s.clock.Now()
-		if updateErr := userAgg.UpdateProfile(in.DisplayName, canonicalLocale, now); updateErr != nil {
-			return updateErr
-		}
-		updated, err = s.users.UpdateUserProfile(txCtx, tx, in.UserID, userAgg.Record.DisplayName, userAgg.Record.Locale, now)
-		return err
+		})
 	})
 	if err != nil {
 		return public.User{}, err
@@ -154,11 +147,12 @@ func (s *Service) DeleteMyAccount(ctx context.Context, actor public.SessionActor
 }
 
 func (s *Service) removeCustomerMemberships(ctx context.Context, tx db.GlobalTx, user public.UserID, now time.Time) ([]public.TeamID, error) {
-	if err := s.teams.SetActorID(ctx, tx, user); err != nil {
-		return nil, err
-	}
-	memberships, err := s.teams.ListUserMemberships(ctx, tx, user, nil)
-	if err != nil {
+	var memberships []public.Membership
+	if err := db.WithActorScope(ctx, tx, user.UUID(), func(aCtx context.Context) error {
+		var listErr error
+		memberships, listErr = s.teams.ListUserMemberships(aCtx, tx, user, nil)
+		return listErr
+	}); err != nil {
 		return nil, err
 	}
 	slices.SortFunc(memberships, func(x, y public.Membership) int { return strings.Compare(x.Team.ID.String(), y.Team.ID.String()) })

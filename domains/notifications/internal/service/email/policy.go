@@ -147,27 +147,26 @@ func (s *Service) applyAccountUnsubscribeTx(ctx context.Context, tx db.GlobalTx,
 	if parseErr != nil || uid == uuid.Nil() {
 		return apperr.New(apperr.KindUnauthenticated, public.CodeInvalidUnsubscribeToken, "invalid unsubscribe token user")
 	}
-	if err := s.store.SetActorID(ctx, tx, uid); err != nil {
+	return db.WithActorScope(ctx, tx, uid, func(aCtx context.Context) error {
+		scopeTeamID := domain.ScopeTeamUUID(claims.ScopeTeamID)
+
+		channels := map[string]bool{
+			public.ChannelEmail: true,
+			public.ChannelInApp: true,
+		}
+		if spec, ok := s.categories.Lookup(claims.Category); ok {
+			channels = domain.DefaultChannelsForSpec(spec)
+		}
+		existing, found, prefErr := s.store.GetPreference(aCtx, tx, uid, scopeTeamID, claims.Category)
+		if prefErr != nil {
+			return prefErr
+		}
+		if found && len(existing.Channels) > 0 {
+			maps.Copy(channels, existing.Channels)
+		}
+		channels[public.ChannelEmail] = false
+
+		_, err := s.store.UpsertPreference(aCtx, tx, uid, scopeTeamID, claims.Category, channels, now)
 		return err
-	}
-	scopeTeamID := domain.ScopeTeamUUID(claims.ScopeTeamID)
-
-	channels := map[string]bool{
-		public.ChannelEmail: true,
-		public.ChannelInApp: true,
-	}
-	if spec, ok := s.categories.Lookup(claims.Category); ok {
-		channels = domain.DefaultChannelsForSpec(spec)
-	}
-	existing, found, prefErr := s.store.GetPreference(ctx, tx, uid, scopeTeamID, claims.Category)
-	if prefErr != nil {
-		return prefErr
-	}
-	if found && len(existing.Channels) > 0 {
-		maps.Copy(channels, existing.Channels)
-	}
-	channels[public.ChannelEmail] = false
-
-	_, err := s.store.UpsertPreference(ctx, tx, uid, scopeTeamID, claims.Category, channels, now)
-	return err
+	})
 }

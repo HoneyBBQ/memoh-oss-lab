@@ -100,7 +100,7 @@ func (f *fakeFedUsers) GetUserByNormalizedEmail(_ context.Context, _ db.GlobalRe
 	return public.User{}, apperr.New(apperr.KindNotFound, public.CodeUserNotFound, "not found")
 }
 
-func (f *fakeFedUsers) LockCustomer(context.Context, db.GlobalExec, public.UserID) (public.User, error) {
+func (f *fakeFedUsers) LockCustomer(context.Context, db.WriteTx, public.UserID) (public.User, error) {
 	return f.user, nil
 }
 
@@ -149,7 +149,7 @@ func (f *fakeFedCeremonies) ConsumeOAuthState(context.Context, db.GlobalTx, uuid
 	return nil
 }
 
-func (f *fakeFedCeremonies) LockOAuthSubject(context.Context, db.GlobalExec, string, string) error {
+func (f *fakeFedCeremonies) LockOAuthSubject(context.Context, db.WriteTx, string, string) error {
 	return nil
 }
 

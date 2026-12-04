@@ -410,9 +410,11 @@ func (s *Service) provisionNewTeamUser(
 			if lockErr := s.teams.LockTeamOwner(txCtx, tx, userID); lockErr != nil {
 				return lockErr
 			}
-			var listErr error
-			ownedTeamIDs, listErr = s.teams.ListOwnedActiveTeamIDsInTx(txCtx, tx, userID, s.policy.OwnerRoles())
-			if listErr != nil {
+			if listErr := db.WithActorScope(txCtx, tx, userID.UUID(), func(aCtx context.Context) error {
+				var err error
+				ownedTeamIDs, err = s.teams.ListOwnedActiveTeamIDsInTx(aCtx, tx, userID, s.policy.OwnerRoles())
+				return err
+			}); listErr != nil {
 				return listErr
 			}
 		}
@@ -551,8 +553,8 @@ func (s *Service) revalidateChallenge(ctx context.Context, tx db.Tx, in public.V
 	return nil
 }
 
-func (s *Service) consumeChallenge(ctx context.Context, exec db.GlobalExec, id uuid.UUID) error {
-	ok, err := s.ceremonies.AttemptOrConsumeOTPChallenge(ctx, exec, id, s.clock.Now(), true)
+func (s *Service) consumeChallenge(ctx context.Context, tx db.WriteTx, id uuid.UUID) error {
+	ok, err := s.ceremonies.AttemptOrConsumeOTPChallenge(ctx, tx, id, s.clock.Now(), true)
 	if err != nil {
 		return err
 	}

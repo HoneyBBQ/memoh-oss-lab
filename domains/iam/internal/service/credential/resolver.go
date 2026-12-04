@@ -253,7 +253,7 @@ func (s *Service) resolveTeamKey(ctx context.Context, in public.CredentialReques
 	var resolved ports.ResolvedTeamAPIKey
 	if in.TeamSupplied && in.TeamID != uuid.Nil() {
 		teamID := public.TeamIDFromUUID(in.TeamID)
-		err := s.tx.WithinTeamRead(ctx, in.TeamID, func(txCtx context.Context, tx db.ReadTx) error {
+		err := s.tx.WithinTeamRead(ctx, in.TeamID, func(txCtx context.Context, tx db.Reader) error {
 			var readErr error
 			resolved, readErr = s.credentials.ResolveTeamAPIKey(txCtx, tx, teamID, digest[:])
 			return readErr
@@ -273,7 +273,7 @@ func (s *Service) resolveTeamKey(ctx context.Context, in public.CredentialReques
 			return authctx.AuthContext{}, shared.HasCode(err, public.CodeKeyNotFound), err
 		}
 		var team public.Team
-		err = s.tx.WithinTeamRead(ctx, key.TeamID.UUID(), func(txCtx context.Context, tx db.ReadTx) error {
+		err = s.tx.WithinTeamRead(ctx, key.TeamID.UUID(), func(txCtx context.Context, tx db.Reader) error {
 			var readErr error
 			team, readErr = s.teams.GetTeamByID(txCtx, tx, key.TeamID)
 			return readErr
@@ -345,7 +345,7 @@ func (s *Service) lookupUserCredential(ctx context.Context, in public.Credential
 	var row ports.ResolvedUserCredential
 	if teamSupplied {
 		teamID := public.TeamIDFromUUID(in.TeamID)
-		err := s.tx.WithinTeamRead(ctx, in.TeamID, func(txCtx context.Context, tx db.ReadTx) error {
+		err := s.tx.WithinTeamRead(ctx, in.TeamID, func(txCtx context.Context, tx db.Reader) error {
 			var readErr error
 			if in.Kind == authctx.CredentialSession {
 				row, readErr = s.credentials.ResolveSessionWithTeam(txCtx, tx, teamID, digest[:])
@@ -372,9 +372,7 @@ func (s *Service) readGlobal(ctx context.Context, fn func(context.Context, db.Gl
 	if s.globalRead != nil {
 		return fn(ctx, s.globalRead)
 	}
-	return s.sessions.WithinGlobal(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
-		return fn(txCtx, tx)
-	})
+	return s.sessions.WithinGlobalRead(ctx, fn)
 }
 
 func (s *Service) applyTeamScopeToAuthContext(ac *authctx.AuthContext, in public.CredentialRequest, row ports.ResolvedUserCredential) {
@@ -420,7 +418,7 @@ func (s *Service) currentTeamRole(ctx context.Context, userID public.UserID, tea
 		return "", shared.NotConfigured("team membership reader")
 	}
 	var role public.Role
-	err := s.tx.WithinTeamRead(ctx, teamID.UUID(), func(txCtx context.Context, tx db.ReadTx) error {
+	err := s.tx.WithinTeamRead(ctx, teamID.UUID(), func(txCtx context.Context, tx db.Reader) error {
 		team, err := s.teams.GetTeamByID(txCtx, tx, teamID)
 		if shared.HasCode(err, public.CodeTeamNotFound) {
 			return nil

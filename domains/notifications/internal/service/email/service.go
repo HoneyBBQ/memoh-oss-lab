@@ -62,6 +62,7 @@ type Options struct {
 type Dependencies struct {
 	AdminWriter       db.GlobalTransactor
 	GlobalTx          db.GlobalTransactor
+	ActorRead         db.ActorReadRunner
 	GlobalExec        db.GlobalExec
 	GlobalRead        db.GlobalReader
 	Store             ports.EmailStore
@@ -83,6 +84,7 @@ type Service struct {
 	streamSenders map[string]string
 	adminWriter   db.GlobalTransactor
 	globalTx      db.GlobalTransactor
+	actorRead     db.ActorReadRunner
 	globalExec    db.GlobalExec
 	globalRead    db.GlobalReader
 	store         ports.EmailStore
@@ -123,11 +125,16 @@ func New(opts Options, deps Dependencies) *Service {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
 
+	actorRead := deps.ActorRead
+	if actorRead == nil {
+		actorRead, _ = deps.GlobalTx.(db.ActorReadRunner)
+	}
 	return &Service{
 		opts:          normalizedOpts,
 		streamSenders: buildStreamSenders(normalizedOpts.StreamSenders),
 		adminWriter:   deps.AdminWriter,
 		globalTx:      deps.GlobalTx,
+		actorRead:     actorRead,
 		globalExec:    deps.GlobalExec,
 		globalRead:    deps.GlobalRead,
 		store:         deps.Store,

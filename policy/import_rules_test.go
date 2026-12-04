@@ -204,7 +204,7 @@ func (m *Module) LinkTx(ctx context.Context, tx db.Tx) error { return nil }
 			wantRule: ruleCrossDomainDBTx,
 		},
 		{
-			name:  "rejects_exported_module_method_taking_db_querier",
+			name:  "rejects_exported_module_method_taking_db_write_tx",
 			rules: ossRules,
 			files: map[string]string{
 				"domains/iam/module.go": `package iam
@@ -213,27 +213,27 @@ import (
 	"github.com/felinics/memoh/v2/kernel/db"
 )
 type Module struct{}
-func (m *Module) Check(ctx context.Context, q db.Querier) error { return nil }
+func (m *Module) Check(ctx context.Context, tx db.WriteTx) error { return nil }
 `,
 			},
 			wantRule: ruleCrossDomainDBTx,
 		},
 		{
-			name:  "rejects_public_contract_referencing_db_querier",
+			name:  "rejects_public_contract_referencing_db_scoped_reader",
 			rules: ossRules,
 			files: map[string]string{
-				"domains/iam/public/bad_querier.go": `package public
+				"domains/iam/public/bad_reader.go": `package public
 import (
 	"context"
 	"github.com/felinics/memoh/v2/kernel/db"
 )
-type Hook func(ctx context.Context, q db.Querier) error
+type Hook func(ctx context.Context, r db.ScopedReader) error
 `,
 			},
 			wantRule: ruleCrossDomainDBTx,
 		},
 		{
-			name:  "rejects_ctx_with_value_smuggling_db_querier",
+			name:  "rejects_ctx_with_value_smuggling_db_scoped_reader",
 			rules: ossRules,
 			files: map[string]string{
 				"domains/iam/internal/service/auth/bad_ctx.go": `package auth
@@ -242,8 +242,8 @@ import (
 	"github.com/felinics/memoh/v2/kernel/db"
 )
 type qKey struct{}
-func smuggle(ctx context.Context, q db.Querier) context.Context {
-	return context.WithValue(ctx, qKey{}, q)
+func smuggle(ctx context.Context, r db.ScopedReader) context.Context {
+	return context.WithValue(ctx, qKey{}, r)
 }
 `,
 			},
@@ -279,7 +279,7 @@ func (m *Module) TestOnly(tx db.Tx) error { return nil }
 		},
 		// --- Route A SPI import rules & Single-Tx Rule ---
 		{
-			name:  "allows_spi_importing_kernel_db_querier_and_tx",
+			name:  "allows_spi_importing_kernel_db_scoped_reader_and_tx",
 			rules: ossRules,
 			files: map[string]string{
 				"domains/iam/spi/admission.go": `package spi
@@ -287,7 +287,7 @@ import (
 	"context"
 	"github.com/felinics/memoh/v2/kernel/db"
 )
-type Hook func(ctx context.Context, q db.Querier, tx db.Tx) error
+type Hook func(ctx context.Context, r db.ScopedReader, tx db.Tx) error
 `,
 			},
 		},

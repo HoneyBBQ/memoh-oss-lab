@@ -90,17 +90,14 @@ func (s *Service) GetWaitlistEntryByIDGlobal(ctx context.Context, entryID uuid.U
 	if s.waitlist == nil {
 		return public.WaitlistEntry{}, shared.NotConfigured("waitlist repository")
 	}
-	if s.systemReader != nil {
+	if s.crossRead != nil {
 		var out public.WaitlistEntry
-		err := s.systemReader.WithinSystemRead(ctx, func(txCtx context.Context, r db.GlobalReader) error {
+		err := s.crossRead.WithinCrossTenantRead(ctx, func(txCtx context.Context, r db.GlobalReader) error {
 			var readErr error
 			out, readErr = s.waitlist.GetWaitlistEntryByID(txCtx, r, entryID)
 			return readErr
 		})
 		return out, err
-	}
-	if s.adminReader != nil {
-		return s.waitlist.GetWaitlistEntryByID(ctx, s.adminReader, entryID)
 	}
 	var out public.WaitlistEntry
 	err := s.readGlobal(ctx, func(txCtx context.Context, r db.GlobalReader) error {

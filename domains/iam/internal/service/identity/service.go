@@ -52,8 +52,7 @@ type Service struct {
 	tx           db.TeamTransactor
 	globalRead   db.GlobalReader
 	globalExec   db.GlobalExec
-	systemReader db.SystemReadRunner
-	adminReader  db.GlobalReader
+	crossRead    db.CrossTenantReader
 	users        ports.UserRepository
 	teams        ports.TeamRepository
 	waitlist     ports.WaitlistRepository
@@ -82,12 +81,18 @@ func New(d Deps) *Service {
 	if loc == nil {
 		loc = i18n.DefaultMatcher()
 	}
+	var crossRead db.CrossTenantReader
+	switch {
+	case d.SystemReader != nil:
+		crossRead = db.SystemCrossTenantReader(d.SystemReader)
+	case d.AdminReader != nil:
+		crossRead = db.DirectCrossTenantReader(d.AdminReader)
+	}
 	return &Service{
 		tx:           d.Tx,
 		globalRead:   d.GlobalRead,
 		globalExec:   d.GlobalExec,
-		systemReader: d.SystemReader,
-		adminReader:  d.AdminReader,
+		crossRead:    crossRead,
 		users:        d.Users,
 		teams:        d.Teams,
 		waitlist:     d.Waitlist,
@@ -137,9 +142,7 @@ func (s *Service) readGlobal(ctx context.Context, fn func(context.Context, db.Gl
 	if s.globalRead != nil {
 		return fn(ctx, s.globalRead)
 	}
-	return s.sessions.WithinGlobal(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
-		return fn(txCtx, tx)
-	})
+	return s.sessions.WithinGlobalRead(ctx, fn)
 }
 
 func clampInt32(n int) int32 {

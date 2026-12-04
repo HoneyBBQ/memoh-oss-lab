@@ -16,11 +16,17 @@ func TestFakeSystemReadRunnerBehavior(t *testing.T) {
 	var _ db.SystemReadRunner = (*dbtest.FakeSystemReadRunner)(nil)
 	var _ db.GlobalReader = dbtest.FakeGlobalExec()
 	var _ db.GlobalReader = dbtest.FakeTx()
-	var _ db.GlobalReader = dbtest.FakeReadTx()
+	var _ db.GlobalReader = dbtest.FakeReader()
 	var _ db.GlobalReader = dbtest.FakeScopedReader()
+	var _ db.WriteTx = dbtest.FakeTx()
+	var _ db.WriteTx = dbtest.FakeGlobalTx()
+	_ = dbtest.FakeWriteTx()
 	var _ db.ScopedReader = dbtest.FakeTx()
 	if dbtest.FakeGlobalReader() == nil || dbtest.FakeSystemReadTx() == nil {
 		t.Fatal("expected non-nil fake global readers")
+	}
+	if _, ok := any(dbtest.FakeGlobalExec()).(db.WriteTx); ok {
+		t.Fatal("FakeGlobalExec (non-tx handle) must not satisfy db.WriteTx")
 	}
 
 	runner := &dbtest.FakeSystemReadRunner{}
@@ -32,6 +38,9 @@ func TestFakeSystemReadRunnerBehavior(t *testing.T) {
 		}
 		if _, ok := r.(db.GlobalExec); ok {
 			t.Fatal("fake system read token must not satisfy GlobalExec")
+		}
+		if _, ok := r.(db.WriteTx); ok {
+			t.Fatal("fake system read token must not satisfy WriteTx")
 		}
 		if _, ok := r.(db.Reader); ok {
 			t.Fatal("fake system read token must not satisfy team-scoped Reader")
@@ -65,40 +74,73 @@ func TestFakeSystemReadRunnerBehavior(t *testing.T) {
 	}
 }
 
-func TestFakeTransactorAndWithTeamReadScope(t *testing.T) {
+func TestFakeTransactorAndScopeHelpers(t *testing.T) {
 	t.Parallel()
 
 	var _ db.Transactor = (*dbtest.FakeTransactor)(nil)
+	var _ db.GlobalReadRunner = (*dbtest.FakeGlobalTransactor)(nil)
+	var _ db.ActorReadRunner = (*dbtest.FakeActorReadRunner)(nil)
 
 	ft := dbtest.NewFakeTransactor()
 	teamID := uuid.NewV7()
+	actorID := uuid.NewV7()
 
 	if err := ft.WithinTeamTx(t.Context(), uuid.Nil(), nil, func(context.Context, db.Tx) error { return nil }); !errors.Is(err, db.ErrInvalidTeamID) {
 		t.Fatalf("WithinTeamTx(nil) err = %v, want ErrInvalidTeamID", err)
 	}
-	if err := ft.WithinTeamRead(t.Context(), uuid.Nil(), func(context.Context, db.ReadTx) error { return nil }); !errors.Is(err, db.ErrInvalidTeamID) {
+	if err := ft.WithinTeamRead(t.Context(), uuid.Nil(), func(context.Context, db.Reader) error { return nil }); !errors.Is(err, db.ErrInvalidTeamID) {
 		t.Fatalf("WithinTeamRead(nil) err = %v, want ErrInvalidTeamID", err)
+	}
+	if err := ft.WithinActorRead(t.Context(), uuid.Nil(), func(context.Context, db.GlobalReader) error { return nil }); !errors.Is(err, db.ErrInvalidActorID) {
+		t.Fatalf("WithinActorRead(nil) err = %v, want ErrInvalidActorID", err)
 	}
 
 	if err := ft.WithinTeamTx(t.Context(), teamID, nil, func(txCtx context.Context, tx db.Tx) error {
 		if nestedErr := ft.WithinGlobalTx(txCtx, nil, func(context.Context, db.GlobalTx) error { return nil }); !errors.Is(nestedErr, db.ErrNestedTx) {
 			t.Fatalf("nested WithinGlobalTx inside WithinTeamTx err = %v, want ErrNestedTx", nestedErr)
 		}
+		if actorErr := db.WithActorScope(txCtx, tx, actorID, func(context.Context) error { return nil }); actorErr != nil {
+			return actorErr
+		}
 		otherTeam := uuid.NewV7()
-		return db.WithTeamReadScope(txCtx, tx, otherTeam, func(context.Context, db.ReadTx) error {
+		return db.WithTeamReadScope(txCtx, tx, otherTeam, func(context.Context, db.Reader) error {
 			return nil
 		})
 	}); err != nil {
 		t.Fatalf("WithinTeamTx failed: %v", err)
 	}
 
-	if err := ft.WithinTeamRead(t.Context(), teamID, func(txCtx context.Context, _ db.ReadTx) error {
-		if nestedErr := ft.WithinTeamRead(txCtx, teamID, func(context.Context, db.ReadTx) error { return nil }); !errors.Is(nestedErr, db.ErrNestedTx) {
+	if err := ft.WithinTeamRead(t.Context(), teamID, func(txCtx context.Context, _ db.Reader) error {
+		if nestedErr := ft.WithinTeamRead(txCtx, teamID, func(context.Context, db.Reader) error { return nil }); !errors.Is(nestedErr, db.ErrNestedTx) {
 			t.Fatalf("nested WithinTeamRead err = %v, want ErrNestedTx", nestedErr)
 		}
 		return nil
 	}); err != nil {
 		t.Fatalf("WithinTeamRead failed: %v", err)
+	}
+
+	if err := ft.WithinGlobalRead(t.Context(), &db.TxOptions{IsoLevel: db.IsoRepeatableRead}, func(txCtx context.Context, r db.GlobalReader) error {
+		if _, ok := r.(db.WriteTx); ok {
+			t.Fatal("WithinGlobalRead token must not satisfy WriteTx")
+		}
+		if nestedErr := ft.WithinGlobalRead(txCtx, nil, func(context.Context, db.GlobalReader) error { return nil }); !errors.Is(nestedErr, db.ErrNestedTx) {
+			t.Fatalf("nested WithinGlobalRead err = %v, want ErrNestedTx", nestedErr)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithinGlobalRead failed: %v", err)
+	}
+
+	if err := ft.WithinActorRead(t.Context(), actorID, func(txCtx context.Context, r db.GlobalReader) error {
+		if _, ok := r.(db.WriteTx); ok {
+			t.Fatal("WithinActorRead token must not satisfy WriteTx")
+		}
+		if nestedErr := ft.WithinActorRead(txCtx, actorID, func(context.Context, db.GlobalReader) error { return nil }); !errors.Is(nestedErr, db.ErrNestedTx) {
+			t.Fatalf("nested WithinActorRead err = %v, want ErrNestedTx", nestedErr)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithinActorRead failed: %v", err)
 	}
 
 	if err := ft.WithinGlobalTx(t.Context(), nil, func(txCtx context.Context, tx db.GlobalTx) error {
@@ -110,15 +152,16 @@ func TestFakeTransactorAndWithTeamReadScope(t *testing.T) {
 		}); scopeErr != nil {
 			return scopeErr
 		}
-		return db.WithTeamReadScope(txCtx, tx, teamID, func(context.Context, db.ReadTx) error {
+		return db.WithTeamReadScope(txCtx, tx, teamID, func(context.Context, db.Reader) error {
 			return nil
 		})
 	}); err != nil {
 		t.Fatalf("WithinGlobalTx failed: %v", err)
 	}
 
-	if len(ft.WriteCalls) != 1 || len(ft.ReadCalls) != 1 || ft.GlobalCalls != 1 {
-		t.Fatalf("unexpected FakeTransactor call counts: write=%d read=%d global=%d", len(ft.WriteCalls), len(ft.ReadCalls), ft.GlobalCalls)
+	if len(ft.WriteCalls) != 1 || len(ft.ReadCalls) != 1 || ft.GlobalCalls != 1 || ft.GlobalReadCalls != 1 || len(ft.ActorReadCalls) != 1 {
+		t.Fatalf("unexpected FakeTransactor call counts: write=%d read=%d global=%d globalRead=%d actorRead=%d",
+			len(ft.WriteCalls), len(ft.ReadCalls), ft.GlobalCalls, ft.GlobalReadCalls, len(ft.ActorReadCalls))
 	}
 
 	injected := errors.New("injected failure")

@@ -167,13 +167,19 @@ func (s *Store) EraseCustomerCredentials(ctx context.Context, tx db.GlobalTx, us
 // TombstoneCustomer erases address-keyed records and anonymizes the retained identity row.
 func (s *Store) TombstoneCustomer(ctx context.Context, tx db.GlobalTx, user public.User, now time.Time) error {
 	conn := raw.UnwrapGlobalTx(tx)
-	if err := s.SetActorID(ctx, tx, user.ID); err != nil {
-		return err
-	}
 	email := user.EmailNormalized
-	if err := s.q.SetErasureEmail(ctx, conn, email); err != nil {
-		return storeError(err, "failed to set erasure email scope")
-	}
+	return db.WithActorScope(ctx, tx, user.ID.UUID(), func(actorCtx context.Context) error {
+		if err := s.q.SetErasureEmail(actorCtx, conn, email); err != nil {
+			return storeError(err, "failed to set erasure email scope")
+		}
+		runErr := s.eraseAndTombstoneCustomer(actorCtx, conn, user, email, now)
+		return clearPrivateGUC(actorCtx, runErr, func(clearCtx context.Context) error {
+			return s.q.SetErasureEmail(clearCtx, conn, "")
+		}, "failed to clear erasure email scope")
+	})
+}
+
+func (s *Store) eraseAndTombstoneCustomer(ctx context.Context, conn sqlcgen.DBTX, user public.User, email string, now time.Time) error {
 	if err := s.q.EraseCustomerEmailChanges(ctx, conn, sqlcgen.EraseCustomerEmailChangesParams{UserID: user.ID.UUID(), OldEmailNormalized: email}); err != nil {
 		return storeError(err, "failed to erase email changes")
 	}

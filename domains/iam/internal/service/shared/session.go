@@ -72,6 +72,29 @@ func (h *SessionHelper) WithinGlobal(ctx context.Context, fn func(context.Contex
 	return h.globalTx.WithinGlobalTx(ctx, nil, fn)
 }
 
+// WithinGlobalRead executes fn in a read-only global transaction (app.global_tx='on').
+func (h *SessionHelper) WithinGlobalRead(ctx context.Context, fn func(context.Context, db.GlobalReader) error) error {
+	if h == nil || h.globalTx == nil {
+		return NotConfigured("customer database ports")
+	}
+	return h.globalTx.WithinGlobalRead(ctx, nil, fn)
+}
+
+// WithinActorRead executes fn in a read-only actor-scoped transaction (app.actor_id=actorID).
+func (h *SessionHelper) WithinActorRead(ctx context.Context, actorID public.UserID, fn func(context.Context, db.GlobalReader) error) error {
+	if h == nil || h.globalTx == nil {
+		return NotConfigured("customer database ports")
+	}
+	if ar, ok := h.globalTx.(db.ActorReadRunner); ok {
+		return ar.WithinActorRead(ctx, actorID.UUID(), fn)
+	}
+	return h.globalTx.WithinGlobalTx(ctx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
+		return db.WithActorScope(txCtx, tx, actorID.UUID(), func(aCtx context.Context) error {
+			return fn(aCtx, tx)
+		})
+	})
+}
+
 // WithinFactors executes fn inside a global transaction after confirming factor repositories are wired.
 func (h *SessionHelper) WithinFactors(ctx context.Context, fn func(context.Context, db.GlobalTx) error) error {
 	if h == nil || h.users == nil || h.credentials == nil || h.ceremonies == nil {
@@ -96,11 +119,11 @@ func (h *SessionHelper) ActiveUser(ctx context.Context, r db.GlobalReader, id pu
 }
 
 // ActiveUserForWrite locks userID FOR UPDATE and verifies it is ACTIVE.
-func (h *SessionHelper) ActiveUserForWrite(ctx context.Context, exec db.GlobalExec, id public.UserID) (public.User, error) {
+func (h *SessionHelper) ActiveUserForWrite(ctx context.Context, tx db.WriteTx, id public.UserID) (public.User, error) {
 	if h == nil || h.users == nil {
 		return public.User{}, NotConfigured("user repository")
 	}
-	user, err := h.users.LockCustomer(ctx, exec, id)
+	user, err := h.users.LockCustomer(ctx, tx, id)
 	if err == nil {
 		if actErr := domain.RehydrateUser(user, domain.EnrolledFactors{}).RequireActive(); actErr != nil {
 			return public.User{}, actErr
@@ -110,11 +133,11 @@ func (h *SessionHelper) ActiveUserForWrite(ctx context.Context, exec db.GlobalEx
 }
 
 // LockActiveCustomer locks userID FOR UPDATE and returns CodeUserInactive if missing or inactive.
-func (h *SessionHelper) LockActiveCustomer(ctx context.Context, exec db.GlobalExec, id public.UserID) (public.User, error) {
+func (h *SessionHelper) LockActiveCustomer(ctx context.Context, tx db.WriteTx, id public.UserID) (public.User, error) {
 	if h == nil || h.users == nil {
 		return public.User{}, NotConfigured("user repository")
 	}
-	user, err := h.users.LockCustomer(ctx, exec, id)
+	user, err := h.users.LockCustomer(ctx, tx, id)
 	if HasCode(err, public.CodeUserNotFound) || (err == nil && user.Status != public.UserActive) {
 		return public.User{}, apperr.New(apperr.KindUnauthenticated, public.CodeUserInactive, "account is not active")
 	}
@@ -214,11 +237,12 @@ func (h *SessionHelper) LoadEnrolledFactors(ctx context.Context, tx db.GlobalTx,
 
 // CompleteSessionLogin lists visible/restorable teams (matching ListMyTeams — P1-13) and issues a browser session.
 func (h *SessionHelper) CompleteSessionLogin(ctx context.Context, tx db.GlobalTx, user public.User, client public.LoginClient, strong bool) (public.LoginResult, error) {
-	if err := h.teams.SetActorID(ctx, tx, user.ID); err != nil {
-		return public.LoginResult{}, err
-	}
-	teams, err := h.teams.ListUserMemberships(ctx, tx, user.ID, nil)
-	if err != nil {
+	var teams []public.Membership
+	if err := db.WithActorScope(ctx, tx, user.ID.UUID(), func(aCtx context.Context) error {
+		var listErr error
+		teams, listErr = h.teams.ListUserMemberships(aCtx, tx, user.ID, nil)
+		return listErr
+	}); err != nil {
 		return public.LoginResult{}, err
 	}
 	out, err := h.IssueBrowserSession(ctx, tx, user, nil, client, strong)

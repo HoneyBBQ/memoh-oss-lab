@@ -144,11 +144,22 @@ func (s *Service) EnqueueDefaultBatch(ctx context.Context, msgs []public.Default
 		return apperr.New(apperr.KindInternal, public.CodeDeliveryFailed, "notification job enqueuer is not configured")
 	}
 	return s.globalTx.WithinGlobalTx(ctx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
-		if err := s.enqueuer.InsertManyGlobalTx(txCtx, tx, items); err != nil {
-			return apperr.Wrap(err, apperr.KindInternal, public.CodeDeliveryFailed, "failed to enqueue notification batch")
-		}
-		return nil
+		return s.EnqueuePreparedDefaultBatchTx(txCtx, tx, items)
 	})
+}
+
+// EnqueuePreparedDefaultBatchTx inserts pre-validated default email jobs inside the caller's write transaction.
+func (s *Service) EnqueuePreparedDefaultBatchTx(ctx context.Context, tx db.WriteTx, items []jobs.BatchItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	if s.enqueuer == nil {
+		return apperr.New(apperr.KindInternal, public.CodeDeliveryFailed, "notification job enqueuer is not configured")
+	}
+	if err := s.enqueuer.InsertManyTx(ctx, tx, items); err != nil {
+		return apperr.Wrap(err, apperr.KindInternal, public.CodeDeliveryFailed, "failed to enqueue notification batch")
+	}
+	return nil
 }
 
 // EnqueueDefaultInGlobalTx enqueues a validated default email job inside the caller's global transaction.
@@ -307,11 +318,11 @@ func (s *Service) RecordDefaultDeliveryFailed(ctx context.Context, args ports.De
 	)
 }
 
-func (s *Service) insertPreparedJobTx(ctx context.Context, tx db.GlobalTx, item jobs.BatchItem, errMsg string) error {
+func (s *Service) insertPreparedJobTx(ctx context.Context, tx db.WriteTx, item jobs.BatchItem, errMsg string) error {
 	if s.enqueuer == nil {
 		return apperr.New(apperr.KindInternal, public.CodeDeliveryFailed, "notification job enqueuer is not configured")
 	}
-	if err := s.enqueuer.InsertGlobalTx(ctx, tx, item.Args, item.Opts); err != nil {
+	if err := s.enqueuer.InsertTx(ctx, tx, item.Args, item.Opts); err != nil {
 		return apperr.Wrap(err, apperr.KindInternal, public.CodeDeliveryFailed, errMsg)
 	}
 	return nil
@@ -666,17 +677,23 @@ func (s *Service) isDefaultEmailEnabled(
 		enabled bool
 		err     error
 	)
-	if s.globalTx != nil {
-		err = s.globalTx.WithinGlobalTx(ctx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
-			if setErr := s.store.SetActorID(txCtx, tx, *recipientUserID); setErr != nil {
-				return setErr
-			}
+	switch {
+	case s.actorRead != nil:
+		err = s.actorRead.WithinActorRead(ctx, *recipientUserID, func(rCtx context.Context, r db.GlobalReader) error {
 			var resolveErr error
-			enabled, resolveErr = s.resolveEffectiveEmailChannel(txCtx, tx, *recipientUserID, scopeID, category, defaultEnabled)
+			enabled, resolveErr = s.resolveEffectiveEmailChannel(rCtx, r, *recipientUserID, scopeID, category, defaultEnabled)
 			return resolveErr
 		})
-	} else {
-		enabled, err = s.resolveEffectiveEmailChannel(ctx, s.globalRead, *recipientUserID, scopeID, category, defaultEnabled)
+	case s.globalTx != nil:
+		err = s.globalTx.WithinGlobalTx(ctx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
+			return db.WithActorScope(txCtx, tx, *recipientUserID, func(aCtx context.Context) error {
+				var resolveErr error
+				enabled, resolveErr = s.resolveEffectiveEmailChannel(aCtx, tx, *recipientUserID, scopeID, category, defaultEnabled)
+				return resolveErr
+			})
+		})
+	default:
+		return false, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "actor-scoped preference reader is not configured")
 	}
 	return enabled, err
 }

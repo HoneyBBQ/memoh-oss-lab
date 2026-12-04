@@ -32,9 +32,9 @@ func (s *Service) GetPreferences(ctx context.Context, userID uuid.UUID, scopeTea
 		globalPersisted []public.Preference
 		scopePersisted  []public.Preference
 	)
-	if err := s.withActorTx(ctx, userID, func(txCtx context.Context, tx db.GlobalTx) error {
+	if err := s.withActorRead(ctx, userID, func(txCtx context.Context, r db.GlobalReader) error {
 		var listErr error
-		globalPersisted, scopePersisted, listErr = s.loadScopePreferencesTx(txCtx, tx, userID, normTeam)
+		globalPersisted, scopePersisted, listErr = s.loadScopePreferences(txCtx, r, userID, normTeam)
 		return listErr
 	}); err != nil {
 		return public.PreferencesView{}, err
@@ -124,7 +124,7 @@ func (s *Service) ResetPreferences(ctx context.Context, userID uuid.UUID, scopeT
 			return delErr
 		}
 		var listErr error
-		globalPersisted, scopePersisted, listErr = s.loadScopePreferencesTx(txCtx, tx, userID, normTeam)
+		globalPersisted, scopePersisted, listErr = s.loadScopePreferences(txCtx, tx, userID, normTeam)
 		return listErr
 	}); txErr != nil {
 		return public.PreferencesView{}, txErr
@@ -146,7 +146,7 @@ func (s *Service) applyAndReloadPreferencesTx(
 	clearUnsubHMAC []byte,
 	now time.Time,
 ) ([]public.Preference, []public.Preference, bool, error) {
-	globalPersisted, scopePersisted, err := s.loadScopePreferencesTx(ctx, tx, userID, normTeam)
+	globalPersisted, scopePersisted, err := s.loadScopePreferences(ctx, tx, userID, normTeam)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -176,24 +176,24 @@ func (s *Service) applyAndReloadPreferencesTx(
 			return nil, nil, false, err
 		}
 	}
-	globalPersisted, scopePersisted, err = s.loadScopePreferencesTx(ctx, tx, userID, normTeam)
+	globalPersisted, scopePersisted, err = s.loadScopePreferences(ctx, tx, userID, normTeam)
 	return globalPersisted, scopePersisted, unsubCleared, err
 }
 
-func (s *Service) loadScopePreferencesTx(
+func (s *Service) loadScopePreferences(
 	ctx context.Context,
-	tx db.GlobalTx,
+	r db.GlobalReader,
 	userID uuid.UUID,
 	normTeam *uuid.UUID,
 ) ([]public.Preference, []public.Preference, error) {
-	globalRows, err := s.store.ListPreferences(ctx, tx, userID, uuid.Nil())
+	globalRows, err := s.store.ListPreferences(ctx, r, userID, uuid.Nil())
 	if err != nil {
 		return nil, nil, err
 	}
 	if normTeam == nil {
 		return globalRows, globalRows, nil
 	}
-	teamRows, err := s.store.ListPreferences(ctx, tx, userID, *normTeam)
+	teamRows, err := s.store.ListPreferences(ctx, r, userID, *normTeam)
 	if err != nil {
 		return nil, nil, err
 	}

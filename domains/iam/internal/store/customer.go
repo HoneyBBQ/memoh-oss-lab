@@ -24,8 +24,8 @@ func (s *Store) GetUserByNormalizedEmail(ctx context.Context, r db.GlobalReader,
 }
 
 // LockAdmissionEmail serializes waitlist submission and provisioning for the same email.
-func (s *Store) LockAdmissionEmail(ctx context.Context, tx db.GlobalExec, email string) error {
-	return storeError(s.q.LockAdmissionEmail(ctx, raw.UnwrapGlobalExec(tx), email), "failed to lock admission email")
+func (s *Store) LockAdmissionEmail(ctx context.Context, tx db.WriteTx, email string) error {
+	return storeError(s.q.LockAdmissionEmail(ctx, raw.UnwrapWriteTx(tx), email), "failed to lock admission email")
 }
 
 // CreateOTPChallenge stores a challenge and its verification HMAC.
@@ -39,8 +39,8 @@ func (s *Store) CreateOTPChallenge(ctx context.Context, exec db.GlobalExec, chal
 }
 
 // GetOTPChallengeForUpdate locks a challenge before service-side HMAC verification.
-func (s *Store) GetOTPChallengeForUpdate(ctx context.Context, tx db.GlobalExec, id uuid.UUID) (domain.OTPChallengeRecord, error) {
-	row, err := s.q.GetOTPChallengeForUpdate(ctx, raw.UnwrapGlobalExec(tx), id)
+func (s *Store) GetOTPChallengeForUpdate(ctx context.Context, tx db.WriteTx, id uuid.UUID) (domain.OTPChallengeRecord, error) {
+	row, err := s.q.GetOTPChallengeForUpdate(ctx, raw.UnwrapWriteTx(tx), id)
 	if err != nil {
 		return domain.OTPChallengeRecord{}, notFoundOrStoreError(err, public.CodeOTPChallengeNotFound, "challenge not found", "failed to lock OTP challenge")
 	}
@@ -56,8 +56,8 @@ func toOTPChallenge(row sqlcgen.IamOtpChallenge) domain.OTPChallengeRecord {
 }
 
 // AttemptOrConsumeOTPChallenge records a failed attempt or consumes a verified challenge in the same transaction as the lock.
-func (s *Store) AttemptOrConsumeOTPChallenge(ctx context.Context, tx db.GlobalExec, id uuid.UUID, at time.Time, consume bool) (bool, error) {
-	n, err := s.q.AttemptOrConsumeOTPChallenge(ctx, raw.UnwrapGlobalExec(tx), sqlcgen.AttemptOrConsumeOTPChallengeParams{
+func (s *Store) AttemptOrConsumeOTPChallenge(ctx context.Context, tx db.WriteTx, id uuid.UUID, at time.Time, consume bool) (bool, error) {
+	n, err := s.q.AttemptOrConsumeOTPChallenge(ctx, raw.UnwrapWriteTx(tx), sqlcgen.AttemptOrConsumeOTPChallengeParams{
 		ID: id, At: at, Consume: consume,
 	})
 	return n != 0, storeError(err, "failed to update OTP challenge")

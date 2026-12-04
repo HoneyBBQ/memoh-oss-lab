@@ -12,6 +12,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	kernelevents "github.com/felinics/memoh/v2/kernel/events"
 	"github.com/felinics/memoh/v2/kernel/i18n"
 )
@@ -22,8 +23,7 @@ type fakeGlobalTx struct {
 }
 
 type fakeEventsStore struct {
-	actorSet []uuid.UUID
-	erased   []uuid.UUID
+	erased []uuid.UUID
 }
 
 type fakeEmailSender struct {
@@ -54,12 +54,14 @@ func (f *fakeGlobalTx) WithinGlobalTx(ctx context.Context, _ *db.TxOptions, fn f
 	f.inTx = true
 	f.calls++
 	defer func() { f.inTx = false }()
-	return fn(ctx, db.GlobalTx{})
+	return fn(ctx, dbtest.FakeGlobalTx())
 }
 
-func (f *fakeEventsStore) SetActorID(_ context.Context, _ db.GlobalTx, userID uuid.UUID) error {
-	f.actorSet = append(f.actorSet, userID)
-	return nil
+func (f *fakeGlobalTx) WithinGlobalRead(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalReader) error) error {
+	if f.inTx {
+		return db.ErrNestedTx
+	}
+	return fn(ctx, dbtest.FakeGlobalReader())
 }
 
 func (f *fakeEventsStore) EraseUserNotifications(_ context.Context, _ db.GlobalTx, userID uuid.UUID) error {
@@ -184,19 +186,16 @@ func TestEventHandlersZeroPIIAndExplicitSetActorID(t *testing.T) {
 	if len(inboxStub.created) != 1 || !inboxStub.created[0].Mandatory || inboxStub.created[0].DedupKey != "iam.security.alert:"+alertID.String() {
 		t.Fatalf("unexpected security alert inbox item: %+v", inboxStub.created)
 	}
-	if len(st.actorSet) != 1 || st.actorSet[0] != userID {
-		t.Fatalf("expected explicit SetActorID(%s) on HandleSecurityAlert, got %v", userID, st.actorSet)
-	}
 	if globalTx.calls != 3 {
 		t.Fatalf("expected 3 isolated WithinGlobalTx write commits, got %d", globalTx.calls)
 	}
 
-	// 4. UserDeletedV1 sets explicit SetActorID before EraseUserNotifications inside HandleGlobalTx.
+	// 4. UserDeletedV1 sets actor scope via db.WithActorScope before EraseUserNotifications inside HandleGlobalTx.
 	delBytes, _ := json.Marshal(iampub.UserDeletedV1{UserID: userID, DeletedAt: now})
-	if err := svc.HandleUserDeletedTx(t.Context(), db.GlobalTx{}, kernelevents.StoredEvent{Payload: delBytes}); err != nil {
+	if err := svc.HandleUserDeletedTx(t.Context(), dbtest.FakeGlobalTx(), kernelevents.StoredEvent{Payload: delBytes}); err != nil {
 		t.Fatalf("HandleUserDeletedTx: %v", err)
 	}
-	if len(st.actorSet) != 2 || st.actorSet[1] != userID || len(st.erased) != 1 || st.erased[0] != userID {
-		t.Fatalf("expected explicit SetActorID + EraseUserNotifications, actorSet=%v erased=%v", st.actorSet, st.erased)
+	if len(st.erased) != 1 || st.erased[0] != userID {
+		t.Fatalf("expected EraseUserNotifications(%s), erased=%v", userID, st.erased)
 	}
 }

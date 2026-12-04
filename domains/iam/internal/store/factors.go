@@ -22,8 +22,8 @@ import (
 const constraintPasskeyCredentialID = "iam_passkey_credentials_credential_id_key"
 
 // LockCustomer serializes login and factor mutations for this customer.
-func (s *Store) LockCustomer(ctx context.Context, tx db.GlobalExec, id public.UserID) (public.User, error) {
-	row, err := s.q.LockCustomer(ctx, raw.UnwrapGlobalExec(tx), id.UUID())
+func (s *Store) LockCustomer(ctx context.Context, tx db.WriteTx, id public.UserID) (public.User, error) {
+	row, err := s.q.LockCustomer(ctx, raw.UnwrapWriteTx(tx), id.UUID())
 	return toDomainUser(row), notFoundOrStoreError(err, public.CodeUserNotFound, "user not found", "failed to lock user")
 }
 

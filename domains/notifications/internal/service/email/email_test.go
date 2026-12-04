@@ -32,7 +32,6 @@ import (
 type fakeGlobalTx struct{}
 
 type fakeEmailStore struct {
-	actorSet       []uuid.UUID
 	dedup          map[string]string
 	dedupOwner     map[string]public.DeliveryID
 	cooldowns      map[string]time.Time
@@ -60,7 +59,11 @@ type customPromoPayload struct {
 }
 
 func (fakeGlobalTx) WithinGlobalTx(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalTx) error) error {
-	return fn(ctx, db.GlobalTx{})
+	return fn(ctx, dbtest.FakeGlobalTx())
+}
+
+func (fakeGlobalTx) WithinGlobalRead(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalReader) error) error {
+	return fn(ctx, dbtest.FakeGlobalReader())
 }
 
 func newFakeEmailStore() *fakeEmailStore {
@@ -71,11 +74,6 @@ func newFakeEmailStore() *fakeEmailStore {
 		suppressions: make(map[string]public.SuppressionRecord),
 		prefs:        make(map[string]public.Preference),
 	}
-}
-
-func (f *fakeEmailStore) SetActorID(_ context.Context, _ db.GlobalTx, userID uuid.UUID) error {
-	f.actorSet = append(f.actorSet, userID)
-	return nil
 }
 
 func (f *fakeEmailStore) ClaimDeliveryDedup(_ context.Context, _ db.GlobalExec, dedupKey string, deliveryID public.DeliveryID, _, _ time.Time) (bool, error) {
@@ -237,11 +235,7 @@ func (p *fakeProvider) Send(_ context.Context, msg notifspi.OutboundEmail) (stri
 
 func (e *fakeEnqueuer) Insert(context.Context, jobs.JobArgs, *jobs.InsertOpts) error { return nil }
 
-func (e *fakeEnqueuer) InsertTx(context.Context, db.Tx, jobs.JobArgs, *jobs.InsertOpts) error {
-	return nil
-}
-
-func (e *fakeEnqueuer) InsertGlobalTx(_ context.Context, _ db.GlobalTx, args jobs.JobArgs, opts *jobs.InsertOpts) error {
+func (e *fakeEnqueuer) InsertTx(_ context.Context, _ db.WriteTx, args jobs.JobArgs, opts *jobs.InsertOpts) error {
 	e.items = append(e.items, jobs.BatchItem{Args: args, Opts: opts})
 	return nil
 }
@@ -250,11 +244,7 @@ func (e *fakeEnqueuer) InsertMany(context.Context, []jobs.BatchItem) (jobs.Batch
 	return jobs.BatchResult{}, nil
 }
 
-func (e *fakeEnqueuer) InsertManyTx(context.Context, db.Tx, []jobs.BatchItem) error {
-	return nil
-}
-
-func (e *fakeEnqueuer) InsertManyGlobalTx(_ context.Context, _ db.GlobalTx, items []jobs.BatchItem) error {
+func (e *fakeEnqueuer) InsertManyTx(_ context.Context, _ db.WriteTx, items []jobs.BatchItem) error {
 	e.items = append(e.items, items...)
 	return nil
 }
@@ -1069,5 +1059,97 @@ func TestSealedJobArgsNeverLeakPlaintextPIIOrBearersAndEnforceAAD(t *testing.T) 
 	tampered.DedupKey = "otp:seal:tampered"
 	if err := svc.ProcessCriticalEmailJob(t.Context(), tampered); !jobs.IsCancel(err) {
 		t.Fatalf("expected jobs.Cancel on AAD-tampered DedupKey, got %v", err)
+	}
+}
+
+func TestDefaultEmailPreferenceCheckUsesActorReadAndFailsClosedWithoutRunner(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	st := newFakeEmailStore()
+	prov := &fakeProvider{}
+	renderer, err := templates.NewRenderer(templates.Options{FrontendBaseURL: "https://app.example.com"})
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	userID := uuid.NewV7()
+	st.prefs[userID.String()+"|"+uuid.Nil().String()+"|"+string(public.CategoryTeam)] = public.Preference{
+		UserID:   userID,
+		Category: public.CategoryTeam,
+		Channels: map[string]bool{public.ChannelEmail: false},
+	}
+
+	opts := email.Options{
+		SuppressionPepper: []byte("0123456789abcdef0123456789abcdef"),
+		UnsubscribeSecret: []byte("fedcba9876543210fedcba9876543210"),
+		FrontendBaseURL:   "https://app.example.com",
+	}
+
+	// 1. Fail closed when neither ActorRead nor GlobalTx is wired (must never silently bypass FORCE RLS via GlobalRead).
+	svcNoActor := email.New(opts, email.Dependencies{
+		GlobalExec:        dbtest.FakeGlobalExec(),
+		GlobalRead:        dbtest.FakeGlobalReader(),
+		Store:             st,
+		Provider:          prov,
+		Templates:         renderer,
+		JobPayloadKeyring: mustTestKeyring(t),
+		Now:               func() time.Time { return now },
+	})
+	item1, err := svcNoActor.PrepareDefault(t.Context(), public.DefaultEmailMessage{
+		DedupKey:        "pref-fail-closed-1",
+		RecipientUserID: &userID,
+		ToEmail:         "user@example.com",
+		Locale:          i18n.LocaleEnUS,
+		Category:        public.CategoryTeam,
+		Payload: public.TeamInvitedPayload{
+			TeamName:    "Acme",
+			InviterName: "Alice",
+			ActionPath:  kcrypto.NewBearer("/invite/tok"),
+		},
+	})
+	if err != nil {
+		t.Fatalf("PrepareDefault: %v", err)
+	}
+	err = svcNoActor.ProcessDefaultEmailJob(t.Context(), mustDefaultArgs(t, item1))
+	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
+	if len(prov.sent) != 0 {
+		t.Fatalf("must not send email when actor preference reader is unconfigured, sent=%d", len(prov.sent))
+	}
+
+	// 2. When ActorRead is wired, reads opt-out preference via WithinActorRead without requiring GlobalTx.
+	actorReader := &dbtest.FakeTransactor{}
+	svcActorRead := email.New(opts, email.Dependencies{
+		ActorRead:         actorReader,
+		GlobalExec:        dbtest.FakeGlobalExec(),
+		GlobalRead:        dbtest.FakeGlobalReader(),
+		Store:             st,
+		Provider:          prov,
+		Templates:         renderer,
+		JobPayloadKeyring: mustTestKeyring(t),
+		Now:               func() time.Time { return now },
+	})
+	item2, err := svcActorRead.PrepareDefault(t.Context(), public.DefaultEmailMessage{
+		DedupKey:        "pref-actor-read-1",
+		RecipientUserID: &userID,
+		ToEmail:         "user@example.com",
+		Locale:          i18n.LocaleEnUS,
+		Category:        public.CategoryTeam,
+		Payload: public.TeamInvitedPayload{
+			TeamName:    "Acme",
+			InviterName: "Alice",
+			ActionPath:  kcrypto.NewBearer("/invite/tok"),
+		},
+	})
+	if err != nil {
+		t.Fatalf("PrepareDefault: %v", err)
+	}
+	if err := svcActorRead.ProcessDefaultEmailJob(t.Context(), mustDefaultArgs(t, item2)); err != nil {
+		t.Fatalf("ProcessDefaultEmailJob with ActorRead: %v", err)
+	}
+	if len(actorReader.ActorReadCalls) != 1 || actorReader.ActorReadCalls[0] != userID {
+		t.Fatalf("expected WithinActorRead(%s), got %v", userID, actorReader.ActorReadCalls)
+	}
+	if len(prov.sent) != 0 {
+		t.Fatalf("expected opted-out email to be suppressed, sent=%d", len(prov.sent))
 	}
 }

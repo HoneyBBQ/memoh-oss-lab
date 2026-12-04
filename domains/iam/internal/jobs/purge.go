@@ -58,11 +58,7 @@ func (unconfiguredEnqueuer) Insert(context.Context, kerneljobs.JobArgs, *kernelj
 	return errTeamPurgeSweeperEnqueuerUnconfigured
 }
 
-func (unconfiguredEnqueuer) InsertTx(context.Context, db.Tx, kerneljobs.JobArgs, *kerneljobs.InsertOpts) error {
-	return errTeamPurgeSweeperEnqueuerUnconfigured
-}
-
-func (unconfiguredEnqueuer) InsertGlobalTx(context.Context, db.GlobalTx, kerneljobs.JobArgs, *kerneljobs.InsertOpts) error {
+func (unconfiguredEnqueuer) InsertTx(context.Context, db.WriteTx, kerneljobs.JobArgs, *kerneljobs.InsertOpts) error {
 	return errTeamPurgeSweeperEnqueuerUnconfigured
 }
 
@@ -70,11 +66,7 @@ func (unconfiguredEnqueuer) InsertMany(context.Context, []kerneljobs.BatchItem) 
 	return kerneljobs.BatchResult{}, errTeamPurgeSweeperEnqueuerUnconfigured
 }
 
-func (unconfiguredEnqueuer) InsertManyTx(context.Context, db.Tx, []kerneljobs.BatchItem) error {
-	return errTeamPurgeSweeperEnqueuerUnconfigured
-}
-
-func (unconfiguredEnqueuer) InsertManyGlobalTx(context.Context, db.GlobalTx, []kerneljobs.BatchItem) error {
+func (unconfiguredEnqueuer) InsertManyTx(context.Context, db.WriteTx, []kerneljobs.BatchItem) error {
 	return errTeamPurgeSweeperEnqueuerUnconfigured
 }
 

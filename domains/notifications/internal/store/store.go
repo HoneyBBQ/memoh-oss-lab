@@ -37,14 +37,6 @@ func New() *Store {
 	return &Store{q: sqlcgen.New()}
 }
 
-// SetActorID sets transaction-local app.actor_id so actor-scoped FORCE RLS applies on notif_inbox_items and notif_preferences.
-func (s *Store) SetActorID(ctx context.Context, tx db.GlobalTx, userID uuid.UUID) error {
-	if err := s.q.SetActorID(ctx, raw.UnwrapGlobalTx(tx), userID.String()); err != nil {
-		return apperr.Wrap(err, apperr.KindInternal, public.CodeStoreFailed, "failed to set notification actor scope")
-	}
-	return nil
-}
-
 // EraseUserNotifications hard-deletes the customer's personal notification data.
 func (s *Store) EraseUserNotifications(ctx context.Context, tx db.GlobalTx, userID uuid.UUID) error {
 	conn := raw.UnwrapGlobalTx(tx)

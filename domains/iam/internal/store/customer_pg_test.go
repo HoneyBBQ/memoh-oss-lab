@@ -148,36 +148,45 @@ SELECT NOT rolsuper AND NOT rolbypassrls AND rolname = 'role_app_tenant' FROM pg
 		}))
 
 		mustSucceed(t, pool.WithinGlobalTx(ctx, nil, func(ctx context.Context, tx db.GlobalTx) error {
-			if err := s.SetActorID(ctx, tx, owner); err != nil {
+			if err := db.WithActorScope(ctx, tx, owner.UUID(), func(aCtx context.Context) error {
+				memberships, err := s.ListUserMemberships(aCtx, tx, owner, nil)
+				if err != nil {
+					return err
+				}
+				if len(memberships) != 1 || memberships[0].Team.ID != team || memberships[0].Member.UserID != owner {
+					return fmt.Errorf("actor did not see exactly its own joined membership: %+v", memberships)
+				}
+				other, err := s.ListUserMemberships(aCtx, tx, recipient, nil)
+				if err != nil || len(other) != 0 {
+					return fmt.Errorf("actor scope leaked another user's membership: %v (err %w)", other, err)
+				}
+				pg := raw.UnwrapGlobalTx(tx)
+				// Actor-derived visibility must not authorize team writes.
+				if tag, writeErr := pg.Exec(aCtx, `UPDATE iam_teams SET display_name = 'wrong' WHERE id = $1`, team.UUID()); writeErr != nil || tag.RowsAffected() != 0 {
+					return fmt.Errorf("actor-only scope wrote a visible team: %v (err %w)", tag, writeErr)
+				}
+				return nil
+			}); err != nil {
 				return err
-			}
-			memberships, err := s.ListUserMemberships(ctx, tx, owner, nil)
-			if err != nil {
-				return err
-			}
-			if len(memberships) != 1 || memberships[0].Team.ID != team || memberships[0].Member.UserID != owner {
-				return fmt.Errorf("actor did not see exactly its own joined membership: %+v", memberships)
-			}
-			other, err := s.ListUserMemberships(ctx, tx, recipient, nil)
-			if err != nil || len(other) != 0 {
-				return fmt.Errorf("actor scope leaked another user's membership: %v (err %w)", other, err)
 			}
 			pg := raw.UnwrapGlobalTx(tx)
-			// Actor-derived visibility must not authorize team writes.
-			if tag, writeErr := pg.Exec(ctx, `UPDATE iam_teams SET display_name = 'wrong' WHERE id = $1`, team.UUID()); writeErr != nil || tag.RowsAffected() != 0 {
-				return fmt.Errorf("actor-only scope wrote a visible team: %v (err %w)", tag, writeErr)
-			}
 			foundKey, err := s.GetTeamAPIKeyByHash(ctx, tx, keyDigest[:])
 			if err != nil || foundKey.ID != key.ID {
 				return fmt.Errorf("key digest discovery returned %v (err %w)", foundKey.ID, err)
 			}
 			var visible int
+			if scanErr := pg.QueryRow(ctx, `SELECT count(*) FROM iam_team_api_keys`).Scan(&visible); scanErr != nil || visible != 0 {
+				return fmt.Errorf("key digest scope was not cleared after GetTeamAPIKeyByHash: %d (err %w)", visible, scanErr)
+			}
 			if scanErr := pg.QueryRow(ctx, `SELECT count(*) FROM iam_team_invitations`).Scan(&visible); scanErr != nil || visible != 0 {
 				return fmt.Errorf("key scope leaked invitation rows: %d (err %w)", visible, scanErr)
 			}
 			foundInvite, err := s.DiscoverTeamInvitationByHash(ctx, tx, invDigest[:])
 			if err != nil || foundInvite.ID != inv.ID {
 				return fmt.Errorf("invitation digest discovery returned %v (err %w)", foundInvite.ID, err)
+			}
+			if scanErr := pg.QueryRow(ctx, `SELECT count(*) FROM iam_team_invitations`).Scan(&visible); scanErr != nil || visible != 0 {
+				return fmt.Errorf("invitation digest scope was not cleared after DiscoverTeamInvitationByHash: %d (err %w)", visible, scanErr)
 			}
 			if tag, err := pg.Exec(ctx, `UPDATE iam_team_invitations SET status = 'REVOKED' WHERE id = $1`, inv.ID); err != nil || tag.RowsAffected() != 0 {
 				return fmt.Errorf("digest-only scope wrote a visible invitation: %v (err %w)", tag, err)

@@ -34,6 +34,7 @@ type Options struct {
 // Dependencies holds the narrow ports required by the inbox service.
 type Dependencies struct {
 	GlobalTx      db.GlobalTransactor
+	ActorRead     db.ActorReadRunner
 	GlobalRead    db.GlobalReader
 	AdminRead     db.GlobalReader
 	Store         ports.InboxStore
@@ -50,6 +51,7 @@ type Dependencies struct {
 type Service struct {
 	opts          Options
 	globalTx      db.GlobalTransactor
+	actorRead     db.ActorReadRunner
 	globalRead    db.GlobalReader
 	adminRead     db.GlobalReader
 	store         ports.InboxStore
@@ -95,9 +97,14 @@ func New(opts Options, deps Dependencies) *Service {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
 
+	actorRead := deps.ActorRead
+	if actorRead == nil {
+		actorRead, _ = deps.GlobalTx.(db.ActorReadRunner)
+	}
 	return &Service{
 		opts:          opts,
 		globalTx:      deps.GlobalTx,
+		actorRead:     actorRead,
 		globalRead:    deps.GlobalRead,
 		adminRead:     deps.AdminRead,
 		store:         deps.Store,
@@ -116,9 +123,22 @@ func (s *Service) withActorTx(ctx context.Context, userID uuid.UUID, fn func(con
 		return apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification persistence is not configured")
 	}
 	return s.globalTx.WithinGlobalTx(ctx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
-		if err := s.store.SetActorID(txCtx, tx, userID); err != nil {
-			return err
-		}
-		return fn(txCtx, tx)
+		return db.WithActorScope(txCtx, tx, userID, func(aCtx context.Context) error {
+			return fn(aCtx, tx)
+		})
+	})
+}
+
+func (s *Service) withActorRead(ctx context.Context, userID uuid.UUID, fn func(context.Context, db.GlobalReader) error) error {
+	if s.store == nil || (s.actorRead == nil && s.globalTx == nil) {
+		return apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification persistence is not configured")
+	}
+	if s.actorRead != nil {
+		return s.actorRead.WithinActorRead(ctx, userID, fn)
+	}
+	return s.globalTx.WithinGlobalTx(ctx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
+		return db.WithActorScope(txCtx, tx, userID, func(aCtx context.Context) error {
+			return fn(aCtx, tx)
+		})
 	})
 }

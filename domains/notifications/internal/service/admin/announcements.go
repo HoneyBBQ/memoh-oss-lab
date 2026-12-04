@@ -19,13 +19,12 @@ func (s *Service) CreateAnnouncement(ctx context.Context, in public.CreateAnnoun
 	if err != nil {
 		return public.Announcement{}, err
 	}
-	writer := s.writerHandle()
-	if s.store == nil || writer == nil {
+	if s.store == nil || s.writerHandle() == nil {
 		return public.Announcement{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification persistence is not configured")
 	}
 
 	var created public.Announcement
-	err = s.runAuditedGlobalTx(ctx, writer, authctx.AdminAuditInput{
+	err = s.runAuditedGlobalTx(ctx, authctx.AdminAuditInput{
 		Action:     "notifications.announcement.create",
 		TargetType: auditTargetNotifAnnouncements,
 		TargetID:   annAgg.Record.ID.String(),
@@ -117,13 +116,12 @@ func (s *Service) UpdateAnnouncement(ctx context.Context, in public.UpdateAnnoun
 	if err != nil {
 		return public.Announcement{}, err
 	}
-	writer := s.writerHandle()
-	if s.store == nil || writer == nil {
+	if s.store == nil || s.writerHandle() == nil {
 		return public.Announcement{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification persistence is not configured")
 	}
 
 	var updated public.Announcement
-	err = s.runAuditedGlobalTx(ctx, writer, authctx.AdminAuditInput{
+	err = s.runAuditedGlobalTx(ctx, authctx.AdminAuditInput{
 		Action:     "notifications.announcement.update",
 		TargetType: auditTargetNotifAnnouncements,
 		TargetID:   validated.ID.String(),
@@ -150,13 +148,12 @@ func (s *Service) DisableAnnouncement(ctx context.Context, id public.Announcemen
 	if id.IsZero() {
 		return public.Announcement{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "announcement_id is required")
 	}
-	writer := s.writerHandle()
-	if s.store == nil || writer == nil {
+	if s.store == nil || s.writerHandle() == nil {
 		return public.Announcement{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification persistence is not configured")
 	}
 
 	var updated public.Announcement
-	err := s.runAuditedGlobalTx(ctx, writer, authctx.AdminAuditInput{
+	err := s.runAuditedGlobalTx(ctx, authctx.AdminAuditInput{
 		Action:     "notifications.announcement.disable",
 		TargetType: auditTargetNotifAnnouncements,
 		TargetID:   id.String(),

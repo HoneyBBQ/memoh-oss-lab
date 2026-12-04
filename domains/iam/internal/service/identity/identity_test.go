@@ -59,7 +59,7 @@ func (f *fakeIDUsers) GetUserByID(context.Context, db.GlobalReader, public.UserI
 	return f.user, nil
 }
 
-func (f *fakeIDUsers) LockCustomer(context.Context, db.GlobalExec, public.UserID) (public.User, error) {
+func (f *fakeIDUsers) LockCustomer(context.Context, db.WriteTx, public.UserID) (public.User, error) {
 	return f.user, nil
 }
 
@@ -78,13 +78,11 @@ func (f *fakeIDUsers) InsertAuthSecurityEvent(_ context.Context, _ db.GlobalExec
 	return nil
 }
 
-func (f *fakeIDTeams) SetActorID(context.Context, db.GlobalTx, public.UserID) error { return nil }
-
-func (f *fakeIDTeams) LockTeamLifecycle(context.Context, db.GlobalExec, public.TeamID) error {
+func (f *fakeIDTeams) LockTeamLifecycle(context.Context, db.WriteTx, public.TeamID) error {
 	return nil
 }
 
-func (f *fakeIDTeams) ListUserMemberships(_ context.Context, _ db.GlobalTx, userID public.UserID, _ []string) ([]public.Membership, error) {
+func (f *fakeIDTeams) ListUserMemberships(_ context.Context, _ db.GlobalReader, userID public.UserID, _ []string) ([]public.Membership, error) {
 	var out []public.Membership
 	for tid, list := range f.members {
 		for _, m := range list {

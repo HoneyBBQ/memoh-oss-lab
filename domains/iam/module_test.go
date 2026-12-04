@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -94,14 +95,6 @@ func TestModuleRegistersConnectProceduresFlagsWorkersGUCsAndExtractsErrors(t *te
 			t.Errorf("second mod.Close() failed: %v", err)
 		}
 	})
-
-	// P2-03: IAM's 3 private transaction-local GUCs are registered in kernel/db.
-	gucs := db.RegisteredScopedGUCs()
-	for _, wantGUC := range []string{"app.api_key_sha256", "app.iam_erasure_email", "app.invite_token_sha256"} {
-		if !slices.Contains(gucs, wantGUC) {
-			t.Fatalf("missing registered scoped GUC %q in %v", wantGUC, gucs)
-		}
-	}
 
 	// P0-07: RegisterFlags registers IAM flags and honors YAML AdmissionMode as default.
 	flagReg := flags.NewRegistry()
@@ -588,5 +581,19 @@ func TestModuleStateMetricsPrefersSystemReaderAndExposesRegisteredAuthMethods(t 
 	wantNoWA := []string{"email_otp", "oauth_acme_idp"}
 	if got := noWAMod.CustomerAuthMethods(); !slices.Equal(got, wantNoWA) {
 		t.Fatalf("CustomerAuthMethods() without WebAuthn = %v, want %v", got, wantNoWA)
+	}
+}
+
+func TestModuleDoesNotPromoteTenantPoolToSystemReader(t *testing.T) {
+	t.Parallel()
+
+	mod := iam.New(iam.DefaultConfig(), iam.Dependencies{
+		Pool: &db.Pool{},
+	})
+	t.Cleanup(func() { _ = mod.Close() })
+
+	_, err := mod.GetUserByIDGlobal(t.Context(), public.NewUserID())
+	if err == nil || !strings.Contains(err.Error(), "not configured") {
+		t.Fatalf("expected directory read not configured when SystemReader/AdminReader absent, got err=%v", err)
 	}
 }

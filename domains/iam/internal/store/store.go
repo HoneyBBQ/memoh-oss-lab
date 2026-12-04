@@ -20,6 +20,8 @@ import (
 	"github.com/felinics/memoh/v2/kernel/db/raw"
 )
 
+const gucCleanupTimeout = 5 * time.Second
+
 var (
 	_ ports.UserRepository       = (*Store)(nil)
 	_ ports.TeamRepository       = (*Store)(nil)
@@ -449,4 +451,20 @@ GROUP BY status`
 		return nil, apperr.Wrap(err, apperr.KindInternal, public.CodeStoreFailed, "failed to iterate team metrics rows")
 	}
 	return counts, nil
+}
+
+func clearPrivateGUC(ctx context.Context, runErr error, clearFn func(context.Context) error, msg string) error {
+	clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), gucCleanupTimeout)
+	defer cancel()
+	if err := clearFn(clearCtx); err != nil {
+		if errors.Is(err, pgx.ErrTxClosed) || (runErr != nil && isPgCode(err, pgerrcode.InFailedSQLTransaction)) {
+			return runErr
+		}
+		wrapped := storeError(err, msg)
+		if runErr == nil {
+			return wrapped
+		}
+		return errors.Join(runErr, wrapped)
+	}
+	return runErr
 }

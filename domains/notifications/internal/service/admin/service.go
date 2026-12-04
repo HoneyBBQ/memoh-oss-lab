@@ -145,13 +145,16 @@ func (s *Service) runAudited(ctx context.Context, in authctx.AdminAuditInput, fn
 
 func (s *Service) runAuditedGlobalTx(
 	ctx context.Context,
-	writer db.GlobalTransactor,
 	in authctx.AdminAuditInput,
 	fn func(context.Context, db.GlobalTx) error,
 ) error {
 	auditor := s.currentAuditor()
 	if auditor == nil {
 		return apperr.New(apperr.KindInternal, public.CodeStoreFailed, "staff auditor is not configured")
+	}
+	writer := s.writerHandle()
+	if writer == nil {
+		return apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification persistence is not configured")
 	}
 	return authctx.WithinAuditedGlobalTx(ctx, auditor, writer, in, fn)
 }

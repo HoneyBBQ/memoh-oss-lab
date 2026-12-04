@@ -185,7 +185,7 @@ func (t *stubTransactor) WithinTeamTx(
 func (t *stubTransactor) WithinTeamRead(
 	ctx context.Context,
 	_ uuid.UUID,
-	fn func(ctx context.Context, r db.ReadTx) error,
+	fn func(ctx context.Context, r db.Reader) error,
 ) error {
 	if t.enforceCtxAlive && ctx.Err() != nil {
 		return ctx.Err()
@@ -196,7 +196,44 @@ func (t *stubTransactor) WithinTeamRead(
 	t.readCount++
 	t.inActiveTx = true
 	defer func() { t.inActiveTx = false }()
-	return fn(ctx, raw.NewReadTx(t.pgxStub))
+	return fn(ctx, raw.NewTeamReader(t.pgxStub))
+}
+
+func (t *stubTransactor) WithinGlobalRead(
+	ctx context.Context,
+	_ *db.TxOptions,
+	fn func(ctx context.Context, r db.GlobalReader) error,
+) error {
+	if t.enforceCtxAlive && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if t.inActiveTx {
+		return db.ErrNestedTx
+	}
+	t.readCount++
+	t.inActiveTx = true
+	defer func() { t.inActiveTx = false }()
+	return fn(ctx, raw.NewGlobalReaderTx(t.pgxStub))
+}
+
+func (t *stubTransactor) WithinActorRead(
+	ctx context.Context,
+	actorID uuid.UUID,
+	fn func(ctx context.Context, r db.GlobalReader) error,
+) error {
+	if actorID == uuid.Nil() {
+		return db.ErrInvalidActorID
+	}
+	if t.enforceCtxAlive && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if t.inActiveTx {
+		return db.ErrNestedTx
+	}
+	t.readCount++
+	t.inActiveTx = true
+	defer func() { t.inActiveTx = false }()
+	return fn(ctx, raw.NewGlobalReaderTx(t.pgxStub))
 }
 
 func (t *stubTransactor) WithinGlobalTx(

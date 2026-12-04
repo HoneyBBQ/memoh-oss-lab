@@ -12,6 +12,8 @@ import (
 	"github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
+	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/jobs"
 )
 
 const (
@@ -28,6 +30,10 @@ const (
 
 type batchDefaultDispatcher interface {
 	EnqueueDefaultBatch(ctx context.Context, msgs []public.DefaultEmailMessage) error
+}
+
+type txBatchDefaultDispatcher interface {
+	EnqueuePreparedDefaultBatchTx(ctx context.Context, tx db.WriteTx, items []jobs.BatchItem) error
 }
 
 type validatedOperationalNotice struct {
@@ -70,14 +76,13 @@ func (s *Service) SendOperationalNotice(
 	}
 
 	msgs := s.buildOperationalNoticeMessages(ctx, spec, targets)
-	for _, msg := range msgs {
-		if _, prepErr := s.dispatcher.PrepareDefault(ctx, msg); prepErr != nil {
-			return public.SendOperationalNoticeResult{}, prepErr
-		}
+	prepared, err := s.prepareOperationalNoticeBatch(ctx, msgs)
+	if err != nil {
+		return public.SendOperationalNoticeResult{}, err
 	}
 
 	enqueuedCount := int32(len(msgs)) //nolint:gosec // Bounded by MaxOperationalNoticeRecipients (100).
-	err = s.runAudited(ctx, authctx.AdminAuditInput{
+	auditIn := authctx.AdminAuditInput{
 		Action:     "notifications.operational_notice.send",
 		TargetType: auditTargetNotifDeliveries,
 		TargetID:   spec.idempotencyKey,
@@ -89,16 +94,45 @@ func (s *Service) SendOperationalNotice(
 			"skipped_count":  skippedCount,
 			"mandatory":      spec.mandatory,
 		},
-	}, func(scopedCtx context.Context) error {
-		return s.dispatchOperationalNoticeMessages(scopedCtx, msgs)
-	})
-	if err != nil {
+	}
+	if err := s.dispatchAuditedOperationalNotice(ctx, auditIn, msgs, prepared); err != nil {
 		return public.SendOperationalNoticeResult{}, err
 	}
 	return public.SendOperationalNoticeResult{
 		EnqueuedCount: enqueuedCount,
 		SkippedCount:  skippedCount,
 	}, nil
+}
+
+func (s *Service) prepareOperationalNoticeBatch(ctx context.Context, msgs []public.DefaultEmailMessage) ([]jobs.BatchItem, error) {
+	prepared := make([]jobs.BatchItem, 0, len(msgs))
+	for _, msg := range msgs {
+		item, prepErr := s.dispatcher.PrepareDefault(ctx, msg)
+		if prepErr != nil {
+			return nil, prepErr
+		}
+		prepared = append(prepared, item)
+	}
+	return prepared, nil
+}
+
+func (s *Service) dispatchAuditedOperationalNotice(
+	ctx context.Context,
+	auditIn authctx.AdminAuditInput,
+	msgs []public.DefaultEmailMessage,
+	prepared []jobs.BatchItem,
+) error {
+	if txBatch, ok := s.dispatcher.(txBatchDefaultDispatcher); ok && s.writerHandle() != nil {
+		return s.runAuditedGlobalTx(ctx, auditIn, func(txCtx context.Context, tx db.GlobalTx) error {
+			if len(prepared) == 0 {
+				return nil
+			}
+			return txBatch.EnqueuePreparedDefaultBatchTx(txCtx, tx, prepared)
+		})
+	}
+	return s.runAudited(ctx, auditIn, func(scopedCtx context.Context) error {
+		return s.dispatchOperationalNoticeMessages(scopedCtx, msgs)
+	})
 }
 
 func (s *Service) validateOperationalNoticeInput(in public.SendOperationalNoticeInput) (validatedOperationalNotice, error) {

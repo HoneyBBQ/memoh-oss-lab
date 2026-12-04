@@ -204,15 +204,7 @@ func (f *FakeEnqueuer) Insert(_ context.Context, args jobs.JobArgs, opts *jobs.I
 }
 
 // InsertTx records args and opts in memory without touching PostgreSQL.
-func (f *FakeEnqueuer) InsertTx(_ context.Context, _ db.Tx, args jobs.JobArgs, opts *jobs.InsertOpts) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	_ = f.appendLocked(args, opts)
-	return nil
-}
-
-// InsertGlobalTx records args and opts in memory inside a fake GlobalTx without touching PostgreSQL.
-func (f *FakeEnqueuer) InsertGlobalTx(_ context.Context, _ db.GlobalTx, args jobs.JobArgs, opts *jobs.InsertOpts) error {
+func (f *FakeEnqueuer) InsertTx(_ context.Context, _ db.WriteTx, args jobs.JobArgs, opts *jobs.InsertOpts) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	_ = f.appendLocked(args, opts)
@@ -238,13 +230,7 @@ func (f *FakeEnqueuer) InsertMany(_ context.Context, items []jobs.BatchItem) (jo
 }
 
 // InsertManyTx records a batch of items in memory without touching PostgreSQL.
-func (f *FakeEnqueuer) InsertManyTx(ctx context.Context, _ db.Tx, items []jobs.BatchItem) error {
-	_, err := f.InsertMany(ctx, items)
-	return err
-}
-
-// InsertManyGlobalTx records a batch of items in memory inside a fake GlobalTx without touching PostgreSQL.
-func (f *FakeEnqueuer) InsertManyGlobalTx(ctx context.Context, _ db.GlobalTx, items []jobs.BatchItem) error {
+func (f *FakeEnqueuer) InsertManyTx(ctx context.Context, _ db.WriteTx, items []jobs.BatchItem) error {
 	_, err := f.InsertMany(ctx, items)
 	return err
 }

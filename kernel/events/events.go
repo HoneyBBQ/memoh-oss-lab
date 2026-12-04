@@ -207,7 +207,7 @@ func (p *TxPublisher) PublishGlobalTx(ctx context.Context, tx db.GlobalTx, evt E
 		return err
 	}
 	if len(items) > 0 {
-		if err := p.enqueuer.InsertManyGlobalTx(ctx, tx, items); err != nil {
+		if err := p.enqueuer.InsertManyTx(ctx, tx, items); err != nil {
 			return fmt.Errorf("events: enqueue global deliveries (%s): %w", prepared.Type, err)
 		}
 	}

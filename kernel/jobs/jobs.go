@@ -239,16 +239,12 @@ type BatchResult struct {
 type Enqueuer interface {
 	// Insert enqueues a single job outside an explicit caller transaction.
 	Insert(ctx context.Context, args JobArgs, opts *InsertOpts) error
-	// InsertTx enqueues a single job inside a team-scoped transaction.
-	InsertTx(ctx context.Context, tx db.Tx, args JobArgs, opts *InsertOpts) error
-	// InsertGlobalTx enqueues a single job inside a non-RLS global transaction.
-	InsertGlobalTx(ctx context.Context, tx db.GlobalTx, args JobArgs, opts *InsertOpts) error
+	// InsertTx enqueues a single job inside an active read-write transaction (db.Tx or db.GlobalTx).
+	InsertTx(ctx context.Context, tx db.WriteTx, args JobArgs, opts *InsertOpts) error
 	// InsertMany enqueues a batch of jobs outside an explicit caller transaction and reports inserted vs deduplicated counts.
 	InsertMany(ctx context.Context, items []BatchItem) (BatchResult, error)
-	// InsertManyTx enqueues a batch of jobs inside a team-scoped transaction.
-	InsertManyTx(ctx context.Context, tx db.Tx, items []BatchItem) error
-	// InsertManyGlobalTx enqueues a batch of jobs inside a non-RLS global transaction.
-	InsertManyGlobalTx(ctx context.Context, tx db.GlobalTx, items []BatchItem) error
+	// InsertManyTx enqueues a batch of jobs inside an active read-write transaction (db.Tx or db.GlobalTx).
+	InsertManyTx(ctx context.Context, tx db.WriteTx, items []BatchItem) error
 }
 
 // ExecMeta carries synthetic job metadata when invoking a registered task directly in memory (e.g. jobstest.Drain).
@@ -471,14 +467,9 @@ func (c *Client) Insert(ctx context.Context, args JobArgs, opts *InsertOpts) err
 	return nil
 }
 
-// InsertTx enqueues a River job inside the caller's opaque db.Tx.
-func (c *Client) InsertTx(ctx context.Context, tx db.Tx, args JobArgs, opts *InsertOpts) error {
-	return c.insertPgxTx(ctx, raw.UnwrapTx(tx), "InsertTx", args, opts)
-}
-
-// InsertGlobalTx enqueues a River job inside the caller's opaque non-RLS db.GlobalTx.
-func (c *Client) InsertGlobalTx(ctx context.Context, tx db.GlobalTx, args JobArgs, opts *InsertOpts) error {
-	return c.insertPgxTx(ctx, raw.UnwrapGlobalTx(tx), "InsertGlobalTx", args, opts)
+// InsertTx enqueues a River job inside the caller's active read-write transaction (db.Tx or db.GlobalTx).
+func (c *Client) InsertTx(ctx context.Context, tx db.WriteTx, args JobArgs, opts *InsertOpts) error {
+	return c.insertPgxTx(ctx, raw.UnwrapWriteTx(tx), "InsertTx", args, opts)
 }
 
 // InsertMany enqueues a batch of jobs outside an explicit caller transaction and reports inserted vs deduplicated counts.
@@ -505,26 +496,15 @@ func (c *Client) InsertMany(ctx context.Context, items []BatchItem) (BatchResult
 	return out, nil
 }
 
-// InsertManyTx enqueues a batch of River jobs inside the caller's opaque db.Tx.
-func (c *Client) InsertManyTx(ctx context.Context, tx db.Tx, items []BatchItem) error {
+// InsertManyTx enqueues a batch of River jobs inside the caller's active read-write transaction (db.Tx or db.GlobalTx).
+func (c *Client) InsertManyTx(ctx context.Context, tx db.WriteTx, items []BatchItem) error {
 	if len(items) == 0 {
 		return nil
 	}
 	if len(items) == 1 {
 		return c.InsertTx(ctx, tx, items[0].Args, items[0].Opts)
 	}
-	return c.insertManyPgxTx(ctx, raw.UnwrapTx(tx), "InsertManyTx", items)
-}
-
-// InsertManyGlobalTx enqueues a batch of River jobs inside the caller's opaque non-RLS db.GlobalTx.
-func (c *Client) InsertManyGlobalTx(ctx context.Context, tx db.GlobalTx, items []BatchItem) error {
-	if len(items) == 0 {
-		return nil
-	}
-	if len(items) == 1 {
-		return c.InsertGlobalTx(ctx, tx, items[0].Args, items[0].Opts)
-	}
-	return c.insertManyPgxTx(ctx, raw.UnwrapGlobalTx(tx), "InsertManyGlobalTx", items)
+	return c.insertManyPgxTx(ctx, raw.UnwrapWriteTx(tx), "InsertManyTx", items)
 }
 
 // WaitUntilIdle blocks until no available or running jobs remain in River, using River's

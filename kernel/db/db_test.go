@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -41,6 +40,7 @@ type fakeScopeTx struct {
 	readSQLs    []string
 	execSQLs    []string
 	execArgs    [][]any
+	execErrAt   map[int]error
 	initialVals []*string
 }
 
@@ -171,7 +171,7 @@ func TestWithinTeamSpansRecordTenantIDAndErrors(t *testing.T) {
 	if err := p.WithinTeamTx(nestedCtx, teamID, nil, func(context.Context, Tx) error { return nil }); !errors.Is(err, ErrNestedTx) {
 		t.Fatalf("WithinTeamTx err = %v, want ErrNestedTx", err)
 	}
-	if err := p.WithinTeamRead(nestedCtx, teamID, func(context.Context, ReadTx) error { return nil }); !errors.Is(err, ErrNestedTx) {
+	if err := p.WithinTeamRead(nestedCtx, teamID, func(context.Context, Reader) error { return nil }); !errors.Is(err, ErrNestedTx) {
 		t.Fatalf("WithinTeamRead err = %v, want ErrNestedTx", err)
 	}
 
@@ -273,16 +273,6 @@ func TestResolveMigrationsFSRootAndSubdir(t *testing.T) {
 	}
 }
 
-func resetScopedGUCsForTest(t *testing.T) {
-	t.Helper()
-	t.Cleanup(func() {
-		scopedGUCMu.Lock()
-		clear(registeredScopedGUCSet)
-		scopedGUCSnap.Store(defaultScopedGUCSnapshot)
-		scopedGUCMu.Unlock()
-	})
-}
-
 func (r fakeScopedRow) Scan(dest ...any) error {
 	if len(dest) != len(r.vals) {
 		return errors.New("column count mismatch")
@@ -303,69 +293,67 @@ func (f *fakeScopeTx) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row 
 }
 
 func (f *fakeScopeTx) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	idx := len(f.execSQLs)
 	f.execSQLs = append(f.execSQLs, sql)
 	f.execArgs = append(f.execArgs, slices.Clone(args))
+	if f.execErrAt != nil {
+		if err := f.execErrAt[idx]; err != nil {
+			return pgconn.CommandTag{}, err
+		}
+	}
 	return pgconn.NewCommandTag("SELECT 1"), nil
 }
 
-func TestScopedGUCRegistryAndWithTeamScopeSaveRestore(t *testing.T) {
-	resetScopedGUCsForTest(t)
+func TestPerPoolScopedGUCIsolationAndWithTeamScopeSaveRestore(t *testing.T) {
+	t.Parallel()
 
-	// Default scopeResetSQL only resets built-in kernel GUCs (zero domain-specific GUCs).
-	defaultSnap := loadScopedGUCSnapshot()
+	// Default snapshot resets only built-in kernel GUCs (zero domain-specific GUCs).
 	for _, guc := range []string{"app.team_id", "app.global_tx", "app.actor_id"} {
-		if !strings.Contains(defaultSnap.scopeResetSQL, "'"+guc+"'") {
-			t.Fatalf("default scopeResetSQL missing %s: %s", guc, defaultSnap.scopeResetSQL)
+		if !strings.Contains(defaultScopedGUCSnapshot.scopeResetSQL, "'"+guc+"'") {
+			t.Fatalf("default scopeResetSQL missing %s: %s", guc, defaultScopedGUCSnapshot.scopeResetSQL)
 		}
 	}
-	if len(defaultSnap.customNames) != 0 {
-		t.Fatalf("expected 0 default custom GUCs, got %v", defaultSnap.customNames)
+	if len(defaultScopedGUCSnapshot.customNames) != 0 {
+		t.Fatalf("expected 0 default custom GUCs, got %v", defaultScopedGUCSnapshot.customNames)
 	}
 
-	// Invalid GUC names are rejected.
+	// Invalid ExtraResetGUCs names are rejected.
 	for _, bad := range []string{"", "team_id", "app.", "app.1bad", "app.Upper", "app.foo-bar", "app.foo'; DROP TABLE x;--"} {
-		if err := RegisterScopedGUC(bad); !errors.Is(err, ErrInvalidScopedGUC) {
-			t.Fatalf("RegisterScopedGUC(%q) = %v, want ErrInvalidScopedGUC", bad, err)
+		if _, err := buildPoolGUCSnapshot([]string{bad}); !errors.Is(err, ErrInvalidScopedGUC) {
+			t.Fatalf("buildPoolGUCSnapshot(%q) = %v, want ErrInvalidScopedGUC", bad, err)
 		}
 	}
 
-	// Built-in GUCs are accepted as idempotent no-ops.
-	for _, builtin := range []string{"app.team_id", "app.global_tx", "app.actor_id"} {
-		if err := RegisterScopedGUC(builtin); err != nil {
-			t.Fatalf("RegisterScopedGUC(%q) unexpected error: %v", builtin, err)
-		}
+	// Built-in GUCs are deduplicated cleanly; two pools get independent immutable snapshots.
+	snapA, err := buildPoolGUCSnapshot([]string{"app.team_id", "app.custom_token_hash", "app.custom_lookup_key", "app.custom_token_hash"})
+	if err != nil {
+		t.Fatalf("buildPoolGUCSnapshot(snapA) failed: %v", err)
+	}
+	snapB, err := buildPoolGUCSnapshot([]string{"app.other_pool_key"})
+	if err != nil {
+		t.Fatalf("buildPoolGUCSnapshot(snapB) failed: %v", err)
+	}
+	wantCustomA := []string{"app.custom_lookup_key", "app.custom_token_hash"}
+	if !slices.Equal(snapA.customNames, wantCustomA) {
+		t.Fatalf("snapA.customNames = %v, want %v", snapA.customNames, wantCustomA)
+	}
+	if strings.Contains(snapB.scopeResetSQL, "app.custom_token_hash") || strings.Contains(defaultScopedGUCSnapshot.scopeResetSQL, "app.custom_token_hash") {
+		t.Fatalf("pool A GUCs leaked into pool B or default snapshot: snapB=%s default=%s", snapB.scopeResetSQL, defaultScopedGUCSnapshot.scopeResetSQL)
 	}
 
-	// Concurrent registration deduplicates cleanly.
-	var wg sync.WaitGroup
-	for range 8 {
-		wg.Go(func() {
-			MustRegisterScopedGUC("app.custom_token_hash")
-			MustRegisterScopedGUC("app.custom_lookup_key")
-			_ = RegisteredScopedGUCs()
-		})
-	}
-	wg.Wait()
-
-	wantCustom := []string{"app.custom_lookup_key", "app.custom_token_hash"}
-	if got := RegisteredScopedGUCs(); !slices.Equal(got, wantCustom) {
-		t.Fatalf("RegisteredScopedGUCs() = %v, want %v", got, wantCustom)
-	}
-
-	snap := loadScopedGUCSnapshot()
 	for _, guc := range []string{"app.team_id", "app.global_tx", "app.actor_id", "app.custom_lookup_key", "app.custom_token_hash"} {
-		if !strings.Contains(snap.scopeResetSQL, "'"+guc+"'") {
-			t.Fatalf("scopeResetSQL missing %s: %s", guc, snap.scopeResetSQL)
+		if !strings.Contains(snapA.scopeResetSQL, "'"+guc+"'") {
+			t.Fatalf("scopeResetSQL missing %s: %s", guc, snapA.scopeResetSQL)
 		}
-		if !strings.Contains(snap.teamScopeReadSQL, "'"+guc+"'") {
-			t.Fatalf("teamScopeReadSQL missing %s: %s", guc, snap.teamScopeReadSQL)
+		if !strings.Contains(snapA.teamScopeReadSQL, "'"+guc+"'") {
+			t.Fatalf("teamScopeReadSQL missing %s: %s", guc, snapA.teamScopeReadSQL)
 		}
-		if !strings.Contains(snap.teamScopeRestoreSQL, "'"+guc+"'") {
-			t.Fatalf("teamScopeRestoreSQL missing %s: %s", guc, snap.teamScopeRestoreSQL)
+		if !strings.Contains(snapA.teamScopeRestoreSQL, "'"+guc+"'") {
+			t.Fatalf("teamScopeRestoreSQL missing %s: %s", guc, snapA.teamScopeRestoreSQL)
 		}
 	}
 
-	// WithTeamScope saves app.actor_id and custom GUCs, clears them on entry, and restores them on exit.
+	// WithTeamScope carries the originating pool's snapshot, clears custom GUCs on entry, and restores them on exit.
 	outerActor := "actor-123"
 	outerGlobal := "on"
 	outerCustomLookup := "lookup-abc"
@@ -373,7 +361,7 @@ func TestScopedGUCRegistryAndWithTeamScopeSaveRestore(t *testing.T) {
 		initialVals: []*string{nil, &outerGlobal, &outerActor, &outerCustomLookup, nil},
 	}
 	teamID := uuid.NewV7()
-	if err := WithTeamScope(t.Context(), raw.NewGlobalTx(fakeTx), teamID, func(context.Context, Tx) error {
+	if err := WithTeamScope(t.Context(), raw.NewGlobalTxWithScope(fakeTx, snapA), teamID, func(context.Context, Tx) error {
 		return nil
 	}); err != nil {
 		t.Fatalf("WithTeamScope failed: %v", err)
@@ -381,8 +369,8 @@ func TestScopedGUCRegistryAndWithTeamScopeSaveRestore(t *testing.T) {
 	if len(fakeTx.readSQLs) != 1 || len(fakeTx.execSQLs) != 2 {
 		t.Fatalf("expected 1 read + 2 exec calls, got reads=%d execs=%d", len(fakeTx.readSQLs), len(fakeTx.execSQLs))
 	}
-	if !slices.Equal(fakeTx.execArgs[0], []any{teamID.String(), ""}) {
-		t.Fatalf("entry scope args = %v, want [%s, \"\"]", fakeTx.execArgs[0], teamID)
+	if !slices.Equal(fakeTx.execArgs[0], []any{teamID.String(), "", ""}) {
+		t.Fatalf("entry scope args = %v, want [%s, \"\", \"\"]", fakeTx.execArgs[0], teamID)
 	}
 	wantRestore := []any{"", "on", "actor-123", "lookup-abc", ""}
 	if !slices.Equal(fakeTx.execArgs[1], wantRestore) {
@@ -402,8 +390,12 @@ func TestScopedGUCRegistryAndWithTeamScopeSaveRestore(t *testing.T) {
 }
 
 func TestWithTeamReadScopeSaveRestoreForTxAndGlobalTxAndFake(t *testing.T) {
-	resetScopedGUCsForTest(t)
-	MustRegisterScopedGUC("app.custom_read_scope")
+	t.Parallel()
+
+	snap, err := buildPoolGUCSnapshot([]string{"app.custom_read_scope"})
+	if err != nil {
+		t.Fatalf("buildPoolGUCSnapshot failed: %v", err)
+	}
 
 	outerTeam := uuid.NewV7().String()
 	outerActor := "actor-read-1"
@@ -415,20 +407,23 @@ func TestWithTeamReadScopeSaveRestoreForTxAndGlobalTxAndFake(t *testing.T) {
 		initialVals: []*string{&outerTeam, nil, &outerActor, &outerCustom},
 	}
 	var calledTeam bool
-	if err := WithTeamReadScope(t.Context(), raw.NewTx(teamFakeTx), innerTeam, func(_ context.Context, r ReadTx) error {
+	if err := WithTeamReadScope(t.Context(), raw.NewTxWithScope(teamFakeTx, snap), innerTeam, func(_ context.Context, r Reader) error {
 		calledTeam = true
 		var token any = r
 		if _, ok := token.(Reader); !ok {
-			t.Fatal("expected ReadTx inside WithTeamReadScope to satisfy Reader")
+			t.Fatal("expected token inside WithTeamReadScope to satisfy Reader")
 		}
 		if _, ok := token.(GlobalReader); !ok {
-			t.Fatal("expected ReadTx inside WithTeamReadScope to satisfy GlobalReader")
+			t.Fatal("expected token inside WithTeamReadScope to satisfy GlobalReader")
 		}
 		if _, ok := token.(GlobalExec); ok {
-			t.Fatal("ReadTx inside WithTeamReadScope must not satisfy GlobalExec")
+			t.Fatal("Reader inside WithTeamReadScope must not satisfy GlobalExec")
+		}
+		if _, ok := token.(WriteTx); ok {
+			t.Fatal("Reader inside WithTeamReadScope must not satisfy WriteTx")
 		}
 		if _, ok := token.(ScopedReader); ok {
-			t.Fatal("ReadTx inside WithTeamReadScope must not satisfy ScopedReader")
+			t.Fatal("Reader inside WithTeamReadScope must not satisfy ScopedReader")
 		}
 		return nil
 	}); err != nil {
@@ -437,8 +432,8 @@ func TestWithTeamReadScopeSaveRestoreForTxAndGlobalTxAndFake(t *testing.T) {
 	if !calledTeam || len(teamFakeTx.readSQLs) != 1 || len(teamFakeTx.execSQLs) != 2 {
 		t.Fatalf("unexpected Tx read scope calls: called=%v reads=%d execs=%d", calledTeam, len(teamFakeTx.readSQLs), len(teamFakeTx.execSQLs))
 	}
-	if !slices.Equal(teamFakeTx.execArgs[0], []any{innerTeam.String(), ""}) {
-		t.Fatalf("entry args = %v, want [%s, \"\"]", teamFakeTx.execArgs[0], innerTeam)
+	if !slices.Equal(teamFakeTx.execArgs[0], []any{innerTeam.String(), "", ""}) {
+		t.Fatalf("entry args = %v, want [%s, \"\", \"\"]", teamFakeTx.execArgs[0], innerTeam)
 	}
 	if wantRestore := []any{outerTeam, "", outerActor, outerCustom}; !slices.Equal(teamFakeTx.execArgs[1], wantRestore) {
 		t.Fatalf("restore args = %v, want %v", teamFakeTx.execArgs[1], wantRestore)
@@ -449,7 +444,7 @@ func TestWithTeamReadScopeSaveRestoreForTxAndGlobalTxAndFake(t *testing.T) {
 	globalFakeTx := &fakeScopeTx{
 		initialVals: []*string{nil, &outerGlobal, &outerActor, nil},
 	}
-	if err := WithTeamReadScope(t.Context(), raw.NewGlobalTx(globalFakeTx), innerTeam, func(context.Context, ReadTx) error {
+	if err := WithTeamReadScope(t.Context(), raw.NewGlobalTxWithScope(globalFakeTx, snap), innerTeam, func(context.Context, Reader) error {
 		return nil
 	}); err != nil {
 		t.Fatalf("WithTeamReadScope(GlobalTx) failed: %v", err)
@@ -458,8 +453,8 @@ func TestWithTeamReadScopeSaveRestoreForTxAndGlobalTxAndFake(t *testing.T) {
 		t.Fatalf("GlobalTx restore args = %v, want %v", globalFakeTx.execArgs[1], wantRestore)
 	}
 
-	// 3. Invalid team ID fails before unwrapping; fake tokens run offline and pass a fake ReadTx.
-	if err := WithTeamReadScope(t.Context(), raw.NewFakeTx(), uuid.Nil(), func(context.Context, ReadTx) error {
+	// 3. Invalid team ID fails before unwrapping; fake tokens run offline and pass a fake Reader.
+	if err := WithTeamReadScope(t.Context(), raw.NewFakeTx(), uuid.Nil(), func(context.Context, Reader) error {
 		t.Fatal("callback must not run for nil team ID")
 		return nil
 	}); !errors.Is(err, ErrInvalidTeamID) {
@@ -467,7 +462,7 @@ func TestWithTeamReadScopeSaveRestoreForTxAndGlobalTxAndFake(t *testing.T) {
 	}
 	for _, fakeScope := range []ScopedReader{raw.NewFakeTx(), raw.NewFakeGlobalTx()} {
 		var ranFake bool
-		if err := WithTeamReadScope(t.Context(), fakeScope, innerTeam, func(_ context.Context, r ReadTx) error {
+		if err := WithTeamReadScope(t.Context(), fakeScope, innerTeam, func(_ context.Context, r Reader) error {
 			ranFake = true
 			var panicked bool
 			func() {
@@ -476,15 +471,71 @@ func TestWithTeamReadScopeSaveRestoreForTxAndGlobalTxAndFake(t *testing.T) {
 						panicked = true
 					}
 				}()
-				_ = raw.UnwrapReadTx(r)
+				_ = raw.UnwrapReader(r)
 			}()
 			if !panicked {
-				t.Fatal("expected UnwrapReadTx on fake ReadTx to panic")
+				t.Fatal("expected UnwrapReader on fake Reader to panic")
 			}
 			return nil
 		}); err != nil || !ranFake {
 			t.Fatalf("WithTeamReadScope(%T) failed: ran=%v err=%v", fakeScope, ranFake, err)
 		}
+	}
+}
+
+func TestWithActorScopeSaveRestoreAndErrorPropagation(t *testing.T) {
+	t.Parallel()
+
+	actorID := uuid.NewV7()
+	priorActor := uuid.NewV7().String()
+
+	if err := WithActorScope(t.Context(), raw.NewFakeTx(), uuid.Nil(), func(context.Context) error {
+		t.Fatal("callback must not run for nil actor ID")
+		return nil
+	}); !errors.Is(err, ErrInvalidActorID) {
+		t.Fatalf("WithActorScope(uuid.Nil()) err = %v, want ErrInvalidActorID", err)
+	}
+
+	// 1. Offline fake WriteTx executes fn without touching PostgreSQL.
+	var ranFake bool
+	if err := WithActorScope(t.Context(), raw.NewFakeGlobalTx(), actorID, func(context.Context) error {
+		ranFake = true
+		return nil
+	}); err != nil || !ranFake {
+		t.Fatalf("WithActorScope(fake) ran=%v err=%v", ranFake, err)
+	}
+
+	// 2. Preserves and restores prior app.actor_id on success and on callback error.
+	ft := &fakeScopeTx{initialVals: []*string{&priorActor}}
+	wantErr := errors.New("callback boom")
+	err := WithActorScope(t.Context(), raw.NewTx(ft), actorID, func(context.Context) error {
+		return wantErr
+	})
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("WithActorScope err = %v, want %v", err, wantErr)
+	}
+	if len(ft.readSQLs) != 1 || len(ft.execSQLs) != 2 {
+		t.Fatalf("expected 1 read + 2 execs, got reads=%d execs=%d", len(ft.readSQLs), len(ft.execSQLs))
+	}
+	if !slices.Equal(ft.execArgs[0], []any{actorID.String()}) || !slices.Equal(ft.execArgs[1], []any{priorActor}) {
+		t.Fatalf("execArgs = %v, want [[%s] [%s]]", ft.execArgs, actorID, priorActor)
+	}
+
+	// 3. Propagates non-aborted restore failure; suppresses 25P02 restore error when fn failed.
+	restoreBoom := errors.New("restore failed")
+	ftRestoreFail := &fakeScopeTx{
+		initialVals: []*string{nil},
+		execErrAt:   map[int]error{1: restoreBoom},
+	}
+	if err := WithActorScope(t.Context(), raw.NewGlobalTx(ftRestoreFail), actorID, func(context.Context) error { return nil }); !errors.Is(err, restoreBoom) {
+		t.Fatalf("expected restore failure to propagate, got %v", err)
+	}
+	ftAborted := &fakeScopeTx{
+		initialVals: []*string{nil},
+		execErrAt:   map[int]error{1: &pgconn.PgError{Code: pgerrcode.InFailedSQLTransaction}},
+	}
+	if err := WithActorScope(t.Context(), raw.NewGlobalTx(ftAborted), actorID, func(context.Context) error { return wantErr }); !errors.Is(err, wantErr) || strings.Contains(err.Error(), "restore actor scope") {
+		t.Fatalf("expected 25P02 restore error to be suppressed on failed tx, got %v", err)
 	}
 }
 
@@ -545,14 +596,14 @@ func TestPoolNameProvidersGlobalTxSpanAndRetryRLSMetrics(t *testing.T) {
 		rlsViolations: rlsViolations,
 	}
 
-	// WithinGlobalTx nested error emits db.global_tx span with codes.Error.
+	// WithinGlobalTx nested error emits db.WithinGlobalTx span with codes.Error.
 	memExp.Reset()
 	if err := p.WithinGlobalTx(markInTx(t.Context()), nil, func(context.Context, GlobalTx) error { return nil }); !errors.Is(err, ErrNestedTx) {
 		t.Fatalf("WithinGlobalTx nested err = %v, want ErrNestedTx", err)
 	}
 	globalSpans := memExp.GetSpans()
-	if len(globalSpans) != 1 || globalSpans[0].Name != "db.global_tx" || globalSpans[0].Status.Code != codes.Error {
-		t.Fatalf("expected db.global_tx error span, got %+v", globalSpans)
+	if len(globalSpans) != 1 || globalSpans[0].Name != "db.WithinGlobalTx" || globalSpans[0].Status.Code != codes.Error {
+		t.Fatalf("expected db.WithinGlobalTx error span, got %+v", globalSpans)
 	}
 
 	// Retry 40001 -> retried once then succeeds.
@@ -639,29 +690,47 @@ func TestWithinSystemReadContractAndNestedTxGuard(t *testing.T) {
 	t.Parallel()
 
 	var _ Transactor = (*Pool)(nil)
+	var _ GlobalReadRunner = (*Pool)(nil)
+	var _ ActorReadRunner = (*Pool)(nil)
 	var _ SystemReadRunner = (*Pool)(nil)
-	var _ GlobalReader = raw.SystemReadTx{}
 	var _ GlobalReader = Reader(nil)
 	var _ GlobalReader = GlobalExec(nil)
+	var _ GlobalReader = WriteTx(nil)
+	var _ GlobalExec = WriteTx(nil)
 	var _ GlobalReader = ScopedReader(nil)
+	var _ WriteTx = Tx{}
+	var _ WriteTx = GlobalTx{}
 	var _ ScopedReader = Tx{}
 	var _ ScopedReader = GlobalTx{}
 
-	var token any = raw.SystemReadTx{}
+	if _, ok := any((*Pool)(nil)).(WriteTx); ok {
+		t.Fatal("*Pool must not satisfy WriteTx")
+	}
+	if _, ok := any(raw.NewFakeGlobalHandle()).(WriteTx); ok {
+		t.Fatal("GlobalHandle must not satisfy WriteTx")
+	}
+
+	var token any = raw.NewFakeSystemReader()
 	if _, ok := token.(GlobalReader); !ok {
-		t.Fatal("expected raw.SystemReadTx to satisfy GlobalReader")
+		t.Fatal("expected system reader token to satisfy GlobalReader")
 	}
 	if _, ok := token.(GlobalExec); ok {
-		t.Fatal("raw.SystemReadTx must not satisfy GlobalExec")
+		t.Fatal("system reader token must not satisfy GlobalExec")
+	}
+	if _, ok := token.(WriteTx); ok {
+		t.Fatal("system reader token must not satisfy WriteTx")
 	}
 	if _, ok := token.(Reader); ok {
-		t.Fatal("raw.SystemReadTx must not satisfy team-scoped Reader")
+		t.Fatal("system reader token must not satisfy team-scoped Reader")
 	}
 	if _, ok := token.(ScopedReader); ok {
-		t.Fatal("raw.SystemReadTx must not satisfy ScopedReader")
+		t.Fatal("system reader token must not satisfy ScopedReader")
 	}
 	if setLocalRoleSystemROSQL != "SET LOCAL ROLE role_system_ro" {
 		t.Fatalf("setLocalRoleSystemROSQL = %q", setLocalRoleSystemROSQL)
+	}
+	if SystemCrossTenantReader(nil) != nil || DirectCrossTenantReader(nil) != nil {
+		t.Fatal("expected nil CrossTenantReader constructors for nil inputs")
 	}
 
 	memExp := tracetest.NewInMemoryExporter()
@@ -679,10 +748,35 @@ func TestWithinSystemReadContractAndNestedTxGuard(t *testing.T) {
 	}); !errors.Is(err, ErrNestedTx) {
 		t.Fatalf("WithinSystemRead nested err = %v, want ErrNestedTx", err)
 	}
+	if err := p.WithinGlobalRead(markInTx(t.Context()), nil, func(context.Context, GlobalReader) error {
+		t.Fatal("callback must not execute on nested transaction")
+		return nil
+	}); !errors.Is(err, ErrNestedTx) {
+		t.Fatalf("WithinGlobalRead nested err = %v, want ErrNestedTx", err)
+	}
+	actorID := uuid.NewV7()
+	if err := p.WithinActorRead(t.Context(), uuid.Nil(), func(context.Context, GlobalReader) error {
+		t.Fatal("callback must not execute on nil actor")
+		return nil
+	}); !errors.Is(err, ErrInvalidActorID) {
+		t.Fatalf("WithinActorRead(nil) err = %v, want ErrInvalidActorID", err)
+	}
+	if err := p.WithinActorRead(markInTx(t.Context()), actorID, func(context.Context, GlobalReader) error {
+		t.Fatal("callback must not execute on nested transaction")
+		return nil
+	}); !errors.Is(err, ErrNestedTx) {
+		t.Fatalf("WithinActorRead nested err = %v, want ErrNestedTx", err)
+	}
 
 	spans := memExp.GetSpans()
-	if len(spans) != 1 || spans[0].Name != "db.WithinSystemRead" || spans[0].Status.Code != codes.Error {
-		t.Fatalf("expected db.WithinSystemRead error span, got %+v", spans)
+	wantSpanNames := []string{"db.WithinSystemRead", "db.WithinGlobalRead", "db.WithinActorRead", "db.WithinActorRead"}
+	if len(spans) != len(wantSpanNames) {
+		t.Fatalf("recorded spans = %d, want %d: %+v", len(spans), len(wantSpanNames), spans)
+	}
+	for i, wantName := range wantSpanNames {
+		if spans[i].Name != wantName || spans[i].Status.Code != codes.Error {
+			t.Fatalf("span[%d] = (%q, %v), want (%q, codes.Error)", i, spans[i].Name, spans[i].Status.Code, wantName)
+		}
 	}
 }
 

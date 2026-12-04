@@ -29,15 +29,22 @@ const (
 )
 
 var forbiddenCrossDomainDBTypes = map[string]bool{
-	"Tx":           true,
-	"GlobalTx":     true,
-	"Reader":       true,
-	"GlobalReader": true,
-	"Querier":      true,
-	"ReadTx":       true,
-	"GlobalExec":   true,
-	"GlobalHandle": true,
-	"Pool":         true,
+	"Tx":                true,
+	"GlobalTx":          true,
+	"WriteTx":           true,
+	"Reader":            true,
+	"GlobalReader":      true,
+	"GlobalExec":        true,
+	"ScopedReader":      true,
+	"GlobalHandle":      true,
+	"Pool":              true,
+	"TeamTransactor":    true,
+	"GlobalTransactor":  true,
+	"GlobalReadRunner":  true,
+	"ActorReadRunner":   true,
+	"Transactor":        true,
+	"SystemReadRunner":  true,
+	"CrossTenantReader": true,
 }
 
 // --- Rule 4: kernel/db/raw strict import allowlist, SPI imports & banned imports ---
@@ -331,7 +338,7 @@ func permittedPublicImport(pkg, owner string, rules Rules) bool {
 	return !packageWithin(pkg, dbImportPath)
 }
 
-// permittedSPIImport allows kernel/db (for same-transaction db.Querier / db.Tx SPI hooks)
+// permittedSPIImport allows kernel/db (for same-transaction db.ScopedReader / db.Reader / db.Tx SPI hooks)
 // while forbidding internal domain packages, root cycles, and transport/driver leaks.
 func permittedSPIImport(pkg, owner string, rules Rules) bool {
 	return !packageWithin(pkg, owner+"/internal") && pkg != owner && isPureDomainImport(pkg, rules)

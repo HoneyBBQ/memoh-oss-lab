@@ -135,7 +135,7 @@ func (m *CriticalMailer) EnqueueInTx(ctx context.Context, tx db.GlobalTx, msg no
 		if err != nil {
 			return err
 		}
-		return m.jobs.InsertGlobalTx(ctx, tx, item.Args, item.Opts)
+		return m.jobs.InsertTx(ctx, tx, item.Args, item.Opts)
 	}
 	*deferred = append(*deferred, msg)
 	return nil

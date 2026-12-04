@@ -19,7 +19,7 @@ type UserRepository interface {
 	ListUsers(ctx context.Context, r db.GlobalReader, filter ListUsersFilter) ([]public.User, error)
 	UpdateUserProfile(ctx context.Context, exec db.GlobalExec, id public.UserID, displayName, locale string, updatedAt time.Time) (public.User, error)
 	UpdateUserStatus(ctx context.Context, exec db.GlobalExec, id public.UserID, status public.UserStatus, updatedAt time.Time) (public.User, error)
-	LockCustomer(ctx context.Context, exec db.GlobalExec, id public.UserID) (public.User, error)
+	LockCustomer(ctx context.Context, tx db.WriteTx, id public.UserID) (public.User, error)
 	TombstoneCustomer(ctx context.Context, tx db.GlobalTx, user public.User, at time.Time) error
 	EraseCustomerCredentials(ctx context.Context, tx db.GlobalTx, userID public.UserID) (ErasedCredentials, error)
 	InsertAuthSecurityEvent(ctx context.Context, exec db.GlobalExec, event AuthSecurityEvent) error
@@ -64,10 +64,9 @@ type TeamRepository interface {
 	UpdateTeamMemberRole(ctx context.Context, tx db.Tx, teamID public.TeamID, userID public.UserID, role public.Role) (public.TeamMember, error)
 	DeleteTeamMember(ctx context.Context, tx db.Tx, teamID public.TeamID, userID public.UserID) (public.TeamMember, error)
 
-	SetActorID(ctx context.Context, tx db.GlobalTx, userID public.UserID) error
-	LockTeamOwner(ctx context.Context, exec db.GlobalExec, ownerID public.UserID) error
-	LockTeamLifecycle(ctx context.Context, exec db.GlobalExec, teamID public.TeamID) error
-	ListUserMemberships(ctx context.Context, tx db.GlobalTx, userID public.UserID, statuses []string) ([]public.Membership, error)
+	LockTeamOwner(ctx context.Context, tx db.WriteTx, ownerID public.UserID) error
+	LockTeamLifecycle(ctx context.Context, tx db.WriteTx, teamID public.TeamID) error
+	ListUserMemberships(ctx context.Context, r db.GlobalReader, userID public.UserID, statuses []string) ([]public.Membership, error)
 	ListOwnedActiveTeamIDsInTx(ctx context.Context, r db.Reader, userID public.UserID, ownerRoles []string) ([]public.TeamID, error)
 	ListExpiredPendingDeletionTeams(ctx context.Context, r db.GlobalReader, now time.Time, cursor *TeamPurgeCursor, limit int32) ([]ExpiredPendingDeletionTeam, error)
 	RevokeTeamCredentialsForDeletion(ctx context.Context, tx db.Tx, teamID public.TeamID, at time.Time) ([][]byte, error)
@@ -88,7 +87,7 @@ type InvitationRepository interface {
 
 // WaitlistRepository persists admission waitlist entries and email advisory locks.
 type WaitlistRepository interface {
-	LockAdmissionEmail(ctx context.Context, exec db.GlobalExec, email string) error
+	LockAdmissionEmail(ctx context.Context, tx db.WriteTx, email string) error
 	GetWaitlistEntryByID(ctx context.Context, r db.GlobalReader, id uuid.UUID) (public.WaitlistEntry, error)
 	GetWaitlistEntryByEmail(ctx context.Context, r db.GlobalReader, normalizedEmail string) (public.WaitlistEntry, error)
 	GetWaitlistEntryByEmailForUpdateInTeam(ctx context.Context, tx db.Tx, normalizedEmail string) (public.WaitlistEntry, error)
@@ -134,8 +133,8 @@ type CredentialRepository interface {
 // CeremonyRepository persists ephemeral auth ceremonies, OAuth states/identities, staff sessions, and device grants.
 type CeremonyRepository interface {
 	CreateOTPChallenge(ctx context.Context, exec db.GlobalExec, challenge domain.OTPChallengeRecord) error
-	GetOTPChallengeForUpdate(ctx context.Context, tx db.GlobalExec, id uuid.UUID) (domain.OTPChallengeRecord, error)
-	AttemptOrConsumeOTPChallenge(ctx context.Context, tx db.GlobalExec, id uuid.UUID, at time.Time, consume bool) (bool, error)
+	GetOTPChallengeForUpdate(ctx context.Context, tx db.WriteTx, id uuid.UUID) (domain.OTPChallengeRecord, error)
+	AttemptOrConsumeOTPChallenge(ctx context.Context, tx db.WriteTx, id uuid.UUID, at time.Time, consume bool) (bool, error)
 	LockStepUpOTP(ctx context.Context, tx db.GlobalTx, id uuid.UUID) (domain.OTPChallengeRecord, error)
 
 	CreateWebAuthnChallenge(ctx context.Context, tx db.GlobalTx, challenge WebAuthnChallenge) error
@@ -158,7 +157,7 @@ type CeremonyRepository interface {
 	CreateOAuthState(ctx context.Context, tx db.GlobalTx, state OAuthState) error
 	LockOAuthState(ctx context.Context, tx db.GlobalTx, digest []byte, plane, provider string, now time.Time) (OAuthState, error)
 	ConsumeOAuthState(ctx context.Context, tx db.GlobalTx, id uuid.UUID, now time.Time) error
-	LockOAuthSubject(ctx context.Context, exec db.GlobalExec, provider, subject string) error
+	LockOAuthSubject(ctx context.Context, tx db.WriteTx, provider, subject string) error
 	FindOAuthIdentity(ctx context.Context, r db.GlobalReader, provider, subject string) (OAuthIdentity, error)
 	CreateOAuthIdentity(ctx context.Context, exec db.GlobalExec, identity OAuthIdentity) error
 	ListOAuthIdentities(ctx context.Context, tx db.GlobalTx, userID public.UserID) ([]public.OAuthIdentity, error)

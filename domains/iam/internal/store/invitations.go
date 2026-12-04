@@ -17,13 +17,17 @@ func (s *Store) SetInviteTokenSHA256(ctx context.Context, tx db.GlobalTx, digest
 	return storeError(s.q.SetInviteTokenSHA256(ctx, raw.UnwrapGlobalTx(tx), digest), "failed to set invitation scope")
 }
 
-// DiscoverTeamInvitationByHash sets the digest scope and resolves the invitation without exposing its digest.
+// DiscoverTeamInvitationByHash sets the digest scope, resolves the invitation, and clears the private GUC before returning.
 func (s *Store) DiscoverTeamInvitationByHash(ctx context.Context, tx db.GlobalTx, digest []byte) (public.TeamInvitation, error) {
+	conn := raw.UnwrapGlobalTx(tx)
 	if err := s.SetInviteTokenSHA256(ctx, tx, digest); err != nil {
 		return public.TeamInvitation{}, err
 	}
-	row, err := s.q.DiscoverTeamInvitationByHash(ctx, raw.UnwrapGlobalTx(tx), digest)
-	return toDomainInvitation(sqlcgen.InsertTeamInvitationRow(row)), invitationError(err, "failed to discover team invitation")
+	row, err := s.q.DiscoverTeamInvitationByHash(ctx, conn, digest)
+	outErr := clearPrivateGUC(ctx, invitationError(err, "failed to discover team invitation"), func(clearCtx context.Context) error {
+		return s.q.SetInviteTokenSHA256(clearCtx, conn, []byte{})
+	}, "failed to clear invitation scope")
+	return toDomainInvitation(sqlcgen.InsertTeamInvitationRow(row)), outErr
 }
 
 // HasActivePendingTeamInvitation reports whether an unexpired PENDING invitation already exists for (teamID, normalizedEmail).

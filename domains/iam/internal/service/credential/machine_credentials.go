@@ -111,7 +111,7 @@ func (s *Service) ListTeamAPIKeys(ctx context.Context, in public.ListTeamAPIKeys
 	}
 
 	var rows []public.TeamAPIKey
-	err = s.withTeamRead(ctx, in.TeamActor, func(txCtx context.Context, tx db.ReadTx, _ public.Team) error {
+	err = s.withTeamRead(ctx, in.TeamActor, func(txCtx context.Context, tx db.Reader, _ public.Team) error {
 		if permErr := s.requireTeamReadPermission(txCtx, tx, in.TeamActor, public.PermTeamRead); permErr != nil {
 			return permErr
 		}
@@ -340,12 +340,12 @@ func (s *Service) ListPersonalAccessTokens(ctx context.Context, in public.ListPe
 		return public.ListPersonalAccessTokensResult{}, err
 	}
 	var rows []public.PersonalAccessToken
-	err = s.sessions.WithinGlobal(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
-		if _, userErr := s.sessions.ActiveUser(txCtx, tx, in.UserID); userErr != nil {
+	err = s.sessions.WithinGlobalRead(ctx, func(txCtx context.Context, r db.GlobalReader) error {
+		if _, userErr := s.sessions.ActiveUser(txCtx, r, in.UserID); userErr != nil {
 			return userErr
 		}
 		var listErr error
-		rows, listErr = s.credentials.ListPATs(txCtx, tx, filter)
+		rows, listErr = s.credentials.ListPATs(txCtx, r, filter)
 		return listErr
 	})
 	if err != nil {
@@ -472,11 +472,11 @@ func (s *Service) withLockedTeam(ctx context.Context, in public.TeamActor, fn fu
 	})
 }
 
-func (s *Service) withTeamRead(ctx context.Context, in public.TeamActor, fn func(context.Context, db.ReadTx, public.Team) error) error {
+func (s *Service) withTeamRead(ctx context.Context, in public.TeamActor, fn func(context.Context, db.Reader, public.Team) error) error {
 	if err := s.checkTeamActor(in); err != nil {
 		return err
 	}
-	return s.tx.WithinTeamRead(ctx, in.TeamID.UUID(), func(txCtx context.Context, tx db.ReadTx) error {
+	return s.tx.WithinTeamRead(ctx, in.TeamID.UUID(), func(txCtx context.Context, tx db.Reader) error {
 		team, err := s.teams.GetTeamByID(txCtx, tx, in.TeamID)
 		if err != nil {
 			return err

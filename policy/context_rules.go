@@ -11,13 +11,13 @@ import (
 
 var txTypeNames = []string{
 	"Tx",
-	"ReadTx",
 	"GlobalTx",
+	"WriteTx",
 	"GlobalHandle",
 	"Reader",
 	"GlobalReader",
-	"Querier",
 	"GlobalExec",
+	"ScopedReader",
 	"DBTX",
 	"Pool",
 	"pgx.Tx",
@@ -237,8 +237,10 @@ func inferExprTxType(expr ast.Expr, localTypes map[string]string, structFields m
 	case *ast.CallExpr:
 		if sel, ok := e.Fun.(*ast.SelectorExpr); ok {
 			switch sel.Sel.Name {
-			case "Begin", "BeginTx", "UnwrapTx", "UnwrapReadTx", "UnwrapGlobalTx":
+			case "Begin", "BeginTx", "UnwrapTx", "UnwrapGlobalTx", "UnwrapWriteTx", "UnwrapWriteTxOrFake", "UnwrapScopedReaderTx":
 				return "pgx.Tx"
+			case "UnwrapReader", "UnwrapGlobalReader", "UnwrapGlobalExec":
+				return "DBTX"
 			case "RawPool":
 				return "pgxpool.Pool"
 			}

@@ -5,14 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"math/rand/v2"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 	"uuid"
 
@@ -57,6 +54,7 @@ const (
 	metricUnitRetry               = "{retry}"
 	metricUnitViolation           = "{violation}"
 	attrTenantID                  = "tenant.id"
+	attrActorID                   = "actor.id"
 	attrSQLState                  = "sql_state"
 	attrOutcome                   = "outcome"
 	outcomeRetried                = "retried"
@@ -67,14 +65,13 @@ const (
 	gucActorID                    = "app.actor_id"
 	gucGlobalTxOn                 = "on"
 	setLocalRoleSystemROSQL       = "SET LOCAL ROLE role_system_ro"
+	readActorScopeSQL             = "SELECT current_setting('app.actor_id', true)"
+	setActorScopeSQL              = "SELECT set_config('app.actor_id', $1, true)"
 )
 
 var (
 	scopedGUCRegex           = regexp.MustCompile(`^app\.[a-z][a-z0-9_]{1,62}$`)
 	defaultScopedGUCSnapshot = buildScopedGUCSnapshot(nil)
-	scopedGUCMu              sync.Mutex
-	registeredScopedGUCSet   = make(map[string]struct{})
-	scopedGUCSnap            atomic.Pointer[scopedGUCSnapshot]
 )
 
 // PoolConfig configures a PostgreSQL runtime connection pool compatible with direct RDS connections and managed transaction pooling.
@@ -135,6 +132,7 @@ type (
 type Pool struct {
 	raw.GlobalHandle
 	pool            *pgxpool.Pool
+	gucSnap         *scopedGUCSnapshot
 	rollbackTimeout time.Duration
 	poolName        string
 	logger          *slog.Logger
@@ -166,10 +164,9 @@ func Open(ctx context.Context, cfg PoolConfig) (*Pool, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, guc := range cfg.ExtraResetGUCs {
-		if regErr := RegisterScopedGUC(guc); regErr != nil {
-			return nil, regErr
-		}
+	gucSnap, err := buildPoolGUCSnapshot(cfg.ExtraResetGUCs)
+	if err != nil {
+		return nil, err
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, pCfg)
 	if err != nil {
@@ -198,6 +195,7 @@ func Open(ctx context.Context, cfg PoolConfig) (*Pool, error) {
 	return &Pool{
 		GlobalHandle:    raw.NewGlobalHandle(pool),
 		pool:            pool,
+		gucSnap:         gucSnap,
 		rollbackTimeout: cfg.RollbackTimeout,
 		poolName:        poolLabel,
 		logger:          cfg.Logger,
@@ -207,7 +205,7 @@ func Open(ctx context.Context, cfg PoolConfig) (*Pool, error) {
 	}, nil
 }
 
-// NewPool wraps an existing *pgxpool.Pool using the default rollback timeout.
+// NewPool wraps an existing *pgxpool.Pool using the default rollback timeout and default kernel scoped GUC snapshot.
 func NewPool(pool *pgxpool.Pool) *Pool {
 	var connCfg *pgx.ConnConfig
 	if pool != nil && pool.Config() != nil {
@@ -221,6 +219,7 @@ func NewPool(pool *pgxpool.Pool) *Pool {
 	return &Pool{
 		GlobalHandle:    raw.NewGlobalHandle(pool),
 		pool:            pool,
+		gucSnap:         defaultScopedGUCSnapshot,
 		rollbackTimeout: DefaultPoolConfig().RollbackTimeout,
 		poolName:        poolLabel,
 		tracer:          otel.GetTracerProvider().Tracer(dbScopeName),
@@ -229,77 +228,88 @@ func NewPool(pool *pgxpool.Pool) *Pool {
 	}
 }
 
-// RegisterScopedGUC registers a domain-specific transaction-local PostgreSQL GUC matching
-// ^app\.[a-z][a-z0-9_]{1,62}$ so it is automatically cleared on transaction start and saved/restored
-// across WithTeamScope transitions alongside app.team_id, app.global_tx, and app.actor_id.
-// Registration is thread-safe and idempotent.
-func RegisterScopedGUC(name string) error {
-	if !scopedGUCRegex.MatchString(name) {
-		return fmt.Errorf("%w: %q must match ^app\\.[a-z][a-z0-9_]{1,62}$", ErrInvalidScopedGUC, name)
-	}
-	if name == gucTeamID || name == gucGlobalTx || name == gucActorID {
-		return nil
-	}
-	scopedGUCMu.Lock()
-	defer scopedGUCMu.Unlock()
-	if _, exists := registeredScopedGUCSet[name]; exists {
-		return nil
-	}
-	registeredScopedGUCSet[name] = struct{}{}
-	custom := slices.Sorted(maps.Keys(registeredScopedGUCSet))
-	scopedGUCSnap.Store(buildScopedGUCSnapshot(custom))
-	return nil
-}
-
-// MustRegisterScopedGUC registers name via RegisterScopedGUC and panics if name is invalid.
-func MustRegisterScopedGUC(name string) {
-	if err := RegisterScopedGUC(name); err != nil {
-		panic(err)
-	}
-}
-
-// RegisteredScopedGUCs returns a sorted snapshot of custom domain-registered scoped GUC names.
-func RegisteredScopedGUCs() []string {
-	return slices.Clone(loadScopedGUCSnapshot().customNames)
-}
-
 // WithTeamScope sets transaction-local RLS context on an existing global transaction, clears
-// app.global_tx, app.actor_id, and all registered custom scoped GUCs for the nested scope, and
+// app.global_tx, app.actor_id, and the originating pool's ExtraResetGUCs for the nested scope, and
 // restores every prior GUC value in a defer on return.
 // On error the caller must still abort the outer transaction so no partial team write commits.
 func WithTeamScope(ctx context.Context, tx GlobalTx, teamID uuid.UUID, fn func(context.Context, Tx) error) error {
 	if teamID == uuid.Nil() {
 		return ErrInvalidTeamID
 	}
-	pgxTx, isFake := raw.UnwrapScopedReaderTx(tx)
+	pgxTx, scope, isFake := raw.UnwrapScopedReaderTx(tx)
 	if isFake {
 		return fn(ctx, raw.NewFakeTx())
 	}
-	return withTeamScope(ctx, pgxTx, teamID, func(scCtx context.Context, inner pgx.Tx) error {
-		return fn(scCtx, raw.NewTx(inner))
+	snap := resolveScopeSnapshot(scope)
+	return withTeamScope(ctx, pgxTx, snap, teamID, func(scCtx context.Context, inner pgx.Tx) error {
+		return fn(scCtx, raw.NewTxWithScope(inner, snap))
 	})
 }
 
 // WithTeamReadScope temporarily switches transaction-local RLS context on an active Tx or GlobalTx,
-// clears app.global_tx, app.actor_id, and all registered custom scoped GUCs for the nested scope,
-// passes a compile-time read-only ReadTx to fn, and restores every prior GUC value in a defer on return.
+// clears app.global_tx, app.actor_id, and the originating pool's ExtraResetGUCs for the nested scope,
+// passes a compile-time read-only Reader to fn, and restores every prior GUC value in a defer on return.
 // On database error the caller must still abort the outer transaction.
-func WithTeamReadScope(ctx context.Context, s ScopedReader, teamID uuid.UUID, fn func(context.Context, ReadTx) error) error {
+func WithTeamReadScope(ctx context.Context, s ScopedReader, teamID uuid.UUID, fn func(context.Context, Reader) error) error {
 	if teamID == uuid.Nil() {
 		return ErrInvalidTeamID
 	}
-	pgxTx, isFake := raw.UnwrapScopedReaderTx(s)
+	pgxTx, scope, isFake := raw.UnwrapScopedReaderTx(s)
 	if isFake {
-		return fn(ctx, raw.NewFakeReadTx())
+		return fn(ctx, raw.NewFakeReader())
 	}
-	return withTeamScope(ctx, pgxTx, teamID, func(scCtx context.Context, inner pgx.Tx) error {
-		return fn(scCtx, raw.NewReadTx(inner))
+	snap := resolveScopeSnapshot(scope)
+	return withTeamScope(ctx, pgxTx, snap, teamID, func(scCtx context.Context, inner pgx.Tx) error {
+		return fn(scCtx, raw.NewTeamReader(inner))
 	})
 }
 
-func withTeamScope(ctx context.Context, pgxTx pgx.Tx, teamID uuid.UUID, fn func(context.Context, pgx.Tx) error) (retErr error) {
-	snap := loadScopedGUCSnapshot()
+// WithActorScope temporarily sets transaction-local app.actor_id on an active read-write transaction (Tx or GlobalTx),
+// preserving app.team_id, app.global_tx, and any other GUCs, and restores the prior app.actor_id value in a defer on return.
+func WithActorScope(ctx context.Context, tx WriteTx, actorID uuid.UUID, fn func(context.Context) error) (retErr error) {
+	if actorID == uuid.Nil() {
+		return ErrInvalidActorID
+	}
+	pgxTx, isFake := raw.UnwrapWriteTxOrFake(tx)
+	if isFake {
+		return fn(ctx)
+	}
 
+	var prev *string
+	if err := pgxTx.QueryRow(ctx, readActorScopeSQL).Scan(&prev); err != nil {
+		return fmt.Errorf("db: read actor scope: %w", err)
+	}
+	if _, err := pgxTx.Exec(ctx, setActorScopeSQL, actorID.String()); err != nil {
+		return fmt.Errorf("db: set actor scope: %w", err)
+	}
+	defer func() {
+		prevVal := ""
+		if prev != nil {
+			prevVal = *prev
+		}
+		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPoolRollbackTimeout)
+		defer cancel()
+		if _, err := pgxTx.Exec(restoreCtx, setActorScopeSQL, prevVal); err != nil {
+			if errors.Is(err, pgx.ErrTxClosed) || (retErr != nil && isTxAbortedError(err)) {
+				return
+			}
+			if retErr == nil {
+				retErr = fmt.Errorf("db: restore actor scope: %w", err)
+			} else {
+				retErr = errors.Join(retErr, fmt.Errorf("db: restore actor scope: %w", err))
+			}
+		}
+	}()
+	return fn(ctx)
+}
+
+func withTeamScope(
+	ctx context.Context,
+	pgxTx pgx.Tx,
+	snap *scopedGUCSnapshot,
+	teamID uuid.UUID,
+	fn func(context.Context, pgx.Tx) error,
+) (retErr error) {
 	prevVals := make([]*string, len(snap.allNames))
 	scanArgs := make([]any, len(snap.allNames))
 	for i := range prevVals {
@@ -308,7 +318,7 @@ func withTeamScope(ctx context.Context, pgxTx pgx.Tx, teamID uuid.UUID, fn func(
 	if err := pgxTx.QueryRow(ctx, snap.teamScopeReadSQL).Scan(scanArgs...); err != nil {
 		return fmt.Errorf("db: read team scope: %w", err)
 	}
-	if _, err := pgxTx.Exec(ctx, snap.scopeResetSQL, teamID.String(), ""); err != nil {
+	if _, err := pgxTx.Exec(ctx, snap.scopeResetSQL, teamID.String(), "", ""); err != nil {
 		return fmt.Errorf("db: set team scope: %w", err)
 	}
 	defer func() {
@@ -320,8 +330,8 @@ func withTeamScope(ctx context.Context, pgxTx pgx.Tx, teamID uuid.UUID, fn func(
 				restoreArgs[i] = ""
 			}
 		}
-		// Use WithoutCancel so GUC restoration runs when fn returns due to ctx cancellation.
-		restoreCtx := context.WithoutCancel(ctx)
+		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPoolRollbackTimeout)
+		defer cancel()
 		if _, err := pgxTx.Exec(restoreCtx, snap.teamScopeRestoreSQL, restoreArgs...); err != nil {
 			if errors.Is(err, pgx.ErrTxClosed) || (retErr != nil && isTxAbortedError(err)) {
 				return
@@ -435,14 +445,15 @@ func (p *Pool) WithinTeamTx(
 
 	pgxOpts := toPgxTxOptions(opts, pgx.ReadWrite)
 	maxRetries := resolveMaxRetries(opts)
+	snap := p.effectiveGUCSnapshot()
 	txCtx := markInTx(ctx)
 
 	err := p.withRetry(ctx, maxRetries, func() error {
 		return p.runTxAttempt(ctx, pgxOpts, func(pgxTx pgx.Tx) error {
-			if _, setupErr := execScopeSetup(txCtx, pgxTx, teamID.String(), ""); setupErr != nil {
+			if _, setupErr := execScopeSetup(txCtx, pgxTx, snap, teamID.String(), "", ""); setupErr != nil {
 				return fmt.Errorf("db: set team_id config: %w", setupErr)
 			}
-			return fn(txCtx, raw.NewTx(pgxTx))
+			return fn(txCtx, raw.NewTxWithScope(pgxTx, snap))
 		})
 	})
 	if err != nil {
@@ -457,7 +468,7 @@ func (p *Pool) WithinTeamTx(
 func (p *Pool) WithinTeamRead(
 	ctx context.Context,
 	teamID uuid.UUID,
-	fn func(ctx context.Context, r ReadTx) error,
+	fn func(ctx context.Context, r Reader) error,
 ) error {
 	ctx, span := p.getTracer().Start(
 		ctx,
@@ -478,14 +489,15 @@ func (p *Pool) WithinTeamRead(
 	}
 
 	pgxOpts := pgx.TxOptions{AccessMode: pgx.ReadOnly}
+	snap := p.effectiveGUCSnapshot()
 	txCtx := markInTx(ctx)
 
 	err := p.withRetry(ctx, DefaultMaxRetries, func() error {
 		return p.runTxAttempt(ctx, pgxOpts, func(pgxTx pgx.Tx) error {
-			if _, setupErr := execScopeSetup(txCtx, pgxTx, teamID.String(), ""); setupErr != nil {
+			if _, setupErr := execScopeSetup(txCtx, pgxTx, snap, teamID.String(), "", ""); setupErr != nil {
 				return fmt.Errorf("db: set team_id config: %w", setupErr)
 			}
-			return fn(txCtx, raw.NewReadTx(pgxTx))
+			return fn(txCtx, raw.NewTeamReader(pgxTx))
 		})
 	})
 	if err != nil {
@@ -502,7 +514,7 @@ func (p *Pool) WithinGlobalTx(
 	opts *TxOptions,
 	fn func(ctx context.Context, tx GlobalTx) error,
 ) error {
-	ctx, span := p.getTracer().Start(ctx, "db.global_tx")
+	ctx, span := p.getTracer().Start(ctx, "db.WithinGlobalTx")
 	defer span.End()
 
 	if isInTx(ctx) {
@@ -513,14 +525,95 @@ func (p *Pool) WithinGlobalTx(
 
 	pgxOpts := toPgxTxOptions(opts, pgx.ReadWrite)
 	maxRetries := resolveMaxRetries(opts)
+	snap := p.effectiveGUCSnapshot()
 	txCtx := markInTx(ctx)
 
 	err := p.withRetry(ctx, maxRetries, func() error {
 		return p.runTxAttempt(ctx, pgxOpts, func(pgxTx pgx.Tx) error {
-			if _, setupErr := execScopeSetup(txCtx, pgxTx, "", gucGlobalTxOn); setupErr != nil {
+			if _, setupErr := execScopeSetup(txCtx, pgxTx, snap, "", gucGlobalTxOn, ""); setupErr != nil {
 				return fmt.Errorf("db: set global_tx config: %w", setupErr)
 			}
-			return fn(txCtx, raw.NewGlobalTx(pgxTx))
+			return fn(txCtx, raw.NewGlobalTxWithScope(pgxTx, snap))
+		})
+	})
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return err
+	}
+	return nil
+}
+
+// WithinGlobalRead executes fn inside a READ ONLY transaction with app.team_id cleared and app.global_tx='on'.
+func (p *Pool) WithinGlobalRead(
+	ctx context.Context,
+	opts *TxOptions,
+	fn func(ctx context.Context, r GlobalReader) error,
+) error {
+	ctx, span := p.getTracer().Start(ctx, "db.WithinGlobalRead")
+	defer span.End()
+
+	if isInTx(ctx) {
+		span.RecordError(ErrNestedTx)
+		span.SetStatus(codes.Error, ErrNestedTx.Error())
+		return ErrNestedTx
+	}
+
+	pgxOpts := toPgxTxOptions(opts, pgx.ReadOnly)
+	maxRetries := resolveMaxRetries(opts)
+	snap := p.effectiveGUCSnapshot()
+	txCtx := markInTx(ctx)
+
+	err := p.withRetry(ctx, maxRetries, func() error {
+		return p.runTxAttempt(ctx, pgxOpts, func(pgxTx pgx.Tx) error {
+			if _, setupErr := execScopeSetup(txCtx, pgxTx, snap, "", gucGlobalTxOn, ""); setupErr != nil {
+				return fmt.Errorf("db: set global_read config: %w", setupErr)
+			}
+			return fn(txCtx, raw.NewGlobalReaderTx(pgxTx))
+		})
+	})
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return err
+	}
+	return nil
+}
+
+// WithinActorRead executes fn inside a READ ONLY transaction with app.actor_id set to actorID for actor-scoped FORCE RLS.
+func (p *Pool) WithinActorRead(
+	ctx context.Context,
+	actorID uuid.UUID,
+	fn func(ctx context.Context, r GlobalReader) error,
+) error {
+	ctx, span := p.getTracer().Start(
+		ctx,
+		"db.WithinActorRead",
+		trace.WithAttributes(attribute.String(attrActorID, actorID.String())),
+	)
+	defer span.End()
+
+	if actorID == uuid.Nil() {
+		span.RecordError(ErrInvalidActorID)
+		span.SetStatus(codes.Error, ErrInvalidActorID.Error())
+		return ErrInvalidActorID
+	}
+	if isInTx(ctx) {
+		span.RecordError(ErrNestedTx)
+		span.SetStatus(codes.Error, ErrNestedTx.Error())
+		return ErrNestedTx
+	}
+
+	pgxOpts := pgx.TxOptions{AccessMode: pgx.ReadOnly}
+	snap := p.effectiveGUCSnapshot()
+	txCtx := markInTx(ctx)
+
+	err := p.withRetry(ctx, DefaultMaxRetries, func() error {
+		return p.runTxAttempt(ctx, pgxOpts, func(pgxTx pgx.Tx) error {
+			if _, setupErr := execScopeSetup(txCtx, pgxTx, snap, "", "", actorID.String()); setupErr != nil {
+				return fmt.Errorf("db: set actor_id config: %w", setupErr)
+			}
+			return fn(txCtx, raw.NewGlobalReaderTx(pgxTx))
 		})
 	})
 	if err != nil {
@@ -547,17 +640,18 @@ func (p *Pool) WithinSystemRead(
 	}
 
 	pgxOpts := pgx.TxOptions{AccessMode: pgx.ReadOnly}
+	snap := p.effectiveGUCSnapshot()
 	txCtx := markInTx(ctx)
 
 	err := p.withRetry(ctx, DefaultMaxRetries, func() error {
 		return p.runTxAttempt(ctx, pgxOpts, func(pgxTx pgx.Tx) error {
-			if _, setupErr := execScopeSetup(txCtx, pgxTx, "", ""); setupErr != nil {
+			if _, setupErr := execScopeSetup(txCtx, pgxTx, snap, "", "", ""); setupErr != nil {
 				return fmt.Errorf("db: reset system read scope: %w", setupErr)
 			}
 			if _, roleErr := pgxTx.Exec(txCtx, setLocalRoleSystemROSQL); roleErr != nil {
 				return fmt.Errorf("db: set local role_system_ro: %w", roleErr)
 			}
-			return fn(txCtx, raw.NewSystemReadTx(pgxTx))
+			return fn(txCtx, raw.NewSystemReader(pgxTx))
 		})
 	})
 	if err != nil {
@@ -659,11 +753,44 @@ func markInTx(ctx context.Context) context.Context {
 	return context.WithValue(ctx, inTxCtxKey{}, true)
 }
 
-func loadScopedGUCSnapshot() *scopedGUCSnapshot {
-	if snap := scopedGUCSnap.Load(); snap != nil {
+func (p *Pool) effectiveGUCSnapshot() *scopedGUCSnapshot {
+	if p != nil && p.gucSnap != nil {
+		return p.gucSnap
+	}
+	return defaultScopedGUCSnapshot
+}
+
+func resolveScopeSnapshot(scope any) *scopedGUCSnapshot {
+	if snap, ok := scope.(*scopedGUCSnapshot); ok && snap != nil {
 		return snap
 	}
 	return defaultScopedGUCSnapshot
+}
+
+func buildPoolGUCSnapshot(extraNames []string) (*scopedGUCSnapshot, error) {
+	if len(extraNames) == 0 {
+		return defaultScopedGUCSnapshot, nil
+	}
+	seen := make(map[string]struct{}, len(extraNames))
+	custom := make([]string, 0, len(extraNames))
+	for _, name := range extraNames {
+		if !scopedGUCRegex.MatchString(name) {
+			return nil, fmt.Errorf("%w: %q must match ^app\\.[a-z][a-z0-9_]{1,62}$", ErrInvalidScopedGUC, name)
+		}
+		if name == gucTeamID || name == gucGlobalTx || name == gucActorID {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		custom = append(custom, name)
+	}
+	if len(custom) == 0 {
+		return defaultScopedGUCSnapshot, nil
+	}
+	slices.Sort(custom)
+	return buildScopedGUCSnapshot(custom), nil
 }
 
 func buildScopedGUCSnapshot(customNames []string) *scopedGUCSnapshot {
@@ -675,7 +802,7 @@ func buildScopedGUCSnapshot(customNames []string) *scopedGUCSnapshot {
 	resetParts = append(resetParts,
 		fmt.Sprintf("set_config('%s', $1, true)", gucTeamID),
 		fmt.Sprintf("set_config('%s', $2, true)", gucGlobalTx),
-		fmt.Sprintf("set_config('%s', '', true)", gucActorID),
+		fmt.Sprintf("set_config('%s', $3, true)", gucActorID),
 	)
 	for _, name := range customNames {
 		resetParts = append(resetParts, fmt.Sprintf("set_config('%s', '', true)", name))
@@ -697,8 +824,8 @@ func buildScopedGUCSnapshot(customNames []string) *scopedGUCSnapshot {
 	}
 }
 
-func execScopeSetup(ctx context.Context, pgxTx pgx.Tx, teamID, globalTx string) (pgconn.CommandTag, error) {
-	return pgxTx.Exec(ctx, loadScopedGUCSnapshot().scopeResetSQL, teamID, globalTx)
+func execScopeSetup(ctx context.Context, pgxTx pgx.Tx, snap *scopedGUCSnapshot, teamID, globalTx, actorID string) (pgconn.CommandTag, error) {
+	return pgxTx.Exec(ctx, snap.scopeResetSQL, teamID, globalTx, actorID)
 }
 
 func isTxAbortedError(err error) bool {

@@ -48,7 +48,7 @@ type Deps struct {
 type Service struct {
 	adminReader  db.GlobalReader
 	adminWriter  db.Transactor
-	systemReader db.SystemReadRunner
+	crossRead    db.CrossTenantReader
 	users        ports.UserRepository
 	teams        ports.TeamRepository
 	waitlist     ports.WaitlistRepository
@@ -70,10 +70,17 @@ func New(d Deps) *Service {
 	if loc == nil {
 		loc = i18n.DefaultMatcher()
 	}
+	var crossRead db.CrossTenantReader
+	switch {
+	case d.SystemReader != nil:
+		crossRead = db.SystemCrossTenantReader(d.SystemReader)
+	case d.AdminReader != nil:
+		crossRead = db.DirectCrossTenantReader(d.AdminReader)
+	}
 	return &Service{
 		adminReader:  d.AdminReader,
 		adminWriter:  d.AdminWriter,
-		systemReader: d.SystemReader,
+		crossRead:    crossRead,
 		users:        d.Users,
 		teams:        d.Teams,
 		waitlist:     d.Waitlist,
@@ -186,13 +193,10 @@ func (s *Service) withinAuditedAdminWrite(
 }
 
 func (s *Service) withinDirectoryRead(ctx context.Context, fn func(context.Context, db.GlobalReader) error) error {
-	if s.systemReader != nil {
-		return s.systemReader.WithinSystemRead(ctx, fn)
+	if s.crossRead == nil {
+		return shared.NotConfigured("directory read database handle")
 	}
-	if s.adminReader != nil {
-		return fn(ctx, s.adminReader)
-	}
-	return shared.NotConfigured("directory read database handle")
+	return s.crossRead.WithinCrossTenantRead(ctx, fn)
 }
 
 func listDirectoryByIDs[ID comparable, T any](

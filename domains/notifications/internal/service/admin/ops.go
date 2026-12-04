@@ -106,8 +106,7 @@ func (s *Service) ListSuppressions(ctx context.Context, params public.ListSuppre
 
 // DeleteSuppression removes an email suppression entry by email or raw HMAC hex under atomic fail-closed WithinAuditedGlobalTx.
 func (s *Service) DeleteSuppression(ctx context.Context, rawEmail, rawHMACHex, reason string) (bool, error) {
-	writer := s.writerHandle()
-	if s.store == nil || writer == nil {
+	if s.store == nil || s.writerHandle() == nil {
 		return false, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification persistence is not configured")
 	}
 	hmacBytes, targetID, err := s.resolveSuppressionTarget(rawEmail, rawHMACHex)
@@ -116,7 +115,7 @@ func (s *Service) DeleteSuppression(ctx context.Context, rawEmail, rawHMACHex, r
 	}
 
 	var deleted bool
-	err = s.runAuditedGlobalTx(ctx, writer, authctx.AdminAuditInput{
+	err = s.runAuditedGlobalTx(ctx, authctx.AdminAuditInput{
 		Action:     "notifications.suppression.delete",
 		TargetType: auditTargetNotifSuppressions,
 		TargetID:   targetID,

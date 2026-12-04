@@ -52,8 +52,8 @@ func (s *Service) CreateTemplatedInboxItem(ctx context.Context, in public.Create
 	return out, err
 }
 
-// CreateTemplatedInboxItemInTx renders and inserts a templated inbox item inside an already actor-scoped transaction.
-// Callers (such as event subscribers) MUST have already called SetActorID on tx for in.RecipientUserID.
+// CreateTemplatedInboxItemInTx renders and inserts a templated inbox item inside the caller's global transaction,
+// establishing and restoring actor RLS scope around the write for in.RecipientUserID.
 func (s *Service) CreateTemplatedInboxItemInTx(
 	ctx context.Context,
 	tx db.GlobalTx,
@@ -84,7 +84,15 @@ func (s *Service) CreateTemplatedInboxItemInTx(
 	if err != nil {
 		return public.InboxItem{}, err
 	}
-	return s.insertIfInAppAllowed(ctx, tx, item, mandatory, strings.TrimSpace(in.DedupKey))
+	var out public.InboxItem
+	if err := db.WithActorScope(ctx, tx, in.RecipientUserID, func(aCtx context.Context) error {
+		var insertErr error
+		out, insertErr = s.insertIfInAppAllowed(aCtx, tx, item, mandatory, strings.TrimSpace(in.DedupKey))
+		return insertErr
+	}); err != nil {
+		return public.InboxItem{}, err
+	}
+	return out, nil
 }
 
 // GetUnreadCount returns the unread personal inbox badge count for userID.
@@ -94,9 +102,9 @@ func (s *Service) GetUnreadCount(ctx context.Context, userID uuid.UUID, scopeTea
 	}
 	normTeam := domain.NormalizeOptionalUUID(scopeTeamID)
 	var count int64
-	err := s.withActorTx(ctx, userID, func(txCtx context.Context, tx db.GlobalTx) error {
+	err := s.withActorRead(ctx, userID, func(txCtx context.Context, r db.GlobalReader) error {
 		var countErr error
-		count, countErr = s.store.CountUnreadInboxItems(txCtx, tx, userID, normTeam)
+		count, countErr = s.store.CountUnreadInboxItems(txCtx, r, userID, normTeam)
 		return countErr
 	})
 	return count, err
@@ -137,9 +145,9 @@ func (s *Service) ListInboxItems(ctx context.Context, params public.ListInboxIte
 	}
 
 	var rows []public.InboxItem
-	if err := s.withActorTx(ctx, params.RecipientUserID, func(txCtx context.Context, tx db.GlobalTx) error {
+	if err := s.withActorRead(ctx, params.RecipientUserID, func(txCtx context.Context, r db.GlobalReader) error {
 		var listErr error
-		rows, listErr = s.store.ListInboxItems(txCtx, tx, query)
+		rows, listErr = s.store.ListInboxItems(txCtx, r, query)
 		return listErr
 	}); err != nil {
 		return public.InboxItemPage{}, err

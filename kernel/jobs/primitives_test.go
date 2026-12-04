@@ -74,11 +74,7 @@ func (unregisteredTargetArgs) InsertPolicy() InsertOpts {
 }
 
 func (e *inMemBatchEnqueuer) Insert(context.Context, JobArgs, *InsertOpts) error { return nil }
-func (e *inMemBatchEnqueuer) InsertTx(context.Context, db.Tx, JobArgs, *InsertOpts) error {
-	return nil
-}
-
-func (e *inMemBatchEnqueuer) InsertGlobalTx(context.Context, db.GlobalTx, JobArgs, *InsertOpts) error {
+func (e *inMemBatchEnqueuer) InsertTx(context.Context, db.WriteTx, JobArgs, *InsertOpts) error {
 	return nil
 }
 
@@ -108,8 +104,7 @@ func (e *inMemBatchEnqueuer) InsertMany(_ context.Context, items []BatchItem) (B
 	return res, nil
 }
 
-func (e *inMemBatchEnqueuer) InsertManyTx(context.Context, db.Tx, []BatchItem) error { return nil }
-func (e *inMemBatchEnqueuer) InsertManyGlobalTx(context.Context, db.GlobalTx, []BatchItem) error {
+func (e *inMemBatchEnqueuer) InsertManyTx(context.Context, db.WriteTx, []BatchItem) error {
 	return nil
 }
 

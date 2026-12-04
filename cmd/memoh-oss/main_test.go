@@ -10,6 +10,7 @@ import (
 	"github.com/felinics/memoh/v2/bootstrap"
 	"github.com/felinics/memoh/v2/kernel/buildinfo"
 	"github.com/felinics/memoh/v2/kernel/config"
+	"github.com/felinics/memoh/v2/kernel/db"
 )
 
 func TestOSSConfigAndOfflineAssembly(t *testing.T) {
@@ -83,5 +84,28 @@ func TestVersionFlagOutputAndTelemetryDefault(t *testing.T) {
 	applyBuildInfoDefaults(&cfg)
 	if cfg.Telemetry.SentryRelease != "v9.9.9" {
 		t.Fatalf("explicit Telemetry.SentryRelease overwritten: got %q", cfg.Telemetry.SentryRelease)
+	}
+}
+
+func TestWorkerInfraDepsDoesNotPromoteTenantPoolToSystemReader(t *testing.T) {
+	t.Parallel()
+
+	tenantPool := &db.Pool{}
+	workerPool := &db.Pool{}
+	cfg := defaultOSSConfig().ToWorkerProcessConfig()
+
+	// Without a dedicated workerPool (role_worker), SystemReader and WorkerPool must stay nil.
+	withoutWorker := buildOSSWorkerInfraDeps(cfg, nil, &ossRuntimeDeps{pool: tenantPool}, nil)
+	if withoutWorker.Pool != tenantPool {
+		t.Fatalf("expected fallback execution Pool=tenantPool, got %p", withoutWorker.Pool)
+	}
+	if withoutWorker.WorkerPool != nil || withoutWorker.SystemReader != nil {
+		t.Fatalf("must not promote tenant pool to WorkerPool/SystemReader: worker=%v sys=%v", withoutWorker.WorkerPool, withoutWorker.SystemReader)
+	}
+
+	// With a dedicated workerPool (role_worker), both WorkerPool and SystemReader point to workerPool.
+	withWorker := buildOSSWorkerInfraDeps(cfg, nil, &ossRuntimeDeps{pool: tenantPool, workerPool: workerPool}, nil)
+	if withWorker.Pool != workerPool || withWorker.WorkerPool != workerPool || withWorker.SystemReader != workerPool {
+		t.Fatalf("expected dedicated workerPool wired across Pool/WorkerPool/SystemReader")
 	}
 }

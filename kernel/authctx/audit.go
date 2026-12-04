@@ -73,6 +73,14 @@ type TxAdminAuditor interface {
 	RecordStaffAuditFailureBestEffort(ctx context.Context, in AdminAuditInput, cause error)
 }
 
+// StaffAuditCommitObserver is an optional hook implemented by TxAdminAuditor providers to emit committed
+// success metrics and WideEvent receipt attributes strictly once after the enclosing transaction commits,
+// preventing duplicate counts across PostgreSQL 40001/40P01 commit retries or rolled-back attempts.
+type StaffAuditCommitObserver interface {
+	// RecordStaffAuditCommitted records post-commit observability for a durably committed staff audit receipt.
+	RecordStaffAuditCommitted(ctx context.Context, receipt AdminAuditReceipt)
+}
+
 type (
 	adminAuditReceiptKey struct{}
 	defaultAdminAuditor  struct{}
@@ -258,23 +266,32 @@ func runAuditedGlobalTx(
 	var (
 		fnFailed bool
 		fnErr    error
+		receipt  AdminAuditReceipt
 	)
 	txErr := writer.WithinGlobalTx(ctx, opts, func(txCtx context.Context, g db.GlobalTx) error {
 		fnFailed = false
 		fnErr = nil
+		receipt = AdminAuditReceipt{}
 		if err := fn(txCtx, g); err != nil {
 			fnFailed = true
 			fnErr = err
 			return err
 		}
-		_, auditErr := txAud.RecordStaffAuditGlobalTx(txCtx, g, in)
-		return auditErr
+		rec, auditErr := txAud.RecordStaffAuditGlobalTx(txCtx, g, in)
+		if auditErr != nil {
+			return auditErr
+		}
+		receipt = rec
+		return nil
 	})
 	if txErr != nil {
 		if fnFailed && fnErr != nil {
 			txAud.RecordStaffAuditFailureBestEffort(ctx, in, fnErr)
 		}
 		return txErr
+	}
+	if obs, ok := txAud.(StaffAuditCommitObserver); ok {
+		obs.RecordStaffAuditCommitted(ctx, receipt)
 	}
 	return nil
 }

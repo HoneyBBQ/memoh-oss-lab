@@ -92,7 +92,7 @@ func (s *Service) loadActiveAnnouncements(ctx context.Context, now time.Time) ([
 }
 
 func (s *Service) excludeDismissedAnnouncements(ctx context.Context, items []public.Announcement) ([]public.Announcement, error) {
-	if len(items) == 0 || s.store == nil || s.globalTx == nil {
+	if len(items) == 0 || s.store == nil || (s.actorRead == nil && s.globalTx == nil) {
 		return items, nil
 	}
 	ac, ok := authctx.FromContext(ctx)
@@ -106,9 +106,9 @@ func (s *Service) excludeDismissedAnnouncements(ctx context.Context, items []pub
 	}
 
 	var dismissedIDs []public.AnnouncementID
-	if err := s.withActorTx(ctx, ac.ActorID, func(txCtx context.Context, tx db.GlobalTx) error {
+	if err := s.withActorRead(ctx, ac.ActorID, func(txCtx context.Context, r db.GlobalReader) error {
 		var listErr error
-		dismissedIDs, listErr = s.store.ListDismissedAnnouncementIDs(txCtx, tx, ac.ActorID, ids)
+		dismissedIDs, listErr = s.store.ListDismissedAnnouncementIDs(txCtx, r, ac.ActorID, ids)
 		return listErr
 	}); err != nil {
 		return nil, err

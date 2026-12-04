@@ -231,20 +231,16 @@ func (s *Service) listExpiredPendingDeletionTeamsGlobal(
 	cursor *ports.TeamPurgeCursor,
 	limit int32,
 ) ([]ports.ExpiredPendingDeletionTeam, error) {
-	switch {
-	case s.systemReader != nil:
-		var rows []ports.ExpiredPendingDeletionTeam
-		err := s.systemReader.WithinSystemRead(ctx, func(txCtx context.Context, r db.GlobalReader) error {
-			var listErr error
-			rows, listErr = s.teams.ListExpiredPendingDeletionTeams(txCtx, r, now, cursor, limit)
-			return listErr
-		})
-		return rows, err
-	case s.adminReader != nil:
-		return s.teams.ListExpiredPendingDeletionTeams(ctx, s.adminReader, now, cursor, limit)
-	default:
+	if s.crossRead == nil {
 		return nil, shared.NotConfigured("team global reader")
 	}
+	var rows []ports.ExpiredPendingDeletionTeam
+	err := s.crossRead.WithinCrossTenantRead(ctx, func(txCtx context.Context, r db.GlobalReader) error {
+		var listErr error
+		rows, listErr = s.teams.ListExpiredPendingDeletionTeams(txCtx, r, now, cursor, limit)
+		return listErr
+	})
+	return rows, err
 }
 
 // PersistTeamDeletion marks the team DELETED, revokes keys/invitations, and publishes TeamDeletedV1 inside tx.
@@ -286,7 +282,7 @@ func (s *Service) checkTeamDeletion(ctx context.Context, actor public.TeamActor)
 func (s *Service) withSteppedUpTeamTx(
 	ctx context.Context,
 	actor public.TeamActor,
-	preLock func(context.Context, db.GlobalExec) error,
+	preLock func(context.Context, db.WriteTx) error,
 	fn func(context.Context, db.Tx) error,
 ) error {
 	sessionID, needsStepUp, err := s.resolveSteppedUpSession(ctx, actor)
@@ -330,7 +326,7 @@ func (s *Service) resolveSteppedUpSession(ctx context.Context, actor public.Team
 func (s *Service) runTeamTxWithPreLock(
 	ctx context.Context,
 	teamID public.TeamID,
-	preLock func(context.Context, db.GlobalExec) error,
+	preLock func(context.Context, db.WriteTx) error,
 	fn func(context.Context, db.Tx) error,
 ) error {
 	return s.tx.WithinTeamTx(ctx, teamID.UUID(), nil, func(txCtx context.Context, tx db.Tx) error {

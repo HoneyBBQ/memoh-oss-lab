@@ -20,12 +20,16 @@ import (
 	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/i18n"
 	"github.com/felinics/memoh/v2/kernel/jobs"
 	"github.com/felinics/memoh/v2/kernel/pagination"
 )
 
-var _ authctx.TxAdminAuditor = (*fakeTxAdminAuditor)(nil)
+var (
+	_ authctx.TxAdminAuditor = (*fakeTxAdminAuditor)(nil)
+	_ authctx.TxAdminAuditor = (*failingAtomicAuditor)(nil)
+)
 
 type recordingTx struct {
 	calls int
@@ -80,9 +84,24 @@ type recordingMetrics struct {
 	suppressionEvents int
 }
 
+type failingAtomicAuditor struct {
+	err          error
+	calls        int
+	failureCalls int
+}
+
+type fakeTxBatchDispatcher struct {
+	fakeBatchDispatcher
+	txBatches [][]jobs.BatchItem
+}
+
 func (r *recordingTx) WithinGlobalTx(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalTx) error) error {
 	r.calls++
-	return fn(ctx, db.GlobalTx{})
+	return fn(ctx, dbtest.FakeGlobalTx())
+}
+
+func (r *recordingTx) WithinGlobalRead(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalReader) error) error {
+	return fn(ctx, dbtest.FakeGlobalReader())
 }
 
 func (f *fakeBannerInvalidator) InvalidateBannerCache() { f.count++ }
@@ -577,11 +596,15 @@ func (f *fakeTxAdminAuditor) RecordStaffAuditFailureBestEffort(_ context.Context
 	f.failCauses = append(f.failCauses, cause)
 }
 
+func (r *rollbackRecordingTx) WithinGlobalRead(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalReader) error) error {
+	return fn(ctx, dbtest.FakeGlobalReader())
+}
+
 func (r *rollbackRecordingTx) WithinGlobalTx(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalTx) error) error {
 	r.calls++
 	annSnap := slices.Clone(r.store.announcements)
 	supSnap := slices.Clone(r.store.suppressions)
-	if err := fn(ctx, db.GlobalTx{}); err != nil {
+	if err := fn(ctx, dbtest.FakeGlobalTx()); err != nil {
 		r.rollbacks++
 		r.store.announcements = annSnap
 		r.store.suppressions = supSnap
@@ -593,6 +616,27 @@ func (r *rollbackRecordingTx) WithinGlobalTx(ctx context.Context, _ *db.TxOption
 
 func (m *recordingMetrics) RecordSuppression(_ context.Context, _, _ string) {
 	m.suppressionEvents++
+}
+
+func (a *failingAtomicAuditor) WithAdminAuditScope(ctx context.Context, _ authctx.AdminAuditInput, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+
+func (a *failingAtomicAuditor) RecordStaffAuditGlobalTx(_ context.Context, _ db.GlobalTx, _ authctx.AdminAuditInput) (authctx.AdminAuditReceipt, error) {
+	a.calls++
+	if a.err != nil {
+		return authctx.AdminAuditReceipt{}, a.err
+	}
+	return authctx.AdminAuditReceipt{EventID: uuid.NewV7(), Durable: true}, nil
+}
+
+func (a *failingAtomicAuditor) RecordStaffAuditFailureBestEffort(_ context.Context, _ authctx.AdminAuditInput, _ error) {
+	a.failureCalls++
+}
+
+func (f *fakeTxBatchDispatcher) EnqueuePreparedDefaultBatchTx(_ context.Context, _ db.WriteTx, items []jobs.BatchItem) error {
+	f.txBatches = append(f.txBatches, append([]jobs.BatchItem(nil), items...))
+	return nil
 }
 
 func TestAdminMutationsUseAtomicWithinAuditedGlobalTxAndRollbackOnAuditFailure(t *testing.T) {
@@ -613,7 +657,7 @@ func TestAdminMutationsUseAtomicWithinAuditedGlobalTxAndRollbackOnAuditFailure(t
 	disp := &fakeBatchDispatcher{}
 
 	svc := admin.New(admin.Options{SuppressionPepper: pepper}, admin.Dependencies{
-		AdminRead:         db.GlobalTx{},
+		AdminRead:         dbtest.FakeGlobalReader(),
 		AdminWrite:        tx,
 		Store:             st,
 		Dispatcher:        disp,
@@ -755,7 +799,7 @@ func TestAdminMutationsUseAtomicWithinAuditedGlobalTxAndRollbackOnAuditFailure(t
 	}
 	st.writeErr = nil
 
-	// 4. SendOperationalNotice remains on WithAdminAuditScope (non-transactional multi-recipient fanout).
+	// 4. SendOperationalNotice falls back to WithAdminAuditScope when dispatcher does not support tx batching.
 	if _, err := svc.SendOperationalNotice(ctx, public.SendOperationalNoticeInput{
 		StaffActorID:    staffActor,
 		Title:           "Maintenance",
@@ -767,6 +811,49 @@ func TestAdminMutationsUseAtomicWithinAuditedGlobalTxAndRollbackOnAuditFailure(t
 		t.Fatalf("SendOperationalNotice: %v", err)
 	}
 	if txAud.withScopeCalls != 1 {
-		t.Fatalf("expected SendOperationalNotice to use WithAdminAuditScope (1 call), got %d", txAud.withScopeCalls)
+		t.Fatalf("expected SendOperationalNotice fallback to use WithAdminAuditScope (1 call), got %d", txAud.withScopeCalls)
+	}
+}
+
+func TestSendOperationalNoticeUsesAtomicAuditedGlobalTxWhenTxDispatcherAvailable(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	auditErr := errors.New("audit insert failed")
+	st := &fakeAdminStore{}
+	adminTx := &recordingTx{}
+	invalidator := &fakeBannerInvalidator{}
+	auditor := &failingAtomicAuditor{err: auditErr}
+	disp := &fakeTxBatchDispatcher{}
+
+	svc := admin.New(admin.Options{
+		SuppressionPepper: []byte("0123456789abcdef0123456789abcdef"),
+	}, admin.Dependencies{
+		AdminRead:         dbtest.FakeGlobalReader(),
+		AdminWrite:        adminTx,
+		Store:             st,
+		Dispatcher:        disp,
+		StaffAuditor:      auditor,
+		BannerInvalidator: invalidator,
+		LocaleMatcher:     i18n.DefaultMatcher(),
+		Now:               func() time.Time { return now },
+	})
+
+	_, err := svc.SendOperationalNotice(staffCtx(t), public.SendOperationalNoticeInput{
+		StaffActorID:    uuid.NewV7(),
+		Title:           "Notice",
+		MarkdownBody:    "Body",
+		RecipientEmails: []string{"bob@example.com"},
+		IdempotencyKey:  "atomic-op-notice-1",
+		Reason:          "audit atomicity check",
+	})
+	if !errors.Is(err, auditErr) {
+		t.Fatalf("SendOperationalNotice err = %v, want %v", err, auditErr)
+	}
+	if len(disp.txBatches) != 1 || len(disp.txBatches[0]) != 1 {
+		t.Fatalf("expected SendOperationalNotice to enqueue inside atomic GlobalTx, got txBatches=%d legacyBatches=%d", len(disp.txBatches), len(disp.batches))
+	}
+	if auditor.calls != 1 || adminTx.calls != 1 {
+		t.Fatalf("expected 1 atomic audited global tx, got auditor.calls=%d adminTx.calls=%d", auditor.calls, adminTx.calls)
 	}
 }

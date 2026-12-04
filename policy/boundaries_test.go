@@ -161,8 +161,28 @@ import (
 
 type txKey struct{}
 
-func smuggle(ctx context.Context, r db.ReadTx) context.Context {
+func smuggle(ctx context.Context, r db.Reader) context.Context {
 	return context.WithValue(ctx, txKey{}, r)
+}
+`,
+			},
+			wantRule: "rule2_no_ctx_tx",
+		},
+		{
+			name: "rule2_rejects_write_tx_param_in_context_with_value",
+			files: map[string]string{
+				"domains/iam/internal/service/svc.go": `package service
+
+import (
+	"context"
+
+	"github.com/felinics/memoh/v2/kernel/db"
+)
+
+type txKey struct{}
+
+func smuggle(ctx context.Context, tx db.WriteTx) context.Context {
+	return context.WithValue(ctx, txKey{}, tx)
 }
 `,
 			},

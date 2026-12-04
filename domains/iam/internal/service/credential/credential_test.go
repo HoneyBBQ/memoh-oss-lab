@@ -105,7 +105,7 @@ func (f *fakeCredUsers) GetUserByID(context.Context, db.GlobalReader, public.Use
 	return f.user, nil
 }
 
-func (f *fakeCredUsers) LockCustomer(context.Context, db.GlobalExec, public.UserID) (public.User, error) {
+func (f *fakeCredUsers) LockCustomer(context.Context, db.WriteTx, public.UserID) (public.User, error) {
 	return f.user, nil
 }
 

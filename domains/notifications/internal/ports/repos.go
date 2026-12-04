@@ -60,7 +60,6 @@ type SuppressionsListQuery struct {
 
 // EmailStore is the narrow persistence port required by service/email.
 type EmailStore interface {
-	SetActorID(ctx context.Context, tx db.GlobalTx, userID uuid.UUID) error
 	ClaimDeliveryDedup(ctx context.Context, exec db.GlobalExec, dedupKey string, deliveryID public.DeliveryID, now, staleBefore time.Time) (bool, error)
 	MarkDeliveryDedupSent(ctx context.Context, exec db.GlobalExec, dedupKey string, deliveryID public.DeliveryID, now time.Time) error
 	ReleaseDeliveryDedup(ctx context.Context, exec db.GlobalExec, dedupKey string, deliveryID public.DeliveryID) error
@@ -82,7 +81,6 @@ type EmailStore interface {
 
 // InboxStore is the narrow persistence port required by service/inbox.
 type InboxStore interface {
-	SetActorID(ctx context.Context, tx db.GlobalTx, userID uuid.UUID) error
 	InsertInboxItem(ctx context.Context, exec db.GlobalExec, item public.InboxItem, dedupKey string) (public.InboxItem, error)
 	CountUnreadInboxItems(ctx context.Context, r db.GlobalReader, recipientUserID uuid.UUID, scopeTeamID *uuid.UUID) (int64, error)
 	ListInboxItems(ctx context.Context, r db.GlobalReader, query InboxListQuery) ([]public.InboxItem, error)
@@ -104,7 +102,6 @@ type InboxStore interface {
 
 // EventsStore is the narrow persistence port required by service/events.
 type EventsStore interface {
-	SetActorID(ctx context.Context, tx db.GlobalTx, userID uuid.UUID) error
 	EraseUserNotifications(ctx context.Context, tx db.GlobalTx, userID uuid.UUID) error
 }
 

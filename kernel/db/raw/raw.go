@@ -20,24 +20,29 @@ type DBTX interface {
 
 // Tx is an opaque read-write team-scoped transaction token (with SET LOCAL app.team_id).
 type Tx struct {
-	tx   pgx.Tx
-	fake bool
+	tx    pgx.Tx
+	scope any
+	fake  bool
 }
 
-// ReadTx is an opaque read-only team-scoped transaction token (pgx.ReadOnly + SET LOCAL app.team_id).
-type ReadTx struct {
+type readTx struct {
 	tx   pgx.Tx
 	fake bool
 }
 
 // GlobalTx is an opaque read-write transaction token for non-RLS global tables.
 type GlobalTx struct {
+	tx    pgx.Tx
+	scope any
+	fake  bool
+}
+
+type globalReadTx struct {
 	tx   pgx.Tx
 	fake bool
 }
 
-// SystemReadTx is an opaque read-only cross-tenant transaction token (pgx.ReadOnly + SET LOCAL ROLE role_system_ro).
-type SystemReadTx struct {
+type systemReadTx struct {
 	tx   pgx.Tx
 	fake bool
 }
@@ -48,22 +53,31 @@ type GlobalHandle struct {
 	fake bool
 }
 
-// GlobalReader is satisfied by *Pool, GlobalHandle, GlobalTx, SystemReadTx, Tx, and ReadTx.
+// GlobalReader is satisfied by *Pool, GlobalHandle, GlobalTx, Tx, and read-only team/global/system transaction tokens.
 type GlobalReader interface {
 	globalReaderSeal()
 	unwrapDBTX() DBTX
 }
 
-// Reader is satisfied ONLY by Tx and ReadTx (both guarantee SET LOCAL app.team_id).
+// Reader is satisfied ONLY by team-scoped Tx and read-only team tokens (all guarantee SET LOCAL app.team_id).
 type Reader interface {
 	GlobalReader
 	teamReaderSeal()
 }
 
-// GlobalExec is satisfied by *Pool, GlobalHandle, GlobalTx, and Tx.
+// GlobalExec is satisfied by *Pool, GlobalHandle, GlobalTx, and Tx for auto-commit-safe non-RLS writes.
 type GlobalExec interface {
 	GlobalReader
 	globalExecSeal()
+}
+
+// WriteTx is satisfied ONLY by active read-write transactions (Tx and GlobalTx), excluding bare *Pool / GlobalHandle.
+// Use WriteTx for row/advisory locks (FOR UPDATE, pg_advisory_xact_lock), multi-statement atomic mutations, and jobs.Enqueuer.
+type WriteTx interface {
+	GlobalExec
+	writeTxSeal()
+	unwrapWriteTx() pgx.Tx
+	unwrapWriteTxOrFake() (pgx.Tx, bool)
 }
 
 // ScopedReader is satisfied ONLY by Tx and GlobalTx, exposing read-only global query access and
@@ -71,20 +85,29 @@ type GlobalExec interface {
 type ScopedReader interface {
 	GlobalReader
 	scopedReaderSeal()
-	unwrapScopedTx() (pgx.Tx, bool)
+	unwrapScopedTx() (pgx.Tx, any, bool)
 }
 
 // NewTx wraps a real pgx.Tx into a sealed team-scoped read-write Tx token.
 func NewTx(tx pgx.Tx) Tx { return Tx{tx: tx} }
 
-// NewReadTx wraps a real pgx.Tx into a sealed team-scoped read-only ReadTx token.
-func NewReadTx(tx pgx.Tx) ReadTx { return ReadTx{tx: tx} }
+// NewTxWithScope wraps a real pgx.Tx and originating pool GUC scope metadata into a sealed team-scoped Tx token.
+func NewTxWithScope(tx pgx.Tx, scope any) Tx { return Tx{tx: tx, scope: scope} }
+
+// NewTeamReader wraps a real pgx.Tx into a sealed team-scoped read-only Reader token.
+func NewTeamReader(tx pgx.Tx) Reader { return readTx{tx: tx} }
 
 // NewGlobalTx wraps a real pgx.Tx into a sealed non-RLS GlobalTx token.
 func NewGlobalTx(tx pgx.Tx) GlobalTx { return GlobalTx{tx: tx} }
 
-// NewSystemReadTx wraps a real pgx.Tx into a sealed read-only system SystemReadTx token.
-func NewSystemReadTx(tx pgx.Tx) SystemReadTx { return SystemReadTx{tx: tx} }
+// NewGlobalTxWithScope wraps a real pgx.Tx and originating pool GUC scope metadata into a sealed non-RLS GlobalTx token.
+func NewGlobalTxWithScope(tx pgx.Tx, scope any) GlobalTx { return GlobalTx{tx: tx, scope: scope} }
+
+// NewGlobalReaderTx wraps a real read-only pgx.Tx into a sealed GlobalReader token.
+func NewGlobalReaderTx(tx pgx.Tx) GlobalReader { return globalReadTx{tx: tx} }
+
+// NewSystemReader wraps a real read-only system pgx.Tx into a sealed GlobalReader token.
+func NewSystemReader(tx pgx.Tx) GlobalReader { return systemReadTx{tx: tx} }
 
 // NewGlobalHandle wraps a real DBTX into a sealed non-RLS GlobalHandle.
 func NewGlobalHandle(dbtx DBTX) GlobalHandle { return GlobalHandle{dbtx: dbtx} }
@@ -92,14 +115,17 @@ func NewGlobalHandle(dbtx DBTX) GlobalHandle { return GlobalHandle{dbtx: dbtx} }
 // NewFakeTx constructs an opaque fake Tx token for in-memory unit tests.
 func NewFakeTx() Tx { return Tx{fake: true} }
 
-// NewFakeReadTx constructs an opaque fake ReadTx token for in-memory unit tests.
-func NewFakeReadTx() ReadTx { return ReadTx{fake: true} }
+// NewFakeReader constructs an opaque fake team-scoped read-only Reader token for in-memory unit tests.
+func NewFakeReader() Reader { return readTx{fake: true} }
 
 // NewFakeGlobalTx constructs an opaque fake GlobalTx token for in-memory unit tests.
 func NewFakeGlobalTx() GlobalTx { return GlobalTx{fake: true} }
 
-// NewFakeSystemReadTx constructs an opaque fake SystemReadTx token for in-memory unit tests.
-func NewFakeSystemReadTx() SystemReadTx { return SystemReadTx{fake: true} }
+// NewFakeGlobalReaderTx constructs an opaque fake read-only global transaction token for in-memory unit tests.
+func NewFakeGlobalReaderTx() GlobalReader { return globalReadTx{fake: true} }
+
+// NewFakeSystemReader constructs an opaque fake read-only system transaction token for in-memory unit tests.
+func NewFakeSystemReader() GlobalReader { return systemReadTx{fake: true} }
 
 // NewFakeGlobalHandle constructs an opaque fake GlobalHandle for in-memory unit tests.
 func NewFakeGlobalHandle() GlobalHandle { return GlobalHandle{fake: true} }
@@ -107,14 +133,25 @@ func NewFakeGlobalHandle() GlobalHandle { return GlobalHandle{fake: true} }
 // UnwrapTx extracts the underlying pgx.Tx from a sealed Tx token.
 func UnwrapTx(tx Tx) pgx.Tx { return unwrapPgxTx(tx.tx, tx.fake, "Tx") }
 
-// UnwrapReadTx extracts the underlying pgx.Tx from a sealed ReadTx token.
-func UnwrapReadTx(tx ReadTx) pgx.Tx { return unwrapPgxTx(tx.tx, tx.fake, "ReadTx") }
-
 // UnwrapGlobalTx extracts the underlying pgx.Tx from a sealed GlobalTx token.
 func UnwrapGlobalTx(tx GlobalTx) pgx.Tx { return unwrapPgxTx(tx.tx, tx.fake, "GlobalTx") }
 
-// UnwrapSystemReadTx extracts the underlying pgx.Tx from a sealed SystemReadTx token.
-func UnwrapSystemReadTx(tx SystemReadTx) pgx.Tx { return unwrapPgxTx(tx.tx, tx.fake, "SystemReadTx") }
+// UnwrapWriteTx extracts the underlying pgx.Tx from an active read-write WriteTx token.
+func UnwrapWriteTx(tx WriteTx) pgx.Tx {
+	if tx == nil {
+		panic("db/raw: attempted to unwrap nil WriteTx")
+	}
+	return tx.unwrapWriteTx()
+}
+
+// UnwrapWriteTxOrFake extracts the underlying pgx.Tx from a WriteTx token, reporting fake=true
+// for in-memory dbtest tokens so db.WithActorScope can operate offline without touching PostgreSQL.
+func UnwrapWriteTxOrFake(tx WriteTx) (pgx.Tx, bool) {
+	if tx == nil {
+		panic("db/raw: attempted to unwrap nil WriteTx")
+	}
+	return tx.unwrapWriteTxOrFake()
+}
 
 // UnwrapReader extracts the underlying DBTX from a team-scoped Reader token.
 func UnwrapReader(r Reader) DBTX {
@@ -140,9 +177,10 @@ func UnwrapGlobalExec(g GlobalExec) DBTX {
 	return g.unwrapDBTX()
 }
 
-// UnwrapScopedReaderTx extracts the underlying pgx.Tx from a ScopedReader token, reporting fake=true
-// for in-memory dbtest tokens so db.WithTeamReadScope can operate offline without touching PostgreSQL.
-func UnwrapScopedReaderTx(s ScopedReader) (pgx.Tx, bool) {
+// UnwrapScopedReaderTx extracts the underlying pgx.Tx and originating pool GUC scope metadata from a
+// ScopedReader token, reporting fake=true for in-memory dbtest tokens so db.WithTeamScope and
+// db.WithTeamReadScope can operate offline without touching PostgreSQL.
+func UnwrapScopedReaderTx(s ScopedReader) (pgx.Tx, any, bool) {
 	if s == nil {
 		panic("db/raw: attempted to unwrap nil ScopedReader")
 	}
@@ -152,32 +190,59 @@ func UnwrapScopedReaderTx(s ScopedReader) (pgx.Tx, bool) {
 func (Tx) teamReaderSeal()    {}
 func (Tx) globalReaderSeal()  {}
 func (Tx) globalExecSeal()    {}
+func (Tx) writeTxSeal()       {}
 func (Tx) scopedReaderSeal()  {}
 func (t Tx) unwrapDBTX() DBTX { return unwrapPgxTx(t.tx, t.fake, "Tx") }
-func (t Tx) unwrapScopedTx() (pgx.Tx, bool) {
+func (t Tx) unwrapWriteTx() pgx.Tx {
+	return unwrapPgxTx(t.tx, t.fake, "Tx")
+}
+
+func (t Tx) unwrapWriteTxOrFake() (pgx.Tx, bool) {
 	if t.fake {
 		return nil, true
 	}
 	return unwrapPgxTx(t.tx, false, "Tx"), false
 }
 
-func (ReadTx) teamReaderSeal()    {}
-func (ReadTx) globalReaderSeal()  {}
-func (r ReadTx) unwrapDBTX() DBTX { return unwrapPgxTx(r.tx, r.fake, "ReadTx") }
+func (t Tx) unwrapScopedTx() (pgx.Tx, any, bool) {
+	if t.fake {
+		return nil, t.scope, true
+	}
+	return unwrapPgxTx(t.tx, false, "Tx"), t.scope, false
+}
+
+func (readTx) teamReaderSeal()    {}
+func (readTx) globalReaderSeal()  {}
+func (r readTx) unwrapDBTX() DBTX { return unwrapPgxTx(r.tx, r.fake, "Reader") }
 
 func (GlobalTx) globalReaderSeal()  {}
 func (GlobalTx) globalExecSeal()    {}
+func (GlobalTx) writeTxSeal()       {}
 func (GlobalTx) scopedReaderSeal()  {}
 func (g GlobalTx) unwrapDBTX() DBTX { return unwrapPgxTx(g.tx, g.fake, "GlobalTx") }
-func (g GlobalTx) unwrapScopedTx() (pgx.Tx, bool) {
+func (g GlobalTx) unwrapWriteTx() pgx.Tx {
+	return unwrapPgxTx(g.tx, g.fake, "GlobalTx")
+}
+
+func (g GlobalTx) unwrapWriteTxOrFake() (pgx.Tx, bool) {
 	if g.fake {
 		return nil, true
 	}
 	return unwrapPgxTx(g.tx, false, "GlobalTx"), false
 }
 
-func (SystemReadTx) globalReaderSeal()  {}
-func (s SystemReadTx) unwrapDBTX() DBTX { return unwrapPgxTx(s.tx, s.fake, "SystemReadTx") }
+func (g GlobalTx) unwrapScopedTx() (pgx.Tx, any, bool) {
+	if g.fake {
+		return nil, g.scope, true
+	}
+	return unwrapPgxTx(g.tx, false, "GlobalTx"), g.scope, false
+}
+
+func (globalReadTx) globalReaderSeal()  {}
+func (g globalReadTx) unwrapDBTX() DBTX { return unwrapPgxTx(g.tx, g.fake, "GlobalReadTx") }
+
+func (systemReadTx) globalReaderSeal()  {}
+func (s systemReadTx) unwrapDBTX() DBTX { return unwrapPgxTx(s.tx, s.fake, "SystemReadTx") }
 
 func (GlobalHandle) globalReaderSeal() {}
 func (GlobalHandle) globalExecSeal()   {}

@@ -57,8 +57,8 @@ func (s *Store) ConsumeOAuthState(ctx context.Context, tx db.GlobalTx, id uuid.U
 }
 
 // LockOAuthSubject serializes first use and explicit linking of a provider subject.
-func (s *Store) LockOAuthSubject(ctx context.Context, tx db.GlobalExec, provider, subject string) error {
-	return storeError(s.q.LockOAuthSubject(ctx, raw.UnwrapGlobalExec(tx), provider+":"+subject), "failed to lock federated subject")
+func (s *Store) LockOAuthSubject(ctx context.Context, tx db.WriteTx, provider, subject string) error {
+	return storeError(s.q.LockOAuthSubject(ctx, raw.UnwrapWriteTx(tx), provider+":"+subject), "failed to lock federated subject")
 }
 
 // FindOAuthIdentity looks up the owner of a particular provider subject.

@@ -123,7 +123,7 @@ func New(cfg Config, deps Dependencies) *Module {
 		panic(fmt.Sprintf("notifications: build category registry: %v", err))
 	}
 	emailProv, renderer := buildSPIEngines(cfg, deps)
-	globalTx, globalExec, globalRead := splitPoolHandles(deps.Pool)
+	globalTx, globalExec, globalRead, actorRead := splitPoolHandles(deps.Pool)
 	st := store.New()
 
 	metricsRec := metrics.New(metrics.Options{
@@ -136,7 +136,7 @@ func New(cfg Config, deps Dependencies) *Module {
 	})
 
 	emailSvc, inboxSvc, eventsSvc, adminSvc := buildDomainServices(
-		cfg, deps, localeMatcher, categories, emailProv, renderer, st, metricsRec, globalTx, globalExec, globalRead,
+		cfg, deps, localeMatcher, categories, emailProv, renderer, st, metricsRec, globalTx, globalExec, globalRead, actorRead,
 	)
 
 	return &Module{
@@ -371,11 +371,11 @@ func buildEmailProvider(cfg Config, deps Dependencies) (notifspi.EmailProvider, 
 	return reg.Build(context.Background(), cfg.Provider, cfg.ProviderConfig)
 }
 
-func splitPoolHandles(pool *db.Pool) (db.GlobalTransactor, db.GlobalExec, db.GlobalReader) {
+func splitPoolHandles(pool *db.Pool) (db.GlobalTransactor, db.GlobalExec, db.GlobalReader, db.ActorReadRunner) {
 	if pool == nil {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
-	return pool, pool, pool
+	return pool, pool, pool, pool
 }
 
 func buildDomainServices(
@@ -390,10 +390,11 @@ func buildDomainServices(
 	globalTx db.GlobalTransactor,
 	globalExec db.GlobalExec,
 	globalRead db.GlobalReader,
+	actorRead db.ActorReadRunner,
 ) (*email.Service, *inbox.Service, *notifevents.Service, *admin.Service) {
 	pepper := []byte(cfg.SuppressionPepper.ExposeSecret())
-	emailSvc := buildEmailService(cfg, deps, localeMatcher, categories, emailProv, renderer, st, metricsRec, globalTx, globalExec, globalRead, pepper)
-	inboxSvc := buildInboxService(cfg, deps, localeMatcher, categories, renderer, st, metricsRec, globalTx, globalRead, pepper)
+	emailSvc := buildEmailService(cfg, deps, localeMatcher, categories, emailProv, renderer, st, metricsRec, globalTx, globalExec, globalRead, actorRead, pepper)
+	inboxSvc := buildInboxService(cfg, deps, localeMatcher, categories, renderer, st, metricsRec, globalTx, globalRead, actorRead, pepper)
 	eventsSvc := notifevents.New(notifevents.Options{
 		SecurityAlertTTL: cfg.SecurityAlertTTL,
 	}, notifevents.Dependencies{
@@ -422,6 +423,7 @@ func buildEmailService(
 	globalTx db.GlobalTransactor,
 	globalExec db.GlobalExec,
 	globalRead db.GlobalReader,
+	actorRead db.ActorReadRunner,
 	pepper []byte,
 ) *email.Service {
 	return email.New(email.Options{
@@ -442,6 +444,7 @@ func buildEmailService(
 	}, email.Dependencies{
 		AdminWriter:       deps.AdminWriter,
 		GlobalTx:          globalTx,
+		ActorRead:         actorRead,
 		GlobalExec:        globalExec,
 		GlobalRead:        globalRead,
 		Store:             st,
@@ -494,6 +497,7 @@ func buildInboxService(
 	metricsRec *metrics.Recorder,
 	globalTx db.GlobalTransactor,
 	globalRead db.GlobalReader,
+	actorRead db.ActorReadRunner,
 	pepper []byte,
 ) *inbox.Service {
 	return inbox.New(inbox.Options{
@@ -504,6 +508,7 @@ func buildInboxService(
 		SuppressionPepper:      pepper,
 	}, inbox.Dependencies{
 		GlobalTx:      globalTx,
+		ActorRead:     actorRead,
 		GlobalRead:    globalRead,
 		AdminRead:     deps.AdminReader,
 		Store:         st,

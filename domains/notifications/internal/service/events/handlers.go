@@ -39,10 +39,9 @@ func (s *Service) HandleUserDeletedTx(ctx context.Context, tx db.GlobalTx, evt k
 	if s.store == nil {
 		return apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification persistence is not configured")
 	}
-	if err := s.store.SetActorID(ctx, tx, userID); err != nil {
-		return err
-	}
-	return s.store.EraseUserNotifications(ctx, tx, userID)
+	return db.WithActorScope(ctx, tx, userID, func(aCtx context.Context) error {
+		return s.store.EraseUserNotifications(aCtx, tx, userID)
+	})
 }
 
 // HandleUserCreated resolves the verified user via DirectoryReader outside any DB tx (avoiding nested WithinSystemRead)
@@ -171,12 +170,6 @@ func (s *Service) persistSecurityAlertTx(
 	}
 	if !writeInbox {
 		return nil
-	}
-	if s.store == nil {
-		return apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification persistence is not configured")
-	}
-	if err := s.store.SetActorID(ctx, tx, payload.UserID); err != nil {
-		return err
 	}
 	_, err := s.inbox.CreateTemplatedInboxItemInTx(ctx, tx, public.CreateTemplatedInboxItemInput{
 		RecipientUserID: payload.UserID,

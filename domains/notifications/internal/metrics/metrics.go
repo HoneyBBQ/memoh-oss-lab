@@ -70,8 +70,7 @@ type Recorder struct {
 	emailE2EDuration  metric.Float64Histogram
 
 	stateReader  ports.StateMetricsReader
-	systemReader db.SystemReadRunner
-	globalReader db.GlobalReader
+	crossRead    db.CrossTenantReader
 	leaderPool   *db.Pool
 	statePoller  *telemetry.PolledSnapshot[ports.StateMetricsSnapshot]
 	activeLeader atomic.Bool
@@ -87,11 +86,17 @@ func New(opts Options) *Recorder {
 		mp = otel.GetMeterProvider()
 	}
 	meter := mp.Meter(notifMeterName)
+	var crossRead db.CrossTenantReader
+	switch {
+	case opts.SystemReader != nil:
+		crossRead = db.SystemCrossTenantReader(opts.SystemReader)
+	case opts.GlobalReader != nil:
+		crossRead = db.DirectCrossTenantReader(opts.GlobalReader)
+	}
 	r := &Recorder{
-		stateReader:  opts.StateReader,
-		systemReader: opts.SystemReader,
-		globalReader: opts.GlobalReader,
-		leaderPool:   opts.LeaderPool,
+		stateReader: opts.StateReader,
+		crossRead:   crossRead,
+		leaderPool:  opts.LeaderPool,
 	}
 	r.initInstruments(meter, opts.Logger)
 
@@ -339,19 +344,16 @@ func (r *Recorder) sampleStateMetrics(ctx context.Context) (ports.StateMetricsSn
 }
 
 func (r *Recorder) readSnapshot(ctx context.Context) (ports.StateMetricsSnapshot, error) {
-	if r.systemReader != nil {
-		var snap ports.StateMetricsSnapshot
-		err := r.systemReader.WithinSystemRead(ctx, func(readCtx context.Context, rd db.GlobalReader) error {
-			var sampleErr error
-			snap, sampleErr = r.stateReader.SampleStateMetrics(readCtx, rd)
-			return sampleErr
-		})
-		return snap, err
-	}
-	if r.globalReader == nil {
+	if r.crossRead == nil {
 		return ports.StateMetricsSnapshot{}, nil
 	}
-	return r.stateReader.SampleStateMetrics(ctx, r.globalReader)
+	var snap ports.StateMetricsSnapshot
+	err := r.crossRead.WithinCrossTenantRead(ctx, func(readCtx context.Context, rd db.GlobalReader) error {
+		var sampleErr error
+		snap, sampleErr = r.stateReader.SampleStateMetrics(readCtx, rd)
+		return sampleErr
+	})
+	return snap, err
 }
 
 func logMetricErr(logger *slog.Logger, instrument string, err error) {

@@ -15,25 +15,20 @@ import (
 	"github.com/felinics/memoh/v2/kernel/db/raw"
 )
 
-// SetActorID enables membership discovery for the specified user on this transaction only.
-func (s *Store) SetActorID(ctx context.Context, tx db.GlobalTx, userID public.UserID) error {
-	return storeError(s.q.SetActorID(ctx, raw.UnwrapGlobalTx(tx), userID.UUID().String()), "failed to set membership scope")
+// LockTeamOwner serializes team creation and ownership changes for ownerID within the active transaction.
+func (s *Store) LockTeamOwner(ctx context.Context, tx db.WriteTx, ownerID public.UserID) error {
+	return storeError(s.q.LockTeamOwner(ctx, raw.UnwrapWriteTx(tx), ownerID.UUID().String()), "failed to lock team owner")
 }
 
-// LockTeamOwner serializes team creation and ownership changes for ownerID within the transaction.
-func (s *Store) LockTeamOwner(ctx context.Context, exec db.GlobalExec, ownerID public.UserID) error {
-	return storeError(s.q.LockTeamOwner(ctx, raw.UnwrapGlobalExec(exec), ownerID.UUID().String()), "failed to lock team owner")
+// LockTeamLifecycle serializes team lifecycle mutations for teamID within the active transaction.
+func (s *Store) LockTeamLifecycle(ctx context.Context, tx db.WriteTx, teamID public.TeamID) error {
+	return storeError(s.q.LockTeamLifecycle(ctx, raw.UnwrapWriteTx(tx), teamID.UUID().String()), "failed to lock team lifecycle")
 }
 
-// LockTeamLifecycle serializes team lifecycle mutations for teamID within the transaction.
-func (s *Store) LockTeamLifecycle(ctx context.Context, exec db.GlobalExec, teamID public.TeamID) error {
-	return storeError(s.q.LockTeamLifecycle(ctx, raw.UnwrapGlobalExec(exec), teamID.UUID().String()), "failed to lock team lifecycle")
-}
-
-// ListUserMemberships joins memberships to teams for the user established with SetActorID,
+// ListUserMemberships joins memberships to teams for the user established in app.actor_id,
 // optionally narrowed by team statuses.
-func (s *Store) ListUserMemberships(ctx context.Context, tx db.GlobalTx, userID public.UserID, statuses []string) ([]public.Membership, error) {
-	rows, err := s.q.ListUserMemberships(ctx, raw.UnwrapGlobalTx(tx), sqlcgen.ListUserMembershipsParams{
+func (s *Store) ListUserMemberships(ctx context.Context, r db.GlobalReader, userID public.UserID, statuses []string) ([]public.Membership, error) {
+	rows, err := s.q.ListUserMemberships(ctx, raw.UnwrapGlobalReader(r), sqlcgen.ListUserMembershipsParams{
 		UserID:   userID.UUID(),
 		Statuses: statuses,
 	})
@@ -57,7 +52,7 @@ func (s *Store) ListUserMemberships(ctx context.Context, tx db.GlobalTx, userID 
 }
 
 // ListOwnedActiveTeamIDsInTx returns all non-deleted team IDs owned by userID inside an active
-// transaction by temporarily scoping app.actor_id to userID and clearing it immediately afterwards.
+// transaction whose caller has established app.actor_id via db.WithActorScope.
 func (s *Store) ListOwnedActiveTeamIDsInTx(
 	ctx context.Context,
 	r db.Reader,
@@ -67,19 +62,12 @@ func (s *Store) ListOwnedActiveTeamIDsInTx(
 	if len(ownerRoles) == 0 {
 		return nil, nil
 	}
-	dbtx := raw.UnwrapReader(r)
-	if err := s.q.SetActorID(ctx, dbtx, userID.UUID().String()); err != nil {
-		return nil, storeError(err, "failed to set actor scope")
-	}
-	rows, err := s.q.ListOwnedActiveTeamIDsInTx(ctx, dbtx, sqlcgen.ListOwnedActiveTeamIDsInTxParams{
+	rows, err := s.q.ListOwnedActiveTeamIDsInTx(ctx, raw.UnwrapReader(r), sqlcgen.ListOwnedActiveTeamIDsInTxParams{
 		UserID:     userID.UUID(),
 		OwnerRoles: ownerRoles,
 	})
 	if err != nil {
 		return nil, storeError(err, "failed to list owned active teams")
-	}
-	if resetErr := s.q.SetActorID(ctx, dbtx, ""); resetErr != nil {
-		return nil, storeError(resetErr, "failed to reset actor scope")
 	}
 	out := make([]public.TeamID, 0, len(rows))
 	for _, id := range rows {

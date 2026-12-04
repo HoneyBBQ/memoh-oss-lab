@@ -56,25 +56,24 @@ type Deps struct {
 
 // Service orchestrates team creation, queries, membership management, invitations, and team deletion lifecycle.
 type Service struct {
-	tx           db.TeamTransactor
-	systemReader db.SystemReadRunner
-	adminReader  db.GlobalReader
-	users        ports.UserRepository
-	teams        ports.TeamRepository
-	invitations  ports.InvitationRepository
-	events       events.Publisher
-	jobs         jobs.Enqueuer
-	flags        flags.Evaluator
-	defaultMail  notif.DefaultDispatcher
-	middlewares  iamspi.TeamAdmissionMiddlewares
-	sessions     *shared.SessionHelper
-	security     *shared.SecurityRecorder
-	rates        *shared.RateGuard
-	policy       *shared.Policy
-	metrics      *metrics.Recorder
-	locale       *i18n.Matcher
-	clock        shared.Clock
-	settings     shared.CustomerSettings
+	tx          db.TeamTransactor
+	crossRead   db.CrossTenantReader
+	users       ports.UserRepository
+	teams       ports.TeamRepository
+	invitations ports.InvitationRepository
+	events      events.Publisher
+	jobs        jobs.Enqueuer
+	flags       flags.Evaluator
+	defaultMail notif.DefaultDispatcher
+	middlewares iamspi.TeamAdmissionMiddlewares
+	sessions    *shared.SessionHelper
+	security    *shared.SecurityRecorder
+	rates       *shared.RateGuard
+	policy      *shared.Policy
+	metrics     *metrics.Recorder
+	locale      *i18n.Matcher
+	clock       shared.Clock
+	settings    shared.CustomerSettings
 }
 
 // New constructs a team Service.
@@ -83,26 +82,32 @@ func New(d Deps) *Service {
 	if loc == nil {
 		loc = i18n.DefaultMatcher()
 	}
+	var crossRead db.CrossTenantReader
+	switch {
+	case d.SystemReader != nil:
+		crossRead = db.SystemCrossTenantReader(d.SystemReader)
+	case d.AdminReader != nil:
+		crossRead = db.DirectCrossTenantReader(d.AdminReader)
+	}
 	return &Service{
-		tx:           d.Tx,
-		systemReader: d.SystemReader,
-		adminReader:  d.AdminReader,
-		users:        d.Users,
-		teams:        d.Teams,
-		invitations:  d.Invitations,
-		events:       d.Events,
-		jobs:         d.Jobs,
-		flags:        d.Flags,
-		defaultMail:  d.DefaultMail,
-		middlewares:  d.Middlewares,
-		sessions:     d.Sessions,
-		security:     d.Security,
-		rates:        d.Rates,
-		policy:       d.Policy,
-		metrics:      d.Metrics,
-		locale:       loc,
-		clock:        d.Clock,
-		settings:     d.Settings,
+		tx:          d.Tx,
+		crossRead:   crossRead,
+		users:       d.Users,
+		teams:       d.Teams,
+		invitations: d.Invitations,
+		events:      d.Events,
+		jobs:        d.Jobs,
+		flags:       d.Flags,
+		defaultMail: d.DefaultMail,
+		middlewares: d.Middlewares,
+		sessions:    d.Sessions,
+		security:    d.Security,
+		rates:       d.Rates,
+		policy:      d.Policy,
+		metrics:     d.Metrics,
+		locale:      loc,
+		clock:       d.Clock,
+		settings:    d.Settings,
 	}
 }
 
@@ -133,8 +138,12 @@ func (s *Service) CreateTeam(ctx context.Context, in public.CreateTeamInput) (pu
 		if _, activeErr := s.sessions.ActiveUserForWrite(txCtx, tx, in.OwnerID); activeErr != nil {
 			return activeErr
 		}
-		ownedTeamIDs, listErr := s.teams.ListOwnedActiveTeamIDsInTx(txCtx, tx, in.OwnerID, s.policy.OwnerRoles())
-		if listErr != nil {
+		var ownedTeamIDs []public.TeamID
+		if listErr := db.WithActorScope(txCtx, tx, in.OwnerID.UUID(), func(aCtx context.Context) error {
+			var qErr error
+			ownedTeamIDs, qErr = s.teams.ListOwnedActiveTeamIDsInTx(aCtx, tx, in.OwnerID, s.policy.OwnerRoles())
+			return qErr
+		}); listErr != nil {
 			return listErr
 		}
 		if s.settings.MaxTeamsPerUser > 0 && len(ownedTeamIDs) >= s.settings.MaxTeamsPerUser {
@@ -192,7 +201,7 @@ func (s *Service) GetCurrentTeam(ctx context.Context, teamID public.TeamID) (pub
 		out  public.Team
 		role public.Role
 	)
-	err := s.tx.WithinTeamRead(ctx, teamID.UUID(), func(txCtx context.Context, r db.ReadTx) error {
+	err := s.tx.WithinTeamRead(ctx, teamID.UUID(), func(txCtx context.Context, r db.Reader) error {
 		team, readErr := s.teams.GetTeamByID(txCtx, r, teamID)
 		if readErr != nil {
 			return readErr
@@ -228,24 +237,21 @@ func (s *Service) GetTeamByIDGlobal(ctx context.Context, teamID public.TeamID) (
 	}
 	if s.tx != nil {
 		var out public.Team
-		err := s.tx.WithinTeamRead(ctx, teamID.UUID(), func(txCtx context.Context, r db.ReadTx) error {
+		err := s.tx.WithinTeamRead(ctx, teamID.UUID(), func(txCtx context.Context, r db.Reader) error {
 			var readErr error
 			out, readErr = s.teams.GetTeamByID(txCtx, r, teamID)
 			return readErr
 		})
 		return out, err
 	}
-	if s.systemReader != nil {
+	if s.crossRead != nil {
 		var out public.Team
-		err := s.systemReader.WithinSystemRead(ctx, func(txCtx context.Context, r db.GlobalReader) error {
+		err := s.crossRead.WithinCrossTenantRead(ctx, func(txCtx context.Context, r db.GlobalReader) error {
 			var readErr error
 			out, readErr = s.teams.GetTeamByIDGlobal(txCtx, r, teamID)
 			return readErr
 		})
 		return out, err
-	}
-	if s.adminReader != nil {
-		return s.teams.GetTeamByIDGlobal(ctx, s.adminReader, teamID)
 	}
 	return public.Team{}, shared.NotConfigured("team database reader")
 }
@@ -295,7 +301,7 @@ func (s *Service) GetTeamSummary(ctx context.Context, teamID public.TeamID) (pub
 		return public.TeamSummary{}, shared.NotConfigured("team database transactor")
 	}
 	var out public.TeamSummary
-	err := s.tx.WithinTeamRead(ctx, teamID.UUID(), func(txCtx context.Context, r db.ReadTx) error {
+	err := s.tx.WithinTeamRead(ctx, teamID.UUID(), func(txCtx context.Context, r db.Reader) error {
 		team, readErr := s.teams.GetTeamByID(txCtx, r, teamID)
 		if readErr != nil {
 			return readErr
@@ -355,11 +361,8 @@ func (s *Service) ListOwnedActiveTeams(ctx context.Context, ownerUserID public.U
 		return nil, shared.NotConfigured("team repository")
 	}
 	var teams []public.Team
-	err := s.sessions.WithinGlobal(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
-		if err := s.teams.SetActorID(txCtx, tx, ownerUserID); err != nil {
-			return err
-		}
-		memberships, err := s.teams.ListUserMemberships(txCtx, tx, ownerUserID, nil)
+	err := s.sessions.WithinActorRead(ctx, ownerUserID, func(txCtx context.Context, r db.GlobalReader) error {
+		memberships, err := s.teams.ListUserMemberships(txCtx, r, ownerUserID, nil)
 		if err != nil {
 			return err
 		}
@@ -390,15 +393,12 @@ func (s *Service) ListMyTeams(ctx context.Context, actor public.UserID, statuses
 		return nil, err
 	}
 	var memberships []public.Membership
-	err = s.sessions.WithinGlobal(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
-		if setErr := s.teams.SetActorID(txCtx, tx, actor); setErr != nil {
-			return setErr
-		}
-		if _, userErr := s.sessions.ActiveUser(txCtx, tx, actor); userErr != nil {
+	err = s.sessions.WithinActorRead(ctx, actor, func(txCtx context.Context, r db.GlobalReader) error {
+		if _, userErr := s.sessions.ActiveUser(txCtx, r, actor); userErr != nil {
 			return userErr
 		}
 		var listErr error
-		memberships, listErr = s.teams.ListUserMemberships(txCtx, tx, actor, statusStrings)
+		memberships, listErr = s.teams.ListUserMemberships(txCtx, r, actor, statusStrings)
 		return listErr
 	})
 	if err != nil {
@@ -413,7 +413,7 @@ func (s *Service) ListMyTeams(ctx context.Context, actor public.UserID, statuses
 // GetTeamMembership explicitly looks up the customer's membership in the requested team.
 func (s *Service) GetTeamMembership(ctx context.Context, in public.TeamActor) (public.Membership, error) {
 	var out public.Membership
-	err := s.withTeamRead(ctx, in, func(txCtx context.Context, tx db.ReadTx, team public.Team) error {
+	err := s.withTeamRead(ctx, in, func(txCtx context.Context, tx db.Reader, team public.Team) error {
 		member, err := s.teams.GetTeamMember(txCtx, tx, in.TeamID, in.ActorID)
 		out = public.Membership{Team: team, Member: member}
 		return err
@@ -454,7 +454,7 @@ func (s *Service) ListTeamMembers(ctx context.Context, in public.ListTeamMembers
 	}
 
 	var rows []public.TeamMember
-	err = s.withTeamRead(ctx, in.TeamActor, func(txCtx context.Context, tx db.ReadTx, _ public.Team) error {
+	err = s.withTeamRead(ctx, in.TeamActor, func(txCtx context.Context, tx db.Reader, _ public.Team) error {
 		if permErr := s.RequireTeamReadPermission(txCtx, tx, in.TeamActor, public.PermMemberRead); permErr != nil {
 			return permErr
 		}
@@ -603,8 +603,8 @@ func (s *Service) TransferOwnership(ctx context.Context, in public.TeamMemberInp
 	}
 
 	var owner public.TeamMember
-	preLock := func(txCtx context.Context, exec db.GlobalExec) error {
-		return s.lockTeamOwnerPair(txCtx, exec, in.ActorID, in.UserID)
+	preLock := func(txCtx context.Context, tx db.WriteTx) error {
+		return s.lockTeamOwnerPair(txCtx, tx, in.ActorID, in.UserID)
 	}
 	err := s.withSteppedUpTeamTx(ctx, in.TeamActor, preLock, func(txCtx context.Context, tx db.Tx) error {
 		var txErr error
@@ -649,16 +649,14 @@ func (s *Service) RequireMemberPermission(ctx context.Context, tx db.Reader, in 
 
 func (s *Service) fetchTeamsByIDsGlobal(ctx context.Context, deduped []public.TeamID) ([]public.Team, error) {
 	switch {
-	case s.systemReader != nil:
+	case s.crossRead != nil:
 		var rows []public.Team
-		err := s.systemReader.WithinSystemRead(ctx, func(txCtx context.Context, r db.GlobalReader) error {
+		err := s.crossRead.WithinCrossTenantRead(ctx, func(txCtx context.Context, r db.GlobalReader) error {
 			var listErr error
 			rows, listErr = s.teams.ListTeamsByIDs(txCtx, r, deduped)
 			return listErr
 		})
 		return rows, err
-	case s.adminReader != nil:
-		return s.teams.ListTeamsByIDs(ctx, s.adminReader, deduped)
 	case s.tx != nil:
 		rows := make([]public.Team, 0, len(deduped))
 		for _, id := range deduped {
@@ -699,8 +697,12 @@ func (s *Service) transferOwnershipTx(txCtx context.Context, tx db.Tx, in public
 	if err != nil {
 		return public.TeamMember{}, err
 	}
-	toOwnerTeamIDs, listErr := s.teams.ListOwnedActiveTeamIDsInTx(txCtx, tx, in.UserID, s.policy.OwnerRoles())
-	if listErr != nil {
+	var toOwnerTeamIDs []public.TeamID
+	if listErr := db.WithActorScope(txCtx, tx, in.UserID.UUID(), func(aCtx context.Context) error {
+		var qErr error
+		toOwnerTeamIDs, qErr = s.teams.ListOwnedActiveTeamIDsInTx(aCtx, tx, in.UserID, s.policy.OwnerRoles())
+		return qErr
+	}); listErr != nil {
 		return public.TeamMember{}, listErr
 	}
 	var owner public.TeamMember
@@ -765,11 +767,11 @@ func (s *Service) withLockedTeam(ctx context.Context, in public.TeamActor, fn fu
 	})
 }
 
-func (s *Service) withTeamRead(ctx context.Context, in public.TeamActor, fn func(context.Context, db.ReadTx, public.Team) error) error {
+func (s *Service) withTeamRead(ctx context.Context, in public.TeamActor, fn func(context.Context, db.Reader, public.Team) error) error {
 	if err := s.checkTeamActor(in); err != nil {
 		return err
 	}
-	return s.tx.WithinTeamRead(ctx, in.TeamID.UUID(), func(txCtx context.Context, tx db.ReadTx) error {
+	return s.tx.WithinTeamRead(ctx, in.TeamID.UUID(), func(txCtx context.Context, tx db.Reader) error {
 		team, err := s.teams.GetTeamByID(txCtx, tx, in.TeamID)
 		if err != nil {
 			return err
@@ -825,18 +827,18 @@ func (s *Service) requireOwnerPermission(ctx context.Context, tx db.Tx, in publi
 	return nil
 }
 
-func (s *Service) lockTeamOwnerPair(ctx context.Context, exec db.GlobalExec, a, b public.UserID) error {
+func (s *Service) lockTeamOwnerPair(ctx context.Context, tx db.WriteTx, a, b public.UserID) error {
 	if a == b {
-		return s.teams.LockTeamOwner(ctx, exec, a)
+		return s.teams.LockTeamOwner(ctx, tx, a)
 	}
 	first, second := a, b
 	if b.String() < a.String() {
 		first, second = b, a
 	}
-	if err := s.teams.LockTeamOwner(ctx, exec, first); err != nil {
+	if err := s.teams.LockTeamOwner(ctx, tx, first); err != nil {
 		return err
 	}
-	return s.teams.LockTeamOwner(ctx, exec, second)
+	return s.teams.LockTeamOwner(ctx, tx, second)
 }
 
 func normalizeTeamStatusFilter(statuses []public.TeamStatus) ([]string, error) {

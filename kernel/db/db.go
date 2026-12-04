@@ -26,26 +26,28 @@ const (
 
 // Sentinel errors returned by transaction runners when invariants are violated.
 var (
-	// ErrNestedTx is returned when WithinTeamTx/WithinTeamRead/WithinGlobalTx/WithinSystemRead is called inside an active transaction.
+	// ErrNestedTx is returned when a Within* runner is called inside an active transaction.
 	ErrNestedTx = errors.New("db: nested transaction is not allowed")
-	// ErrInvalidTeamID is returned when a team-scoped transaction is requested with a nil TeamID.
+	// ErrInvalidTeamID is returned when a team-scoped transaction or scope is requested with a nil TeamID.
 	ErrInvalidTeamID = errors.New("db: team ID must not be nil")
-	// ErrInvalidScopedGUC is returned when a registered scoped GUC name violates ^app\.[a-z][a-z0-9_]*$.
+	// ErrInvalidActorID is returned when an actor-scoped read or scope is requested with a nil ActorID.
+	ErrInvalidActorID = errors.New("db: actor ID must not be nil")
+	// ErrInvalidScopedGUC is returned when a configured ExtraResetGUCs name violates ^app\.[a-z][a-z0-9_]{1,62}$.
 	ErrInvalidScopedGUC = errors.New("db: invalid scoped GUC name")
 )
 
 type (
 	// Tx is an opaque read-write team-scoped FORCE RLS transaction token.
 	Tx = raw.Tx
-	// ReadTx is an opaque read-only team-scoped FORCE RLS transaction token.
-	ReadTx = raw.ReadTx
 	// GlobalTx is an opaque read-write transaction token for non-RLS global tables.
 	GlobalTx = raw.GlobalTx
-	// Reader is satisfied exclusively by team-scoped Tx and ReadTx tokens.
+	// WriteTx is satisfied exclusively by active read-write transactions (Tx and GlobalTx), never bare *Pool.
+	WriteTx = raw.WriteTx
+	// Reader is satisfied exclusively by team-scoped Tx and read-only team transaction tokens.
 	Reader = raw.Reader
-	// GlobalReader is satisfied by *Pool, GlobalHandle, GlobalTx, Tx, ReadTx, and read-only system transaction tokens.
+	// GlobalReader is satisfied by *Pool, GlobalHandle, GlobalTx, Tx, and read-only team/global/system transaction tokens.
 	GlobalReader = raw.GlobalReader
-	// GlobalExec is satisfied by *Pool, GlobalHandle, GlobalTx, and Tx tokens.
+	// GlobalExec is satisfied by *Pool, GlobalHandle, GlobalTx, and Tx for auto-commit-safe non-RLS writes.
 	GlobalExec = raw.GlobalExec
 	// ScopedReader is satisfied exclusively by Tx and GlobalTx tokens for read-only global queries and
 	// temporary read-only team scope switching via WithTeamReadScope without exposing write methods.
@@ -70,19 +72,33 @@ type TeamTransactor interface {
 	// WithinTeamTx executes fn inside a read-write team-scoped FORCE RLS transaction.
 	WithinTeamTx(ctx context.Context, teamID uuid.UUID, opts *TxOptions, fn func(ctx context.Context, tx Tx) error) error
 	// WithinTeamRead executes fn inside a read-only team-scoped FORCE RLS transaction.
-	WithinTeamRead(ctx context.Context, teamID uuid.UUID, fn func(ctx context.Context, r ReadTx) error) error
+	WithinTeamRead(ctx context.Context, teamID uuid.UUID, fn func(ctx context.Context, r Reader) error) error
+}
+
+// GlobalReadRunner executes read-only global transactions with app.global_tx='on' and optional isolation level (e.g. IsoRepeatableRead).
+type GlobalReadRunner interface {
+	// WithinGlobalRead executes fn inside a READ ONLY transaction with app.team_id cleared and app.global_tx='on'.
+	WithinGlobalRead(ctx context.Context, opts *TxOptions, fn func(ctx context.Context, r GlobalReader) error) error
+}
+
+// ActorReadRunner executes read-only actor-scoped FORCE RLS transactions with app.actor_id set at entry.
+type ActorReadRunner interface {
+	// WithinActorRead executes fn inside a READ ONLY transaction with app.actor_id set to actorID.
+	WithinActorRead(ctx context.Context, actorID uuid.UUID, fn func(ctx context.Context, r GlobalReader) error) error
 }
 
 // GlobalTransactor is the port domain services depend on for multi-statement non-RLS global transactions.
 type GlobalTransactor interface {
+	GlobalReadRunner
 	// WithinGlobalTx executes fn inside a read-write transaction for non-RLS global tables.
 	WithinGlobalTx(ctx context.Context, opts *TxOptions, fn func(ctx context.Context, tx GlobalTx) error) error
 }
 
-// Transactor combines team-scoped transactions, global transactions, and non-RLS global reads (implemented by *Pool).
+// Transactor combines team-scoped transactions, global transactions, actor reads, and non-RLS global reads (implemented by *Pool).
 type Transactor interface {
 	TeamTransactor
 	GlobalTransactor
+	ActorReadRunner
 	GlobalReader
 }
 
@@ -90,4 +106,50 @@ type Transactor interface {
 type SystemReadRunner interface {
 	// WithinSystemRead executes fn inside a READ ONLY transaction with scope GUCs reset and SET LOCAL ROLE role_system_ro active.
 	WithinSystemRead(ctx context.Context, fn func(ctx context.Context, r GlobalReader) error) error
+}
+
+// CrossTenantReader provides a uniform callback-based dispatch port for background and cross-tenant reads
+// without conflating role_system_ro transactions with direct role_admin_ro single-statement handles.
+type CrossTenantReader interface {
+	// WithinCrossTenantRead invokes fn with a cross-tenant read-only GlobalReader handle.
+	// When backed by SystemReadRunner, fn executes inside a READ ONLY role_system_ro transaction;
+	// when backed by DirectCrossTenantReader, fn runs directly on the provided handle with no transaction/snapshot guarantee.
+	WithinCrossTenantRead(ctx context.Context, fn func(ctx context.Context, r GlobalReader) error) error
+}
+
+type (
+	systemCrossTenantReader struct {
+		runner SystemReadRunner
+	}
+
+	directCrossTenantReader struct {
+		reader GlobalReader
+	}
+)
+
+// SystemCrossTenantReader adapts a SystemReadRunner (role_worker -> SET LOCAL ROLE role_system_ro) to CrossTenantReader.
+// Returns nil when runner is nil.
+func SystemCrossTenantReader(runner SystemReadRunner) CrossTenantReader {
+	if runner == nil {
+		return nil
+	}
+	return systemCrossTenantReader{runner: runner}
+}
+
+// DirectCrossTenantReader adapts an explicit read-only GlobalReader (such as role_admin_ro) to CrossTenantReader
+// without opening an extra transaction or guaranteeing multi-query snapshot isolation.
+// Returns nil when reader is nil.
+func DirectCrossTenantReader(reader GlobalReader) CrossTenantReader {
+	if reader == nil {
+		return nil
+	}
+	return directCrossTenantReader{reader: reader}
+}
+
+func (s systemCrossTenantReader) WithinCrossTenantRead(ctx context.Context, fn func(ctx context.Context, r GlobalReader) error) error {
+	return s.runner.WithinSystemRead(ctx, fn)
+}
+
+func (d directCrossTenantReader) WithinCrossTenantRead(ctx context.Context, fn func(ctx context.Context, r GlobalReader) error) error {
+	return fn(ctx, d.reader)
 }

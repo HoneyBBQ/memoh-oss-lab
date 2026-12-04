@@ -180,13 +180,13 @@ func LoadStoredEvent(
 	var out StoredEvent
 	var err error
 	if teamID == uuid.Nil() {
-		err = transactor.WithinGlobalTx(ctx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
+		err = transactor.WithinGlobalRead(ctx, nil, func(txCtx context.Context, r db.GlobalReader) error {
 			var loadErr error
-			out, loadErr = scanStoredEvent(txCtx, raw.UnwrapGlobalTx(tx), eventID, teamID)
+			out, loadErr = scanStoredEvent(txCtx, raw.UnwrapGlobalReader(r), eventID, teamID)
 			return loadErr
 		})
 	} else {
-		err = transactor.WithinTeamRead(ctx, teamID, func(txCtx context.Context, r db.ReadTx) error {
+		err = transactor.WithinTeamRead(ctx, teamID, func(txCtx context.Context, r db.Reader) error {
 			var loadErr error
 			out, loadErr = scanStoredEvent(txCtx, raw.UnwrapReader(r), eventID, teamID)
 			return loadErr
@@ -620,14 +620,14 @@ func isInboxClaimed(ctx context.Context, transactor db.Transactor, name string, 
 
 	var alreadyProcessed bool
 	if evt.TeamID == uuid.Nil() {
-		err := transactor.WithinGlobalTx(ctx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
+		err := transactor.WithinGlobalRead(ctx, nil, func(txCtx context.Context, r db.GlobalReader) error {
 			var checkErr error
-			alreadyProcessed, checkErr = checkInbox(txCtx, raw.UnwrapGlobalTx(tx))
+			alreadyProcessed, checkErr = checkInbox(txCtx, raw.UnwrapGlobalReader(r))
 			return checkErr
 		})
 		return alreadyProcessed, err
 	}
-	err := transactor.WithinTeamRead(ctx, evt.TeamID, func(txCtx context.Context, r db.ReadTx) error {
+	err := transactor.WithinTeamRead(ctx, evt.TeamID, func(txCtx context.Context, r db.Reader) error {
 		var checkErr error
 		alreadyProcessed, checkErr = checkInbox(txCtx, raw.UnwrapReader(r))
 		return checkErr
