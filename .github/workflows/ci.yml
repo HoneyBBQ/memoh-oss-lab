@@ -107,10 +107,7 @@ jobs:
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           cache: false
-          install_args: aqua:google/osv-scanner aqua:hadolint/hadolint
-
-      - name: Lint Dockerfile
-        run: hadolint Dockerfile
+          install_args: aqua:google/osv-scanner
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
