@@ -2,6 +2,7 @@ package e2e_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
@@ -168,8 +169,13 @@ func testTOTP(t *testing.T, server *httptest.Server, pg *pgx.Conn, mail func() [
 		t.Fatal(scanErr)
 	}
 	secret := enrollment.GetSecretBase32()
-	if secret == "" || len(ciphertext) != 12+len(secret)+16 || bytes.Contains(ciphertext, []byte(secret)) {
-		t.Fatal("the secret is not encrypted with nonce and authentication tag")
+	var env crypto.SealedEnvelope
+	if secret == "" || bytes.Contains(ciphertext, []byte(secret)) || json.Unmarshal(ciphertext, &env) != nil || env.V != 1 || env.Kid == "" {
+		t.Fatal("the secret is not encrypted in a versioned Keyring sealed envelope")
+	}
+	rawSealed, err := base64.StdEncoding.DecodeString(env.CT)
+	if err != nil || len(rawSealed) != 12+len(secret)+16 {
+		t.Fatal("the sealed envelope ciphertext does not contain nonce and authentication tag")
 	}
 	code := generateTestTOTP(t, secret, time.Now())
 	confirmed, err := owner.ConfirmTOTPEnrollment(ctx, browserRequest(owner, &iamv1.ConfirmTOTPEnrollmentRequest{Code: code}))
