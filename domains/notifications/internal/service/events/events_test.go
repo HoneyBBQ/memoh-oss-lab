@@ -8,18 +8,14 @@ import (
 	"uuid"
 
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/domains/notifications/internal/notiftest"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/service/events"
 	"github.com/felinics/memoh/v2/domains/notifications/public"
-	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	kernelevents "github.com/felinics/memoh/v2/kernel/events"
 	"github.com/felinics/memoh/v2/kernel/i18n"
 )
-
-type fakeEventsStore struct {
-	erased []uuid.UUID
-}
 
 type fakeEmailSender struct {
 	critical []public.CriticalMessage
@@ -29,22 +25,6 @@ type fakeEmailSender struct {
 
 type fakeInboxCreator struct {
 	created []public.CreateTemplatedInboxItemInput
-}
-
-type fakeUsers struct {
-	iampub.DirectoryReader
-	sysReader *dbtest.FakeSystemReadRunner
-	users     map[iampub.UserID]iampub.User
-}
-
-type fakeWaitlist struct {
-	sysReader *dbtest.FakeSystemReadRunner
-	entries   map[uuid.UUID]iampub.WaitlistEntry
-}
-
-func (f *fakeEventsStore) EraseUserNotifications(_ context.Context, _ db.GlobalTx, userID uuid.UUID) error {
-	f.erased = append(f.erased, userID)
-	return nil
 }
 
 func (f *fakeEmailSender) EnqueueCriticalInGlobalTx(_ context.Context, _ db.GlobalTx, msg public.CriticalMessage) error {
@@ -67,30 +47,6 @@ func (f *fakeInboxCreator) CreateTemplatedInboxItemInTx(_ context.Context, _ db.
 	return public.InboxItem{ID: public.NewInboxItemID()}, nil
 }
 
-func (f *fakeUsers) GetUserByIDGlobal(ctx context.Context, id iampub.UserID) (iampub.User, error) {
-	if f.sysReader != nil {
-		if err := f.sysReader.WithinSystemRead(ctx, func(context.Context, db.GlobalReader) error { return nil }); err != nil {
-			return iampub.User{}, err
-		}
-	}
-	if u, ok := f.users[id]; ok {
-		return u, nil
-	}
-	return iampub.User{}, apperr.New(apperr.KindNotFound, "iam.not_found", "not found")
-}
-
-func (f *fakeWaitlist) GetWaitlistEntryByIDGlobal(ctx context.Context, id uuid.UUID) (iampub.WaitlistEntry, error) {
-	if f.sysReader != nil {
-		if err := f.sysReader.WithinSystemRead(ctx, func(context.Context, db.GlobalReader) error { return nil }); err != nil {
-			return iampub.WaitlistEntry{}, err
-		}
-	}
-	if e, ok := f.entries[id]; ok {
-		return e, nil
-	}
-	return iampub.WaitlistEntry{}, apperr.New(apperr.KindNotFound, "iam.not_found", "not found")
-}
-
 func TestEventHandlersZeroPIIAndExplicitSetActorID(t *testing.T) {
 	t.Parallel()
 
@@ -101,29 +57,19 @@ func TestEventHandlersZeroPIIAndExplicitSetActorID(t *testing.T) {
 
 	globalTx := &dbtest.FakeGlobalTransactor{}
 	sysReader := &dbtest.FakeSystemReadRunner{}
-	st := &fakeEventsStore{}
+	st := notiftest.NewMemStore()
 	emailStub := &fakeEmailSender{}
 	inboxStub := &fakeInboxCreator{}
-	usersStub := &fakeUsers{
-		sysReader: sysReader,
-		users: map[iampub.UserID]iampub.User{
-			iampub.UserIDFromUUID(userID): {
-				ID:              iampub.UserIDFromUUID(userID),
-				EmailNormalized: "alice@example.com",
-				Locale:          i18n.LocaleZhCN,
-			},
-		},
-	}
-	waitlistStub := &fakeWaitlist{
-		sysReader: sysReader,
-		entries: map[uuid.UUID]iampub.WaitlistEntry{
-			entryID: {
-				ID:              entryID,
-				EmailNormalized: "applicant@example.com",
-				Locale:          i18n.LocaleEnUS,
-			},
-		},
-	}
+	usersStub := notiftest.NewFakeDirectoryReader(iampub.User{
+		ID:              iampub.UserIDFromUUID(userID),
+		EmailNormalized: "alice@example.com",
+		Locale:          i18n.LocaleZhCN,
+	}).WithSystemReader(sysReader)
+	waitlistStub := notiftest.NewFakeWaitlistReader(iampub.WaitlistEntry{
+		ID:              entryID,
+		EmailNormalized: "applicant@example.com",
+		Locale:          i18n.LocaleEnUS,
+	}).WithSystemReader(sysReader)
 
 	svc := events.New(events.Options{SecurityAlertTTL: time.Hour}, events.Dependencies{
 		GlobalTx:      globalTx,
@@ -178,7 +124,7 @@ func TestEventHandlersZeroPIIAndExplicitSetActorID(t *testing.T) {
 	if err := svc.HandleUserDeletedTx(t.Context(), dbtest.FakeGlobalTx(), kernelevents.StoredEvent{Payload: delBytes}); err != nil {
 		t.Fatalf("HandleUserDeletedTx: %v", err)
 	}
-	if len(st.erased) != 1 || st.erased[0] != userID {
-		t.Fatalf("expected EraseUserNotifications(%s), erased=%v", userID, st.erased)
+	if erased := st.ErasedUserIDs(); len(erased) != 1 || erased[0] != userID {
+		t.Fatalf("expected EraseUserNotifications(%s), erased=%v", userID, erased)
 	}
 }

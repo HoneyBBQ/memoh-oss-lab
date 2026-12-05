@@ -397,12 +397,40 @@ func TestPublicAndAdminPaginatedRPCsAndOpenChannels(t *testing.T) {
 		t.Fatalf("unexpected scope ResetPreferences result: resp=%+v calls=%d err=%v", resetResp, inboxStub.resetCalls, err)
 	}
 
-	// DismissAnnouncement accepts canonical ntfa_ ID and delegates cleanly.
+	// DismissAnnouncement accepts canonical ntfa_ ID and raw UUID, and rejects mismatched prefixes.
 	annID := public.NewAnnouncementID()
 	if _, disErr := h.DismissAnnouncement(custCtx, connect.NewRequest(&notificationsv1.DismissAnnouncementRequest{
 		AnnouncementId: annID.String(),
 	})); disErr != nil || inboxStub.dismissedID != annID {
 		t.Fatalf("DismissAnnouncement failed: dismissed=%s err=%v", inboxStub.dismissedID, disErr)
+	}
+	if _, disErr := h.DismissAnnouncement(custCtx, connect.NewRequest(&notificationsv1.DismissAnnouncementRequest{
+		AnnouncementId: annID.UUID().String(),
+	})); disErr != nil || inboxStub.dismissedID != annID {
+		t.Fatalf("DismissAnnouncement raw UUID failed: dismissed=%s err=%v", inboxStub.dismissedID, disErr)
+	}
+	if _, badAnnErr := h.DismissAnnouncement(custCtx, connect.NewRequest(&notificationsv1.DismissAnnouncementRequest{
+		AnnouncementId: public.NewInboxItemID().String(),
+	})); badAnnErr == nil {
+		t.Fatal("expected mismatched ntfi_ prefix on announcement_id to fail")
+	}
+
+	// MarkInboxItemRead accepts canonical ntfi_ ID and raw UUID, and rejects invalid IDs.
+	itemID := public.NewInboxItemID()
+	if readResp, readErr := h.MarkInboxItemRead(custCtx, connect.NewRequest(&notificationsv1.MarkInboxItemReadRequest{
+		ItemId: itemID.String(),
+	})); readErr != nil || readResp.Msg.GetItem().GetId() != itemID.String() {
+		t.Fatalf("MarkInboxItemRead typed ID failed: resp=%+v err=%v", readResp, readErr)
+	}
+	if readResp, readErr := h.MarkInboxItemRead(custCtx, connect.NewRequest(&notificationsv1.MarkInboxItemReadRequest{
+		ItemId: itemID.UUID().String(),
+	})); readErr != nil || readResp.Msg.GetItem().GetId() != itemID.String() {
+		t.Fatalf("MarkInboxItemRead raw UUID failed: resp=%+v err=%v", readResp, readErr)
+	}
+	if _, badItemErr := h.MarkInboxItemRead(custCtx, connect.NewRequest(&notificationsv1.MarkInboxItemReadRequest{
+		ItemId: annID.String(),
+	})); badItemErr == nil {
+		t.Fatal("expected mismatched ntfa_ prefix on item_id to fail")
 	}
 
 	// Verify canonical usr_ output on InboxItem.

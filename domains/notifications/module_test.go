@@ -11,11 +11,11 @@ import (
 	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/domains/notifications"
+	"github.com/felinics/memoh/v2/domains/notifications/internal/notiftest"
 	notifpub "github.com/felinics/memoh/v2/domains/notifications/public"
 	notifspi "github.com/felinics/memoh/v2/domains/notifications/spi"
 	"github.com/felinics/memoh/v2/kernel/app"
 	"github.com/felinics/memoh/v2/kernel/config"
-	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/events"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/jobs"
@@ -23,17 +23,8 @@ import (
 	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
-type stubCustomProvider struct {
-	called bool
-}
-
 type customExtPayload struct {
 	Note string `json:"note"`
-}
-
-func (p *stubCustomProvider) Send(_ context.Context, _ notifspi.OutboundEmail) (string, error) {
-	p.called = true
-	return "custom_msg_1", nil
 }
 
 func (customExtPayload) TemplateID() string { return "ext.notice.v1" }
@@ -105,7 +96,7 @@ func TestOfflineModuleWiringPlanesWorkersEventsAndPermissions(t *testing.T) {
 		ToEmail:   "alice@example.com",
 		Locale:    notifpub.LocaleEnUS,
 		ExpiresAt: time.Now().UTC().Add(time.Minute),
-		Payload:   notifpub.AuthOTPPayload{Code: crypto.NewBearer("123456"), ValidMinutes: 10},
+		Payload:   notiftest.TestOTPPayload("123456", 10),
 	}); prepErr == nil {
 		t.Fatal("expected PrepareCritical without configured keyring to fail closed")
 	}
@@ -132,7 +123,7 @@ func TestModuleExtensionSPIProviderTemplateAndCategory(t *testing.T) {
 						t.Fatalf("unexpected rawConfig: %+v", raw)
 					}
 					factoryBuilt = true
-					return &stubCustomProvider{}, nil
+					return notiftest.NewFakeEmailProvider(), nil
 				},
 			},
 			ExtraCategories: []notifspi.CategorySpec{{
@@ -198,7 +189,7 @@ func TestModuleExtensionSPIProviderTemplateAndCategory(t *testing.T) {
 	if mod.Catalog() == nil || mod.TemplateRegistry() == nil {
 		t.Fatal("expected non-nil Catalog and TemplateRegistry")
 	}
-	preview, err := mod.RenderEmailPreview(notifpub.LocaleJaJP, notifpub.TemplateAuthOTPV1, notifpub.AuthOTPPayload{Code: crypto.NewBearer("123456"), ValidMinutes: 10}, "")
+	preview, err := mod.RenderEmailPreview(notifpub.LocaleJaJP, notifpub.TemplateAuthOTPV1, notiftest.TestOTPPayload("123456", 10), "")
 	if err != nil || !strings.Contains(preview.HTMLBody, "<!DOCTYPE html>") || !strings.Contains(preview.Subject, "123456") {
 		t.Fatalf("RenderEmailPreview(ja-JP, auth.otp.v1) failed: %+v err=%v", preview, err)
 	}

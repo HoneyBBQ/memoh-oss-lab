@@ -150,13 +150,7 @@ func (s *Service) applyAccountUnsubscribeTx(ctx context.Context, tx db.GlobalTx,
 	return db.WithActorScope(ctx, tx, uid, func(aCtx context.Context) error {
 		scopeTeamID := domain.ScopeTeamUUID(claims.ScopeTeamID)
 
-		channels := map[string]bool{
-			public.ChannelEmail: true,
-			public.ChannelInApp: true,
-		}
-		if spec, ok := s.categories.Lookup(claims.Category); ok {
-			channels = domain.DefaultChannelsForSpec(spec)
-		}
+		channels := domain.DefaultChannelsForCategory(s.categories, claims.Category)
 		existing, found, prefErr := s.store.GetPreference(aCtx, tx, uid, scopeTeamID, claims.Category)
 		if prefErr != nil {
 			return prefErr

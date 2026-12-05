@@ -147,6 +147,74 @@ func DefaultChannelsForSpec(spec notifspi.CategorySpec) map[string]bool {
 	}
 }
 
+// DefaultChannelsForCategory returns the canonical default channel map for category from categories,
+// defaulting to all canonical channels enabled when category is unregistered.
+func DefaultChannelsForCategory(categories *notifspi.CategoryRegistry, category public.Category) map[string]bool {
+	if categories != nil {
+		if spec, ok := categories.Lookup(category); ok {
+			return DefaultChannelsForSpec(spec)
+		}
+	}
+	return map[string]bool{
+		public.ChannelEmail: true,
+		public.ChannelInApp: true,
+	}
+}
+
+// DefaultChannelEnabled returns the default enabled state for (category, channel) from categories,
+// defaulting to true when category or channel is unregistered.
+func DefaultChannelEnabled(categories *notifspi.CategoryRegistry, category public.Category, channel string) bool {
+	if categories == nil {
+		return true
+	}
+	spec, ok := categories.Lookup(category)
+	if !ok {
+		return true
+	}
+	switch channel {
+	case public.ChannelEmail:
+		return spec.DefaultEmailEnabled
+	case public.ChannelInApp:
+		return spec.DefaultInAppEnabled
+	default:
+		return true
+	}
+}
+
+// ResolveEffectiveChannel resolves the effective toggle for channel under team -> global -> category-default
+// inheritance. It queries loadEffective first and only invokes loadGlobal when a team-scoped preference row
+// omits an explicit toggle for channel.
+func ResolveEffectiveChannel(
+	categories *notifspi.CategoryRegistry,
+	category public.Category,
+	channel string,
+	scopeTeamID *uuid.UUID,
+	loadEffective func(scopeID uuid.UUID) (public.Preference, bool, error),
+	loadGlobal func() (public.Preference, bool, error),
+) (bool, error) {
+	defaultEnabled := DefaultChannelEnabled(categories, category, channel)
+	scopeID := ScopeTeamUUID(scopeTeamID)
+
+	pref, found, err := loadEffective(scopeID)
+	if err != nil || !found {
+		return defaultEnabled, err
+	}
+	if val, ok := pref.Channels[channel]; ok {
+		return val, nil
+	}
+	if scopeID == uuid.Nil() || pref.ScopeTeamID == nil || loadGlobal == nil {
+		return defaultEnabled, nil
+	}
+	globalPref, globalFound, globalErr := loadGlobal()
+	if globalErr != nil || !globalFound {
+		return defaultEnabled, globalErr
+	}
+	if val, ok := globalPref.Channels[channel]; ok {
+		return val, nil
+	}
+	return defaultEnabled, nil
+}
+
 // ValidChannelKey reports whether key belongs to the strict canonical channel allowlist ("email", "in_app").
 func ValidChannelKey(key string) bool {
 	switch key {
@@ -166,16 +234,7 @@ func (p *UserPreferences) Effective() []public.Preference {
 		if spec.Mandatory {
 			continue
 		}
-		channels := DefaultChannelsForSpec(spec)
-		var updatedAt time.Time
-		if globalPref, ok := p.GlobalEntries[spec.Category]; ok {
-			copyAllowedChannels(channels, globalPref.Channels)
-			updatedAt = globalPref.UpdatedAt
-		}
-		if scopePref, ok := p.ScopeEntries[spec.Category]; ok {
-			copyAllowedChannels(channels, scopePref.Channels)
-			updatedAt = scopePref.UpdatedAt
-		}
+		channels, updatedAt := p.effectiveChannelsForSpec(spec)
 		out = append(out, public.Preference{
 			UserID:      p.UserID,
 			ScopeTeamID: p.ScopeTeamID,
@@ -249,7 +308,7 @@ func (p *UserPreferences) ApplyPatches(patches []public.PreferencePatch, now tim
 			continue
 		}
 		spec, _ := p.Categories.Lookup(patch.Category)
-		merged := p.baseChannelsForMutation(spec)
+		merged, _ := p.effectiveChannelsForSpec(spec)
 		maps.Copy(merged, patch.Channels)
 		pref := public.Preference{
 			UserID:      p.UserID,
@@ -295,15 +354,18 @@ func (p *UserPreferences) validatePatch(patch public.PreferencePatch) (public.Pr
 	}, nil
 }
 
-func (p *UserPreferences) baseChannelsForMutation(spec notifspi.CategorySpec) map[string]bool {
+func (p *UserPreferences) effectiveChannelsForSpec(spec notifspi.CategorySpec) (map[string]bool, time.Time) {
 	channels := DefaultChannelsForSpec(spec)
+	var updatedAt time.Time
 	if globalPref, ok := p.GlobalEntries[spec.Category]; ok {
 		copyAllowedChannels(channels, globalPref.Channels)
+		updatedAt = globalPref.UpdatedAt
 	}
 	if scopePref, ok := p.ScopeEntries[spec.Category]; ok {
 		copyAllowedChannels(channels, scopePref.Channels)
+		updatedAt = scopePref.UpdatedAt
 	}
-	return channels
+	return channels, updatedAt
 }
 
 func validatePatchChannels(raw map[string]bool) (map[string]bool, error) {

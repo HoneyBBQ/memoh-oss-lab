@@ -250,29 +250,18 @@ func (s *Service) isInAppEnabled(
 	scopeTeamID *uuid.UUID,
 	category public.Category,
 ) (bool, error) {
-	defaultEnabled := true
-	if spec, ok := s.categories.Lookup(category); ok {
-		defaultEnabled = spec.DefaultInAppEnabled
-	}
-	scopeID := domain.ScopeTeamUUID(scopeTeamID)
-	pref, found, err := s.store.GetEffectivePreference(ctx, reader, userID, scopeID, category)
-	if err != nil || !found {
-		return defaultEnabled, err
-	}
-	if val, ok := pref.Channels[public.ChannelInApp]; ok {
-		return val, nil
-	}
-	if scopeID == uuid.Nil() || pref.ScopeTeamID == nil {
-		return defaultEnabled, nil
-	}
-	globalPref, globalFound, globalErr := s.store.GetPreference(ctx, reader, userID, uuid.Nil(), category)
-	if globalErr != nil || !globalFound {
-		return defaultEnabled, globalErr
-	}
-	if val, ok := globalPref.Channels[public.ChannelInApp]; ok {
-		return val, nil
-	}
-	return defaultEnabled, nil
+	return domain.ResolveEffectiveChannel(
+		s.categories,
+		category,
+		public.ChannelInApp,
+		scopeTeamID,
+		func(scopeID uuid.UUID) (public.Preference, bool, error) {
+			return s.store.GetEffectivePreference(ctx, reader, userID, scopeID, category)
+		},
+		func() (public.Preference, bool, error) {
+			return s.store.GetPreference(ctx, reader, userID, uuid.Nil(), category)
+		},
+	)
 }
 
 func resolveTriStateIsRead(isRead *bool, legacyUnreadOnly bool) *bool {

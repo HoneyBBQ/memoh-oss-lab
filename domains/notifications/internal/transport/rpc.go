@@ -39,6 +39,8 @@ const (
 	rfc8058FormKey          = "List-Unsubscribe"
 	rfc8058FormValue        = "One-Click"
 	unsubscribeTokenParam   = "token"
+	fieldItemID             = "item_id"
+	fieldAnnouncementID     = "announcement_id"
 )
 
 var (
@@ -190,34 +192,24 @@ func parseUserIDs(rawIDs []string) ([]uuid.UUID, error) {
 	return out, nil
 }
 
-func parseInboxItemID(raw string) (public.InboxItemID, error) {
+func parseTypedID[T interface{ IsZero() bool }](
+	raw, field string,
+	parse func(string) (T, error),
+	fromUUID func(uuid.UUID) T,
+) (T, error) {
+	var zero T
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return public.InboxItemID{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "invalid item_id")
+		return zero, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "invalid "+field)
 	}
-	if id, err := public.ParseInboxItemID(trimmed); err == nil && !id.IsZero() {
+	if id, err := parse(trimmed); err == nil && !id.IsZero() {
 		return id, nil
 	}
 	u, err := uuid.Parse(trimmed)
 	if err != nil || u == uuid.Nil() {
-		return public.InboxItemID{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "invalid item_id")
+		return zero, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "invalid "+field)
 	}
-	return public.InboxItemIDFromUUID(u), nil
-}
-
-func parseAnnouncementID(raw string) (public.AnnouncementID, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return public.AnnouncementID{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "invalid announcement_id")
-	}
-	if id, err := public.ParseAnnouncementID(trimmed); err == nil && !id.IsZero() {
-		return id, nil
-	}
-	u, err := uuid.Parse(trimmed)
-	if err != nil || u == uuid.Nil() {
-		return public.AnnouncementID{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "invalid announcement_id")
-	}
-	return public.AnnouncementIDFromUUID(u), nil
+	return fromUUID(u), nil
 }
 
 func parseProtoAnnouncementLocales(raw map[string]*notificationsv1.LocalizedAnnouncementText) (map[string]public.LocalizedText, error) {

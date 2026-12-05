@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +12,7 @@ import (
 
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/domain"
-	"github.com/felinics/memoh/v2/domains/notifications/internal/ports"
+	"github.com/felinics/memoh/v2/domains/notifications/internal/notiftest"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/service/admin"
 	"github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
@@ -27,34 +26,10 @@ import (
 	"github.com/felinics/memoh/v2/kernel/pagination"
 )
 
-type fakeBannerInvalidator struct {
-	count int
-}
-
-type fakeAdminStore struct {
-	announcements []public.Announcement
-	deliveries    []public.DeliveryRecord
-	suppressions  []public.SuppressionRecord
-	lastAnnQ      ports.AnnouncementsListQuery
-	lastDelivQ    ports.DeliveriesListQuery
-	lastSupQ      ports.SuppressionsListQuery
-	writeErr      error
-}
-
 type fakeBatchDispatcher struct {
 	prepared []public.DefaultEmailMessage
 	batches  [][]public.DefaultEmailMessage
 	prepErr  error
-}
-
-type fakeAdminUsers struct {
-	iampub.DirectoryReader
-	byID map[iampub.UserID]iampub.User
-}
-
-type recordingMetrics struct {
-	ports.NopMetricsRecorder
-	suppressionEvents int
 }
 
 type fakeTxBatchDispatcher struct {
@@ -62,87 +37,27 @@ type fakeTxBatchDispatcher struct {
 	txBatches [][]jobs.BatchItem
 }
 
-func (f *fakeBannerInvalidator) InvalidateBannerCache() { f.count++ }
-
-func (f *fakeAdminStore) InsertAnnouncement(_ context.Context, _ db.GlobalExec, ann public.Announcement) (public.Announcement, error) {
-	if f.writeErr != nil {
-		return public.Announcement{}, f.writeErr
+func (d *fakeBatchDispatcher) PrepareDefault(_ context.Context, msg public.DefaultEmailMessage) (jobs.BatchItem, error) {
+	if d.prepErr != nil {
+		return jobs.BatchItem{}, d.prepErr
 	}
-	f.announcements = append(f.announcements, ann)
-	return ann, nil
+	d.prepared = append(d.prepared, msg)
+	return jobs.BatchItem{}, nil
 }
 
-func (f *fakeAdminStore) ListAnnouncements(_ context.Context, _ db.GlobalReader, q ports.AnnouncementsListQuery) ([]public.Announcement, error) {
-	f.lastAnnQ = q
-	out := make([]public.Announcement, 0, len(f.announcements))
-	for _, ann := range f.announcements {
-		if q.Enabled != nil && ann.Enabled != *q.Enabled {
-			continue
-		}
-		if !domain.MatchesLifecycleState(ann, q.LifecycleState, q.Now) {
-			continue
-		}
-		out = append(out, ann)
-		if len(out) >= int(q.PageLimit) {
-			break
-		}
-	}
-	return out, nil
+func (d *fakeBatchDispatcher) EnqueueDefault(_ context.Context, msg public.DefaultEmailMessage) error {
+	d.batches = append(d.batches, []public.DefaultEmailMessage{msg})
+	return nil
 }
 
-func (f *fakeAdminStore) UpdateAnnouncement(_ context.Context, _ db.GlobalExec, ann public.Announcement) (public.Announcement, error) {
-	if f.writeErr != nil {
-		return public.Announcement{}, f.writeErr
-	}
-	for i := range f.announcements {
-		if f.announcements[i].ID == ann.ID {
-			f.announcements[i] = ann
-			break
-		}
-	}
-	return ann, nil
+func (d *fakeBatchDispatcher) EnqueueDefaultBatch(_ context.Context, msgs []public.DefaultEmailMessage) error {
+	d.batches = append(d.batches, msgs)
+	return nil
 }
 
-func (f *fakeAdminStore) DisableAnnouncement(_ context.Context, _ db.GlobalExec, id public.AnnouncementID) (public.Announcement, error) {
-	if f.writeErr != nil {
-		return public.Announcement{}, f.writeErr
-	}
-	for i := range f.announcements {
-		if f.announcements[i].ID == id {
-			f.announcements[i].Enabled = false
-			return f.announcements[i], nil
-		}
-	}
-	return public.Announcement{ID: id, Enabled: false, Locales: map[string]public.LocalizedText{i18n.LocaleEnUS: {Title: "T", Body: "B"}}}, nil
-}
-
-func (f *fakeAdminStore) ListDeliveries(_ context.Context, _ db.GlobalReader, q ports.DeliveriesListQuery) ([]public.DeliveryRecord, error) {
-	f.lastDelivQ = q
-	if len(f.deliveries) > int(q.PageLimit) {
-		return f.deliveries[:q.PageLimit], nil
-	}
-	return f.deliveries, nil
-}
-
-func (f *fakeAdminStore) ListSuppressions(_ context.Context, _ db.GlobalReader, q ports.SuppressionsListQuery) ([]public.SuppressionRecord, error) {
-	f.lastSupQ = q
-	if len(f.suppressions) > int(q.PageLimit) {
-		return f.suppressions[:q.PageLimit], nil
-	}
-	return f.suppressions, nil
-}
-
-func (f *fakeAdminStore) DeleteSuppression(_ context.Context, _ db.GlobalExec, hmacBytes []byte) (bool, error) {
-	if f.writeErr != nil {
-		return false, f.writeErr
-	}
-	for i, sup := range f.suppressions {
-		if slices.Equal(sup.RecipientHMAC, hmacBytes) {
-			f.suppressions = slices.Delete(f.suppressions, i, i+1)
-			return true, nil
-		}
-	}
-	return true, nil
+func (f *fakeTxBatchDispatcher) EnqueuePreparedDefaultBatchTx(_ context.Context, _ db.WriteTx, items []jobs.BatchItem) error {
+	f.txBatches = append(f.txBatches, append([]jobs.BatchItem(nil), items...))
+	return nil
 }
 
 func staffCtx(t *testing.T) context.Context {
@@ -154,12 +69,12 @@ func TestAdminWriteUsesAdminWriterAndInvalidatesBannerCache(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	st := &fakeAdminStore{}
+	st := notiftest.NewMemStore()
 	adminTx := &dbtest.FakeGlobalTransactor{}
-	invalidator := &fakeBannerInvalidator{}
+	invalidator := &notiftest.FakeBannerInvalidator{}
 
 	svc := admin.New(admin.Options{
-		SuppressionPepper: []byte("0123456789abcdef0123456789abcdef"),
+		SuppressionPepper: notiftest.TestPepper(),
 	}, admin.Dependencies{
 		AdminRead:         dbtest.FakeGlobalReader(),
 		AdminWrite:        adminTx,
@@ -170,31 +85,33 @@ func TestAdminWriteUsesAdminWriterAndInvalidatesBannerCache(t *testing.T) {
 		Now:               func() time.Time { return now },
 	})
 
-	created, err := svc.CreateAnnouncement(staffCtx(t), public.CreateAnnouncementInput{
-		StaffActorID: uuid.NewV7(),
-		Severity:     public.SeverityWarning,
-		Locales: map[string]public.LocalizedText{
-			i18n.LocaleEnUS: {Title: "Maintenance", Body: "Scheduled window"},
-		},
-		StartsAt:    now,
-		EndsAt:      now.Add(time.Hour),
-		AuditReason: "scheduled maintenance banner",
-	})
+	created, err := svc.CreateAnnouncement(
+		staffCtx(t),
+		notiftest.TestCreateAnnouncementInput(
+			uuid.NewV7(),
+			public.SeverityWarning,
+			"Maintenance",
+			"Scheduled window",
+			now,
+			now.Add(time.Hour),
+			"scheduled maintenance banner",
+		),
+	)
 	if err != nil {
 		t.Fatalf("CreateAnnouncement: %v", err)
 	}
 	if adminTx.GlobalCalls != 1 {
 		t.Fatalf("expected AdminWrite tx (calls=%d)", adminTx.GlobalCalls)
 	}
-	if invalidator.count != 1 {
-		t.Fatalf("expected banner cache invalidation, got %d", invalidator.count)
+	if invalidator.Count() != 1 {
+		t.Fatalf("expected banner cache invalidation, got %d", invalidator.Count())
 	}
 
 	if _, err := svc.DisableAnnouncement(staffCtx(t), created.ID, "maintenance finished early"); err != nil {
 		t.Fatalf("DisableAnnouncement: %v", err)
 	}
-	if adminTx.GlobalCalls != 2 || invalidator.count != 2 {
-		t.Fatalf("expected AdminWrite+invalidation on DisableAnnouncement: tx=%d inv=%d", adminTx.GlobalCalls, invalidator.count)
+	if adminTx.GlobalCalls != 2 || invalidator.Count() != 2 {
+		t.Fatalf("expected AdminWrite+invalidation on DisableAnnouncement: tx=%d inv=%d", adminTx.GlobalCalls, invalidator.Count())
 	}
 }
 
@@ -202,21 +119,23 @@ func TestAdminPaginatedListsAndTimeKeySuppressionCursor(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	pepper := []byte("0123456789abcdef0123456789abcdef")
-	st := &fakeAdminStore{
-		announcements: []public.Announcement{
-			{ID: public.NewAnnouncementID(), Severity: public.SeverityInfo, Locales: map[string]public.LocalizedText{i18n.LocaleEnUS: {Title: "A1", Body: "B1"}}, StartsAt: now.Add(-time.Hour), EndsAt: now.Add(time.Hour), Enabled: true, CreatedAt: now},
-			{ID: public.NewAnnouncementID(), Severity: public.SeverityInfo, Locales: map[string]public.LocalizedText{i18n.LocaleEnUS: {Title: "A2", Body: "B2"}}, StartsAt: now.Add(-time.Hour), EndsAt: now.Add(time.Hour), Enabled: true, CreatedAt: now.Add(-time.Minute)},
-		},
-		deliveries: []public.DeliveryRecord{
-			{ID: public.NewDeliveryID(), Stream: public.StreamTransactional, Status: public.DeliverySent, CreatedAt: now},
-			{ID: public.NewDeliveryID(), Stream: public.StreamTransactional, Status: public.DeliveryFailed, CreatedAt: now.Add(-time.Minute)},
-		},
-		suppressions: []public.SuppressionRecord{
-			{RecipientHMAC: domain.RecipientHMAC(pepper, "a@example.com"), Reason: public.SuppressionHardBounce, CreatedAt: now},
-			{RecipientHMAC: domain.RecipientHMAC(pepper, "b@example.com"), Reason: public.SuppressionUnsubscribe, CreatedAt: now.Add(-time.Minute)},
-		},
-	}
+	pepper := notiftest.TestPepper()
+	hmacA := domain.RecipientHMAC(pepper, "a@example.com")
+	hmacB := domain.RecipientHMAC(pepper, "b@example.com")
+
+	st := notiftest.NewMemStore()
+	st.SeedAnnouncements(
+		notiftest.TestAnnouncement(public.SeverityInfo, "A1", "B1", now.Add(-time.Hour), now.Add(time.Hour), now),
+		notiftest.TestAnnouncement(public.SeverityInfo, "A2", "B2", now.Add(-time.Hour), now.Add(time.Hour), now.Add(-time.Minute)),
+	)
+	st.SeedDeliveries(
+		public.DeliveryRecord{ID: public.NewDeliveryID(), Stream: public.StreamTransactional, RecipientHMAC: hmacA, Status: public.DeliverySent, ErrorCode: "smtp.timeout", CreatedAt: now},
+		public.DeliveryRecord{ID: public.NewDeliveryID(), Stream: public.StreamTransactional, RecipientHMAC: hmacA, Status: public.DeliveryFailed, ErrorCode: "smtp.timeout", CreatedAt: now.Add(-time.Minute)},
+	)
+	st.SeedSuppressions(
+		public.SuppressionRecord{RecipientHMAC: hmacA, Reason: public.SuppressionHardBounce, CreatedAt: now},
+		public.SuppressionRecord{RecipientHMAC: hmacB, Reason: public.SuppressionHardBounce, CreatedAt: now.Add(-time.Minute)},
+	)
 
 	svc := admin.New(admin.Options{SuppressionPepper: pepper}, admin.Dependencies{
 		AdminRead:     dbtest.FakeGlobalReader(),
@@ -238,8 +157,8 @@ func TestAdminPaginatedListsAndTimeKeySuppressionCursor(t *testing.T) {
 	if err != nil || len(annPage.Items) != 1 || annPage.NextPageToken == "" {
 		t.Fatalf("unexpected annPage: %+v err=%v", annPage, err)
 	}
-	if st.lastAnnQ.LifecycleState != domain.LifecycleActive || !st.lastAnnQ.Now.Equal(now) {
-		t.Fatalf("unexpected announcements query: %+v", st.lastAnnQ)
+	if lastAnnQ := st.LastAnnouncementsQuery(); lastAnnQ.LifecycleState != domain.LifecycleActive || !lastAnnQ.Now.Equal(now) {
+		t.Fatalf("unexpected announcements query: %+v", lastAnnQ)
 	}
 
 	// 2. Deliveries pagination & time range validation.
@@ -264,7 +183,7 @@ func TestAdminPaginatedListsAndTimeKeySuppressionCursor(t *testing.T) {
 	if err != nil || len(delivPage.Items) != 1 || delivPage.NextPageToken == "" {
 		t.Fatalf("unexpected delivPage: %+v err=%v", delivPage, err)
 	}
-	if hex.EncodeToString(st.lastDelivQ.RecipientHMAC) != hex.EncodeToString(domain.RecipientHMAC(pepper, "a@example.com")) {
+	if hex.EncodeToString(st.LastDeliveriesQuery().RecipientHMAC) != hex.EncodeToString(hmacA) {
 		t.Fatal("expected recipient_email converted to HMAC")
 	}
 
@@ -285,8 +204,8 @@ func TestAdminPaginatedListsAndTimeKeySuppressionCursor(t *testing.T) {
 	}); p2Err != nil {
 		t.Fatalf("page 2 ListSuppressions: %v", p2Err)
 	}
-	if len(st.lastSupQ.CursorRecipientHMAC) == 0 || st.lastSupQ.CursorTS == nil {
-		t.Fatalf("expected decoded TimeKey cursor on page 2, got %+v", st.lastSupQ)
+	if lastSupQ := st.LastSuppressionsQuery(); len(lastSupQ.CursorRecipientHMAC) == 0 || lastSupQ.CursorTS == nil {
+		t.Fatalf("expected decoded TimeKey cursor on page 2, got %+v", lastSupQ)
 	}
 
 	// Non-hex key inside an otherwise valid TimeKey token MUST fail with CodeInvalidPageToken.
@@ -310,18 +229,17 @@ func TestListAnnouncementsLifecycleFiltersExcludeDisabledFromActiveAndSupportDis
 	t.Parallel()
 
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	en := func(title string) map[string]public.LocalizedText {
-		return map[string]public.LocalizedText{i18n.LocaleEnUS: {Title: title, Body: "Body"}}
-	}
-	activeEnabled := public.Announcement{ID: public.NewAnnouncementID(), Severity: public.SeverityInfo, Locales: en("active-enabled"), StartsAt: now.Add(-time.Hour), EndsAt: now.Add(time.Hour), Enabled: true, CreatedAt: now}
-	activeDisabled := public.Announcement{ID: public.NewAnnouncementID(), Severity: public.SeverityInfo, Locales: en("active-disabled"), StartsAt: now.Add(-time.Hour), EndsAt: now.Add(time.Hour), Enabled: false, CreatedAt: now.Add(-time.Minute)}
-	scheduledEnabled := public.Announcement{ID: public.NewAnnouncementID(), Severity: public.SeverityInfo, Locales: en("scheduled-enabled"), StartsAt: now.Add(time.Hour), EndsAt: now.Add(2 * time.Hour), Enabled: true, CreatedAt: now.Add(-2 * time.Minute)}
-	scheduledDisabled := public.Announcement{ID: public.NewAnnouncementID(), Severity: public.SeverityInfo, Locales: en("scheduled-disabled"), StartsAt: now.Add(time.Hour), EndsAt: now.Add(2 * time.Hour), Enabled: false, CreatedAt: now.Add(-3 * time.Minute)}
-	expiredEnabled := public.Announcement{ID: public.NewAnnouncementID(), Severity: public.SeverityInfo, Locales: en("expired-enabled"), StartsAt: now.Add(-2 * time.Hour), EndsAt: now.Add(-time.Hour), Enabled: true, CreatedAt: now.Add(-4 * time.Minute)}
+	activeEnabled := notiftest.TestAnnouncement(public.SeverityInfo, "active-enabled", "Body", now.Add(-time.Hour), now.Add(time.Hour), now)
+	activeDisabled := notiftest.TestAnnouncement(public.SeverityInfo, "active-disabled", "Body", now.Add(-time.Hour), now.Add(time.Hour), now.Add(-time.Minute))
+	activeDisabled.Enabled = false
+	scheduledEnabled := notiftest.TestAnnouncement(public.SeverityInfo, "scheduled-enabled", "Body", now.Add(time.Hour), now.Add(2*time.Hour), now.Add(-2*time.Minute))
+	scheduledDisabled := notiftest.TestAnnouncement(public.SeverityInfo, "scheduled-disabled", "Body", now.Add(time.Hour), now.Add(2*time.Hour), now.Add(-3*time.Minute))
+	scheduledDisabled.Enabled = false
+	expiredEnabled := notiftest.TestAnnouncement(public.SeverityInfo, "expired-enabled", "Body", now.Add(-2*time.Hour), now.Add(-time.Hour), now.Add(-4*time.Minute))
 
-	st := &fakeAdminStore{
-		announcements: []public.Announcement{activeEnabled, activeDisabled, scheduledEnabled, scheduledDisabled, expiredEnabled},
-	}
+	st := notiftest.NewMemStore()
+	st.SeedAnnouncements(activeEnabled, activeDisabled, scheduledEnabled, scheduledDisabled, expiredEnabled)
+
 	svc := admin.New(admin.Options{}, admin.Dependencies{
 		AdminRead:     dbtest.FakeGlobalReader(),
 		Store:         st,
@@ -351,34 +269,6 @@ func TestListAnnouncementsLifecycleFiltersExcludeDisabledFromActiveAndSupportDis
 	}
 }
 
-func (d *fakeBatchDispatcher) PrepareDefault(_ context.Context, msg public.DefaultEmailMessage) (jobs.BatchItem, error) {
-	if d.prepErr != nil {
-		return jobs.BatchItem{}, d.prepErr
-	}
-	d.prepared = append(d.prepared, msg)
-	return jobs.BatchItem{}, nil
-}
-
-func (d *fakeBatchDispatcher) EnqueueDefault(_ context.Context, msg public.DefaultEmailMessage) error {
-	d.batches = append(d.batches, []public.DefaultEmailMessage{msg})
-	return nil
-}
-
-func (d *fakeBatchDispatcher) EnqueueDefaultBatch(_ context.Context, msgs []public.DefaultEmailMessage) error {
-	d.batches = append(d.batches, msgs)
-	return nil
-}
-
-func (u *fakeAdminUsers) ListUsersByIDsGlobal(_ context.Context, ids []iampub.UserID) (map[iampub.UserID]iampub.User, error) {
-	out := make(map[iampub.UserID]iampub.User, len(ids))
-	for _, id := range ids {
-		if rec, ok := u.byID[id]; ok {
-			out[id] = rec
-		}
-	}
-	return out, nil
-}
-
 func TestSendOperationalNoticeValidationResolutionBatchAndAudit(t *testing.T) {
 	t.Parallel()
 
@@ -389,25 +279,25 @@ func TestSendOperationalNoticeValidationResolutionBatchAndAudit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMatcher: %v", err)
 	}
-	pepper := []byte("0123456789abcdef0123456789abcdef")
+	pepper := notiftest.TestPepper()
 	disp := &fakeBatchDispatcher{}
 	auditor := &authctxtest.FakeAdminAuditor{RequireReason: true}
 	activeUserID := uuid.NewV7()
 	deletedUserID := uuid.NewV7()
 	missingUserID := uuid.NewV7()
-	users := &fakeAdminUsers{byID: map[iampub.UserID]iampub.User{
-		iampub.UserIDFromUUID(activeUserID): {
+	users := notiftest.NewFakeDirectoryReader(
+		iampub.User{
 			ID:              iampub.UserIDFromUUID(activeUserID),
 			EmailNormalized: "alice@example.com",
 			Status:          iampub.UserActive,
 			Locale:          i18n.LocaleJaJP,
 		},
-		iampub.UserIDFromUUID(deletedUserID): {
+		iampub.User{
 			ID:              iampub.UserIDFromUUID(deletedUserID),
 			EmailNormalized: "deleted@example.com",
 			Status:          iampub.UserDeletedTombstone,
 		},
-	}}
+	)
 
 	svc := admin.New(admin.Options{SuppressionPepper: pepper}, admin.Dependencies{
 		Dispatcher:    disp,
@@ -522,42 +412,23 @@ func TestSendOperationalNoticeValidationResolutionBatchAndAudit(t *testing.T) {
 	_ = apperrtest.RequireError(t, err, apperr.KindPrecondition, public.CodePreconditionFailed)
 }
 
-func (m *recordingMetrics) RecordSuppression(_ context.Context, _, _ string) {
-	m.suppressionEvents++
-}
-
-func (f *fakeTxBatchDispatcher) EnqueuePreparedDefaultBatchTx(_ context.Context, _ db.WriteTx, items []jobs.BatchItem) error {
-	f.txBatches = append(f.txBatches, append([]jobs.BatchItem(nil), items...))
-	return nil
-}
-
 func TestAdminMutationsUseAtomicWithinAuditedGlobalTxAndRollbackOnAuditFailure(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
-	pepper := []byte("0123456789abcdef0123456789abcdef")
+	pepper := notiftest.TestPepper()
 	supHMAC := domain.RecipientHMAC(pepper, "bounced@example.com")
-	st := &fakeAdminStore{
-		suppressions: []public.SuppressionRecord{
-			{RecipientHMAC: supHMAC, Reason: public.SuppressionHardBounce, CreatedAt: now},
-		},
-	}
-	var annSnap []public.Announcement
-	var supSnap []public.SuppressionRecord
-	tx := &dbtest.FakeGlobalTransactor{
-		OnBeforeGlobalTx: func(context.Context, *db.TxOptions) error {
-			annSnap = slices.Clone(st.announcements)
-			supSnap = slices.Clone(st.suppressions)
-			return nil
-		},
-		OnGlobalRollback: func(context.Context, error) {
-			st.announcements = annSnap
-			st.suppressions = supSnap
-		},
-	}
+	st := notiftest.NewMemStore()
+	st.SeedSuppressions(public.SuppressionRecord{
+		RecipientHMAC: supHMAC,
+		Reason:        public.SuppressionHardBounce,
+		CreatedAt:     now,
+	})
+
+	tx := st.NewRollbackTransactor()
 	txAud := &authctxtest.FakeTxAdminAuditor{}
-	invalidator := &fakeBannerInvalidator{}
-	metricsRec := &recordingMetrics{}
+	invalidator := &notiftest.FakeBannerInvalidator{}
+	metricsRec := &notiftest.RecordingMetrics{}
 	disp := &fakeBatchDispatcher{}
 
 	svc := admin.New(admin.Options{SuppressionPepper: pepper}, admin.Dependencies{
@@ -574,9 +445,7 @@ func TestAdminMutationsUseAtomicWithinAuditedGlobalTxAndRollbackOnAuditFailure(t
 
 	ctx := staffCtx(t)
 	staffActor := uuid.NewV7()
-	locales := map[string]public.LocalizedText{
-		i18n.LocaleEnUS: {Title: "Maintenance", Body: "Scheduled window"},
-	}
+	locales := notiftest.TestAnnouncementLocales("Maintenance", "Scheduled window")
 
 	// 1. All 4 DB mutations commit atomically via TxAdminAuditor without calling WithAdminAuditScope.
 	created, err := svc.CreateAnnouncement(ctx, public.CreateAnnouncementInput{
@@ -631,15 +500,17 @@ func TestAdminMutationsUseAtomicWithinAuditedGlobalTxAndRollbackOnAuditFailure(t
 			t.Fatalf("txRecords[%d].Action = %q, want %q", i, txRecords[i].Action, wantAction)
 		}
 	}
-	if tx.Committed != 4 || tx.RolledBack != 0 || invalidator.count != 3 || metricsRec.suppressionEvents != 1 {
+	if tx.Committed != 4 || tx.RolledBack != 0 || invalidator.Count() != 3 || metricsRec.SuppressionEvents() != 1 {
 		t.Fatalf("unexpected commit/side-effect counts: commits=%d rollbacks=%d inv=%d supMetrics=%d",
-			tx.Committed, tx.RolledBack, invalidator.count, metricsRec.suppressionEvents)
+			tx.Committed, tx.RolledBack, invalidator.Count(), metricsRec.SuppressionEvents())
 	}
 
 	// 2. When same-tx audit persistence fails, every mutation rolls back cleanly and skips post-commit side effects.
-	st.suppressions = []public.SuppressionRecord{
-		{RecipientHMAC: supHMAC, Reason: public.SuppressionHardBounce, CreatedAt: now},
-	}
+	st.SeedSuppressions(public.SuppressionRecord{
+		RecipientHMAC: supHMAC,
+		Reason:        public.SuppressionHardBounce,
+		CreatedAt:     now,
+	})
 	auditFailErr := errors.New("audit insert failed")
 	txAud.TxErr = auditFailErr
 
@@ -653,8 +524,8 @@ func TestAdminMutationsUseAtomicWithinAuditedGlobalTxAndRollbackOnAuditFailure(t
 	}); !errors.Is(err, auditFailErr) {
 		t.Fatalf("CreateAnnouncement audit fail err = %v, want %v", err, auditFailErr)
 	}
-	if len(st.announcements) != 1 {
-		t.Fatalf("expected CreateAnnouncement rollback to keep 1 announcement, got %d", len(st.announcements))
+	if len(st.Announcements()) != 1 {
+		t.Fatalf("expected CreateAnnouncement rollback to keep 1 announcement, got %d", len(st.Announcements()))
 	}
 
 	if _, err := svc.UpdateAnnouncement(ctx, public.UpdateAnnouncementInput{
@@ -668,42 +539,45 @@ func TestAdminMutationsUseAtomicWithinAuditedGlobalTxAndRollbackOnAuditFailure(t
 	}); !errors.Is(err, auditFailErr) {
 		t.Fatalf("UpdateAnnouncement audit fail err = %v, want %v", err, auditFailErr)
 	}
-	if st.announcements[0].Enabled {
+	if st.Announcements()[0].Enabled {
 		t.Fatal("expected UpdateAnnouncement rollback to preserve enabled=false")
 	}
 
-	st.announcements[0].Enabled = true
+	reEnabled := st.Announcements()[0]
+	reEnabled.Enabled = true
+	st.SeedAnnouncements(reEnabled)
 	if _, err := svc.DisableAnnouncement(ctx, created.ID, "CHG-2003 rollback disable"); !errors.Is(err, auditFailErr) {
 		t.Fatalf("DisableAnnouncement audit fail err = %v, want %v", err, auditFailErr)
 	}
-	if !st.announcements[0].Enabled {
+	if !st.Announcements()[0].Enabled {
 		t.Fatal("expected DisableAnnouncement rollback to preserve enabled=true")
 	}
 
 	if _, err := svc.DeleteSuppression(ctx, "bounced@example.com", "", "CHG-2004 rollback delete"); !errors.Is(err, auditFailErr) {
 		t.Fatalf("DeleteSuppression audit fail err = %v, want %v", err, auditFailErr)
 	}
-	if len(st.suppressions) != 1 {
-		t.Fatalf("expected DeleteSuppression rollback to preserve suppression row, got %d", len(st.suppressions))
+	if len(st.Suppressions()) != 1 {
+		t.Fatalf("expected DeleteSuppression rollback to preserve suppression row, got %d", len(st.Suppressions()))
 	}
-	if tx.RolledBack != 4 || invalidator.count != 3 || metricsRec.suppressionEvents != 1 || txAud.FailureCalls() != 0 {
+	if tx.RolledBack != 4 || invalidator.Count() != 3 || metricsRec.SuppressionEvents() != 1 || txAud.FailureCalls() != 0 {
 		t.Fatalf("audit failure rollback violated invariants: rollbacks=%d inv=%d supMetrics=%d failRecords=%d",
-			tx.RolledBack, invalidator.count, metricsRec.suppressionEvents, txAud.FailureCalls())
+			tx.RolledBack, invalidator.Count(), metricsRec.SuppressionEvents(), txAud.FailureCalls())
 	}
 
 	// 3. When the store write itself fails inside the tx, RecordStaffAuditGlobalTx is skipped and failure audit fires best-effort.
 	txAud.TxErr = nil
 	txRecordsBeforeStoreErr := txAud.TxCalls()
-	st.writeErr = errors.New("db write error")
-	if _, err := svc.DisableAnnouncement(ctx, created.ID, "CHG-3001 db write failure"); !errors.Is(err, st.writeErr) {
-		t.Fatalf("expected store error %v, got %v", st.writeErr, err)
+	writeErr := errors.New("db write error")
+	st.SetWriteErr(writeErr)
+	if _, err := svc.DisableAnnouncement(ctx, created.ID, "CHG-3001 db write failure"); !errors.Is(err, writeErr) {
+		t.Fatalf("expected store error %v, got %v", writeErr, err)
 	}
 	failRecords := txAud.FailureInputs()
 	if txAud.TxCalls() != txRecordsBeforeStoreErr || len(failRecords) != 1 || failRecords[0].Action != "notifications.announcement.disable" {
 		t.Fatalf("expected best-effort failure audit without tx audit record, got txDelta=%d failRecords=%+v",
 			txAud.TxCalls()-txRecordsBeforeStoreErr, failRecords)
 	}
-	st.writeErr = nil
+	st.SetWriteErr(nil)
 
 	// 4. SendOperationalNotice falls back to WithAdminAuditScope when dispatcher does not support tx batching.
 	if _, err := svc.SendOperationalNotice(ctx, public.SendOperationalNoticeInput{
@@ -726,14 +600,14 @@ func TestSendOperationalNoticeUsesAtomicAuditedGlobalTxWhenTxDispatcherAvailable
 
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	auditErr := errors.New("audit insert failed")
-	st := &fakeAdminStore{}
+	st := notiftest.NewMemStore()
 	adminTx := &dbtest.FakeGlobalTransactor{}
-	invalidator := &fakeBannerInvalidator{}
+	invalidator := &notiftest.FakeBannerInvalidator{}
 	auditor := &authctxtest.FakeTxAdminAuditor{TxErr: auditErr}
 	disp := &fakeTxBatchDispatcher{}
 
 	svc := admin.New(admin.Options{
-		SuppressionPepper: []byte("0123456789abcdef0123456789abcdef"),
+		SuppressionPepper: notiftest.TestPepper(),
 	}, admin.Dependencies{
 		AdminRead:         dbtest.FakeGlobalReader(),
 		AdminWrite:        adminTx,
@@ -768,18 +642,16 @@ func TestAdminFailsClosedWhenStaffAuditorOrAdminPoolsUnconfigured(t *testing.T) 
 	t.Parallel()
 
 	now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
-	st := &fakeAdminStore{}
+	st := notiftest.NewMemStore()
 	adminTx := &dbtest.FakeGlobalTransactor{}
 	disp := &fakeBatchDispatcher{}
 	ctx := staffCtx(t)
 	staffActor := uuid.NewV7()
-	locales := map[string]public.LocalizedText{
-		i18n.LocaleEnUS: {Title: "Maintenance", Body: "Scheduled window"},
-	}
+	locales := notiftest.TestAnnouncementLocales("Maintenance", "Scheduled window")
 
 	// 1. Nil StaffAuditor MUST fail closed on every staff read and mutation (never silently default).
 	noAuditor := admin.New(admin.Options{
-		SuppressionPepper: []byte("0123456789abcdef0123456789abcdef"),
+		SuppressionPepper: notiftest.TestPepper(),
 	}, admin.Dependencies{
 		AdminRead:     dbtest.FakeGlobalReader(),
 		AdminWrite:    adminTx,
@@ -834,13 +706,13 @@ func TestAdminFailsClosedWhenStaffAuditorOrAdminPoolsUnconfigured(t *testing.T) 
 		Reason:          "audit missing test",
 	})
 	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
-	if adminTx.GlobalCalls != 0 || len(st.announcements) != 0 || len(disp.batches) != 0 {
-		t.Fatalf("nil StaffAuditor must not execute side effects: tx=%d anns=%d batches=%d", adminTx.GlobalCalls, len(st.announcements), len(disp.batches))
+	if adminTx.GlobalCalls != 0 || len(st.Announcements()) != 0 || len(disp.batches) != 0 {
+		t.Fatalf("nil StaffAuditor must not execute side effects: tx=%d anns=%d batches=%d", adminTx.GlobalCalls, len(st.Announcements()), len(disp.batches))
 	}
 
 	// 2. Nil AdminRead/AdminWrite MUST fail closed without downgrading to any tenant pool.
 	noPools := admin.New(admin.Options{
-		SuppressionPepper: []byte("0123456789abcdef0123456789abcdef"),
+		SuppressionPepper: notiftest.TestPepper(),
 	}, admin.Dependencies{
 		Store:         st,
 		StaffAuditor:  authctx.NewDefaultAdminAuditor(),

@@ -90,7 +90,7 @@ func (h *Handler) MarkInboxItemRead(
 	if err != nil {
 		return nil, err
 	}
-	itemID, err := parseInboxItemID(req.Msg.GetItemId())
+	itemID, err := parseTypedID(req.Msg.GetItemId(), fieldItemID, public.ParseInboxItemID, public.InboxItemIDFromUUID)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +130,7 @@ func (h *Handler) DeleteInboxItem(
 	if err != nil {
 		return nil, err
 	}
-	itemID, err := parseInboxItemID(req.Msg.GetItemId())
+	itemID, err := parseTypedID(req.Msg.GetItemId(), fieldItemID, public.ParseInboxItemID, public.InboxItemIDFromUUID)
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +233,7 @@ func (h *Handler) DismissAnnouncement(
 	if err != nil {
 		return nil, err
 	}
-	annID, err := parseAnnouncementID(req.Msg.GetAnnouncementId())
+	annID, err := parseTypedID(req.Msg.GetAnnouncementId(), fieldAnnouncementID, public.ParseAnnouncementID, public.AnnouncementIDFromUUID)
 	if err != nil {
 		return nil, err
 	}

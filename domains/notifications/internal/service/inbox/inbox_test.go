@@ -1,10 +1,7 @@
 package inbox_test
 
 import (
-	"context"
-	"encoding/hex"
 	"fmt"
-	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -12,7 +9,7 @@ import (
 
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/domain"
-	"github.com/felinics/memoh/v2/domains/notifications/internal/ports"
+	"github.com/felinics/memoh/v2/domains/notifications/internal/notiftest"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/service/inbox"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/templates"
 	"github.com/felinics/memoh/v2/domains/notifications/public"
@@ -20,256 +17,17 @@ import (
 	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/authctx/authctxtest"
-	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/i18n"
 	"github.com/felinics/memoh/v2/kernel/pagination"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
-type fakeInboxStore struct {
-	items             []public.InboxItem
-	byDedup           map[string]public.InboxItem
-	prefs             map[string]public.Preference
-	unsubSuppressed   map[string]bool
-	activeAnn         []public.Announcement
-	dismissals        map[string]map[public.AnnouncementID]time.Time
-	activeAnnCalls    int
-	lastInboxListArgs ports.InboxListQuery
-}
-
-type fakeUsers struct {
-	iampub.DirectoryReader
-	byID map[iampub.UserID]iampub.User
-}
-
-type fakeTeams struct {
-	summaries map[iampub.TeamID]iampub.TeamSummary
-}
-
-func newFakeInboxStore() *fakeInboxStore {
-	return &fakeInboxStore{
-		byDedup:         make(map[string]public.InboxItem),
-		prefs:           make(map[string]public.Preference),
-		unsubSuppressed: make(map[string]bool),
-		dismissals:      make(map[string]map[public.AnnouncementID]time.Time),
-	}
-}
-
-func (f *fakeInboxStore) InsertInboxItem(_ context.Context, _ db.GlobalExec, item public.InboxItem, dedupKey string) (public.InboxItem, error) {
-	if dedupKey != "" {
-		k := item.RecipientUserID.String() + "|" + dedupKey
-		if existing, ok := f.byDedup[k]; ok {
-			return existing, nil
-		}
-		f.byDedup[k] = item
-	}
-	f.items = append(f.items, item)
-	return item, nil
-}
-
-func (f *fakeInboxStore) CountUnreadInboxItems(_ context.Context, _ db.GlobalReader, userID uuid.UUID, _ *uuid.UUID) (int64, error) {
-	var c int64
-	for _, it := range f.items {
-		if it.RecipientUserID == userID && it.ReadAt == nil {
-			c++
-		}
-	}
-	return c, nil
-}
-
-func (f *fakeInboxStore) ListInboxItems(_ context.Context, _ db.GlobalReader, q ports.InboxListQuery) ([]public.InboxItem, error) {
-	f.lastInboxListArgs = q
-	var out []public.InboxItem
-	for _, it := range f.items {
-		if it.RecipientUserID != q.RecipientUserID {
-			continue
-		}
-		if q.IsRead != nil {
-			isRead := it.ReadAt != nil
-			if isRead != *q.IsRead {
-				continue
-			}
-		}
-		if q.CursorTS != nil && q.CursorID != nil {
-			if it.CreatedAt.After(*q.CursorTS) || (it.CreatedAt.Equal(*q.CursorTS) && it.ID.UUID().String() >= q.CursorID.String()) {
-				continue
-			}
-		}
-		out = append(out, it)
-		if len(out) >= int(q.PageLimit) {
-			break
-		}
-	}
-	return out, nil
-}
-
-func (f *fakeInboxStore) MarkInboxItemRead(context.Context, db.GlobalExec, uuid.UUID, public.InboxItemID, time.Time) (public.InboxItem, error) {
-	return public.InboxItem{}, nil
-}
-
-func (f *fakeInboxStore) MarkAllInboxRead(context.Context, db.GlobalExec, uuid.UUID, *uuid.UUID, time.Time) (int64, error) {
-	return 0, nil
-}
-
-func (f *fakeInboxStore) DeleteInboxItem(context.Context, db.GlobalExec, uuid.UUID, public.InboxItemID) (bool, error) {
-	return true, nil
-}
-
-func pk(userID, scopeID uuid.UUID, cat public.Category) string {
-	return userID.String() + "|" + scopeID.String() + "|" + string(cat)
-}
-
-func (f *fakeInboxStore) ListPreferences(_ context.Context, _ db.GlobalReader, userID, scopeTeamID uuid.UUID) ([]public.Preference, error) {
-	var out []public.Preference
-	for _, p := range f.prefs {
-		if p.UserID != userID {
-			continue
-		}
-		if domain.ScopeTeamUUID(p.ScopeTeamID) != scopeTeamID {
-			continue
-		}
-		cp := p
-		cp.Channels = maps.Clone(p.Channels)
-		out = append(out, cp)
-	}
-	return out, nil
-}
-
-func (f *fakeInboxStore) GetPreference(_ context.Context, _ db.GlobalReader, userID, scopeTeamID uuid.UUID, cat public.Category) (public.Preference, bool, error) {
-	p, ok := f.prefs[pk(userID, scopeTeamID, cat)]
-	if ok {
-		p.Channels = maps.Clone(p.Channels)
-	}
-	return p, ok, nil
-}
-
-func (f *fakeInboxStore) GetEffectivePreference(ctx context.Context, r db.GlobalReader, userID, scopeTeamID uuid.UUID, cat public.Category) (public.Preference, bool, error) {
-	if scopeTeamID != uuid.Nil() {
-		if p, ok, err := f.GetPreference(ctx, r, userID, scopeTeamID, cat); ok || err != nil {
-			return p, ok, err
-		}
-	}
-	return f.GetPreference(ctx, r, userID, uuid.Nil(), cat)
-}
-
-func (f *fakeInboxStore) UpsertPreference(_ context.Context, _ db.GlobalExec, userID, scopeTeamID uuid.UUID, cat public.Category, channels map[string]bool, now time.Time) (public.Preference, error) {
-	var scopePtr *uuid.UUID
-	if scopeTeamID != uuid.Nil() {
-		cp := scopeTeamID
-		scopePtr = &cp
-	}
-	p := public.Preference{
-		UserID:      userID,
-		ScopeTeamID: scopePtr,
-		Category:    cat,
-		Channels:    maps.Clone(channels),
-		UpdatedAt:   now,
-	}
-	f.prefs[pk(userID, scopeTeamID, cat)] = p
-	return p, nil
-}
-
-func (f *fakeInboxStore) DeletePreference(_ context.Context, _ db.GlobalExec, userID, scopeTeamID uuid.UUID, cat public.Category) (bool, error) {
-	key := pk(userID, scopeTeamID, cat)
-	if _, exists := f.prefs[key]; !exists {
-		return false, nil
-	}
-	delete(f.prefs, key)
-	return true, nil
-}
-
-func (f *fakeInboxStore) DeleteScopePreferences(_ context.Context, _ db.GlobalExec, userID, scopeTeamID uuid.UUID) (int64, error) {
-	var deleted int64
-	for k, p := range f.prefs {
-		if p.UserID == userID && domain.ScopeTeamUUID(p.ScopeTeamID) == scopeTeamID {
-			delete(f.prefs, k)
-			deleted++
-		}
-	}
-	return deleted, nil
-}
-
-func (f *fakeInboxStore) DeleteUnsubscribeSuppression(_ context.Context, _ db.GlobalExec, recipientHMAC []byte) (bool, error) {
-	k := hex.EncodeToString(recipientHMAC)
-	if !f.unsubSuppressed[k] {
-		return false, nil
-	}
-	delete(f.unsubSuppressed, k)
-	return true, nil
-}
-
-func (f *fakeInboxStore) ListActiveAnnouncements(_ context.Context, _ db.GlobalReader, _ time.Time, _ int32) ([]public.Announcement, error) {
-	f.activeAnnCalls++
-	return f.activeAnn, nil
-}
-
-func (f *fakeInboxStore) AnnouncementExists(_ context.Context, _ db.GlobalReader, id public.AnnouncementID) (bool, error) {
-	for _, ann := range f.activeAnn {
-		if ann.ID == id {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-func (f *fakeInboxStore) UpsertAnnouncementDismissal(_ context.Context, _ db.GlobalExec, userID uuid.UUID, id public.AnnouncementID, dismissedAt time.Time) error {
-	uKey := userID.String()
-	if f.dismissals[uKey] == nil {
-		f.dismissals[uKey] = make(map[public.AnnouncementID]time.Time)
-	}
-	if _, exists := f.dismissals[uKey][id]; !exists {
-		f.dismissals[uKey][id] = dismissedAt
-	}
-	return nil
-}
-
-func (f *fakeInboxStore) ListDismissedAnnouncementIDs(_ context.Context, _ db.GlobalReader, userID uuid.UUID, ids []public.AnnouncementID) ([]public.AnnouncementID, error) {
-	userMap := f.dismissals[userID.String()]
-	out := make([]public.AnnouncementID, 0, len(ids))
-	for _, id := range ids {
-		if _, ok := userMap[id]; ok {
-			out = append(out, id)
-		}
-	}
-	return out, nil
-}
-
-func (u *fakeUsers) GetUserByIDGlobal(_ context.Context, id iampub.UserID) (iampub.User, error) {
-	if rec, ok := u.byID[id]; ok {
-		return rec, nil
-	}
-	return iampub.User{}, apperr.New(apperr.KindNotFound, "iam.not_found", "not found")
-}
-
-func (t *fakeTeams) GetTeamSummary(_ context.Context, teamID iampub.TeamID) (iampub.TeamSummary, error) {
-	if s, ok := t.summaries[teamID]; ok {
-		return s, nil
-	}
-	return iampub.TeamSummary{}, apperr.New(apperr.KindNotFound, "iam.team_not_found", "not found")
-}
-
-func (t *fakeTeams) GetTeamByIDGlobal(context.Context, iampub.TeamID) (iampub.Team, error) {
-	return iampub.Team{}, nil
-}
-
-func (t *fakeTeams) ListTeamsByIDsGlobal(context.Context, []iampub.TeamID) (map[iampub.TeamID]iampub.Team, error) {
-	return map[iampub.TeamID]iampub.Team{}, nil
-}
-
-func (t *fakeTeams) GetTeamPrimaryOwner(context.Context, iampub.TeamID) (iampub.UserID, error) {
-	return iampub.UserID{}, nil
-}
-
-func (t *fakeTeams) ListOwnedActiveTeams(context.Context, iampub.UserID) ([]iampub.Team, error) {
-	return nil, nil
-}
-
 func TestInAppPreferenceEnforcementAndDedupKeyIdempotency(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	st := newFakeInboxStore()
+	st := notiftest.NewMemStore()
 	rend, err := templates.NewRenderer(templates.Options{})
 	if err != nil {
 		t.Fatalf("NewRenderer: %v", err)
@@ -303,8 +61,8 @@ func TestInAppPreferenceEnforcementAndDedupKeyIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateInboxItem skipped: %v", err)
 	}
-	if !skipped.ID.IsZero() || len(st.items) != 0 {
-		t.Fatalf("expected inbox item to be skipped when in_app=false, got %+v items=%d", skipped, len(st.items))
+	if !skipped.ID.IsZero() || len(st.InboxItems()) != 0 {
+		t.Fatalf("expected inbox item to be skipped when in_app=false, got %+v items=%d", skipped, len(st.InboxItems()))
 	}
 	if got := bag.Snapshot()["skip_reason"]; got != "in_app_preference_disabled" {
 		t.Fatalf("skip_reason = %q, want in_app_preference_disabled", got)
@@ -330,8 +88,8 @@ func TestInAppPreferenceEnforcementAndDedupKeyIdempotency(t *testing.T) {
 		Mandatory:       true,
 		DedupKey:        "alert:dedup:1",
 	})
-	if err != nil || second.ID != first.ID || len(st.items) != 1 {
-		t.Fatalf("expected DedupKey idempotency returning same ID %s, got %s count=%d err=%v", first.ID, second.ID, len(st.items), err)
+	if err != nil || second.ID != first.ID || len(st.InboxItems()) != 1 {
+		t.Fatalf("expected DedupKey idempotency returning same ID %s, got %s count=%d err=%v", first.ID, second.ID, len(st.InboxItems()), err)
 	}
 }
 
@@ -339,32 +97,34 @@ func TestPreferencesTeamMembershipInheritanceAndUnsubscribeClear(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	pepper := []byte("0123456789abcdef0123456789abcdef")
-	st := newFakeInboxStore()
+	pepper := notiftest.TestPepper()
+	st := notiftest.NewMemStore()
 	userID := uuid.NewV7()
 	memberTeamID := uuid.NewV7()
 	foreignTeamID := uuid.NewV7()
 	otherOwnerID := uuid.NewV7()
 
 	emailHMAC := domain.RecipientHMAC(pepper, "alice@example.com")
-	st.unsubSuppressed[hex.EncodeToString(emailHMAC)] = true
+	st.SeedSuppressions(public.SuppressionRecord{
+		RecipientHMAC: emailHMAC,
+		Reason:        public.SuppressionUnsubscribe,
+		CreatedAt:     now,
+	})
 
-	users := &fakeUsers{byID: map[iampub.UserID]iampub.User{
-		iampub.UserIDFromUUID(userID): {
-			ID:              iampub.UserIDFromUUID(userID),
-			EmailNormalized: "alice@example.com",
-		},
-	}}
-	teams := &fakeTeams{summaries: map[iampub.TeamID]iampub.TeamSummary{
-		iampub.TeamIDFromUUID(memberTeamID): {
+	users := notiftest.NewFakeDirectoryReader(iampub.User{
+		ID:              iampub.UserIDFromUUID(userID),
+		EmailNormalized: "alice@example.com",
+	})
+	teams := notiftest.NewFakeTeamReader(
+		iampub.TeamSummary{
 			Team:         iampub.Team{ID: iampub.TeamIDFromUUID(memberTeamID), Status: iampub.TeamActive},
 			PrimaryOwner: iampub.UserIDFromUUID(userID),
 		},
-		iampub.TeamIDFromUUID(foreignTeamID): {
+		iampub.TeamSummary{
 			Team:         iampub.Team{ID: iampub.TeamIDFromUUID(foreignTeamID), Status: iampub.TeamActive},
 			PrimaryOwner: iampub.UserIDFromUUID(otherOwnerID),
 		},
-	}}
+	)
 
 	svc := inbox.New(inbox.Options{SuppressionPepper: pepper}, inbox.Dependencies{
 		GlobalTx:   &dbtest.FakeGlobalTransactor{},
@@ -419,7 +179,7 @@ func TestPreferencesTeamMembershipInheritanceAndUnsubscribeClear(t *testing.T) {
 	if err != nil {
 		t.Fatalf("team UpdatePreferences re-enable email: %v", err)
 	}
-	if st.unsubSuppressed[hex.EncodeToString(emailHMAC)] {
+	if st.HasSuppression(emailHMAC) {
 		t.Fatal("expected UNSUBSCRIBE suppression to be cleared when user re-enables email")
 	}
 	for _, c := range updatedView.Categories {
@@ -449,7 +209,7 @@ func TestUpdatePreferencesRejectsFabricatedKeysAndSupportsPerCategoryReset(t *te
 	t.Parallel()
 
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	st := newFakeInboxStore()
+	st := notiftest.NewMemStore()
 	userID := uuid.NewV7()
 	teamID := uuid.NewV7()
 	svc := inbox.New(inbox.Options{}, inbox.Dependencies{
@@ -513,20 +273,10 @@ func TestDismissAnnouncementIdempotencyAndCachedActiveFiltering(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	st := newFakeInboxStore()
-	ann1 := public.Announcement{
-		ID:       public.NewAnnouncementID(),
-		Severity: public.SeverityWarning,
-		Locales:  map[string]public.LocalizedText{i18n.LocaleEnUS: {Title: "Banner 1", Body: "Body 1"}},
-		Enabled:  true,
-	}
-	ann2 := public.Announcement{
-		ID:       public.NewAnnouncementID(),
-		Severity: public.SeverityInfo,
-		Locales:  map[string]public.LocalizedText{i18n.LocaleEnUS: {Title: "Banner 2", Body: "Body 2"}},
-		Enabled:  true,
-	}
-	st.activeAnn = []public.Announcement{ann1, ann2}
+	st := notiftest.NewMemStore()
+	ann1 := notiftest.TestAnnouncement(public.SeverityWarning, "Banner 1", "Body 1", time.Time{}, time.Time{}, now)
+	ann2 := notiftest.TestAnnouncement(public.SeverityInfo, "Banner 2", "Body 2", time.Time{}, time.Time{}, now)
+	st.SeedAnnouncements(ann1, ann2)
 
 	// Enable banner cache (5s TTL) to verify per-user dismissal filtering never leaks across users or gets stale!
 	svc := inbox.New(inbox.Options{AnnouncementCacheTTL: 5 * time.Second}, inbox.Dependencies{
@@ -573,8 +323,8 @@ func TestDismissAnnouncementIdempotencyAndCachedActiveFiltering(t *testing.T) {
 	if err != nil || len(anonAfter) != 2 {
 		t.Fatalf("anonymous ListActiveAnnouncements after dismissal = (%d, %v), want 2", len(anonAfter), err)
 	}
-	if st.activeAnnCalls != 1 {
-		t.Fatalf("expected site-wide banner cache to serve all 4 calls from 1 DB fetch, got %d", st.activeAnnCalls)
+	if calls := st.ActiveAnnouncementCalls(); calls != 1 {
+		t.Fatalf("expected site-wide banner cache to serve all 4 calls from 1 DB fetch, got %d", calls)
 	}
 }
 
@@ -582,16 +332,16 @@ func TestAnnouncementCacheDisabledAtZeroAndPagination(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	st := newFakeInboxStore()
-	st.activeAnn = []public.Announcement{{
+	st := notiftest.NewMemStore()
+	st.SeedAnnouncements(public.Announcement{
 		ID:       public.NewAnnouncementID(),
 		Severity: public.SeverityInfo,
 		Locales: map[string]public.LocalizedText{
 			i18n.LocaleEnUS: {Title: "Hello", Body: "World"},
-			i18n.LocaleZhCN: {Title: "你好", Body: "世界"},
+			i18n.LocaleZhCN: {Title: "Localized Title", Body: "Localized Body"},
 		},
 		Enabled: true,
-	}}
+	})
 
 	// AnnouncementCacheTTL == 0 MUST disable caching (never silently overwritten to 5s).
 	svc := inbox.New(inbox.Options{AnnouncementCacheTTL: 0}, inbox.Dependencies{
@@ -603,14 +353,14 @@ func TestAnnouncementCacheDisabledAtZeroAndPagination(t *testing.T) {
 	})
 	zhCtx := i18n.WithLocale(t.Context(), i18n.LocaleZhCN)
 	out1, err := svc.ListActiveAnnouncements(zhCtx)
-	if err != nil || len(out1) != 1 || out1[0].Title != "你好" {
+	if err != nil || len(out1) != 1 || out1[0].Title != "Localized Title" || out1[0].ResolvedLocale != i18n.LocaleZhCN {
 		t.Fatalf("unexpected localized announcement: %+v err=%v", out1, err)
 	}
 	if _, secErr := svc.ListActiveAnnouncements(zhCtx); secErr != nil {
 		t.Fatalf("second ListActiveAnnouncements: %v", secErr)
 	}
-	if st.activeAnnCalls != 2 {
-		t.Fatalf("activeAnnCalls = %d, want 2 when AnnouncementCacheTTL == 0", st.activeAnnCalls)
+	if calls := st.ActiveAnnouncementCalls(); calls != 2 {
+		t.Fatalf("activeAnnCalls = %d, want 2 when AnnouncementCacheTTL == 0", calls)
 	}
 
 	// Paginated ListInboxItems with tri-state is_read and cursor.
@@ -618,11 +368,11 @@ func TestAnnouncementCacheDisabledAtZeroAndPagination(t *testing.T) {
 	t1 := now
 	t2 := now.Add(-time.Minute)
 	t3 := now.Add(-2 * time.Minute)
-	st.items = []public.InboxItem{
-		{ID: public.NewInboxItemID(), RecipientUserID: uid, Category: public.CategoryTeam, Severity: public.SeverityInfo, CreatedAt: t1},
-		{ID: public.NewInboxItemID(), RecipientUserID: uid, Category: public.CategoryTeam, Severity: public.SeverityInfo, CreatedAt: t2},
-		{ID: public.NewInboxItemID(), RecipientUserID: uid, Category: public.CategoryTeam, Severity: public.SeverityInfo, CreatedAt: t3},
-	}
+	st.SeedInboxItems(
+		public.InboxItem{ID: public.NewInboxItemID(), RecipientUserID: uid, Category: public.CategoryTeam, Severity: public.SeverityInfo, CreatedAt: t1},
+		public.InboxItem{ID: public.NewInboxItemID(), RecipientUserID: uid, Category: public.CategoryTeam, Severity: public.SeverityInfo, CreatedAt: t2},
+		public.InboxItem{ID: public.NewInboxItemID(), RecipientUserID: uid, Category: public.CategoryTeam, Severity: public.SeverityInfo, CreatedAt: t3},
+	)
 	isUnread := false
 	page1, err := svc.ListInboxItems(t.Context(), public.ListInboxItemsParams{
 		RecipientUserID: uid,

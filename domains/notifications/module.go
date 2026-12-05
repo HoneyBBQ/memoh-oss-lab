@@ -113,6 +113,22 @@ type Module struct {
 	now      func() time.Time
 }
 
+type serviceWiring struct {
+	cfg           Config
+	deps          Dependencies
+	localeMatcher *i18n.Matcher
+	categories    *notifspi.CategoryRegistry
+	emailProv     notifspi.EmailProvider
+	renderer      *templates.Renderer
+	store         *store.Store
+	metrics       *metrics.Recorder
+	globalTx      db.GlobalTransactor
+	globalExec    db.GlobalExec
+	globalRead    db.GlobalReader
+	actorRead     db.ActorReadRunner
+	pepper        []byte
+}
+
 // New constructs the notifications Module from cfg and standardized cross-domain Dependencies.
 func New(cfg Config, deps Dependencies) *Module {
 	cfg = normalizeModuleConfig(cfg)
@@ -139,9 +155,22 @@ func New(cfg Config, deps Dependencies) *Module {
 		DisableStateGauges: deps.DisableStateMetrics,
 	})
 
-	emailSvc, inboxSvc, eventsSvc, adminSvc := buildDomainServices(
-		cfg, deps, localeMatcher, categories, emailProv, renderer, st, metricsRec, globalTx, globalExec, globalRead, actorRead,
-	)
+	wiring := serviceWiring{
+		cfg:           cfg,
+		deps:          deps,
+		localeMatcher: localeMatcher,
+		categories:    categories,
+		emailProv:     emailProv,
+		renderer:      renderer,
+		store:         st,
+		metrics:       metricsRec,
+		globalTx:      globalTx,
+		globalExec:    globalExec,
+		globalRead:    globalRead,
+		actorRead:     actorRead,
+		pepper:        []byte(cfg.SuppressionPepper.ExposeSecret()),
+	}
+	emailSvc, inboxSvc, eventsSvc, adminSvc := wiring.buildServices()
 
 	return &Module{
 		cfg:      cfg,
@@ -376,86 +405,108 @@ func splitPoolHandles(pool *db.Pool) (db.GlobalTransactor, db.GlobalExec, db.Glo
 	return pool, pool, pool, pool
 }
 
-func buildDomainServices(
-	cfg Config,
-	deps Dependencies,
-	localeMatcher *i18n.Matcher,
-	categories *notifspi.CategoryRegistry,
-	emailProv notifspi.EmailProvider,
-	renderer *templates.Renderer,
-	st *store.Store,
-	metricsRec *metrics.Recorder,
-	globalTx db.GlobalTransactor,
-	globalExec db.GlobalExec,
-	globalRead db.GlobalReader,
-	actorRead db.ActorReadRunner,
-) (*email.Service, *inbox.Service, *notifevents.Service, *admin.Service) {
-	pepper := []byte(cfg.SuppressionPepper.ExposeSecret())
-	emailSvc := buildEmailService(cfg, deps, localeMatcher, categories, emailProv, renderer, st, metricsRec, globalTx, globalExec, globalRead, actorRead, pepper)
-	inboxSvc := buildInboxService(cfg, deps, localeMatcher, categories, renderer, st, metricsRec, globalTx, globalRead, actorRead, pepper)
-	eventsSvc := notifevents.New(notifevents.Options{
-		SecurityAlertTTL: cfg.SecurityAlertTTL,
-	}, notifevents.Dependencies{
-		GlobalTx:      globalTx,
-		Store:         st,
-		Email:         emailSvc,
-		Inbox:         inboxSvc,
-		Users:         deps.Users,
-		Waitlist:      deps.Waitlist,
-		LocaleMatcher: localeMatcher,
-		Now:           deps.Now,
-	})
-	adminSvc := buildAdminService(cfg, deps, localeMatcher, st, emailSvc, metricsRec, inboxSvc, pepper)
+func (w serviceWiring) buildServices() (*email.Service, *inbox.Service, *notifevents.Service, *admin.Service) {
+	emailSvc := w.buildEmailService()
+	inboxSvc := w.buildInboxService()
+	eventsSvc := w.buildEventsService(emailSvc, inboxSvc)
+	adminSvc := w.buildAdminService(emailSvc, inboxSvc)
 	return emailSvc, inboxSvc, eventsSvc, adminSvc
 }
 
-func buildEmailService(
-	cfg Config,
-	deps Dependencies,
-	localeMatcher *i18n.Matcher,
-	categories *notifspi.CategoryRegistry,
-	emailProv notifspi.EmailProvider,
-	renderer *templates.Renderer,
-	st *store.Store,
-	metricsRec *metrics.Recorder,
-	globalTx db.GlobalTransactor,
-	globalExec db.GlobalExec,
-	globalRead db.GlobalReader,
-	actorRead db.ActorReadRunner,
-	pepper []byte,
-) *email.Service {
+func (w serviceWiring) buildEmailService() *email.Service {
 	return email.New(email.Options{
-		StreamSenders:                maps.Clone(cfg.StreamSenders),
-		PublicBaseURL:                cfg.PublicBaseURL,
-		FrontendBaseURL:              cfg.FrontendBaseURL,
-		SuppressionPepper:            pepper,
-		UnsubscribeSecret:            []byte(cfg.UnsubscribeSecret.ExposeSecret()),
-		UnsubscribeTokenTTL:          cfg.UnsubscribeTokenTTL,
-		DedupLeaseTTL:                cfg.DedupLeaseTTL,
-		DedupRetention:               cfg.DedupRetention,
-		DeliveryRetention:            cfg.DeliveryRetention,
-		HardBounceProbeEligibility:   cfg.HardBounceProbeEligibility,
-		HardBounceProbeInterval:      cfg.HardBounceProbeInterval,
-		UnsubscribeRateLimitPerIP:    cfg.UnsubscribeRateLimitPerIP,
-		UnsubscribeRateLimitPerToken: cfg.UnsubscribeRateLimitPerToken,
-		ProviderName:                 strings.ToLower(strings.TrimSpace(cfg.Provider)),
+		StreamSenders:                maps.Clone(w.cfg.StreamSenders),
+		PublicBaseURL:                w.cfg.PublicBaseURL,
+		FrontendBaseURL:              w.cfg.FrontendBaseURL,
+		SuppressionPepper:            w.pepper,
+		UnsubscribeSecret:            []byte(w.cfg.UnsubscribeSecret.ExposeSecret()),
+		UnsubscribeTokenTTL:          w.cfg.UnsubscribeTokenTTL,
+		DedupLeaseTTL:                w.cfg.DedupLeaseTTL,
+		DedupRetention:               w.cfg.DedupRetention,
+		DeliveryRetention:            w.cfg.DeliveryRetention,
+		HardBounceProbeEligibility:   w.cfg.HardBounceProbeEligibility,
+		HardBounceProbeInterval:      w.cfg.HardBounceProbeInterval,
+		UnsubscribeRateLimitPerIP:    w.cfg.UnsubscribeRateLimitPerIP,
+		UnsubscribeRateLimitPerToken: w.cfg.UnsubscribeRateLimitPerToken,
+		ProviderName:                 strings.ToLower(strings.TrimSpace(w.cfg.Provider)),
 	}, email.Dependencies{
-		AdminWriter:       deps.AdminWriter,
-		GlobalTx:          globalTx,
-		ActorRead:         actorRead,
-		GlobalExec:        globalExec,
-		GlobalRead:        globalRead,
-		Store:             st,
-		Enqueuer:          deps.Jobs,
-		Provider:          emailProv,
-		Templates:         renderer,
-		Categories:        categories,
-		Metrics:           metricsRec,
-		Limiter:           deps.Limiter,
-		LocaleMatcher:     localeMatcher,
-		JobPayloadKeyring: buildJobPayloadKeyring(cfg),
-		Logger:            deps.Logger,
-		Now:               deps.Now,
+		AdminWriter:       w.deps.AdminWriter,
+		GlobalTx:          w.globalTx,
+		ActorRead:         w.actorRead,
+		GlobalExec:        w.globalExec,
+		GlobalRead:        w.globalRead,
+		Store:             w.store,
+		Enqueuer:          w.deps.Jobs,
+		Provider:          w.emailProv,
+		Templates:         w.renderer,
+		Categories:        w.categories,
+		Metrics:           w.metrics,
+		Limiter:           w.deps.Limiter,
+		LocaleMatcher:     w.localeMatcher,
+		JobPayloadKeyring: buildJobPayloadKeyring(w.cfg),
+		Logger:            w.deps.Logger,
+		Now:               w.deps.Now,
+	})
+}
+
+func (w serviceWiring) buildInboxService() *inbox.Service {
+	return inbox.New(inbox.Options{
+		DefaultPageSize:        w.cfg.DefaultPageSize,
+		MaxPageSize:            w.cfg.MaxPageSize,
+		AnnouncementCacheTTL:   w.cfg.AnnouncementCacheTTL,
+		MaxActiveAnnouncements: w.cfg.MaxActiveAnnouncements,
+		SuppressionPepper:      w.pepper,
+	}, inbox.Dependencies{
+		GlobalTx:      w.globalTx,
+		ActorRead:     w.actorRead,
+		GlobalRead:    w.globalRead,
+		AdminRead:     w.deps.AdminReader,
+		Store:         w.store,
+		Templates:     w.renderer,
+		Categories:    w.categories,
+		Metrics:       w.metrics,
+		LocaleMatcher: w.localeMatcher,
+		Users:         w.deps.Users,
+		Teams:         w.deps.Teams,
+		Now:           w.deps.Now,
+	})
+}
+
+func (w serviceWiring) buildEventsService(emailSvc notifevents.EmailSender, inboxSvc notifevents.InboxCreator) *notifevents.Service {
+	return notifevents.New(notifevents.Options{
+		SecurityAlertTTL: w.cfg.SecurityAlertTTL,
+	}, notifevents.Dependencies{
+		GlobalTx:      w.globalTx,
+		Store:         w.store,
+		Email:         emailSvc,
+		Inbox:         inboxSvc,
+		Users:         w.deps.Users,
+		Waitlist:      w.deps.Waitlist,
+		LocaleMatcher: w.localeMatcher,
+		Now:           w.deps.Now,
+	})
+}
+
+func (w serviceWiring) buildAdminService(dispatcher public.DefaultDispatcher, bannerInvalidator admin.BannerInvalidator) *admin.Service {
+	auditor := w.deps.StaffAuditor
+	if auditor == nil {
+		auditor = w.deps.Extension.StaffAuditor
+	}
+	return admin.New(admin.Options{
+		DefaultPageSize:   w.cfg.DefaultPageSize,
+		MaxPageSize:       w.cfg.MaxPageSize,
+		SuppressionPepper: w.pepper,
+	}, admin.Dependencies{
+		AdminRead:         w.deps.AdminReader,
+		AdminWrite:        w.deps.AdminWriter,
+		Store:             w.store,
+		Dispatcher:        dispatcher,
+		Users:             w.deps.Users,
+		StaffAuditor:      auditor,
+		Metrics:           w.metrics,
+		BannerInvalidator: bannerInvalidator,
+		LocaleMatcher:     w.localeMatcher,
+		Now:               w.deps.Now,
 	})
 }
 
@@ -483,71 +534,4 @@ func buildJobPayloadKeyring(cfg Config) *kcrypto.Keyring {
 		panic(fmt.Sprintf("notifications: build job payload keyring: %v", err))
 	}
 	return kr
-}
-
-func buildInboxService(
-	cfg Config,
-	deps Dependencies,
-	localeMatcher *i18n.Matcher,
-	categories *notifspi.CategoryRegistry,
-	renderer *templates.Renderer,
-	st *store.Store,
-	metricsRec *metrics.Recorder,
-	globalTx db.GlobalTransactor,
-	globalRead db.GlobalReader,
-	actorRead db.ActorReadRunner,
-	pepper []byte,
-) *inbox.Service {
-	return inbox.New(inbox.Options{
-		DefaultPageSize:        cfg.DefaultPageSize,
-		MaxPageSize:            cfg.MaxPageSize,
-		AnnouncementCacheTTL:   cfg.AnnouncementCacheTTL,
-		MaxActiveAnnouncements: cfg.MaxActiveAnnouncements,
-		SuppressionPepper:      pepper,
-	}, inbox.Dependencies{
-		GlobalTx:      globalTx,
-		ActorRead:     actorRead,
-		GlobalRead:    globalRead,
-		AdminRead:     deps.AdminReader,
-		Store:         st,
-		Templates:     renderer,
-		Categories:    categories,
-		Metrics:       metricsRec,
-		LocaleMatcher: localeMatcher,
-		Users:         deps.Users,
-		Teams:         deps.Teams,
-		Now:           deps.Now,
-	})
-}
-
-func buildAdminService(
-	cfg Config,
-	deps Dependencies,
-	localeMatcher *i18n.Matcher,
-	st *store.Store,
-	dispatcher public.DefaultDispatcher,
-	metricsRec *metrics.Recorder,
-	bannerInvalidator admin.BannerInvalidator,
-	pepper []byte,
-) *admin.Service {
-	auditor := deps.StaffAuditor
-	if auditor == nil {
-		auditor = deps.Extension.StaffAuditor
-	}
-	return admin.New(admin.Options{
-		DefaultPageSize:   cfg.DefaultPageSize,
-		MaxPageSize:       cfg.MaxPageSize,
-		SuppressionPepper: pepper,
-	}, admin.Dependencies{
-		AdminRead:         deps.AdminReader,
-		AdminWrite:        deps.AdminWriter,
-		Store:             st,
-		Dispatcher:        dispatcher,
-		Users:             deps.Users,
-		StaffAuditor:      auditor,
-		Metrics:           metricsRec,
-		BannerInvalidator: bannerInvalidator,
-		LocaleMatcher:     localeMatcher,
-		Now:               deps.Now,
-	})
 }

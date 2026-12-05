@@ -1,6 +1,7 @@
 package domain_test
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -368,5 +369,93 @@ func TestInboxItemSuppressionAndFilterValidators(t *testing.T) {
 	}
 	if _, badErr := domain.NormalizeSuppressionReasonFilter([]public.SuppressionReason{"BOGUS"}); badErr == nil {
 		t.Fatal("expected invalid suppression reason filter error")
+	}
+}
+
+func TestResolveEffectiveChannelInheritanceFallbackAndErrors(t *testing.T) {
+	t.Parallel()
+
+	catReg, err := domain.NewCategoryRegistry(notifspi.CategorySpec{
+		Category:            "CUSTOM_DIGEST",
+		DefaultEmailEnabled: false,
+		DefaultInAppEnabled: true,
+	})
+	if err != nil {
+		t.Fatalf("NewCategoryRegistry: %v", err)
+	}
+	teamID := uuid.NewV7()
+
+	// 1. No persisted preference falls back to category default.
+	got, err := domain.ResolveEffectiveChannel(
+		catReg, "CUSTOM_DIGEST", public.ChannelEmail, &teamID,
+		func(uuid.UUID) (public.Preference, bool, error) { return public.Preference{}, false, nil },
+		func() (public.Preference, bool, error) {
+			t.Fatal("unexpected global fallback")
+			return public.Preference{}, false, nil
+		},
+	)
+	if err != nil || got {
+		t.Fatalf("no row default = (%v, %v), want (false, nil)", got, err)
+	}
+
+	// 2. Team row explicitly sets channel -> returns team value without calling loadGlobal.
+	got, err = domain.ResolveEffectiveChannel(
+		catReg, "CUSTOM_DIGEST", public.ChannelEmail, &teamID,
+		func(scopeID uuid.UUID) (public.Preference, bool, error) {
+			if scopeID != teamID {
+				t.Fatalf("scopeID = %s, want %s", scopeID, teamID)
+			}
+			return public.Preference{ScopeTeamID: &teamID, Channels: map[string]bool{public.ChannelEmail: true}}, true, nil
+		},
+		func() (public.Preference, bool, error) {
+			t.Fatal("unexpected global fallback")
+			return public.Preference{}, false, nil
+		},
+	)
+	if err != nil || !got {
+		t.Fatalf("team override = (%v, %v), want (true, nil)", got, err)
+	}
+
+	// 3. Team row omits channel -> falls back to global row before category default.
+	globalCalled := false
+	got, err = domain.ResolveEffectiveChannel(
+		catReg, public.CategoryTeam, public.ChannelEmail, &teamID,
+		func(uuid.UUID) (public.Preference, bool, error) {
+			return public.Preference{ScopeTeamID: &teamID, Channels: map[string]bool{public.ChannelInApp: false}}, true, nil
+		},
+		func() (public.Preference, bool, error) {
+			globalCalled = true
+			return public.Preference{Channels: map[string]bool{public.ChannelEmail: false}}, true, nil
+		},
+	)
+	if err != nil || got || !globalCalled {
+		t.Fatalf("team->global fallback = (%v, %v, globalCalled=%v), want (false, nil, true)", got, err, globalCalled)
+	}
+
+	// 4. Error propagation from loadEffective and loadGlobal.
+	sentinel := errors.New("store read error")
+	if _, err := domain.ResolveEffectiveChannel(
+		catReg, public.CategoryTeam, public.ChannelInApp, &teamID,
+		func(uuid.UUID) (public.Preference, bool, error) { return public.Preference{}, false, sentinel },
+		nil,
+	); !errors.Is(err, sentinel) {
+		t.Fatalf("loadEffective err = %v, want %v", err, sentinel)
+	}
+	if _, err := domain.ResolveEffectiveChannel(
+		catReg, public.CategoryTeam, public.ChannelInApp, &teamID,
+		func(uuid.UUID) (public.Preference, bool, error) {
+			return public.Preference{ScopeTeamID: &teamID, Channels: map[string]bool{public.ChannelEmail: true}}, true, nil
+		},
+		func() (public.Preference, bool, error) { return public.Preference{}, false, sentinel },
+	); !errors.Is(err, sentinel) {
+		t.Fatalf("loadGlobal err = %v, want %v", err, sentinel)
+	}
+
+	// 5. DefaultChannelsForCategory returns defaults for registered and unregistered categories.
+	if ch := domain.DefaultChannelsForCategory(catReg, "CUSTOM_DIGEST"); ch[public.ChannelEmail] || !ch[public.ChannelInApp] {
+		t.Fatalf("unexpected CUSTOM_DIGEST defaults: %+v", ch)
+	}
+	if ch := domain.DefaultChannelsForCategory(catReg, "UNKNOWN"); !ch[public.ChannelEmail] || !ch[public.ChannelInApp] {
+		t.Fatalf("unexpected UNKNOWN defaults: %+v", ch)
 	}
 }

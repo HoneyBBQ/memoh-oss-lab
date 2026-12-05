@@ -80,7 +80,7 @@ func (a *adminHandler) UpdateAnnouncement(
 	ctx context.Context,
 	req *connect.Request[notificationsadminv1.UpdateAnnouncementRequest],
 ) (*connect.Response[notificationsadminv1.UpdateAnnouncementResponse], error) {
-	id, err := parseAnnouncementID(req.Msg.GetAnnouncementId())
+	id, err := parseTypedID(req.Msg.GetAnnouncementId(), fieldAnnouncementID, public.ParseAnnouncementID, public.AnnouncementIDFromUUID)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +112,7 @@ func (a *adminHandler) DisableAnnouncement(
 	ctx context.Context,
 	req *connect.Request[notificationsadminv1.DisableAnnouncementRequest],
 ) (*connect.Response[notificationsadminv1.DisableAnnouncementResponse], error) {
-	id, err := parseAnnouncementID(req.Msg.GetAnnouncementId())
+	id, err := parseTypedID(req.Msg.GetAnnouncementId(), fieldAnnouncementID, public.ParseAnnouncementID, public.AnnouncementIDFromUUID)
 	if err != nil {
 		return nil, err
 	}

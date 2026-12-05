@@ -667,11 +667,6 @@ func (s *Service) isDefaultEmailEnabled(
 	if mandatory || recipientUserID == nil || *recipientUserID == uuid.Nil() {
 		return true, nil
 	}
-	defaultEnabled := true
-	if spec, ok := s.categories.Lookup(category); ok {
-		defaultEnabled = spec.DefaultEmailEnabled
-	}
-	scopeID := domain.ScopeTeamUUID(scopeTeamID)
 
 	var (
 		enabled bool
@@ -681,14 +676,14 @@ func (s *Service) isDefaultEmailEnabled(
 	case s.actorRead != nil:
 		err = s.actorRead.WithinActorRead(ctx, *recipientUserID, func(rCtx context.Context, r db.GlobalReader) error {
 			var resolveErr error
-			enabled, resolveErr = s.resolveEffectiveEmailChannel(rCtx, r, *recipientUserID, scopeID, category, defaultEnabled)
+			enabled, resolveErr = s.resolveEffectiveEmailChannel(rCtx, r, *recipientUserID, scopeTeamID, category)
 			return resolveErr
 		})
 	case s.globalTx != nil:
 		err = s.globalTx.WithinGlobalTx(ctx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
 			return db.WithActorScope(txCtx, tx, *recipientUserID, func(aCtx context.Context) error {
 				var resolveErr error
-				enabled, resolveErr = s.resolveEffectiveEmailChannel(aCtx, tx, *recipientUserID, scopeID, category, defaultEnabled)
+				enabled, resolveErr = s.resolveEffectiveEmailChannel(aCtx, tx, *recipientUserID, scopeTeamID, category)
 				return resolveErr
 			})
 		})
@@ -701,29 +696,22 @@ func (s *Service) isDefaultEmailEnabled(
 func (s *Service) resolveEffectiveEmailChannel(
 	ctx context.Context,
 	reader db.GlobalReader,
-	userID, scopeID uuid.UUID,
+	userID uuid.UUID,
+	scopeTeamID *uuid.UUID,
 	category public.Category,
-	defaultEnabled bool,
 ) (bool, error) {
-	pref, found, err := s.store.GetEffectivePreference(ctx, reader, userID, scopeID, category)
-	if err != nil || !found {
-		return defaultEnabled, err
-	}
-	if val, ok := pref.Channels[public.ChannelEmail]; ok {
-		return val, nil
-	}
-	if scopeID == uuid.Nil() || pref.ScopeTeamID == nil {
-		return defaultEnabled, nil
-	}
-	// Team row exists without explicit email key: fall back to global preference before category default.
-	globalPref, globalFound, globalErr := s.store.GetPreference(ctx, reader, userID, uuid.Nil(), category)
-	if globalErr != nil || !globalFound {
-		return defaultEnabled, globalErr
-	}
-	if val, ok := globalPref.Channels[public.ChannelEmail]; ok {
-		return val, nil
-	}
-	return defaultEnabled, nil
+	return domain.ResolveEffectiveChannel(
+		s.categories,
+		category,
+		public.ChannelEmail,
+		scopeTeamID,
+		func(scopeID uuid.UUID) (public.Preference, bool, error) {
+			return s.store.GetEffectivePreference(ctx, reader, userID, scopeID, category)
+		},
+		func() (public.Preference, bool, error) {
+			return s.store.GetPreference(ctx, reader, userID, uuid.Nil(), category)
+		},
+	)
 }
 
 func (s *Service) buildDefaultUnsubscribeURL(
