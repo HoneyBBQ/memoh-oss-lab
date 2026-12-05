@@ -40,7 +40,8 @@ var scalarFromFuncs = []string{
 	"overlay",
 }
 
-// LintDomains enforces Check 2 (cross-domain table boundaries) and Check 3 (wildcard row serialization) across domainsDir.
+// LintDomains enforces Check 2 (cross-domain table boundaries), Check 3 (wildcard row serialization),
+// and SQL query performance rules across domainsDir.
 func LintDomains(domainsDir string, cfg Config) ([]Violation, error) {
 	root, err := os.OpenRoot(domainsDir)
 	if err != nil {
@@ -94,8 +95,11 @@ func lintDomainDir(root *os.Root, domainsDir, domain string, cfg Config) ([]Viol
 		displayPath := filepath.ToSlash(filepath.Join(domainsDir, relPath))
 		sqlText := string(rawBytes)
 		violations = append(violations, checkWildcardRowSerialization(sqlText, displayPath)...)
-		if domain != "_template" && strings.HasPrefix(relPath, domain+"/internal/store/queries/") {
-			violations = append(violations, checkDomainQueryBoundaries(domain, sqlText, displayPath, cfg.domain(domain))...)
+		if strings.HasPrefix(relPath, domain+"/internal/store/queries/") {
+			violations = append(violations, checkDomainQueryPerformance(sqlText, displayPath)...)
+			if domain != "_template" {
+				violations = append(violations, checkDomainQueryBoundaries(domain, sqlText, displayPath, cfg.domain(domain))...)
+			}
 		}
 		return nil
 	})
@@ -357,7 +361,7 @@ func matchUpdateTarget(tokens []sqllex.Token, i int, stmtStarts map[int]bool) ([
 		j++
 	}
 	ref, nextIdx, ok := sqllex.ReadTableRef(tokens, j)
-	if !ok {
+	if !ok || !hasTopLevelWord(tokens[nextIdx:], "set") {
 		return nil, i, false
 	}
 	return []sqllex.TableRef{ref}, nextIdx, true

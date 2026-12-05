@@ -37,7 +37,8 @@ type tenantTableState struct {
 	forceRLS    bool
 }
 
-// LintMigrations enforces Check 1 (timeouts, tenant FORCE RLS, immutable audit grants), Check 3, and Check 4 (cross-domain FK ban) on migrationsDir.
+// LintMigrations enforces Check 1 (timeouts, tenant FORCE RLS, immutable audit grants), Check 3, Check 4 (cross-domain FK ban),
+// and RLS InitPlan enforcement on migrationsDir.
 func LintMigrations(migrationsDir string, cfg Config) ([]Violation, error) {
 	root, err := os.OpenRoot(migrationsDir)
 	if err != nil {
@@ -156,6 +157,7 @@ func lintMigrationUpSection(
 	violations = append(violations, checkMigrationSchemaIsolation(upSection, displayPath, expectedSchema)...)
 	violations = append(violations, checkCrossDomainForeignKeys(upSection, displayPath)...)
 	violations = append(violations, checkConcurrentIndexIdempotency(content, upSection, displayPath)...)
+	violations = append(violations, checkMigrationRLSInitPlan(upSection, displayPath)...)
 	return violations
 }
 

@@ -16,7 +16,13 @@ const (
 
 	sqlKwUsing    = "using"
 	sqlKwInto     = "into"
+	sqlKwInsert   = "insert"
 	sqlKwUpdate   = "update"
+	sqlKwDelete   = "delete"
+	sqlKwMerge    = "merge"
+	sqlKwFrom     = "from"
+	sqlKwWith     = "with"
+	sqlKwSelect   = "select"
 	sqlKwTruncate = "truncate"
 	sqlKwLock     = "lock"
 )

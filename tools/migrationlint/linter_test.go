@@ -986,6 +986,821 @@ func TestLiveRepositoryMigrationsAndQueries(t *testing.T) {
 	assertViolationMatch(t, violations, "")
 }
 
+func TestCheckReadOnlyQueryNoDML(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name           string
+		querySQL       string
+		wantCheckMatch string
+	}{
+		{
+			name: "valid_readonly_get_list_find_count_select",
+			querySQL: `-- name: GetUser :one
+SELECT id FROM iam_users WHERE id = $1;
+
+-- name: ListUsers :many
+WITH active AS (
+    SELECT id FROM iam_users WHERE status = 'ACTIVE'
+)
+SELECT id FROM active ORDER BY id LIMIT $1;
+
+-- name: FindUserByEmail :one
+SELECT id FROM iam_users WHERE email_normalized = $1;
+
+-- name: CountUsers :one
+SELECT count(*)::bigint FROM iam_users;
+`,
+		},
+		{
+			name: "valid_readonly_select_for_update_and_no_key_update",
+			querySQL: `-- name: GetTeamForUpdate :one
+SELECT id FROM iam_teams WHERE id = $1 FOR UPDATE;
+
+-- name: FindSessionForNoKeyUpdate :one
+SELECT id FROM iam_sessions WHERE id = $1 FOR NO KEY UPDATE SKIP LOCKED;
+`,
+		},
+		{
+			name: "valid_readonly_dml_keywords_in_comments_strings_and_idents",
+			querySQL: `-- name: ListAuditActions :many
+-- UPDATE iam_users SET status = 'X';
+SELECT id, 'DELETE' AS verb, "insert", sqlc.arg(update), (update IS NOT NULL) AS has_update
+FROM iam_users
+WHERE note <> 'MERGE INTO iam_users';
+`,
+		},
+		{
+			name: "valid_lowercase_get_prefix_is_case_sensitive",
+			querySQL: `-- name: getUserAndTouch :one
+UPDATE iam_users SET updated_at = now() WHERE id = $1 RETURNING id;
+`,
+		},
+		{
+			name: "valid_non_readonly_prefix_with_dml",
+			querySQL: `-- name: UpdateUser :one
+UPDATE iam_users SET updated_at = now() WHERE id = $1 RETURNING id;
+
+-- name: UpsertUser :one
+INSERT INTO iam_users (id) VALUES ($1) ON CONFLICT (id) DO UPDATE SET updated_at = now() RETURNING id;
+
+-- name: DeleteUser :execrows
+DELETE FROM iam_users WHERE id = $1;
+`,
+		},
+		{
+			name: "valid_readonly_with_allow_dml_in_read_above_name",
+			querySQL: `-- migrationlint:allow-dml-in-read legacy counter increment kept for compatibility
+-- name: CountUsageBump :exec
+UPDATE iam_users SET updated_at = now() WHERE id = $1;
+`,
+		},
+		{
+			name: "valid_readonly_with_allow_dml_in_read_below_name",
+			querySQL: `-- name: FindOrCreateUser :one
+-- migrationlint:allow-dml-in-read atomic upsert on first login
+INSERT INTO iam_users (id) VALUES ($1) ON CONFLICT (id) DO NOTHING RETURNING id;
+`,
+		},
+		{
+			name: "invalid_get_query_with_top_level_update",
+			querySQL: `-- name: GetAndTouchUser :one
+UPDATE iam_users SET updated_at = now() WHERE id = $1 RETURNING id;
+`,
+			wantCheckMatch: "check_readonly_query_no_dml",
+		},
+		{
+			name: "invalid_list_query_with_top_level_delete",
+			querySQL: `-- name: ListAndConsumeTokens :many
+DELETE FROM iam_sessions WHERE user_id = $1 RETURNING id;
+`,
+			wantCheckMatch: "check_readonly_query_no_dml",
+		},
+		{
+			name: "invalid_find_query_with_top_level_insert",
+			querySQL: `-- name: FindOrCreateTeam :one
+INSERT INTO iam_teams (id) VALUES ($1) RETURNING id;
+`,
+			wantCheckMatch: "check_readonly_query_no_dml",
+		},
+		{
+			name: "invalid_count_query_with_top_level_merge",
+			querySQL: `-- name: CountAndSyncUsers :one
+MERGE INTO iam_users AS t
+USING (SELECT $1::uuid AS id) AS s
+ON t.id = s.id
+WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id);
+`,
+			wantCheckMatch: "check_readonly_query_no_dml",
+		},
+		{
+			name: "invalid_get_query_with_cte_update",
+			querySQL: `-- name: GetUserAndBump :one
+WITH bumped AS (
+    UPDATE iam_users SET updated_at = now() WHERE id = $1 RETURNING id
+)
+SELECT id FROM bumped;
+`,
+			wantCheckMatch: "check_readonly_query_no_dml",
+		},
+		{
+			name: "invalid_list_query_with_second_cte_insert",
+			querySQL: `-- name: ListUsersWithAudit :many
+WITH
+    existing AS (SELECT id FROM iam_users WHERE id = $1),
+    logged AS (INSERT INTO iam_auth_security_events (id) VALUES ($2) RETURNING id)
+SELECT id FROM existing;
+`,
+			wantCheckMatch: "check_readonly_query_no_dml",
+		},
+		{
+			name: "invalid_find_query_with_not_materialized_cte_delete",
+			querySQL: `-- name: FindConsumedSession :one
+WITH popped AS NOT MATERIALIZED (
+    DELETE FROM iam_sessions WHERE id = $1 RETURNING id
+)
+SELECT id FROM popped;
+`,
+			wantCheckMatch: "check_readonly_query_no_dml",
+		},
+		{
+			name: "invalid_count_query_with_cte_prefixed_update",
+			querySQL: `-- name: CountUpdatedUsers :one
+WITH target AS (
+    SELECT id FROM iam_users WHERE id = $1
+)
+UPDATE iam_users SET updated_at = now() WHERE id IN (SELECT id FROM target) RETURNING id;
+`,
+			wantCheckMatch: "check_readonly_query_no_dml",
+		},
+		{
+			name: "invalid_readonly_dml_with_empty_whitelist_reason",
+			querySQL: `-- migrationlint:allow-dml-in-read
+-- name: CountUsageBump :exec
+UPDATE iam_users SET updated_at = now() WHERE id = $1;
+`,
+			wantCheckMatch: "check_readonly_query_no_dml",
+		},
+		{
+			name: "invalid_readonly_dml_with_whitespace_only_whitelist_reason",
+			querySQL: `-- migrationlint:allow-dml-in-read:   
+-- name: GetUsageBump :one
+UPDATE iam_users SET updated_at = now() WHERE id = $1 RETURNING id;
+`,
+			wantCheckMatch: "check_readonly_query_no_dml",
+		},
+		{
+			name: "invalid_readonly_dml_with_detached_whitelist_across_blank_line",
+			querySQL: `-- migrationlint:allow-dml-in-read detached comment must not apply
+
+-- name: GetUserMutating :one
+UPDATE iam_users SET updated_at = now() WHERE id = $1 RETURNING id;
+`,
+			wantCheckMatch: "check_readonly_query_no_dml",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			domDir := t.TempDir()
+			writeFileMap(t, domDir, map[string]string{
+				"iam/internal/store/queries/perf.sql": tc.querySQL,
+			})
+
+			got, err := LintDomains(domDir, defaultConfig(t))
+			if err != nil {
+				t.Fatalf("LintDomains unexpected error: %v", err)
+			}
+			assertViolationMatch(t, got, tc.wantCheckMatch)
+		})
+	}
+}
+
+func TestCheckScannerNoOffset(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name           string
+		querySQL       string
+		wantCheckMatch string
+	}{
+		{
+			name: "valid_keyset_cursor_pagination_without_offset",
+			querySQL: `-- name: ListUsers :many
+SELECT id, created_at
+FROM iam_users
+WHERE (created_at, id) < ($1, $2)
+ORDER BY created_at DESC, id DESC
+LIMIT $3;
+`,
+		},
+		{
+			name: "valid_offset_in_comments_strings_and_column_names",
+			querySQL: `-- name: GetUserTimezone :one
+-- Avoid OFFSET pagination in favor of keyset cursors.
+SELECT id, tz_offset, u."offset", 'OFFSET 10' AS hint, sqlc.arg(offset)
+FROM iam_users AS u
+WHERE u.id = $1;
+`,
+		},
+		{
+			name: "valid_offset_with_allow_offset_reason",
+			querySQL: `-- migrationlint:allow-offset low-frequency admin diagnostics screen requires page jumps
+-- name: ListAdminDiagnostics :many
+SELECT id FROM iam_users ORDER BY id LIMIT $1 OFFSET $2;
+`,
+		},
+		{
+			name: "invalid_select_with_limit_offset",
+			querySQL: `-- name: ListUsersOffset :many
+SELECT id FROM iam_users ORDER BY created_at DESC LIMIT $1 OFFSET $2;
+`,
+			wantCheckMatch: "check_scanner_no_offset",
+		},
+		{
+			name: "invalid_select_with_sql_standard_offset_fetch",
+			querySQL: `-- name: ListUsersFetch :many
+SELECT id FROM iam_users ORDER BY id OFFSET $1 ROWS FETCH NEXT $2 ROWS ONLY;
+`,
+			wantCheckMatch: "check_scanner_no_offset",
+		},
+		{
+			name: "invalid_offset_inside_cte",
+			querySQL: `-- name: ListUsersCTEOffset :many
+WITH page AS (
+    SELECT id FROM iam_users ORDER BY id LIMIT 50 OFFSET 100
+)
+SELECT id FROM page;
+`,
+			wantCheckMatch: "check_scanner_no_offset",
+		},
+		{
+			name: "invalid_offset_with_empty_whitelist_reason",
+			querySQL: `-- migrationlint:allow-offset
+-- name: ListUsersOffset :many
+SELECT id FROM iam_users ORDER BY id LIMIT $1 OFFSET $2;
+`,
+			wantCheckMatch: "check_scanner_no_offset",
+		},
+		{
+			name: "invalid_second_query_not_whitelisted_by_first",
+			querySQL: `-- migrationlint:allow-offset approved admin screen
+-- name: ListFirst :many
+SELECT id FROM iam_users ORDER BY id LIMIT $1 OFFSET $2;
+-- name: ListSecond :many
+SELECT id FROM iam_users ORDER BY id LIMIT $1 OFFSET $2;
+`,
+			wantCheckMatch: "check_scanner_no_offset",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			domDir := t.TempDir()
+			writeFileMap(t, domDir, map[string]string{
+				"iam/internal/store/queries/pagination.sql": tc.querySQL,
+			})
+
+			got, err := LintDomains(domDir, defaultConfig(t))
+			if err != nil {
+				t.Fatalf("LintDomains unexpected error: %v", err)
+			}
+			assertViolationMatch(t, got, tc.wantCheckMatch)
+		})
+	}
+}
+
+func TestCheckRetentionDeleteBounded(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name           string
+		querySQL       string
+		wantCheckMatch string
+	}{
+		{
+			name: "valid_purge_with_id_in_subquery_limit",
+			querySQL: `-- name: PurgeExpiredSessions :execrows
+DELETE FROM iam_sessions
+WHERE id IN (
+    SELECT id FROM iam_sessions
+    WHERE expires_at <= sqlc.arg(before)::timestamptz
+    LIMIT sqlc.arg(batch_limit)::int
+);
+`,
+		},
+		{
+			name: "valid_purge_with_ctid_in_subquery_limit",
+			querySQL: `-- name: PurgeExpiredChallenges :execrows
+DELETE FROM iam_otp_challenges
+WHERE ctid IN (
+    SELECT ctid FROM iam_otp_challenges
+    WHERE expires_at <= sqlc.arg(before)::timestamptz
+    LIMIT sqlc.arg(batch_limit)::int
+);
+`,
+		},
+		{
+			name: "valid_delete_expired_with_cte_limit_and_using",
+			querySQL: `-- name: DeleteExpiredSessions :many
+WITH doomed AS (
+    SELECT id
+    FROM iam_sessions
+    WHERE expires_at <= sqlc.arg(before)::timestamptz
+    ORDER BY expires_at ASC, id ASC
+    LIMIT sqlc.arg(max_rows)
+    FOR UPDATE SKIP LOCKED
+)
+DELETE FROM iam_sessions AS s
+USING doomed AS d
+WHERE s.id = d.id
+RETURNING s.id;
+`,
+		},
+		{
+			name: "valid_purge_with_fetch_first_rows_only",
+			querySQL: `-- name: PurgeOldChallenges :execrows
+DELETE FROM iam_otp_challenges
+WHERE id IN (
+    SELECT id FROM iam_otp_challenges
+    WHERE created_at < $1
+    FETCH FIRST $2 ROWS ONLY
+);
+`,
+		},
+		{
+			name: "valid_purge_with_bounded_delete_inside_cte",
+			querySQL: `-- name: PurgeExpiredAndReturn :many
+WITH doomed AS (
+    DELETE FROM iam_sessions
+    WHERE id IN (
+        SELECT id FROM iam_sessions
+        WHERE expires_at <= $1
+        LIMIT $2
+    )
+    RETURNING id
+)
+SELECT id FROM doomed;
+`,
+		},
+		{
+			name: "valid_single_row_equality_delete",
+			querySQL: `-- name: DeleteSession :execrows
+DELETE FROM iam_sessions
+WHERE id = $1 AND team_id = $2;
+`,
+		},
+		{
+			name: "valid_single_row_key_equality_delete_with_time_guard",
+			querySQL: `-- name: DeleteSessionIfExpired :execrows
+DELETE FROM iam_sessions
+WHERE id = $1 AND expires_at < $2;
+`,
+		},
+		{
+			name: "valid_user_equality_delete_with_range_guard",
+			querySQL: `-- name: DeleteUserStaleSessions :execrows
+DELETE FROM iam_sessions
+WHERE user_id = sqlc.arg(user_id)::uuid
+  AND (expires_at < sqlc.arg(before)::timestamptz OR revoked_at < sqlc.arg(before)::timestamptz);
+`,
+		},
+		{
+			name: "valid_team_equality_delete_with_range_guard",
+			querySQL: `-- name: RemoveTeamExpiredInvites :execrows
+DELETE FROM iam_team_invitations
+WHERE team_id = $1 AND expires_at <= $2;
+`,
+		},
+		{
+			name: "valid_expire_update_is_not_delete",
+			querySQL: `-- name: ExpireEmailOTPChallenges :exec
+UPDATE iam_otp_challenges
+SET expires_at = sqlc.arg(expired_at)
+WHERE email_normalized = $1 AND expires_at > sqlc.arg(expired_at);
+`,
+		},
+		{
+			name: "valid_unbounded_delete_with_whitelist_reason",
+			querySQL: `-- migrationlint:allow-unbounded-delete bounded config table holds fewer than 50 rows
+-- name: PurgeOldConfigs :execrows
+DELETE FROM iam_users WHERE updated_at < $1;
+`,
+		},
+		{
+			name: "invalid_purge_prefix_without_limit",
+			querySQL: `-- name: PurgeExpiredSessions :execrows
+DELETE FROM iam_sessions WHERE expires_at <= $1;
+`,
+			wantCheckMatch: "check_retention_delete_bounded",
+		},
+		{
+			name: "invalid_expire_prefix_without_limit",
+			querySQL: `-- name: ExpireOldSessions :execrows
+DELETE FROM iam_sessions WHERE created_at < now() - INTERVAL '30 days';
+`,
+			wantCheckMatch: "check_retention_delete_bounded",
+		},
+		{
+			name: "invalid_prune_prefix_without_limit_even_with_team_id",
+			querySQL: `-- name: PruneTeamSessions :execrows
+DELETE FROM iam_sessions WHERE team_id = $1;
+`,
+			wantCheckMatch: "check_retention_delete_bounded",
+		},
+		{
+			name: "invalid_cleanup_prefix_without_limit",
+			querySQL: `-- name: CleanupPendingInvites :execrows
+DELETE FROM iam_team_invitations WHERE status = 'EXPIRED';
+`,
+			wantCheckMatch: "check_retention_delete_bounded",
+		},
+		{
+			name: "invalid_delete_expired_prefix_without_limit",
+			querySQL: `-- name: DeleteExpiredTokens :execrows
+DELETE FROM iam_personal_access_tokens WHERE expires_at < $1;
+`,
+			wantCheckMatch: "check_retention_delete_bounded",
+		},
+		{
+			name: "invalid_delete_old_prefix_without_limit",
+			querySQL: `-- name: DeleteOldTokens :execrows
+DELETE FROM iam_personal_access_tokens WHERE created_at < $1;
+`,
+			wantCheckMatch: "check_retention_delete_bounded",
+		},
+		{
+			name: "invalid_delete_aged_prefix_without_limit",
+			querySQL: `-- name: DeleteAgedTokens :execrows
+DELETE FROM iam_personal_access_tokens WHERE created_at < $1;
+`,
+			wantCheckMatch: "check_retention_delete_bounded",
+		},
+		{
+			name: "invalid_delete_stale_prefix_without_limit",
+			querySQL: `-- name: DeleteStaleTokens :execrows
+DELETE FROM iam_personal_access_tokens WHERE last_used_at < $1;
+`,
+			wantCheckMatch: "check_retention_delete_bounded",
+		},
+		{
+			name: "invalid_non_retention_name_range_delete_without_limit",
+			querySQL: `-- name: RemoveHistoricalSessions :execrows
+DELETE FROM iam_sessions WHERE expires_at < $1;
+`,
+			wantCheckMatch: "check_retention_delete_bounded",
+		},
+		{
+			name: "invalid_non_retention_name_interval_delete_without_limit",
+			querySQL: `-- name: RemoveOldChallenges :execrows
+DELETE FROM iam_otp_challenges WHERE status = 'USED' AND created_at <= now() - INTERVAL '90 days';
+`,
+			wantCheckMatch: "check_retention_delete_bounded",
+		},
+		{
+			name: "invalid_range_delete_with_top_level_or_clause",
+			querySQL: `-- name: RemoveSessionOrExpired :execrows
+DELETE FROM iam_sessions WHERE id = $1 OR expires_at < $2;
+`,
+			wantCheckMatch: "check_retention_delete_bounded",
+		},
+		{
+			name: "invalid_purge_with_limit_only_inside_exists",
+			querySQL: `-- name: PurgeExpiredSessions :execrows
+DELETE FROM iam_sessions AS s
+WHERE s.expires_at < $1
+  AND NOT EXISTS (
+      SELECT 1 FROM iam_oauth_states AS o WHERE o.initiator_session_id = s.id LIMIT 1
+  );
+`,
+			wantCheckMatch: "check_retention_delete_bounded",
+		},
+		{
+			name: "invalid_purge_with_limit_all",
+			querySQL: `-- name: PurgeExpiredSessions :execrows
+DELETE FROM iam_sessions
+WHERE id IN (
+    SELECT id FROM iam_sessions WHERE expires_at < $1 LIMIT ALL
+);
+`,
+			wantCheckMatch: "check_retention_delete_bounded",
+		},
+		{
+			name: "invalid_cte_join_delete_without_limit",
+			querySQL: `-- name: RemoveHistoricalSessions :execrows
+WITH doomed AS (
+    SELECT id FROM iam_sessions WHERE expires_at < $1
+)
+DELETE FROM iam_sessions AS s
+USING doomed AS d
+WHERE s.id = d.id;
+`,
+			wantCheckMatch: "check_retention_delete_bounded",
+		},
+		{
+			name: "invalid_unbounded_delete_with_empty_whitelist_reason",
+			querySQL: `-- migrationlint:allow-unbounded-delete
+-- name: PurgeExpiredSessions :execrows
+DELETE FROM iam_sessions WHERE expires_at < $1;
+`,
+			wantCheckMatch: "check_retention_delete_bounded",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			domDir := t.TempDir()
+			writeFileMap(t, domDir, map[string]string{
+				"iam/internal/store/queries/retention.sql": tc.querySQL,
+			})
+
+			got, err := LintDomains(domDir, defaultConfig(t))
+			if err != nil {
+				t.Fatalf("LintDomains unexpected error: %v", err)
+			}
+			assertViolationMatch(t, got, tc.wantCheckMatch)
+		})
+	}
+}
+
+func TestCheckRLSInitPlan(t *testing.T) {
+	t.Parallel()
+
+	const migrationHeader = `-- +goose Up
+SET lock_timeout = '2s';
+SET statement_timeout = '30s';
+
+`
+
+	cases := []struct {
+		name           string
+		bodySQL        string
+		wantCheckMatch string
+	}{
+		{
+			name: "valid_top_level_scalar_initplan_and_case_when",
+			bodySQL: `CREATE POLICY iam_items_select ON iam_items FOR SELECT
+    USING (
+        team_id = (
+            SELECT CASE
+                WHEN NULLIF(current_setting('app.team_id', true), '') IS NOT NULL
+                    THEN NULLIF(current_setting('app.team_id', true), '')::uuid
+                WHEN current_setting('app.global_tx', true) = 'on'
+                    THEN '00000000-0000-0000-0000-000000000000'::uuid
+                ELSE NULL::uuid
+            END
+        )
+    );
+CREATE POLICY iam_items_write ON iam_items FOR UPDATE
+    USING (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid))
+    WITH CHECK (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid));
+`,
+		},
+		{
+			name: "valid_correlated_exists_with_inner_scalar_initplan",
+			bodySQL: `CREATE POLICY iam_teams_read ON iam_teams FOR SELECT
+    USING (
+        id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid)
+        OR (
+            (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid) IS NOT NULL
+            AND EXISTS (
+                SELECT 1 FROM iam_team_members AS m
+                WHERE m.team_id = iam_teams.id
+                  AND m.user_id = (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid)
+            )
+        )
+    );
+`,
+		},
+		{
+			name: "valid_nested_parens_and_from_subquery_with_inner_initplan",
+			bodySQL: `CREATE POLICY iam_items_erasure ON iam_items FOR DELETE
+    USING (
+        email_normalized = (
+            SELECT u.email_normalized
+            FROM iam_users AS u
+            WHERE u.id = (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid)
+              AND u.email_normalized = (SELECT NULLIF(current_setting('app.iam_erasure_email', true), ''))
+        )
+        OR (SELECT (NULLIF(current_setting('app.team_id', true), '') IS NULL AND current_setting('app.global_tx', true) = 'on') OR NULLIF(current_setting('app.team_id', true), '') IS NOT NULL)
+    );
+`,
+		},
+		{
+			name: "valid_dynamic_execute_format_initplan_with_escaped_quotes",
+			bodySQL: `DO $$
+DECLARE
+    tbl TEXT;
+BEGIN
+    FOREACH tbl IN ARRAY ARRAY['iam_a', 'iam_b']
+    LOOP
+        EXECUTE format(
+            'CREATE POLICY %I ON %I USING (team_id = (SELECT NULLIF(current_setting(''app.team_id'', true), '''')::uuid)) WITH CHECK (team_id = (SELECT NULLIF(current_setting(''app.team_id'', true), '''')::uuid))',
+            tbl || '_isolation', tbl
+        );
+        EXECUTE format(
+            'CREATE POLICY %I ON %I FOR UPDATE USING ((SELECT (NULLIF(current_setting(''app.team_id'', true), '''') IS NULL AND current_setting(''app.global_tx'', true) = ''on'') OR NULLIF(current_setting(''app.team_id'', true), '''') IS NOT NULL))',
+            tbl || '_update', tbl
+        );
+    END LOOP;
+END
+$$;
+`,
+		},
+		{
+			name: "valid_current_setting_in_plpgsql_function_and_policy_comments_or_strings",
+			bodySQL: `CREATE FUNCTION iam_current_team() RETURNS text LANGUAGE plpgsql AS $$
+DECLARE
+    previous_team TEXT := current_setting('app.team_id', true);
+BEGIN
+    RETURN previous_team;
+END;
+$$;
+
+CREATE POLICY iam_items_note ON iam_items FOR SELECT
+    -- bare current_setting('app.team_id', true) in comment must be ignored
+    USING (note = 'current_setting(''app.team_id'', true)');
+`,
+		},
+		{
+			name: "valid_bare_current_setting_with_whitelist_above_policy",
+			bodySQL: `-- migrationlint:allow-bare-current-setting intentional benchmark fixture
+CREATE POLICY iam_items_legacy ON iam_items FOR SELECT
+    USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
+`,
+		},
+		{
+			name: "valid_bare_current_setting_with_whitelist_above_execute_format_in_do",
+			bodySQL: `DO $$
+DECLARE
+    tbl TEXT;
+BEGIN
+    FOREACH tbl IN ARRAY ARRAY['iam_a']
+    LOOP
+        -- migrationlint:allow-bare-current-setting intentional dynamic exception
+        EXECUTE format(
+            'CREATE POLICY %I ON %I USING (team_id = NULLIF(current_setting(''app.team_id'', true), '''')::uuid)',
+            tbl || '_isolation', tbl
+        );
+    END LOOP;
+END
+$$;
+`,
+		},
+		{
+			name: "invalid_bare_current_setting_in_using",
+			bodySQL: `CREATE POLICY iam_items_bad_using ON iam_items FOR SELECT
+    USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
+`,
+			wantCheckMatch: "check_rls_initplan",
+		},
+		{
+			name: "invalid_bare_current_setting_in_with_check",
+			bodySQL: `CREATE POLICY iam_items_bad_check ON iam_items FOR INSERT
+    WITH CHECK (team_id = current_setting('app.team_id', true)::uuid);
+`,
+			wantCheckMatch: "check_rls_initplan",
+		},
+		{
+			name: "invalid_bare_pg_catalog_current_setting",
+			bodySQL: `CREATE POLICY iam_items_bad_catalog ON iam_items FOR SELECT
+    USING (team_id = NULLIF(pg_catalog.current_setting('app.team_id', true), '')::uuid);
+`,
+			wantCheckMatch: "check_rls_initplan",
+		},
+		{
+			name: "invalid_bare_current_setting_inside_correlated_exists",
+			bodySQL: `CREATE POLICY iam_teams_bad_exists ON iam_teams FOR SELECT
+    USING (
+        EXISTS (
+            SELECT 1 FROM iam_team_members AS m
+            WHERE m.team_id = iam_teams.id
+              AND m.user_id = NULLIF(current_setting('app.actor_id', true), '')::uuid
+        )
+    );
+`,
+			wantCheckMatch: "check_rls_initplan",
+		},
+		{
+			name: "invalid_bare_current_setting_inside_from_subquery",
+			bodySQL: `CREATE POLICY iam_items_bad_subquery ON iam_items FOR DELETE
+    USING (
+        email_normalized = (
+            SELECT u.email_normalized
+            FROM iam_users AS u
+            WHERE u.id = NULLIF(current_setting('app.actor_id', true), '')::uuid
+        )
+    );
+`,
+			wantCheckMatch: "check_rls_initplan",
+		},
+		{
+			name: "invalid_bare_current_setting_in_do_block_direct_create_policy",
+			bodySQL: `DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'role_app_tenant') THEN
+        CREATE POLICY iam_items_bad_do ON iam_items FOR SELECT TO role_app_tenant
+            USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
+    END IF;
+END
+$$;
+`,
+			wantCheckMatch: "check_rls_initplan",
+		},
+		{
+			name: "invalid_bare_current_setting_in_dynamic_execute_format",
+			bodySQL: `DO $$
+DECLARE
+    tbl TEXT;
+BEGIN
+    FOREACH tbl IN ARRAY ARRAY['iam_a']
+    LOOP
+        EXECUTE format(
+            'CREATE POLICY %I ON %I USING (team_id = NULLIF(current_setting(''app.team_id'', true), '''')::uuid)',
+            tbl || '_isolation', tbl
+        );
+    END LOOP;
+END
+$$;
+`,
+			wantCheckMatch: "check_rls_initplan",
+		},
+		{
+			name: "invalid_bare_current_setting_in_dynamic_execute_format_exists",
+			bodySQL: `DO $$
+BEGIN
+    EXECUTE format(
+        'CREATE POLICY %I ON %I FOR SELECT USING (EXISTS (SELECT 1 FROM iam_team_members AS m WHERE m.user_id = current_setting(''app.actor_id'', true)::uuid))',
+        'iam_teams_bad', 'iam_teams'
+    );
+END
+$$;
+`,
+			wantCheckMatch: "check_rls_initplan",
+		},
+		{
+			name: "invalid_bare_current_setting_in_dynamic_execute_concat",
+			bodySQL: `DO $$
+DECLARE
+    tbl TEXT := 'iam_items';
+BEGIN
+    EXECUTE 'CREATE POLICY iam_dyn ON ' || tbl || ' USING (team_id = current_setting(''app.team_id'', true)::uuid)';
+END
+$$;
+`,
+			wantCheckMatch: "check_rls_initplan",
+		},
+		{
+			name: "invalid_bare_current_setting_in_alter_policy",
+			bodySQL: `ALTER POLICY iam_items_sel ON iam_items
+    USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
+`,
+			wantCheckMatch: "check_rls_initplan",
+		},
+		{
+			name: "invalid_bare_current_setting_with_empty_whitelist_reason",
+			bodySQL: `-- migrationlint:allow-bare-current-setting
+CREATE POLICY iam_items_no_reason ON iam_items FOR SELECT
+    USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
+`,
+			wantCheckMatch: "check_rls_initplan",
+		},
+		{
+			name: "invalid_second_policy_after_whitelisted_policy_still_caught",
+			bodySQL: `-- migrationlint:allow-bare-current-setting only policy A is exempt
+CREATE POLICY iam_items_a ON iam_items FOR SELECT
+    USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
+CREATE POLICY iam_items_b ON iam_items FOR SELECT
+    USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
+`,
+			wantCheckMatch: "check_rls_initplan",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			migDir := t.TempDir()
+			writeFileMap(t, migDir, map[string]string{
+				"20261205000001_rls_initplan_test.sql": migrationHeader + tc.bodySQL,
+			})
+
+			got, err := LintMigrations(migDir, defaultConfig(t))
+			if err != nil {
+				t.Fatalf("LintMigrations unexpected error: %v", err)
+			}
+			assertViolationMatch(t, got, tc.wantCheckMatch)
+		})
+	}
+}
+
 func defaultConfig(t *testing.T) Config {
 	t.Helper()
 	return fixtureConfig(t, "")
