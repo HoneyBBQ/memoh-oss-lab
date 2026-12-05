@@ -100,7 +100,7 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 		t.Fatal(err)
 	}
 
-	// Register custom SUPPORT staff role via SPI PermissionContributor (P0-06).
+	// Register custom SUPPORT staff role via SPI PermissionContributor.
 	policy := shared.NewPolicy([]iamspi.PermissionContributor{supportRoleContributor{}}, public.EnvLive)
 	security := shared.NewSecurityRecorder(st.SecurityEvents, nil, nil, nil, nil, clock)
 	rates := shared.NewRateGuard(limiter, nil, shared.RateLimitSettings{PublicPerIP: 10})
@@ -152,7 +152,7 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 		},
 	})
 
-	// 1. P0-14: Polymorphic customer OAuth auto-link on MFA user defers CreateOAuthIdentity until MFA passes!
+	// 1. Polymorphic customer OAuth auto-link on an MFA user defers CreateOAuthIdentity until MFA passes.
 	start, err := svc.StartOAuth(t.Context(), "corp_sso", "/dashboard", "", "en-US", "198.51.100.1", "en-US")
 	if err != nil {
 		t.Fatalf("StartOAuth(corp_sso) failed: %v", err)
@@ -166,18 +166,18 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 		ClientIP:       "198.51.100.1",
 	})
 	if err != nil || !consumed || out.Outcome != public.LoginMFARequired || out.MFATicket == "" {
-		t.Fatalf("P0-14: expected MFA_REQUIRED on auto-link, got out=%+v consumed=%v err=%v", out, consumed, err)
+		t.Fatalf("expected MFA_REQUIRED on auto-link, got out=%+v consumed=%v err=%v", out, consumed, err)
 	}
 	if st.OAuth.CreatedCount() != 0 {
-		t.Fatalf("P0-14: CreateOAuthIdentity must NOT be called before MFA passes (got %d calls)", st.OAuth.CreatedCount())
+		t.Fatalf("CreateOAuthIdentity must not be called before MFA passes (got %d calls)", st.OAuth.CreatedCount())
 	}
 	digest := crypto.SHA256Sum(out.MFATicket)
 	pending, found, err := pendingStore.Load(t.Context(), digest[:])
 	if err != nil || !found || pending.Provider != "corp_sso" || pending.Subject != "corp-sub-1" {
-		t.Fatalf("P0-14: expected PendingOAuthLink saved in store, got (%+v, found=%v, err=%v)", pending, found, err)
+		t.Fatalf("expected PendingOAuthLink saved in store, got (%+v, found=%v, err=%v)", pending, found, err)
 	}
 
-	// 2. P0-06 & P0-10: Staff OIDC runs on AdminWriter and picks highest-priority SPI role ("SUPPORT" > "READONLY").
+	// 2. Staff OIDC runs on AdminWriter and picks highest-priority SPI role ("SUPPORT" > "READONLY").
 	staffStart, err := svc.StartStaffOIDC(t.Context(), "198.51.100.1")
 	if err != nil {
 		t.Fatalf("StartStaffOIDC failed: %v", err)
@@ -190,10 +190,10 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 		ClientIP:       "198.51.100.1",
 	})
 	if err != nil || !staffConsumed || staffLogin.Staff.Role != "SUPPORT" {
-		t.Fatalf("P0-06: expected highest-priority SPI role SUPPORT, got login=%+v consumed=%v err=%v", staffLogin, staffConsumed, err)
+		t.Fatalf("expected highest-priority SPI role SUPPORT, got login=%+v consumed=%v err=%v", staffLogin, staffConsumed, err)
 	}
 	if adminWriter.GlobalCalls < 3 {
-		t.Fatalf("P0-10: expected staff OIDC writes to execute on AdminWriter, got %d calls", adminWriter.GlobalCalls)
+		t.Fatalf("expected staff OIDC writes to execute on AdminWriter, got %d calls", adminWriter.GlobalCalls)
 	}
 
 	// 2b. Custom staff SPI provider executes StartStaffAuth + FinishStaffOIDC polymorphically.
@@ -273,10 +273,10 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 	})
 	_ = apperrtest.RequireError(t, stateErr, apperr.KindPermissionDenied, public.CodeOAuthInvalidState)
 
-	// 4. P1-12: StartStaffOIDC and PollDeviceToken enforce rate limits before DB tx.
+	// 4. StartStaffOIDC and PollDeviceToken enforce rate limits before opening a DB transaction.
 	limiter.SetAllow(false)
 	if _, limErr := svc.StartStaffOIDC(t.Context(), "198.51.100.7"); limErr == nil {
-		t.Fatal("P1-12: expected StartStaffOIDC rate limit error")
+		t.Fatal("expected StartStaffOIDC rate limit error")
 	}
 	_, err = svc.PollDeviceToken(t.Context(), "mc_dev_abc", "198.51.100.7")
 	_ = apperrtest.RequireKind(t, err, apperr.KindRateLimited)

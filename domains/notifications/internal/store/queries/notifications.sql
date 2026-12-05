@@ -494,3 +494,16 @@ WHERE recipient_hmac = $1;
 DELETE FROM notif_suppressions
 WHERE recipient_hmac = $1
   AND reason = 'UNSUBSCRIBE';
+
+-- name: CountSuppressionsByReason :many
+SELECT reason, COUNT(*)::bigint AS total
+FROM notif_suppressions
+GROUP BY reason;
+
+-- name: CountActiveAnnouncementsBySeverity :many
+SELECT severity, COUNT(*)::bigint AS total
+FROM notif_announcements
+WHERE enabled = true
+  AND starts_at <= now()
+  AND ends_at > now()
+GROUP BY severity;

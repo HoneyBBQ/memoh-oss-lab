@@ -17,7 +17,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/i18n"
 )
 
-// StaffOIDCProviderName is the neutral provider identifier used on the isolated staff plane (P0-03).
+// StaffOIDCProviderName is the neutral provider identifier used on the isolated staff plane.
 const StaffOIDCProviderName = "oidc"
 
 // Deps bundles the narrow dependencies required by the federation service.

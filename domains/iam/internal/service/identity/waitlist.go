@@ -16,7 +16,7 @@ import (
 const rateLimitWaitlist = "waitlist"
 
 // SubmitWaitlist records an admission request when registration mode is WAITLIST.
-// Rejects submissions when admission mode is INVITE_ONLY or OPEN (P1-13) and emits zero-PII events (P1-09).
+// Rejects submissions when admission mode is INVITE_ONLY or OPEN and emits zero-PII events.
 func (s *Service) SubmitWaitlist(ctx context.Context, in public.SubmitWaitlistInput, acceptLang string) error {
 	email, err := domain.NormalizeIdentityEmail(in.Email)
 	if err != nil {
@@ -82,7 +82,7 @@ func (s *Service) republishWaitlistApproved(ctx context.Context, tx db.GlobalTx,
 }
 
 // GetWaitlistEntryByIDGlobal reads a single waitlist entry by ID on role_system_ro (or admin/global reader fallback)
-// so downstream domains (Notifications) can hydrate recipient email from WaitlistApprovedV1.EntryID (P1-09).
+// so downstream domains (Notifications) can hydrate recipient email from WaitlistApprovedV1.EntryID.
 func (s *Service) GetWaitlistEntryByIDGlobal(ctx context.Context, entryID uuid.UUID) (public.WaitlistEntry, error) {
 	if entryID == uuid.Nil() {
 		return public.WaitlistEntry{}, domain.Invalid("entry_id is required")

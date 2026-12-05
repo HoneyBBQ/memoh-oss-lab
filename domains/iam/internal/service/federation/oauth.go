@@ -90,7 +90,7 @@ func (s *Service) BeginOAuthLink(ctx context.Context, actor public.SessionActor,
 }
 
 // FinishOAuth completes a customer OAuth/OIDC callback using provider capability flags polymorphically
-// and defers auto-link persistence until after MFA passes when MFA is required (P0-14).
+// and defers auto-link persistence until after MFA passes when MFA is required.
 func (s *Service) FinishOAuth(ctx context.Context, in public.OAuthCallbackInput) (public.OAuthLogin, bool, error) {
 	out, consumed, err := s.finishOAuth(ctx, in)
 	if !out.Linked {
@@ -428,7 +428,7 @@ func (s *Service) loginMatchedEmailUser(
 	if err != nil {
 		return public.LoginResult{}, false, nil, err
 	}
-	// P0-14: Check MFA BEFORE inserting OAuth link so an unverified attacker cannot bind an identity pre-MFA.
+	// Check MFA before inserting the OAuth link so an unverified attacker cannot bind an identity pre-MFA.
 	mfaRes, err := s.factorSvc.GatePrimaryLogin(ctx, tx, locked, primaryMethodOAuth, client)
 	if err != nil {
 		return public.LoginResult{}, false, nil, err

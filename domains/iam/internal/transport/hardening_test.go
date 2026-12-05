@@ -339,7 +339,7 @@ func TestDynamicSPIOAuthRoutesAndMFATicketCookieFallback(t *testing.T) {
 				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 			}
 
-			// 1. GET SPI provider redirects to /login/mfa?methods=totp%2Cpasskey (P1-13) with HttpOnly MFA ticket cookie.
+			// 1. GET SPI provider redirects to /login/mfa?methods=totp%2Cpasskey with HttpOnly MFA ticket cookie.
 			cbReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL()+transport.CustomerOAuthPath+"/custom_oidc/callback?state=st&code=cd", nil)
 			cbRes, cbErr := noRedirect.Do(cbReq)
 			if cbErr != nil {

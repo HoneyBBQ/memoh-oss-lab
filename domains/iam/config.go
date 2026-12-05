@@ -261,7 +261,7 @@ func (c Config) withOperationalDefaults() Config {
 	defaultString(&c.CredentialEnvironment, d.CredentialEnvironment)
 	defaultString(&c.TOTPKeyID, d.TOTPKeyID)
 	c = c.applyOperationalTimingDefaults(d)
-	// Preserve explicit 0 grace window (P1-10); default only when nil.
+	// Preserve explicit 0 grace window; default only when nil.
 	if c.PATRotationGraceMinutes == nil {
 		c.PATRotationGraceMinutes = new(shared.DefaultPATRotationGraceMinutes)
 	}

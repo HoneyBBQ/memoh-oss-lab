@@ -96,7 +96,7 @@ func (s *Service) customerFactors(ctx context.Context, tx db.GlobalTx, id public
 	return keys, factor, err
 }
 
-// completePendingOAuthLinkTx inserts an OAuth auto-link deferred until after MFA passes (P0-14)
+// completePendingOAuthLinkTx inserts an OAuth auto-link deferred until after MFA passes
 // and emits SecurityAlertOAuthLinked in the same transaction.
 func (s *Service) completePendingOAuthLinkTx(
 	ctx context.Context,

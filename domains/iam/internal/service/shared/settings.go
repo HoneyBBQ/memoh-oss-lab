@@ -209,7 +209,7 @@ func (s CustomerSettings) EmailChangeCancelPathOrDefault() string {
 	return public.EmailChangeCancelPath
 }
 
-// PATRotationGraceOrDefault preserves an explicit 0 grace window (P1-10) when PATRotationGraceSet is true.
+// PATRotationGraceOrDefault preserves an explicit 0 grace window when PATRotationGraceSet is true.
 func (s CustomerSettings) PATRotationGraceOrDefault() time.Duration {
 	if s.PATRotationGraceSet {
 		return s.PATRotationGrace

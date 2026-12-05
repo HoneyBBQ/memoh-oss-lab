@@ -25,7 +25,7 @@ const (
 )
 
 // ScheduleTeamDeletion disables team access and queues irreversible deletion after the grace period,
-// passing active tx directly to SPI DeleteTeam guards (P0-11).
+// passing active tx directly to SPI DeleteTeam guards.
 func (s *Service) ScheduleTeamDeletion(ctx context.Context, actor public.TeamActor) (public.Team, error) {
 	if s.jobs == nil || s.settings.TeamDeletionGrace <= 0 {
 		return public.Team{}, shared.NotConfigured("team deletion scheduling")

@@ -30,7 +30,7 @@ const (
 )
 
 // BeginEmailChange starts a strong or double-confirmation mailbox change after fresh step-up.
-// Rate-limiting happens BEFORE opening any PG FOR UPDATE transaction (P1-12).
+// Rate-limiting happens before opening any PG FOR UPDATE transaction.
 func (s *Service) BeginEmailChange(ctx context.Context, actor public.SessionActor, rawEmail, clientIP string) (public.EmailChange, error) {
 	if s.emailChanges == nil || s.settings.OTPPepper.IsEmpty() || !s.mailer.Configured() || s.globalEvents == nil {
 		return public.EmailChange{}, shared.NotConfigured("email change")
@@ -39,7 +39,7 @@ func (s *Service) BeginEmailChange(ctx context.Context, actor public.SessionActo
 	if err != nil {
 		return public.EmailChange{}, err
 	}
-	// Charge rate limiter outside PG transaction (P1-12).
+	// Charge rate limiter outside PG transaction.
 	if rateErr := s.rates.AllowBucket(ctx, rateLimitEmailChangeBegin, actor.UserID.String()+"\x00"+domain.RateIPKey(clientIP), s.rates.PublicEmailLimit()); rateErr != nil {
 		return public.EmailChange{}, rateErr
 	}
@@ -83,7 +83,7 @@ func (s *Service) beginEmailChangeTx(
 		return public.EmailChange{}, err
 	}
 	if found {
-		// Zero-PII SecurityAlertV1 (P1-09): recipient resolved by UserID downstream.
+		// Zero-PII SecurityAlertV1: recipient resolved by UserID downstream.
 		return out, s.globalEvents.PublishGlobalTx(txCtx, tx, events.Envelope{
 			ID: uuid.NewV7(), Source: public.EventSource, Type: public.EventSecurityAlertV1,
 			Subject: owner.ID.UUID().String(), Time: now,
@@ -300,7 +300,7 @@ func (s *Service) AbortPendingEmailChange(ctx context.Context, actor public.Sess
 	})
 }
 
-// CancelEmailChange redeems the old mailbox's short-lived emergency cancel capability under IP rate limiting (P1-12).
+// CancelEmailChange redeems the old mailbox's short-lived emergency cancel capability under IP rate limiting.
 func (s *Service) CancelEmailChange(ctx context.Context, token, clientIP string) error {
 	if err := s.rates.AllowBucket(ctx, rateLimitEmailChangeCancel, domain.RateIPKey(clientIP), s.rates.PublicIPLimit()); err != nil {
 		return err

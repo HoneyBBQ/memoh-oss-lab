@@ -370,7 +370,7 @@ func (s *Service) otpSignup(in public.VerifyEmailOTPInput) VerifiedSignup {
 }
 
 // ProvisionVerifiedUser atomically provisions a new user, initial team (or invite membership), and browser session.
-// Passes active tx directly into SPI CreateTeam middlewares (P0-11).
+// Passes active tx directly into SPI CreateTeam middlewares.
 func (s *Service) ProvisionVerifiedUser(ctx context.Context, in VerifiedSignup, decision LoginDecision) (public.LoginResult, error) {
 	if s.tx == nil || s.events == nil {
 		return public.LoginResult{}, shared.NotConfigured("team database transactor and event publisher")

@@ -325,7 +325,7 @@ SELECT NOT rolsuper AND NOT rolbypassrls AND rolname = 'role_app_tenant' FROM pg
 			_, decideErr := s.DecideWaitlistEntry(ctx, tx, decision)
 			return decideErr
 		}
-		// P0-10: role_app_tenant MUST be rejected by RLS (SQLSTATE 42501) from deciding waitlist entries.
+		// role_app_tenant MUST be rejected by RLS (SQLSTATE 42501) from deciding waitlist entries.
 		tenantErr := pool.WithinGlobalTx(ctx, nil, decide)
 		dbtest.AssertSQLState(t, tenantErr, pgerrcode.InsufficientPrivilege)
 		if adminWriter != nil {
@@ -444,7 +444,7 @@ SELECT NOT rolsuper AND NOT rolbypassrls AND rolname = 'role_app_tenant' FROM pg
 		}
 
 		if adminWriter != nil && adminReader != nil {
-			// P0-10: Staff directory and session mutations run on role_admin_rw; reads on role_admin_ro.
+			// Staff directory and session mutations run on role_admin_rw; reads run on role_admin_ro.
 			staffID := uuid.NewV7()
 			staffSessID := uuid.NewV7()
 			staffSessDigest := sha256.Sum256(staffSessID[:])

@@ -81,7 +81,7 @@ func TestAdminFailClosedAuditorZeroPIIWaitlistEventAndPagination(t *testing.T) {
 	security := shared.NewSecurityRecorder(st.SecurityEvents, pub, pub, nil, nil, clock)
 	policy := shared.NewPolicy(nil, public.EnvLive)
 
-	// 1. P1-13: DecideWaitlistEntry MUST fail closed when StaffAuditor == nil!
+	// 1. DecideWaitlistEntry must fail closed when StaffAuditor == nil.
 	unwiredSvc := admin.New(admin.Deps{
 		AdminReader:  dbtest.FakeGlobalReader(),
 		AdminWriter:  adminWriter,
@@ -100,10 +100,10 @@ func TestAdminFailClosedAuditorZeroPIIWaitlistEventAndPagination(t *testing.T) {
 		Reason:   "approved",
 	})
 	if err == nil || st.Waitlist.DecideCalls() != 0 {
-		t.Fatalf("P1-13: expected fail-closed error when auditor is nil, got err=%v calls=%d", err, st.Waitlist.DecideCalls())
+		t.Fatalf("expected fail-closed error when auditor is nil, got err=%v calls=%d", err, st.Waitlist.DecideCalls())
 	}
 
-	// 2. With auditor wired: DecideWaitlistEntry succeeds on AdminWriter and publishes zero-PII WaitlistApprovedV1 (P1-09).
+	// 2. With auditor wired: DecideWaitlistEntry succeeds on AdminWriter and publishes zero-PII WaitlistApprovedV1.
 	auditor := &authctxtest.FakeAdminAuditor{}
 	svc := admin.New(admin.Deps{
 		AdminReader:  dbtest.FakeGlobalReader(),
@@ -131,7 +131,7 @@ func TestAdminFailClosedAuditorZeroPIIWaitlistEventAndPagination(t *testing.T) {
 	}
 	payload, ok := envs[0].Data.(public.WaitlistApprovedV1)
 	if !ok || payload.EntryID != entryID {
-		t.Fatalf("P1-09: expected zero-PII WaitlistApprovedV1 with EntryID=%s, got %+v", entryID, envs[0].Data)
+		t.Fatalf("expected zero-PII WaitlistApprovedV1 with EntryID=%s, got %+v", entryID, envs[0].Data)
 	}
 
 	// 2b. DecideWaitlistEntry delegates reason validation to authctx.RequireAuditReason -> auth.invalid_audit_reason.

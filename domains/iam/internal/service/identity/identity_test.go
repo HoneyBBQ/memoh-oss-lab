@@ -79,7 +79,7 @@ func TestIdentityWaitlistOpenRejectionGDPRErasureNoDeadlockAndCancelRateLimit(t 
 		Settings:     settings,
 	})
 
-	// 1. P1-13: SubmitWaitlist rejects when AdmissionMode is OPEN with KindPrecondition.
+	// 1. SubmitWaitlist rejects when AdmissionMode is OPEN with KindPrecondition.
 	err := svc.SubmitWaitlist(t.Context(), public.SubmitWaitlistInput{
 		Email:    "new@example.com",
 		ClientIP: "198.51.100.1",
@@ -132,7 +132,7 @@ func TestIdentityWaitlistOpenRejectionGDPRErasureNoDeadlockAndCancelRateLimit(t 
 		t.Fatalf("PurgeExpiredOperationalStateBatch = (%d, %v, limit=%d)", deleted, err, st.Maintenance.LastLimit())
 	}
 
-	// 5. P1-12: CancelEmailChange enforces IP rate limiting.
+	// 5. CancelEmailChange enforces IP rate limiting.
 	limiter.SetAllow(false)
 	err = svc.CancelEmailChange(t.Context(), "any-token", "198.51.100.9")
 	_ = apperrtest.RequireKind(t, err, apperr.KindRateLimited)

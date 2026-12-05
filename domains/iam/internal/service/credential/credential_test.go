@@ -119,7 +119,7 @@ func TestCredentialResolutionEnvironmentScopingNegativeCacheAndPagination(t *tes
 		t.Fatalf("expected account session permissions to include SelfRead + %s, got %v", extPerm, ac.Permissions)
 	}
 
-	// 2. RestoreTeam: true grants PermTeamDelete for OWNER of PENDING_DELETION team (P0-12).
+	// 2. RestoreTeam: true grants PermTeamDelete for OWNER of PENDING_DELETION team.
 	restoreAC, err := svc.ResolveCredential(t.Context(), public.CredentialRequest{
 		Token:        sessionToken,
 		Kind:         authctx.CredentialSession,
@@ -131,7 +131,7 @@ func TestCredentialResolutionEnvironmentScopingNegativeCacheAndPagination(t *tes
 		t.Fatalf("ResolveCredential(RestoreTeam) failed: %v", err)
 	}
 	if !slices.Contains(restoreAC.Permissions, public.PermTeamDelete) {
-		t.Fatalf("P0-12: expected RestoreTeam to grant PermTeamDelete, got %v", restoreAC.Permissions)
+		t.Fatalf("expected RestoreTeam to grant PermTeamDelete, got %v", restoreAC.Permissions)
 	}
 
 	// 3. Account-level PAT intersects scopes with AccountPerms (SelfRead + ExtraAccountPermissions).
@@ -146,7 +146,7 @@ func TestCredentialResolutionEnvironmentScopingNegativeCacheAndPagination(t *tes
 		t.Fatalf("unexpected account PAT intersected permissions: %v", patAC.Permissions)
 	}
 
-	// 4. P1-03: test PAT rejected on live deployment without querying DB!
+	// 4. Test PAT is rejected on live deployment without querying DB.
 	hitsBefore := st.PATs.ResolveHits()
 	_, err = svc.ResolveCredential(t.Context(), public.CredentialRequest{
 		Token: testPAT,
@@ -154,10 +154,10 @@ func TestCredentialResolutionEnvironmentScopingNegativeCacheAndPagination(t *tes
 	})
 	_ = apperrtest.RequireKind(t, err, apperr.KindUnauthenticated)
 	if st.PATs.ResolveHits() != hitsBefore {
-		t.Fatal("P1-03: test PAT should fail fast before DB lookup")
+		t.Fatal("test PAT should fail fast before DB lookup")
 	}
 
-	// 5. P1-03: CreatePersonalAccessToken rejects "test" environment on live deployment.
+	// 5. CreatePersonalAccessToken rejects "test" environment on live deployment.
 	_, err = svc.CreatePersonalAccessToken(t.Context(), public.CreatePersonalAccessTokenInput{
 		UserID:      userID,
 		Name:        "bad-env",

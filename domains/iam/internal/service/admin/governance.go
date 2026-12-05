@@ -14,6 +14,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/pagination"
 )
 
 const (
@@ -25,6 +26,48 @@ type validatedStaffCreate struct {
 	user        public.StaffUser
 	oidcIssuer  string
 	oidcSubject string
+}
+
+// ListStaffUsers returns a filtered, keyset-paginated page of workforce staff accounts.
+func (s *Service) ListStaffUsers(ctx context.Context, in ports.AdminListStaffUsersInput) (ports.AdminListStaffUsersResult, error) {
+	if err := s.requireAdminRead(); err != nil {
+		return ports.AdminListStaffUsersResult{}, err
+	}
+	if s.staff == nil {
+		return ports.AdminListStaffUsersResult{}, shared.NotConfigured("staff repository")
+	}
+	items, next, err := runAuditedTimeUUIDList(ctx, s, auditedTimeUUIDListSpec[public.StaffUser, ports.ListStaffUsersFilter]{
+		limit:      in.Limit,
+		cursor:     in.Cursor,
+		action:     shared.AuditStaffUsersDirectoryList,
+		targetType: shared.AuditTargetUpperStaffUser,
+		reason:     in.Reason,
+		buildFilter: func(page auditedPageParams) (ports.ListStaffUsersFilter, error) {
+			statuses, err := normalizeStaffStatuses(in.Statuses)
+			if err != nil {
+				return ports.ListStaffUsersFilter{}, err
+			}
+			roles, err := s.normalizeStaffRoles(in.Roles)
+			if err != nil {
+				return ports.ListStaffUsersFilter{}, err
+			}
+			trimmed := strings.TrimSpace(in.Query)
+			return ports.ListStaffUsersFilter{
+				Statuses:  statuses,
+				Roles:     roles,
+				QueryLike: pagination.EscapeLike(trimmed),
+				QueryID:   parseOptionalUUID(trimmed, public.ParseStaffUUID),
+				CursorTs:  page.cursorTs,
+				CursorID:  page.cursorID,
+				Limit:     page.limit,
+			}, nil
+		},
+		fetch: func(auditCtx context.Context, filter ports.ListStaffUsersFilter) ([]public.StaffUser, error) {
+			return s.staff.ListStaffUsers(auditCtx, s.adminReader, filter)
+		},
+		cursorOf: staffCreatedCursor,
+	})
+	return ports.AdminListStaffUsersResult{StaffUsers: items, NextCursor: next}, err
 }
 
 // CreateStaffUser provisions a workforce staff account under staff:governance:write with role-dominance checks.
@@ -344,4 +387,28 @@ func (s *Service) recordStaffGovernanceEvent(
 		Outcome:    shared.SecurityOutcomeSuccess,
 		Reason:     strings.TrimSpace(reason),
 	})
+}
+
+func (s *Service) normalizeStaffRoles(raw []string) ([]string, error) {
+	return normalizeFilterList(raw, func(r string) (string, error) {
+		v := strings.ToUpper(strings.TrimSpace(r))
+		if !s.policy.ValidStaffRole(v) {
+			return "", domain.Invalid("invalid staff role filter")
+		}
+		return v, nil
+	})
+}
+
+func normalizeStaffStatuses(raw []string) ([]string, error) {
+	return normalizeFilterList(raw, func(s string) (string, error) {
+		v := strings.ToUpper(strings.TrimSpace(s))
+		if v != public.StaffStatusActive && v != public.StaffStatusDisabled {
+			return "", domain.Invalid("invalid staff status filter")
+		}
+		return v, nil
+	})
+}
+
+func staffCreatedCursor(u public.StaffUser) (time.Time, uuid.UUID) {
+	return u.CreatedAt, u.ID
 }

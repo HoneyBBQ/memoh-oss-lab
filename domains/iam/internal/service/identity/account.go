@@ -101,7 +101,7 @@ func (s *Service) UpdateMyProfile(ctx context.Context, in public.UpdateMyProfile
 }
 
 // DeleteMyAccount erases personal data while retaining the opaque user UUID for historical references.
-// Expedites PENDING_DELETION sole-owned teams and detaches SUSPENDED sole-owned teams so GDPR erasure is never deadlocked (P0-13).
+// Expedites PENDING_DELETION sole-owned teams and detaches SUSPENDED sole-owned teams so GDPR erasure is never deadlocked.
 func (s *Service) DeleteMyAccount(ctx context.Context, actor public.SessionActor) error {
 	if s.users == nil || s.teams == nil || s.teamMembers == nil || s.globalEvents == nil {
 		return shared.NotConfigured("account erasure ports")

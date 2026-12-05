@@ -181,7 +181,7 @@ func (s *Service) DenyDeviceAuthorization(ctx context.Context, actor public.Sess
 	})
 }
 
-// PollDeviceToken enforces IP and code-digest rate limits (P1-12), RFC 8628 polling cadence,
+// PollDeviceToken enforces IP and code-digest rate limits, RFC 8628 polling cadence,
 // and redeems an approved grant into a Personal Access Token in a single transaction.
 func (s *Service) PollDeviceToken(ctx context.Context, rawDeviceCode, clientIP string) (public.IssuedPersonalAccessToken, error) {
 	if err := s.rates.AllowRate(ctx, rateLimitDevicePollIP, domain.RateIPKey(clientIP), s.rates.PublicIPLimit(), devicePollRateWindow); err != nil {

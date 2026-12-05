@@ -29,7 +29,7 @@ const (
 )
 
 // CreateTeamAPIKey issues a team-owned key with no permissions beyond the issuing member's
-// and restricted to the deployment's active credential environment (P1-03, P0-12).
+// and restricted to the deployment's active credential environment.
 func (s *Service) CreateTeamAPIKey(ctx context.Context, in public.CreateTeamAPIKeyInput) (public.IssuedTeamAPIKey, error) {
 	if s.teamAPIKeys == nil {
 		return public.IssuedTeamAPIKey{}, shared.NotConfigured("team API key store")

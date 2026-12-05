@@ -235,7 +235,7 @@ func (h *SessionHelper) LoadEnrolledFactors(ctx context.Context, tx db.GlobalTx,
 	}, nil
 }
 
-// CompleteSessionLogin lists visible/restorable teams (matching ListMyTeams — P1-13) and issues a browser session.
+// CompleteSessionLogin lists visible/restorable teams (matching ListMyTeams) and issues a browser session.
 func (h *SessionHelper) CompleteSessionLogin(ctx context.Context, tx db.GlobalTx, user public.User, client public.LoginClient, strong bool) (public.LoginResult, error) {
 	if h == nil || h.teamMembers == nil {
 		return public.LoginResult{}, NotConfigured("team member repository")

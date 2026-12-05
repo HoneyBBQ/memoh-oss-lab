@@ -56,7 +56,7 @@ func TestModuleRegistersConnectProceduresFlagsWorkersGUCsAndExtractsErrors(t *te
 		}
 	})
 
-	// P0-07: RegisterFlags registers IAM flags and honors YAML AdmissionMode as default.
+	// RegisterFlags registers IAM flags and honors YAML AdmissionMode as default.
 	flagReg := flags.NewRegistry()
 	if err := mod.RegisterFlags(flagReg); err != nil {
 		t.Fatalf("RegisterFlags failed: %v", err)
@@ -244,7 +244,7 @@ func TestModuleRegistersConnectProceduresFlagsWorkersGUCsAndExtractsErrors(t *te
 	_, err = teamClient.GetCurrentTeam(t.Context(), connect.NewRequest(&iamv1.GetCurrentTeamRequest{}))
 	rpckittest.RequireCode(t, err, connect.CodeUnauthenticated, "")
 
-	// MEMBER role calling CreateTeamInvitation -> CodePermissionDenied + required_permission=iam:invitation:manage (P0-12).
+	// MEMBER role calling CreateTeamInvitation -> CodePermissionDenied + required_permission=iam:invitation:manage.
 	inviteReq := connect.NewRequest(&iamv1.CreateTeamInvitationRequest{Email: "colleague@example.com", Role: "MEMBER"})
 	inviteReq.Header().Set("Authorization", "Bearer member-only")
 	_, err = teamClient.CreateTeamInvitation(t.Context(), inviteReq)

@@ -163,7 +163,7 @@ func (s *Service) SearchTeamsAdmin(ctx context.Context, query string, limit int3
 	trimmed := strings.TrimSpace(query)
 	filter := ports.ListTeamsFilter{
 		QueryLike: pagination.EscapeLike(trimmed),
-		QueryID:   parseOptionalTeamUUID(trimmed),
+		QueryID:   parseOptionalUUID(trimmed, public.ParseTeamUUID),
 		Limit:     clamped,
 	}
 	var out []public.Team

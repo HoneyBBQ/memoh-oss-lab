@@ -26,7 +26,7 @@ const (
 )
 
 // BeginStepUp advertises strong methods when available, otherwise sends a session-bound email challenge.
-// All Redis rate-limit calls execute strictly OUTSIDE PG FOR UPDATE transactions (P1-12).
+// All Redis rate-limit calls execute strictly outside PG FOR UPDATE transactions.
 func (s *Service) BeginStepUp(ctx context.Context, actor public.SessionActor, clientIP string) (public.StepUpOptions, error) {
 	strongMethods, userEmail, err := s.checkStepUpPreconditions(ctx, actor)
 	if err != nil {
@@ -35,11 +35,11 @@ func (s *Service) BeginStepUp(ctx context.Context, actor public.SessionActor, cl
 	if len(strongMethods) > 0 {
 		return public.StepUpOptions{Methods: strongMethods}, nil
 	}
-	// Phase 2: charge email step-up rate limiter OUTSIDE any PG transaction (P1-12).
+	// Charge the email step-up rate limiter outside any PostgreSQL transaction.
 	if limitErr := s.rates.LimitPublicRequest(ctx, rateLimitStepUpSend, clientIP, userEmail); limitErr != nil {
 		return public.StepUpOptions{}, limitErr
 	}
-	// Phase 3: re-verify factors & persist the session-bound email OTP challenge atomically.
+	// Re-verify enrolled factors and persist the session-bound email OTP challenge atomically.
 	var (
 		out      public.StepUpOptions
 		deferred []notif.CriticalMessage

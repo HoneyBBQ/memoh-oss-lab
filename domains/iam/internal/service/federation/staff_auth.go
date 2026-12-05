@@ -28,7 +28,7 @@ const (
 	minBreakGlassReasonLen   = 4
 )
 
-// StartStaffOIDC begins an isolated workforce OIDC ceremony under the neutral "oidc" provider (P0-03, P0-10, P1-12).
+// StartStaffOIDC begins an isolated workforce OIDC ceremony under the neutral "oidc" provider.
 func (s *Service) StartStaffOIDC(ctx context.Context, clientIP string) (public.OAuthStart, error) {
 	return s.StartStaffAuth(ctx, StaffOIDCProviderName, clientIP)
 }
@@ -65,7 +65,7 @@ func (s *Service) StartStaffAuth(ctx context.Context, providerName, clientIP str
 }
 
 // FinishStaffOIDC verifies a workforce identity provider callback, resolves the highest-priority SPI staff role,
-// and mints an isolated staff session using AdminWriter (role_admin_rw — P0-06, P0-10).
+// and mints an isolated staff session using AdminWriter (role_admin_rw).
 func (s *Service) FinishStaffOIDC(ctx context.Context, in public.OAuthCallbackInput) (public.StaffLogin, bool, error) {
 	out, consumed, err := s.finishStaffOIDC(ctx, in)
 	s.metrics.RecordAuthnResult(ctx, metrics.AuthnMethodWorkforceOIDC, staffAuthnOutcome(err), err)
@@ -154,8 +154,8 @@ func (s *Service) breakGlassLogin(ctx context.Context, in public.BreakGlassInput
 	return login, err
 }
 
-// ResolveStaffSession validates an isolated staff cookie credential on the AdminWriter role (P0-10)
-// and resolves permissions through the SPI StaffRoleRegistry (P0-06).
+// ResolveStaffSession validates an isolated staff cookie credential on AdminWriter
+// and resolves permissions through the SPI StaffRoleRegistry.
 func (s *Service) ResolveStaffSession(ctx context.Context, token string) (authctx.AuthContext, error) {
 	if !public.IsSessionTokenShape(token) {
 		return authctx.AuthContext{}, invalidStaffSession()

@@ -39,7 +39,7 @@ func TestUnifiedPasskeyMFARecoveryDeferredOAuthLinkAndRateLimit(t *testing.T) {
 		s.StepUpVerifiedAt = &now
 	})
 
-	// Pure-Passkey user (NO TOTP!) to verify P0-14 unified MFA + recovery codes + deferred OAuth auto-link.
+	// Pure-Passkey user (no TOTP) to verify unified MFA, recovery codes, and deferred OAuth auto-link.
 	st := iamtest.NewMemStore()
 	st.Users.Seed(user)
 	st.Passkeys.Seed(ports.Passkey{ID: uuid.NewV7(), UserID: user.ID})
@@ -76,13 +76,13 @@ func TestUnifiedPasskeyMFARecoveryDeferredOAuthLinkAndRateLimit(t *testing.T) {
 		Settings:           settings,
 	})
 
-	// 1. P0-14: Pure-Passkey user CAN generate recovery codes (not blocked by TOTP-only check!).
+	// 1. Pure-Passkey user can generate recovery codes (not blocked by a TOTP-only check).
 	codes, err := svc.RegenerateRecoveryCodes(t.Context(), public.SessionActor{UserID: user.ID, SessionID: sess.ID})
 	if err != nil || len(codes) == 0 {
-		t.Fatalf("P0-14: pure-Passkey user RegenerateRecoveryCodes failed: len=%d err=%v", len(codes), err)
+		t.Fatalf("pure-Passkey user RegenerateRecoveryCodes failed: len=%d err=%v", len(codes), err)
 	}
 
-	// 2. P0-14: Pure-Passkey user IS gated on primary login (not silently bypassed!).
+	// 2. Pure-Passkey user is gated on primary login rather than silently bypassed.
 	var mfaRes public.LoginResult
 	if txErr := globalTx.WithinGlobalTx(t.Context(), nil, func(txCtx context.Context, tx db.GlobalTx) error {
 		var gateErr error
@@ -92,10 +92,10 @@ func TestUnifiedPasskeyMFARecoveryDeferredOAuthLinkAndRateLimit(t *testing.T) {
 		t.Fatalf("GatePrimaryLogin failed: %v", txErr)
 	}
 	if mfaRes.Outcome != public.LoginMFARequired || mfaRes.MFATicket == "" {
-		t.Fatalf("P0-14: expected pure-Passkey user to require MFA, got %+v", mfaRes)
+		t.Fatalf("expected pure-Passkey user to require MFA, got %+v", mfaRes)
 	}
 
-	// 3. P0-14: Save deferred OAuth link outside DB tx; link must NOT exist before MFA passes!
+	// 3. Save deferred OAuth link outside DB tx; link must not exist before MFA passes.
 	if saveErr := svc.SavePendingOAuthLink(t.Context(), mfaRes.MFATicket, ports.PendingOAuthLink{
 		UserID:        user.ID,
 		Provider:      "google",
@@ -106,7 +106,7 @@ func TestUnifiedPasskeyMFARecoveryDeferredOAuthLinkAndRateLimit(t *testing.T) {
 		t.Fatalf("SavePendingOAuthLink failed: %v", saveErr)
 	}
 	if len(st.OAuth.Links()) != 0 {
-		t.Fatal("P0-14: OAuth identity must NOT be persisted before MFA passes")
+		t.Fatal("OAuth identity must not be persisted before MFA passes")
 	}
 
 	// 4. VerifyMFAChallenge using recovery code completes login AND persists the deferred OAuth link + emits alert!
@@ -115,11 +115,11 @@ func TestUnifiedPasskeyMFARecoveryDeferredOAuthLinkAndRateLimit(t *testing.T) {
 		RecoveryCode: codes[0],
 	}, public.LoginClient{ClientIP: "198.51.100.1"})
 	if err != nil || loginRes.Outcome != public.LoginAuthenticated {
-		t.Fatalf("P0-14: VerifyMFAChallenge with recovery code on pure-Passkey user failed: res=%+v err=%v", loginRes, err)
+		t.Fatalf("VerifyMFAChallenge with recovery code on pure-Passkey user failed: res=%+v err=%v", loginRes, err)
 	}
 	links := st.OAuth.Links()
 	if len(links) != 1 || links[0].Subject != "sub-123" {
-		t.Fatalf("P0-14: expected deferred OAuth link to be persisted upon MFA pass, got %+v", links)
+		t.Fatalf("expected deferred OAuth link to be persisted upon MFA pass, got %+v", links)
 	}
 	alertFound := false
 	for _, env := range pub.Events {
@@ -130,10 +130,10 @@ func TestUnifiedPasskeyMFARecoveryDeferredOAuthLinkAndRateLimit(t *testing.T) {
 		}
 	}
 	if !alertFound {
-		t.Fatal("P0-14: expected SecurityAlertOAuthLinked event after deferred OAuth link completed")
+		t.Fatal("expected SecurityAlertOAuthLinked event after deferred OAuth link completed")
 	}
 
-	// 5. P1-12: FinishPasskeyMFAChallenge enforces rate limit before DB tx.
+	// 5. FinishPasskeyMFAChallenge enforces rate limit before opening a DB transaction.
 	limiter.SetAllow(false)
 	_, err = svc.FinishPasskeyMFAChallenge(t.Context(), "any", uuid.NewV4(), "{}", public.LoginClient{ClientIP: "198.51.100.2"})
 	_ = apperrtest.RequireError(t, err, apperr.KindRateLimited, "")

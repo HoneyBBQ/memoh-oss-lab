@@ -172,7 +172,7 @@ func ResolveAdmissionMode(ctx context.Context, eval flags.Evaluator, configured 
 	return mode
 }
 
-// RunAudited executes fn inside a fail-closed staff admin audit scope (P1-13).
+// RunAudited executes fn inside a fail-closed staff admin audit scope.
 func RunAudited(ctx context.Context, auditor authctx.AdminAuditor, in authctx.AdminAuditInput, fn func(context.Context) error) error {
 	if auditor == nil {
 		return apperr.New(apperr.KindInternal, public.CodeStoreFailed, "staff auditor is not configured")

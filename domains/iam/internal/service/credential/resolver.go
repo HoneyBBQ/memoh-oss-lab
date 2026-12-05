@@ -79,7 +79,7 @@ func (s *Service) validateCredentialRequestShape(in public.CredentialRequest) er
 		if public.MachineCredentialKind(in.Token) != in.Kind {
 			return invalidCredential()
 		}
-		// P1-03: enforce environment isolation so test credentials can never impersonate live production keys.
+		// Enforce environment isolation so test credentials can never impersonate live production keys.
 		allowedEnv := s.policy.ActiveCredentialEnvironment()
 		if env := domain.MachineCredentialEnvironment(in.Token); allowedEnv != "" && env != allowedEnv {
 			return invalidCredential()

@@ -231,7 +231,7 @@ func (p *Policy) FilterSuspendedLifeline(perms []authctx.Permission) []authctx.P
 }
 
 // CheckMachinePermUpperBound enforces that machine credentials (PAT / TeamAPIKey) never exceed
-// the scoped permissions embedded in their AuthContext (P0-12 defense-in-depth).
+// the scoped permissions embedded in their AuthContext (defense-in-depth).
 func (p *Policy) CheckMachinePermUpperBound(ctx context.Context, perm authctx.Permission) error {
 	ac, ok := authctx.FromContext(ctx)
 	if !ok {

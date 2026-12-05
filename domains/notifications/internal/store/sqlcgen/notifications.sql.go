@@ -86,6 +86,71 @@ func (q *Queries) ClaimDeliveryDedup(ctx context.Context, db DBTX, arg ClaimDeli
 	return i, err
 }
 
+const countActiveAnnouncementsBySeverity = `-- name: CountActiveAnnouncementsBySeverity :many
+SELECT severity, COUNT(*)::bigint AS total
+FROM notif_announcements
+WHERE enabled = true
+  AND starts_at <= now()
+  AND ends_at > now()
+GROUP BY severity
+`
+
+type CountActiveAnnouncementsBySeverityRow struct {
+	Severity string
+	Total    int64
+}
+
+func (q *Queries) CountActiveAnnouncementsBySeverity(ctx context.Context, db DBTX) ([]CountActiveAnnouncementsBySeverityRow, error) {
+	rows, err := db.Query(ctx, countActiveAnnouncementsBySeverity)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountActiveAnnouncementsBySeverityRow{}
+	for rows.Next() {
+		var i CountActiveAnnouncementsBySeverityRow
+		if err := rows.Scan(&i.Severity, &i.Total); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countSuppressionsByReason = `-- name: CountSuppressionsByReason :many
+SELECT reason, COUNT(*)::bigint AS total
+FROM notif_suppressions
+GROUP BY reason
+`
+
+type CountSuppressionsByReasonRow struct {
+	Reason string
+	Total  int64
+}
+
+func (q *Queries) CountSuppressionsByReason(ctx context.Context, db DBTX) ([]CountSuppressionsByReasonRow, error) {
+	rows, err := db.Query(ctx, countSuppressionsByReason)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CountSuppressionsByReasonRow{}
+	for rows.Next() {
+		var i CountSuppressionsByReasonRow
+		if err := rows.Scan(&i.Reason, &i.Total); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countUnreadInboxItems = `-- name: CountUnreadInboxItems :one
 SELECT count(*)
 FROM notif_inbox_items

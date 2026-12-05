@@ -66,7 +66,7 @@ func TestConfigValidate(t *testing.T) {
 		t.Fatalf("expected invalid CredentialEnvironment to fail validation")
 	}
 
-	// Explicit 0 PATRotationGraceMinutes is preserved and valid (P1-10); negative fails.
+	// Explicit 0 PATRotationGraceMinutes is preserved and valid; negative fails.
 	zeroGrace := cfg
 	zeroGrace.PATRotationGraceMinutes = new(0)
 	if err := zeroGrace.Validate(); err != nil {
@@ -150,7 +150,7 @@ func TestConfigValidate(t *testing.T) {
 		t.Fatalf("expected absolute URL route to fail validation")
 	}
 
-	// Open-set staff OIDC role mapping accepts extension roles matching ^[A-Z][A-Z0-9_]{1,63}$ (P0-06)
+	// Open-set staff OIDC role mapping accepts extension roles matching ^[A-Z][A-Z0-9_]{1,63}$.
 	// and rejects malformed role names.
 	customStaff := cfg
 	customStaff.StaffAuth.OIDC = iam.StaffOIDCConfig{

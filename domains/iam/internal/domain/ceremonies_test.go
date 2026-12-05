@@ -155,7 +155,7 @@ func TestInvitationWaitlistEmailChangeAndTickets(t *testing.T) {
 	mfa := domain.RehydrateMFAChallenge(domain.MFAChallengeRecord{
 		ID: uuid.NewV4(), UserID: uid, CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute), MaxAttempts: 5,
 	})
-	// Unified strong-factor check (P0-14): pure-Passkey or TOTP accounts can complete MFA challenges.
+	// Unified strong-factor check: pure-Passkey or TOTP accounts can complete MFA challenges.
 	if usableErr := mfa.ValidateUsable(true, now.Add(time.Minute)); usableErr != nil {
 		t.Fatalf("ValidateUsable(hasStrongFactor=true) failed: %v", usableErr)
 	}
@@ -167,7 +167,7 @@ func TestInvitationWaitlistEmailChangeAndTickets(t *testing.T) {
 	verifiedAfter := now.Add(time.Second)
 	_ = apperrtest.RequireError(t, mfa.ValidateTOTPUsable(&verifiedAfter), apperr.KindUnauthenticated, public.CodeMFAInvalid)
 
-	// Environment enforcement (P1-03): test credentials rejected when live is required.
+	// Environment enforcement: test credentials are rejected when live is required.
 	_ = apperrtest.RequireError(t, domain.ValidateAllowedEnvironment("test", "live"), apperr.KindInvalidInput, public.CodeInvalidInput)
 	if envErr := domain.ValidateAllowedEnvironment("live", "live"); envErr != nil {
 		t.Fatalf("ValidateAllowedEnvironment(live, live) failed: %v", envErr)

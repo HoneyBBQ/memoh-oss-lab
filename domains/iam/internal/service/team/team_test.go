@@ -128,7 +128,7 @@ func TestSingleTxSPIMiddlewareAndPATScopeEnforcementAndPagination(t *testing.T) 
 		JoinedAt: now.Add(time.Minute),
 	})
 
-	// P0-12: Machine PAT held by OWNER without PermInvitationManage must be rejected on CreateInvitation!
+	// Machine PAT held by OWNER without PermInvitationManage must be rejected on CreateInvitation.
 	patCtx := authctx.WithContext(t.Context(), authctx.AuthContext{
 		Plane:          authctx.PlaneCustomer,
 		CredentialKind: authctx.CredentialPAT,
@@ -280,7 +280,7 @@ func TestInvitationDedupResendGetCurrentTeamRoleAndNegativeLimit(t *testing.T) {
 		t.Fatalf("GetCurrentTeam(team_api_key) role = %q, err = %v; want empty role", apiKeyRole, err)
 	}
 
-	// 2. P1-6: Duplicate simultaneous PENDING invitation returns 409 Conflict (iam.invitation_already_pending).
+	// 2. Duplicate simultaneous PENDING invitation returns 409 Conflict (iam.invitation_already_pending).
 	inv1, err := svc.CreateInvitation(ownerCtx, public.CreateInvitationInput{
 		TeamID:  teamID,
 		ActorID: owner.ID,

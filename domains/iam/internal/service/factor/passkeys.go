@@ -394,8 +394,8 @@ func (s *Service) passkeyNickname(name string) (string, error) {
 	return name, nil
 }
 
-// DeletePasskey removes the credential only when an independent primary login path remains (P1-03),
-// and cleans up unused recovery codes if no strong factor remains (P0-14).
+// DeletePasskey removes the credential only when an independent primary login path remains,
+// and cleans up unused recovery codes if no strong factor remains.
 func (s *Service) DeletePasskey(ctx context.Context, actor public.SessionActor, id uuid.UUID) error {
 	return s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, session public.Session) error {
 		now := s.clock.Now()
@@ -427,7 +427,7 @@ func (s *Service) DeletePasskey(ctx context.Context, actor public.SessionActor, 
 }
 
 // BeginPasskeyMFAChallenge binds an account-scoped assertion to a pending login ticket.
-// Rate-limiting happens BEFORE opening any PG FOR UPDATE transaction (P1-12).
+// Rate-limiting happens before opening any PG FOR UPDATE transaction.
 func (s *Service) BeginPasskeyMFAChallenge(ctx context.Context, ticket, clientIP string) (public.WebAuthnOptions, error) {
 	if s.wa == nil {
 		return public.WebAuthnOptions{}, shared.NotConfigured("WebAuthn relying party")
@@ -451,7 +451,7 @@ func (s *Service) BeginPasskeyMFAChallenge(ctx context.Context, ticket, clientIP
 }
 
 // FinishPasskeyMFAChallenge verifies the assertion, consumes both the ticket and ceremony,
-// and completes any deferred OAuth auto-link (P0-14) with rate limiting outside PG TX (P1-12).
+// and completes any deferred OAuth auto-link with rate limiting outside the DB transaction.
 func (s *Service) FinishPasskeyMFAChallenge(ctx context.Context, ticket string, id uuid.UUID, assertion string, client public.LoginClient) (public.LoginResult, error) {
 	if err := s.limitPasskeyMFA(ctx, ticket, client.ClientIP); err != nil {
 		s.metrics.RecordAuthnResult(ctx, metrics.AuthnMethodPasskey, "", err)

@@ -115,7 +115,7 @@ func TestTeamAggregateLifecycleAndInvariants(t *testing.T) {
 	_ = apperrtest.RequireError(t, err, apperr.KindNotFound, public.CodeTeamNotFound)
 	_, err = team.Leave(memberID)
 	_ = apperrtest.RequireError(t, err, apperr.KindNotFound, public.CodeTeamNotFound)
-	// P0-13: Sole owner erasing account on a PENDING_DELETION team expedites deletion instead of deadlocking.
+	// Sole owner erasing account on a PENDING_DELETION team expedites deletion instead of deadlocking.
 	pendingCopy := domain.RehydrateTeam(team.Record, []public.TeamMember{
 		{TeamID: teamID, UserID: memberID, Role: public.RoleOwner},
 		{TeamID: teamID, UserID: extra, Role: public.RoleMember},
@@ -160,7 +160,7 @@ func TestTeamAggregateLifecycleAndInvariants(t *testing.T) {
 		t.Fatalf("Suspend failed: status=%s visible=%v err=%v", suspTeam.Record.Status, suspTeam.IsVisible(), err)
 	}
 	_ = apperrtest.RequireError(t, suspTeam.Suspend(now.Add(2*time.Minute)), apperr.KindPrecondition, public.CodeTeamInvalidState)
-	// P0-13: Sole owner on a SUSPENDED team can detach cleanly during GDPR account erasure (no deadlock).
+	// Sole owner on a SUSPENDED team can detach cleanly during GDPR account erasure (no deadlock).
 	suspCopy := domain.RehydrateTeam(suspTeam.Record, []public.TeamMember{{TeamID: suspTeam.Record.ID, UserID: founder, Role: public.RoleOwner}})
 	if _, expedite, detachErr := suspCopy.DetachOnAccountErasure(founder); detachErr != nil || expedite {
 		t.Fatalf("expected sole-owner DetachOnAccountErasure on SUSPENDED to succeed without expedite, got expedite=%v err=%v", expedite, detachErr)

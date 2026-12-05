@@ -117,7 +117,7 @@ func (s *Service) ConfirmTOTPEnrollment(ctx context.Context, actor public.Sessio
 	return codes, nil
 }
 
-// DisableTOTP removes the TOTP factor after recent step-up, preserving recovery codes if passkeys remain (P0-14).
+// DisableTOTP removes the TOTP factor after recent step-up, preserving recovery codes if passkeys remain.
 func (s *Service) DisableTOTP(ctx context.Context, actor public.SessionActor) error {
 	return s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, session public.Session) error {
 		now := s.clock.Now()
@@ -161,7 +161,7 @@ func (s *Service) GetMFAStatus(ctx context.Context, actor public.SessionActor) (
 }
 
 // RegenerateRecoveryCodes invalidates the previous recovery-code set when issuing new codes
-// for any customer with an active strong factor (TOTP or Passkey — P0-14).
+// for any customer with an active strong factor (TOTP or Passkey).
 func (s *Service) RegenerateRecoveryCodes(ctx context.Context, actor public.SessionActor) ([]string, error) {
 	var codes []string
 	err := s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, session public.Session) error {
@@ -250,7 +250,7 @@ func (s *Service) verifyRecoveryCode(ctx context.Context, tx db.GlobalTx, user p
 	return true, s.mfa.UseRecoveryCode(ctx, tx, match, now)
 }
 
-// GatePrimaryLogin enforces unified strong-factor MFA (TOTP OR Passkey — P0-14) after a primary proof.
+// GatePrimaryLogin enforces unified strong-factor MFA (TOTP or Passkey) after a primary proof.
 func (s *Service) GatePrimaryLogin(ctx context.Context, tx db.GlobalTx, user public.User, primary string, client public.LoginClient) (public.LoginResult, error) {
 	if s == nil || s.mfa == nil || s.mfaChallenges == nil {
 		return public.LoginResult{}, nil
@@ -287,7 +287,7 @@ func (s *Service) GatePrimaryLogin(ctx context.Context, tx db.GlobalTx, user pub
 	return public.LoginResult{Outcome: public.LoginMFARequired, MFATicket: ticket, MFAMethods: methods}, nil
 }
 
-// SavePendingOAuthLink stores an auto-link deferred until MFA completes, outside any DB transaction (P0-14, P1-12).
+// SavePendingOAuthLink stores an auto-link deferred until MFA completes, outside any DB transaction.
 func (s *Service) SavePendingOAuthLink(ctx context.Context, ticket string, link ports.PendingOAuthLink) error {
 	if s == nil || s.pendingOAuthLinks == nil || ticket == "" {
 		return nil
@@ -341,7 +341,7 @@ func (s *Service) withPendingMFA(
 }
 
 // VerifyMFAChallenge consumes one TOTP step or one recovery code before issuing an AAL2 session,
-// completing any deferred OAuth auto-link (P0-14) with ZERO Redis calls inside PG FOR UPDATE tx (P1-12).
+// completing any deferred OAuth auto-link with zero Redis calls inside the PG FOR UPDATE transaction.
 func (s *Service) VerifyMFAChallenge(ctx context.Context, proof public.MFAProof, client public.LoginClient) (public.LoginResult, error) {
 	method := mfaVerifyMetricMethod(proof)
 	if err := s.limitVerifyMFARequest(ctx, proof.Ticket, client.ClientIP); err != nil {
