@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/internal/webauthn"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/config"
@@ -14,50 +15,25 @@ import (
 )
 
 const (
-	defaultPublicBaseURL             = "http://localhost:18080"
-	defaultAdminBaseURL              = "http://localhost:18081"
-	defaultFrontendBaseURL           = "http://localhost:3000"
-	defaultAdminFrontendBaseURL      = "http://localhost:3001"
-	defaultStaffSessionTTLHours      = 12
-	defaultSessionTTLHours           = 168
-	defaultOTPTTLMinutes             = 10
-	defaultOTPMaxAttempts            = 5
-	defaultPATExpiryDays             = 90
-	maxPATTTLDays                    = 365
-	defaultTeamDeleteGraceDays       = 7
-	defaultRPID                      = "localhost"
-	defaultDisplayBrandName          = "Memoh"
-	defaultStepUpWindowMinutes       = 5
-	defaultPersonalTeamName          = "Personal Team"
-	defaultCLIClientName             = "Memoh CLI"
-	defaultPasskeyNickname           = "Passkey"
-	defaultWaitlistCooldownHours     = 7 * 24
-	defaultInvitationTTLHours        = 7 * 24
-	defaultOAuthStateTTLMinutes      = 10
-	defaultEmailChangeTTLMinutes     = 20
-	defaultFactorChallengeTTLMinutes = 5
-	defaultFirstFactorWindowMinutes  = 15
-	defaultFactorAlertTTLHours       = 24
-	defaultDeviceCodeTTLMinutes      = 10
-	defaultDevicePollIntervalSeconds = 5
-	defaultPATRotationGraceMinutes   = 5
-	defaultPATMaxRotationGraceHours  = 24
-	defaultPublicRateLimitPerIP      = 30
-	defaultPublicRateLimitPerEmail   = 5
-	defaultAuthActionRateLimit       = 10
-	defaultInviteRateLimit           = 30
-	defaultCleanupTimeout            = 30 * time.Second
+	defaultPublicBaseURL        = "http://localhost:18080"
+	defaultAdminBaseURL         = "http://localhost:18081"
+	defaultFrontendBaseURL      = "http://localhost:3000"
+	defaultAdminFrontendBaseURL = "http://localhost:3001"
+	defaultStaffSessionTTLHours = 12
+	defaultSessionTTLHours      = 168
+	defaultOTPTTLMinutes        = 10
+	defaultOTPMaxAttempts       = 5
+	defaultPATExpiryDays        = 90
+	maxPATTTLDays               = 365
+	defaultTeamDeleteGraceDays  = 7
+	defaultRPID                 = "localhost"
+	defaultDisplayBrandName     = "Memoh"
+	defaultStepUpWindowMinutes  = 5
+	defaultCleanupTimeout       = 30 * time.Second
 
 	minOTPPepperLen         = 16
 	minTOTPEncryptionKeyLen = 32
 	defaultTOTPKeyID        = "v1"
-
-	defaultLoginPath             = "/login"
-	defaultMFAPath               = "/login/mfa"
-	defaultWaitlistPath          = "/waitlist"
-	defaultDeviceVerifyPath      = "/device"
-	defaultTeamInvitePathPrefix  = "/teams/invites/"
-	defaultEmailChangeResultPath = "/settings/email-change"
 )
 
 // RoutesConfig defines external client redirect paths and backend callback routes rendered into links.
@@ -141,31 +117,38 @@ func (w WebAuthnConfig) allowLegacyES256() bool {
 
 func defaultRoutesConfig() RoutesConfig {
 	return RoutesConfig{
-		LoginPath:             defaultLoginPath,
-		MFAPath:               defaultMFAPath,
-		WaitlistPath:          defaultWaitlistPath,
-		DeviceVerifyPath:      defaultDeviceVerifyPath,
-		TeamInvitePathPrefix:  defaultTeamInvitePathPrefix,
+		LoginPath:             shared.DefaultLoginPath,
+		MFAPath:               shared.DefaultMFAPath,
+		WaitlistPath:          shared.DefaultWaitlistPath,
+		DeviceVerifyPath:      shared.DefaultDeviceVerifyPath,
+		TeamInvitePathPrefix:  shared.DefaultTeamInvitePathPrefix,
 		EmailChangeCancelPath: public.EmailChangeCancelPath,
-		EmailChangeResultPath: defaultEmailChangeResultPath,
+		EmailChangeResultPath: shared.DefaultEmailChangeResultPath,
+	}
+}
+
+func defaultString(dst *string, fallback string) {
+	if strings.TrimSpace(*dst) == "" {
+		*dst = fallback
+	}
+}
+
+func defaultZero[T comparable](dst *T, fallback T) {
+	var zero T
+	if *dst == zero {
+		*dst = fallback
 	}
 }
 
 func (r RoutesConfig) withDefaults() RoutesConfig {
 	d := defaultRoutesConfig()
-	for dst, fallback := range map[*string]string{
-		&r.LoginPath:             d.LoginPath,
-		&r.MFAPath:               d.MFAPath,
-		&r.WaitlistPath:          d.WaitlistPath,
-		&r.DeviceVerifyPath:      d.DeviceVerifyPath,
-		&r.TeamInvitePathPrefix:  d.TeamInvitePathPrefix,
-		&r.EmailChangeCancelPath: d.EmailChangeCancelPath,
-		&r.EmailChangeResultPath: d.EmailChangeResultPath,
-	} {
-		if strings.TrimSpace(*dst) == "" {
-			*dst = fallback
-		}
-	}
+	defaultString(&r.LoginPath, d.LoginPath)
+	defaultString(&r.MFAPath, d.MFAPath)
+	defaultString(&r.WaitlistPath, d.WaitlistPath)
+	defaultString(&r.DeviceVerifyPath, d.DeviceVerifyPath)
+	defaultString(&r.TeamInvitePathPrefix, d.TeamInvitePathPrefix)
+	defaultString(&r.EmailChangeCancelPath, d.EmailChangeCancelPath)
+	defaultString(&r.EmailChangeResultPath, d.EmailChangeResultPath)
 	return r
 }
 
@@ -207,24 +190,24 @@ func DefaultConfig() Config {
 		TOTPEncryptionKey:         config.NewSecret(""),
 		TOTPKeyID:                 defaultTOTPKeyID,
 		StepUpWindowMinutes:       defaultStepUpWindowMinutes,
-		DefaultPersonalTeamName:   defaultPersonalTeamName,
-		DefaultCLIClientName:      defaultCLIClientName,
-		DefaultPasskeyNickname:    defaultPasskeyNickname,
-		WaitlistCooldownHours:     defaultWaitlistCooldownHours,
-		InvitationTTLHours:        defaultInvitationTTLHours,
-		OAuthStateTTLMinutes:      defaultOAuthStateTTLMinutes,
-		EmailChangeTTLMinutes:     defaultEmailChangeTTLMinutes,
-		FactorChallengeTTLMinutes: defaultFactorChallengeTTLMinutes,
-		FirstFactorWindowMinutes:  defaultFirstFactorWindowMinutes,
-		FactorAlertTTLHours:       defaultFactorAlertTTLHours,
-		DeviceCodeTTLMinutes:      defaultDeviceCodeTTLMinutes,
-		DevicePollIntervalSeconds: defaultDevicePollIntervalSeconds,
-		PATRotationGraceMinutes:   new(defaultPATRotationGraceMinutes),
-		PATMaxRotationGraceHours:  defaultPATMaxRotationGraceHours,
-		PublicRateLimitPerIP:      defaultPublicRateLimitPerIP,
-		PublicRateLimitPerEmail:   defaultPublicRateLimitPerEmail,
-		AuthActionRateLimit:       defaultAuthActionRateLimit,
-		InviteRateLimit:           defaultInviteRateLimit,
+		DefaultPersonalTeamName:   shared.DefaultPersonalTeamName,
+		DefaultCLIClientName:      shared.DefaultCLIClientName,
+		DefaultPasskeyNickname:    shared.DefaultPasskeyNickname,
+		WaitlistCooldownHours:     shared.DefaultWaitlistCooldownHours,
+		InvitationTTLHours:        shared.DefaultInvitationTTLHours,
+		OAuthStateTTLMinutes:      shared.DefaultOAuthStateTTLMinutes,
+		EmailChangeTTLMinutes:     shared.DefaultEmailChangeTTLMinutes,
+		FactorChallengeTTLMinutes: shared.DefaultFactorChallengeTTLMinutes,
+		FirstFactorWindowMinutes:  shared.DefaultFirstFactorWindowMinutes,
+		FactorAlertTTLHours:       shared.DefaultFactorAlertTTLHours,
+		DeviceCodeTTLMinutes:      shared.DefaultDeviceCodeTTLMinutes,
+		DevicePollIntervalSeconds: shared.DefaultDevicePollIntervalSeconds,
+		PATRotationGraceMinutes:   new(shared.DefaultPATRotationGraceMinutes),
+		PATMaxRotationGraceHours:  shared.DefaultPATMaxRotationGraceHours,
+		PublicRateLimitPerIP:      shared.DefaultPublicRateLimitPerIP,
+		PublicRateLimitPerEmail:   shared.DefaultPublicRateLimitPerEmail,
+		AuthActionRateLimit:       shared.DefaultAuthActionRateLimit,
+		InviteRateLimit:           shared.DefaultInviteRateLimit,
 		CleanupInterval:           time.Hour,
 		CleanupTimeout:            defaultCleanupTimeout,
 		Routes:                    defaultRoutesConfig(),
@@ -272,59 +255,18 @@ func (c Config) ValidateEnv(isDev bool) error {
 
 func (c Config) withOperationalDefaults() Config {
 	d := DefaultConfig()
-	for dst, fallback := range map[*string]string{
-		&c.DefaultPersonalTeamName: d.DefaultPersonalTeamName,
-		&c.DefaultCLIClientName:    d.DefaultCLIClientName,
-		&c.DefaultPasskeyNickname:  d.DefaultPasskeyNickname,
-		&c.CredentialEnvironment:   d.CredentialEnvironment,
-		&c.TOTPKeyID:               d.TOTPKeyID,
-	} {
-		if strings.TrimSpace(*dst) == "" {
-			*dst = fallback
-		}
-	}
-	for dst, fallback := range map[*int]int{
-		&c.WaitlistCooldownHours:     d.WaitlistCooldownHours,
-		&c.InvitationTTLHours:        d.InvitationTTLHours,
-		&c.OAuthStateTTLMinutes:      d.OAuthStateTTLMinutes,
-		&c.EmailChangeTTLMinutes:     d.EmailChangeTTLMinutes,
-		&c.FactorChallengeTTLMinutes: d.FactorChallengeTTLMinutes,
-		&c.FirstFactorWindowMinutes:  d.FirstFactorWindowMinutes,
-		&c.FactorAlertTTLHours:       d.FactorAlertTTLHours,
-		&c.DeviceCodeTTLMinutes:      d.DeviceCodeTTLMinutes,
-		&c.PATMaxRotationGraceHours:  d.PATMaxRotationGraceHours,
-	} {
-		if *dst == 0 {
-			*dst = fallback
-		}
-	}
+	defaultString(&c.DefaultPersonalTeamName, d.DefaultPersonalTeamName)
+	defaultString(&c.DefaultCLIClientName, d.DefaultCLIClientName)
+	defaultString(&c.DefaultPasskeyNickname, d.DefaultPasskeyNickname)
+	defaultString(&c.CredentialEnvironment, d.CredentialEnvironment)
+	defaultString(&c.TOTPKeyID, d.TOTPKeyID)
+	c = c.applyOperationalTimingDefaults(d)
 	// Preserve explicit 0 grace window (P1-10); default only when nil.
 	if c.PATRotationGraceMinutes == nil {
-		c.PATRotationGraceMinutes = new(defaultPATRotationGraceMinutes)
+		c.PATRotationGraceMinutes = new(shared.DefaultPATRotationGraceMinutes)
 	}
 	if c.WebAuthn.AllowLegacyES256 == nil {
 		c.WebAuthn.AllowLegacyES256 = new(true)
-	}
-	if c.DevicePollIntervalSeconds == 0 {
-		c.DevicePollIntervalSeconds = d.DevicePollIntervalSeconds
-	}
-	for dst, fallback := range map[*int64]int64{
-		&c.PublicRateLimitPerIP:    d.PublicRateLimitPerIP,
-		&c.PublicRateLimitPerEmail: d.PublicRateLimitPerEmail,
-		&c.AuthActionRateLimit:     d.AuthActionRateLimit,
-		&c.InviteRateLimit:         d.InviteRateLimit,
-	} {
-		if *dst == 0 {
-			*dst = fallback
-		}
-	}
-	for dst, fallback := range map[*time.Duration]time.Duration{
-		&c.CleanupInterval: d.CleanupInterval,
-		&c.CleanupTimeout:  d.CleanupTimeout,
-	} {
-		if *dst == 0 {
-			*dst = fallback
-		}
 	}
 	c.Routes = c.Routes.withDefaults()
 	if c.OutboundHTTP == (httpclient.Config{}) {
@@ -333,9 +275,29 @@ func (c Config) withOperationalDefaults() Config {
 	return c
 }
 
+func (c Config) applyOperationalTimingDefaults(d Config) Config {
+	defaultZero(&c.WaitlistCooldownHours, d.WaitlistCooldownHours)
+	defaultZero(&c.InvitationTTLHours, d.InvitationTTLHours)
+	defaultZero(&c.OAuthStateTTLMinutes, d.OAuthStateTTLMinutes)
+	defaultZero(&c.EmailChangeTTLMinutes, d.EmailChangeTTLMinutes)
+	defaultZero(&c.FactorChallengeTTLMinutes, d.FactorChallengeTTLMinutes)
+	defaultZero(&c.FirstFactorWindowMinutes, d.FirstFactorWindowMinutes)
+	defaultZero(&c.FactorAlertTTLHours, d.FactorAlertTTLHours)
+	defaultZero(&c.DeviceCodeTTLMinutes, d.DeviceCodeTTLMinutes)
+	defaultZero(&c.DevicePollIntervalSeconds, d.DevicePollIntervalSeconds)
+	defaultZero(&c.PATMaxRotationGraceHours, d.PATMaxRotationGraceHours)
+	defaultZero(&c.PublicRateLimitPerIP, d.PublicRateLimitPerIP)
+	defaultZero(&c.PublicRateLimitPerEmail, d.PublicRateLimitPerEmail)
+	defaultZero(&c.AuthActionRateLimit, d.AuthActionRateLimit)
+	defaultZero(&c.InviteRateLimit, d.InviteRateLimit)
+	defaultZero(&c.CleanupInterval, d.CleanupInterval)
+	defaultZero(&c.CleanupTimeout, d.CleanupTimeout)
+	return c
+}
+
 func (c Config) patRotationGraceMinutes() int {
 	if c.PATRotationGraceMinutes == nil {
-		return defaultPATRotationGraceMinutes
+		return shared.DefaultPATRotationGraceMinutes
 	}
 	return *c.PATRotationGraceMinutes
 }
@@ -401,16 +363,16 @@ func (c Config) validateOperationalSettings() error {
 }
 
 func (c Config) validateRoutesAndSecurity() error {
-	for name, path := range map[string]string{
-		"login_path":               c.Routes.LoginPath,
-		"mfa_path":                 c.Routes.MFAPath,
-		"waitlist_path":            c.Routes.WaitlistPath,
-		"device_verify_path":       c.Routes.DeviceVerifyPath,
-		"team_invite_path_prefix":  c.Routes.TeamInvitePathPrefix,
-		"email_change_cancel_path": c.Routes.EmailChangeCancelPath,
-		"email_change_result_path": c.Routes.EmailChangeResultPath,
+	for _, route := range []struct{ name, path string }{
+		{"login_path", c.Routes.LoginPath},
+		{"mfa_path", c.Routes.MFAPath},
+		{"waitlist_path", c.Routes.WaitlistPath},
+		{"device_verify_path", c.Routes.DeviceVerifyPath},
+		{"team_invite_path_prefix", c.Routes.TeamInvitePathPrefix},
+		{"email_change_cancel_path", c.Routes.EmailChangeCancelPath},
+		{"email_change_result_path", c.Routes.EmailChangeResultPath},
 	} {
-		if err := validateRoutePath(name, path); err != nil {
+		if err := validateRoutePath(route.name, route.path); err != nil {
 			return err
 		}
 	}

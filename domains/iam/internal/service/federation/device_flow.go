@@ -75,10 +75,13 @@ func (s *Service) InspectDeviceAuthorization(ctx context.Context, actor public.S
 	if err != nil {
 		return public.DeviceDetails{}, err
 	}
+	if s.deviceAuth == nil {
+		return public.DeviceDetails{}, shared.NotConfigured("device auth repository")
+	}
 	var details public.DeviceDetails
 	err = s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, _ public.User, _ public.Session) error {
 		now := s.clock.Now()
-		rec, getErr := s.ceremonies.GetPendingDeviceAuthorization(txCtx, tx, code, false, now)
+		rec, getErr := s.deviceAuth.GetPendingDeviceAuthorization(txCtx, tx, code, false, now)
 		if getErr != nil {
 			return getErr
 		}
@@ -111,9 +114,12 @@ func (s *Service) ApproveDeviceAuthorization(ctx context.Context, actor public.S
 	if overrideTeam != nil && overrideTeam.IsZero() {
 		return domain.Invalid("valid scoped_team_id is required")
 	}
+	if s.deviceAuth == nil {
+		return shared.NotConfigured("device auth repository")
+	}
 	return s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, _ public.Session) error {
 		now := s.clock.Now()
-		rec, lockErr := s.ceremonies.GetPendingDeviceAuthorization(txCtx, tx, code, true, now)
+		rec, lockErr := s.deviceAuth.GetPendingDeviceAuthorization(txCtx, tx, code, true, now)
 		if lockErr != nil {
 			return lockErr
 		}
@@ -130,7 +136,7 @@ func (s *Service) ApproveDeviceAuthorization(ctx context.Context, actor public.S
 		if err := agg.Approve(user.ID, targetTeam, now); err != nil {
 			return err
 		}
-		if err := s.ceremonies.ApproveDeviceAuthorization(txCtx, tx, rec.ID, user.ID, targetTeam, now); err != nil {
+		if err := s.deviceAuth.ApproveDeviceAuthorization(txCtx, tx, rec.ID, user.ID, targetTeam, now); err != nil {
 			return err
 		}
 		return s.security.RecordEvent(txCtx, tx, ports.AuthSecurityEvent{
@@ -159,16 +165,19 @@ func (s *Service) DenyDeviceAuthorization(ctx context.Context, actor public.Sess
 	if err != nil {
 		return err
 	}
+	if s.deviceAuth == nil {
+		return shared.NotConfigured("device auth repository")
+	}
 	return s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, _ public.User, _ public.Session) error {
 		now := s.clock.Now()
-		rec, lockErr := s.ceremonies.GetPendingDeviceAuthorization(txCtx, tx, code, true, now)
+		rec, lockErr := s.deviceAuth.GetPendingDeviceAuthorization(txCtx, tx, code, true, now)
 		if lockErr != nil {
 			return lockErr
 		}
 		if err := domain.RehydrateDeviceAuthorization(rec).Deny(now); err != nil {
 			return err
 		}
-		return s.ceremonies.DenyDeviceAuthorization(txCtx, tx, rec.ID)
+		return s.deviceAuth.DenyDeviceAuthorization(txCtx, tx, rec.ID)
 	})
 }
 
@@ -215,8 +224,11 @@ func (s *Service) pollDeviceTokenTx(
 	pollErr *error,
 	action *domain.PollAction,
 ) error {
+	if s.deviceAuth == nil {
+		return shared.NotConfigured("device auth repository")
+	}
 	now := s.clock.Now()
-	rec, lockErr := s.ceremonies.LockDeviceAuthorization(txCtx, tx, digest)
+	rec, lockErr := s.deviceAuth.LockDeviceAuthorization(txCtx, tx, digest)
 	if lockErr != nil {
 		return lockErr
 	}
@@ -225,7 +237,7 @@ func (s *Service) pollDeviceTokenTx(
 	*action = outcome.Action
 	switch outcome.Action {
 	case domain.PollActionPending, domain.PollActionSlowDown:
-		if recErr := s.ceremonies.RecordDevicePoll(txCtx, tx, rec.ID, now, outcome.IntervalDelta); recErr != nil {
+		if recErr := s.deviceAuth.RecordDevicePoll(txCtx, tx, rec.ID, now, outcome.IntervalDelta); recErr != nil {
 			return recErr
 		}
 		*pollErr = outcome.Err
@@ -261,7 +273,7 @@ func (s *Service) redeemApprovedDeviceTx(
 			return public.IssuedPersonalAccessToken{}, err
 		}
 	}
-	if err := s.ceremonies.ConsumeDeviceAuthorization(txCtx, tx, rec.ID, now); err != nil {
+	if err := s.deviceAuth.ConsumeDeviceAuthorization(txCtx, tx, rec.ID, now); err != nil {
 		return public.IssuedPersonalAccessToken{}, err
 	}
 	patTTL := s.customerSettings.PATDefaultTTL
@@ -280,7 +292,7 @@ func (s *Service) redeemApprovedDeviceTx(
 }
 
 func (s *Service) verifyApproverTeamScopes(ctx context.Context, tx db.GlobalTx, userID public.UserID, teamID public.TeamID, scopes []string) error {
-	if s.teams == nil {
+	if s.teams == nil || s.teamMembers == nil {
 		return shared.NotConfigured("team repository")
 	}
 	return db.WithTeamScope(ctx, tx, teamID.UUID(), func(teamCtx context.Context, teamTx db.Tx) error {
@@ -291,7 +303,7 @@ func (s *Service) verifyApproverTeamScopes(ctx context.Context, tx db.GlobalTx, 
 		if team.Status != public.TeamActive {
 			return domain.TeamForbidden()
 		}
-		member, err := s.teams.GetTeamMember(teamCtx, teamTx, teamID, userID)
+		member, err := s.teamMembers.GetTeamMember(teamCtx, teamTx, teamID, userID)
 		if err != nil {
 			if shared.HasCode(err, public.CodeMemberNotFound) {
 				return domain.TeamForbidden()
@@ -352,6 +364,9 @@ func (s *Service) allocateDeviceUserCode(
 	interval int32,
 	lifetime time.Duration,
 ) (string, error) {
+	if s.deviceAuth == nil {
+		return "", shared.NotConfigured("device auth repository")
+	}
 	for range maxDeviceCodeCollisionTrials {
 		rawCode, genErr := generateUserCode()
 		if genErr != nil {
@@ -365,7 +380,7 @@ func (s *Service) allocateDeviceUserCode(
 			return "", aggErr
 		}
 		createErr := s.sessions.WithinFactors(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
-			return s.ceremonies.CreateDeviceAuthorization(txCtx, tx, devAgg.Record)
+			return s.deviceAuth.CreateDeviceAuthorization(txCtx, tx, devAgg.Record)
 		})
 		if createErr == nil {
 			return formatUserCode(rawCode), nil

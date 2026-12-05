@@ -1,12 +1,12 @@
 package credential_test
 
 import (
-	"context"
 	"slices"
 	"testing"
 	"time"
 	"uuid"
 
+	"github.com/felinics/memoh/v2/domains/iam/internal/iamtest"
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/credential"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
@@ -17,103 +17,16 @@ import (
 	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/crypto"
-	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/pagination"
 )
 
-type fakeNegCache struct {
-	missing map[string]bool
-	hits    int
-}
-
-type fakeCredRepo struct {
-	ports.CredentialRepository
-	sessions    map[[32]byte]ports.ResolvedUserCredential
-	pats        map[[32]byte]ports.ResolvedUserCredential
-	patList     []public.PersonalAccessToken
-	resolveHits int
-}
-
-type fakeCredUsers struct {
-	ports.UserRepository
-	user public.User
-}
-
-func (f *fakeNegCache) IsMissing(_ context.Context, key string) bool {
-	if f.missing[key] {
-		f.hits++
-		return true
-	}
-	return false
-}
-
-func (f *fakeNegCache) MarkMissing(_ context.Context, key string, _ time.Duration) {
-	if f.missing == nil {
-		f.missing = make(map[string]bool)
-	}
-	f.missing[key] = true
-}
-
-func (f *fakeCredRepo) ResolveSession(_ context.Context, _ db.GlobalReader, digest []byte) (ports.ResolvedUserCredential, error) {
-	f.resolveHits++
-	if v, ok := f.sessions[[32]byte(digest)]; ok {
-		return v, nil
-	}
-	return ports.ResolvedUserCredential{}, apperr.New(apperr.KindNotFound, public.CodeSessionNotFound, "not found")
-}
-
-func (f *fakeCredRepo) ResolveSessionWithTeam(ctx context.Context, _ db.Reader, _ public.TeamID, digest []byte) (ports.ResolvedUserCredential, error) {
-	return f.ResolveSession(ctx, nil, digest)
-}
-
-func (f *fakeCredRepo) ResolvePAT(_ context.Context, _ db.GlobalReader, digest []byte) (ports.ResolvedUserCredential, error) {
-	f.resolveHits++
-	if v, ok := f.pats[[32]byte(digest)]; ok {
-		return v, nil
-	}
-	return ports.ResolvedUserCredential{}, apperr.New(apperr.KindNotFound, public.CodeKeyNotFound, "not found")
-}
-
-func (f *fakeCredRepo) ResolvePATWithTeam(ctx context.Context, _ db.Reader, _ public.TeamID, digest []byte) (ports.ResolvedUserCredential, error) {
-	return f.ResolvePAT(ctx, nil, digest)
-}
-
-func (f *fakeCredRepo) TouchSession(context.Context, db.GlobalExec, public.UserID, uuid.UUID, time.Time, time.Time) (bool, error) {
-	return false, nil
-}
-
-func (f *fakeCredRepo) TouchPAT(context.Context, db.GlobalExec, public.UserID, uuid.UUID, time.Time, time.Time) (bool, error) {
-	return false, nil
-}
-
-func (f *fakeCredRepo) ListPATs(_ context.Context, _ db.GlobalReader, filter ports.ListPATsFilter) ([]public.PersonalAccessToken, error) {
-	var out []public.PersonalAccessToken
-	for _, p := range f.patList {
-		if filter.CursorTs != nil && !p.CreatedAt.Before(*filter.CursorTs) {
-			continue
-		}
-		out = append(out, p)
-		if int32(len(out)) >= filter.Limit {
-			break
-		}
-	}
-	return out, nil
-}
-
-func (f *fakeCredUsers) GetUserByID(context.Context, db.GlobalReader, public.UserID) (public.User, error) {
-	return f.user, nil
-}
-
-func (f *fakeCredUsers) LockCustomer(context.Context, db.WriteTx, public.UserID) (public.User, error) {
-	return f.user, nil
-}
-
 func TestCredentialResolutionEnvironmentScopingNegativeCacheAndPagination(t *testing.T) {
 	t.Parallel()
 
-	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	userID := public.NewUserID()
+	now := iamtest.DefaultNow()
+	user := iamtest.NewTestUser()
+	userID := user.ID
 	teamID := public.NewTeamID()
 
 	sessionToken, err := crypto.RandomBase62(public.SessionTokenLength)
@@ -135,35 +48,37 @@ func TestCredentialResolutionEnvironmentScopingNegativeCacheAndPagination(t *tes
 		t.Fatal(err)
 	}
 
-	credRepo := &fakeCredRepo{
-		sessions: map[[32]byte]ports.ResolvedUserCredential{
-			sessionDigest: {
-				ID:         uuid.NewV4(),
-				UserID:     userID,
-				UserStatus: public.UserActive,
-				ExpiresAt:  now.Add(time.Hour),
-				TeamStatus: public.TeamPendingDeletion,
-				TeamRole:   public.RoleOwner,
-			},
-		},
-		pats: map[[32]byte]ports.ResolvedUserCredential{
-			liveDigest: {
-				ID:         uuid.NewV7(),
-				UserID:     userID,
-				UserStatus: public.UserActive,
-				Scopes:     []string{string(authctx.SelfRead), "notifications:inbox:read", string(public.PermTeamRead)},
-				ExpiresAt:  now.Add(time.Hour),
-				TeamStatus: public.TeamActive,
-				TeamRole:   public.RoleMember,
-			},
-		},
-		patList: []public.PersonalAccessToken{
-			{ID: uuid.NewV7(), UserID: userID, Name: "pat-2", Environment: public.EnvLive, CreatedAt: now.Add(-time.Minute)},
-			{ID: uuid.NewV7(), UserID: userID, Name: "pat-1", Environment: public.EnvLive, CreatedAt: now.Add(-2 * time.Minute)},
-		},
-	}
-	negCache := &fakeNegCache{}
-	users := &fakeCredUsers{user: public.User{ID: userID, Status: public.UserActive}}
+	st := iamtest.NewMemStore()
+	st.Users.Seed(user)
+	st.Sessions.SeedResolved(sessionDigest, ports.ResolvedUserCredential{
+		ID:         uuid.NewV4(),
+		UserID:     userID,
+		UserStatus: public.UserActive,
+		ExpiresAt:  now.Add(time.Hour),
+		TeamStatus: public.TeamPendingDeletion,
+		TeamRole:   public.RoleOwner,
+	})
+	st.PATs.SeedResolved(liveDigest, ports.ResolvedUserCredential{
+		ID:         uuid.NewV7(),
+		UserID:     userID,
+		UserStatus: public.UserActive,
+		Scopes:     []string{string(authctx.SelfRead), "notifications:inbox:read", string(public.PermTeamRead)},
+		ExpiresAt:  now.Add(time.Hour),
+		TeamStatus: public.TeamActive,
+		TeamRole:   public.RoleMember,
+	})
+	st.PATs.Seed(
+		iamtest.NewTestPAT(userID, func(p *public.PersonalAccessToken) {
+			p.Name = "pat-2"
+			p.CreatedAt = now.Add(-time.Minute)
+		}),
+		iamtest.NewTestPAT(userID, func(p *public.PersonalAccessToken) {
+			p.Name = "pat-1"
+			p.CreatedAt = now.Add(-2 * time.Minute)
+		}),
+	)
+
+	negCache := iamtest.NewFakeNegativeCache()
 	clock := shared.NewClock(func() time.Time { return now })
 
 	// Register ExtraAccountPermissions via SPI PermissionContributor.
@@ -174,12 +89,14 @@ func TestCredentialResolutionEnvironmentScopingNegativeCacheAndPagination(t *tes
 	policy := shared.NewPolicy([]iamspi.PermissionContributor{contrib}, public.EnvLive)
 	tx := &dbtest.FakeTeamTransactor{}
 	globalTx := &dbtest.FakeGlobalTransactor{}
-	sessions := shared.NewSessionHelper(globalTx, ports.Repositories{Users: users, Credentials: credRepo}, nil, nil, nil, clock, shared.CustomerSettings{})
+	sessions := shared.NewSessionHelper(globalTx, st.Repositories(), nil, nil, nil, clock, shared.CustomerSettings{})
 
 	svc := credential.New(credential.Deps{
 		Tx:          tx,
 		GlobalTx:    globalTx,
-		Credentials: credRepo,
+		SessionRepo: st.Sessions,
+		TeamAPIKeys: st.TeamAPIKeys,
+		PATs:        st.PATs,
 		NegCache:    negCache,
 		Sessions:    sessions,
 		Policy:      policy,
@@ -230,13 +147,13 @@ func TestCredentialResolutionEnvironmentScopingNegativeCacheAndPagination(t *tes
 	}
 
 	// 4. P1-03: test PAT rejected on live deployment without querying DB!
-	hitsBefore := credRepo.resolveHits
+	hitsBefore := st.PATs.ResolveHits()
 	_, err = svc.ResolveCredential(t.Context(), public.CredentialRequest{
 		Token: testPAT,
 		Kind:  authctx.CredentialPAT,
 	})
 	_ = apperrtest.RequireKind(t, err, apperr.KindUnauthenticated)
-	if credRepo.resolveHits != hitsBefore {
+	if st.PATs.ResolveHits() != hitsBefore {
 		t.Fatal("P1-03: test PAT should fail fast before DB lookup")
 	}
 
@@ -250,11 +167,11 @@ func TestCredentialResolutionEnvironmentScopingNegativeCacheAndPagination(t *tes
 	_ = apperrtest.RequireKind(t, err, apperr.KindInvalidInput)
 
 	// 6. NegativeCache sheds repeat invalid PAT DB lookups.
-	hitsBefore = credRepo.resolveHits
+	hitsBefore = st.PATs.ResolveHits()
 	_, _ = svc.ResolveCredential(t.Context(), public.CredentialRequest{Token: unknownPAT, Kind: authctx.CredentialPAT})
 	_, _ = svc.ResolveCredential(t.Context(), public.CredentialRequest{Token: unknownPAT, Kind: authctx.CredentialPAT})
-	if credRepo.resolveHits != hitsBefore+1 || negCache.hits != 1 {
-		t.Fatalf("expected 1 DB lookup + 1 negative cache hit, got dbHits=%d negHits=%d", credRepo.resolveHits-hitsBefore, negCache.hits)
+	if st.PATs.ResolveHits() != hitsBefore+1 || negCache.Hits() != 1 {
+		t.Fatalf("expected 1 DB lookup + 1 negative cache hit, got dbHits=%d negHits=%d", st.PATs.ResolveHits()-hitsBefore, negCache.Hits())
 	}
 
 	// 7. Keyset pagination on ListPersonalAccessTokens.

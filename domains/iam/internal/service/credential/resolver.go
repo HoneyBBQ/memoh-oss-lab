@@ -42,7 +42,7 @@ func (s *Service) resolveCredentialWithCache(ctx context.Context, in public.Cred
 	if err := s.validateCredentialRequestShape(in); err != nil {
 		return authctx.AuthContext{}, false, err
 	}
-	if s.credentials == nil || s.tx == nil || (s.globalTx == nil && s.globalRead == nil) {
+	if s.tx == nil || (s.globalTx == nil && s.globalRead == nil) || !s.hasCredentialPort(in.Kind) {
 		return authctx.AuthContext{}, false, shared.NotConfigured("credential database ports")
 	}
 	digest := crypto.SHA256Sum(in.Token)
@@ -255,7 +255,7 @@ func (s *Service) resolveTeamKey(ctx context.Context, in public.CredentialReques
 		teamID := public.TeamIDFromUUID(in.TeamID)
 		err := s.tx.WithinTeamRead(ctx, in.TeamID, func(txCtx context.Context, tx db.Reader) error {
 			var readErr error
-			resolved, readErr = s.credentials.ResolveTeamAPIKey(txCtx, tx, teamID, digest[:])
+			resolved, readErr = s.teamAPIKeys.ResolveTeamAPIKey(txCtx, tx, teamID, digest[:])
 			return readErr
 		})
 		if err != nil {
@@ -266,7 +266,7 @@ func (s *Service) resolveTeamKey(ctx context.Context, in public.CredentialReques
 		var key public.TeamAPIKey
 		err := s.sessions.WithinGlobal(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
 			var getErr error
-			key, getErr = s.credentials.GetTeamAPIKeyByHash(txCtx, tx, digest[:])
+			key, getErr = s.teamAPIKeys.GetTeamAPIKeyByHash(txCtx, tx, digest[:])
 			return getErr
 		})
 		if err != nil {
@@ -299,7 +299,7 @@ func (s *Service) resolveTeamKey(ctx context.Context, in public.CredentialReques
 	}
 	if touchDue(resolved.Key.LastUsedAt, now) && s.lastUsed.allow(digest, now) {
 		_ = s.tx.WithinTeamTx(ctx, resolved.Key.TeamID.UUID(), nil, func(txCtx context.Context, tx db.Tx) error {
-			_, touchErr := s.credentials.TouchTeamAPIKey(txCtx, tx, resolved.Key.TeamID, resolved.Key.ID, now, now.Add(-credentialTouchWindow))
+			_, touchErr := s.teamAPIKeys.TouchTeamAPIKey(txCtx, tx, resolved.Key.TeamID, resolved.Key.ID, now, now.Add(-credentialTouchWindow))
 			return touchErr
 		})
 	}
@@ -348,9 +348,9 @@ func (s *Service) lookupUserCredential(ctx context.Context, in public.Credential
 		err := s.tx.WithinTeamRead(ctx, in.TeamID, func(txCtx context.Context, tx db.Reader) error {
 			var readErr error
 			if in.Kind == authctx.CredentialSession {
-				row, readErr = s.credentials.ResolveSessionWithTeam(txCtx, tx, teamID, digest[:])
+				row, readErr = s.sessionRepo.ResolveSessionWithTeam(txCtx, tx, teamID, digest[:])
 			} else {
-				row, readErr = s.credentials.ResolvePATWithTeam(txCtx, tx, teamID, digest[:])
+				row, readErr = s.pats.ResolvePATWithTeam(txCtx, tx, teamID, digest[:])
 			}
 			return readErr
 		})
@@ -359,9 +359,9 @@ func (s *Service) lookupUserCredential(ctx context.Context, in public.Credential
 	err := s.readGlobal(ctx, func(txCtx context.Context, r db.GlobalReader) error {
 		var readErr error
 		if in.Kind == authctx.CredentialSession {
-			row, readErr = s.credentials.ResolveSession(txCtx, r, digest[:])
+			row, readErr = s.sessionRepo.ResolveSession(txCtx, r, digest[:])
 		} else {
-			row, readErr = s.credentials.ResolvePAT(txCtx, r, digest[:])
+			row, readErr = s.pats.ResolvePAT(txCtx, r, digest[:])
 		}
 		return readErr
 	})
@@ -414,7 +414,7 @@ func (s *Service) resolveTeamPermissions(in public.CredentialRequest, row ports.
 }
 
 func (s *Service) currentTeamRole(ctx context.Context, userID public.UserID, teamID public.TeamID) (public.Role, error) {
-	if s.tx == nil || s.teams == nil {
+	if s.tx == nil || s.teams == nil || s.teamMembers == nil {
 		return "", shared.NotConfigured("team membership reader")
 	}
 	var role public.Role
@@ -429,7 +429,7 @@ func (s *Service) currentTeamRole(ctx context.Context, userID public.UserID, tea
 		if team.Status != public.TeamActive {
 			return nil
 		}
-		member, err := s.teams.GetTeamMember(txCtx, tx, teamID, userID)
+		member, err := s.teamMembers.GetTeamMember(txCtx, tx, teamID, userID)
 		if shared.HasCode(err, public.CodeMemberNotFound) {
 			return nil
 		}
@@ -443,10 +443,10 @@ func (s *Service) touchUserCredential(ctx context.Context, kind authctx.Credenti
 	cutoff := now.Add(-credentialTouchWindow)
 	touch := func(execCtx context.Context, exec db.GlobalExec) error {
 		if kind == authctx.CredentialSession {
-			_, err := s.credentials.TouchSession(execCtx, exec, userID, id, now, cutoff)
+			_, err := s.sessionRepo.TouchSession(execCtx, exec, userID, id, now, cutoff)
 			return err
 		}
-		_, err := s.credentials.TouchPAT(execCtx, exec, userID, id, now, cutoff)
+		_, err := s.pats.TouchPAT(execCtx, exec, userID, id, now, cutoff)
 		return err
 	}
 	if s.globalExec != nil {
@@ -460,6 +460,19 @@ func (s *Service) touchUserCredential(ctx context.Context, kind authctx.Credenti
 
 func touchDue(lastUsed *time.Time, now time.Time) bool {
 	return lastUsed == nil || !lastUsed.After(now.Add(-credentialTouchWindow))
+}
+
+func (s *Service) hasCredentialPort(kind authctx.CredentialKind) bool {
+	switch kind {
+	case authctx.CredentialSession:
+		return s.sessionRepo != nil
+	case authctx.CredentialPAT:
+		return s.pats != nil
+	case authctx.CredentialTeamAPIKey:
+		return s.teamAPIKeys != nil && s.teams != nil
+	default:
+		return false
+	}
 }
 
 func invalidCredential() error {

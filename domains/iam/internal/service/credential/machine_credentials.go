@@ -31,7 +31,7 @@ const (
 // CreateTeamAPIKey issues a team-owned key with no permissions beyond the issuing member's
 // and restricted to the deployment's active credential environment (P1-03, P0-12).
 func (s *Service) CreateTeamAPIKey(ctx context.Context, in public.CreateTeamAPIKeyInput) (public.IssuedTeamAPIKey, error) {
-	if s.credentials == nil {
+	if s.teamAPIKeys == nil {
 		return public.IssuedTeamAPIKey{}, shared.NotConfigured("team API key store")
 	}
 	now := s.clock.Now()
@@ -60,7 +60,7 @@ func (s *Service) CreateTeamAPIKey(ctx context.Context, in public.CreateTeamAPIK
 			return aggErr
 		}
 		var createErr error
-		key, createErr = s.credentials.CreateTeamAPIKey(txCtx, tx, keyAgg.Record, digest[:])
+		key, createErr = s.teamAPIKeys.CreateTeamAPIKey(txCtx, tx, keyAgg.Record, digest[:])
 		if createErr != nil {
 			return createErr
 		}
@@ -74,7 +74,7 @@ func (s *Service) CreateTeamAPIKey(ctx context.Context, in public.CreateTeamAPIK
 
 // ListTeamAPIKeys returns filtered, keyset-paginated key metadata in the selected team.
 func (s *Service) ListTeamAPIKeys(ctx context.Context, in public.ListTeamAPIKeysInput) (public.ListTeamAPIKeysResult, error) {
-	if s.credentials == nil {
+	if s.teamAPIKeys == nil {
 		return public.ListTeamAPIKeysResult{}, shared.NotConfigured("team API key store")
 	}
 	limit, err := pagination.ValidateLimit(in.Limit, defaultCredListLimit, maxCredListLimit)
@@ -116,7 +116,7 @@ func (s *Service) ListTeamAPIKeys(ctx context.Context, in public.ListTeamAPIKeys
 			return permErr
 		}
 		var listErr error
-		rows, listErr = s.credentials.ListTeamAPIKeys(txCtx, tx, filter)
+		rows, listErr = s.teamAPIKeys.ListTeamAPIKeys(txCtx, tx, filter)
 		return listErr
 	})
 	if err != nil {
@@ -133,7 +133,7 @@ func (s *Service) ListTeamAPIKeys(ctx context.Context, in public.ListTeamAPIKeys
 
 // RotateTeamAPIKey issues the single successor and optionally leaves a bounded predecessor overlap.
 func (s *Service) RotateTeamAPIKey(ctx context.Context, actor public.TeamActor, in public.RotateCredentialInput) (public.IssuedTeamAPIKey, error) {
-	if s.credentials == nil {
+	if s.teamAPIKeys == nil {
 		return public.IssuedTeamAPIKey{}, shared.NotConfigured("team API key store")
 	}
 	if in.ID == uuid.Nil() {
@@ -155,7 +155,7 @@ func (s *Service) RotateTeamAPIKey(ctx context.Context, actor public.TeamActor, 
 		if grantErr != nil {
 			return grantErr
 		}
-		old, getErr := s.credentials.GetTeamAPIKeyForUpdate(txCtx, tx, actor.TeamID, in.ID)
+		old, getErr := s.teamAPIKeys.GetTeamAPIKeyForUpdate(txCtx, tx, actor.TeamID, in.ID)
 		if getErr != nil {
 			return getErr
 		}
@@ -174,7 +174,7 @@ func (s *Service) RotateTeamAPIKey(ctx context.Context, actor public.TeamActor, 
 		if rotErr != nil {
 			return rotErr
 		}
-		key, oldDigest, rotErr = s.credentials.RotateTeamAPIKey(txCtx, tx, actor.TeamID, in.ID, actor.ActorID, ports.CredentialRotation{
+		key, oldDigest, rotErr = s.teamAPIKeys.RotateTeamAPIKey(txCtx, tx, actor.TeamID, in.ID, actor.ActorID, ports.CredentialRotation{
 			NewID: succ.Record.ID, Prefix: prefix, TokenSHA256: digest[:], At: now, GraceEndsAt: graceEnd,
 		})
 		if rotErr != nil {
@@ -192,7 +192,7 @@ func (s *Service) RotateTeamAPIKey(ctx context.Context, actor public.TeamActor, 
 
 // RevokeTeamAPIKey immediately disables a selected team's key.
 func (s *Service) RevokeTeamAPIKey(ctx context.Context, actor public.TeamActor, id uuid.UUID) error {
-	if s.credentials == nil {
+	if s.teamAPIKeys == nil {
 		return shared.NotConfigured("team API key store")
 	}
 	if id == uuid.Nil() {
@@ -204,7 +204,7 @@ func (s *Service) RevokeTeamAPIKey(ctx context.Context, actor public.TeamActor, 
 			return err
 		}
 		var err error
-		digest, err = s.credentials.RevokeTeamAPIKey(txCtx, tx, actor.TeamID, id, s.clock.Now())
+		digest, err = s.teamAPIKeys.RevokeTeamAPIKey(txCtx, tx, actor.TeamID, id, s.clock.Now())
 		if err != nil {
 			return err
 		}
@@ -220,7 +220,7 @@ func (s *Service) authorizedTeamKeyGrantable(ctx context.Context, tx db.Tx, acto
 	if err := s.policy.CheckMachinePermUpperBound(ctx, public.PermTeamKeyManage); err != nil {
 		return nil, err
 	}
-	member, err := s.teams.GetTeamMember(ctx, tx, actor.TeamID, actor.ActorID)
+	member, err := s.teamMembers.GetTeamMember(ctx, tx, actor.TeamID, actor.ActorID)
 	if shared.HasCode(err, public.CodeMemberNotFound) {
 		return nil, domain.TeamForbidden()
 	}
@@ -236,7 +236,7 @@ func (s *Service) authorizedTeamKeyGrantable(ctx context.Context, tx db.Tx, acto
 
 // CreatePersonalAccessToken issues an expiring user-owned token. Scoped tokens require current membership.
 func (s *Service) CreatePersonalAccessToken(ctx context.Context, in public.CreatePersonalAccessTokenInput) (public.IssuedPersonalAccessToken, error) {
-	if s.credentials == nil {
+	if s.pats == nil {
 		return public.IssuedPersonalAccessToken{}, shared.NotConfigured("personal access token store")
 	}
 	if in.UserID.IsZero() {
@@ -275,7 +275,7 @@ func (s *Service) CreatePersonalAccessToken(ctx context.Context, in public.Creat
 
 // CreatePATTx mints and persists a Personal Access Token inside an active GlobalTx (reused by device flow).
 func (s *Service) CreatePATTx(ctx context.Context, tx db.GlobalTx, pat public.PersonalAccessToken) (public.IssuedPersonalAccessToken, error) {
-	if s.credentials == nil {
+	if s.pats == nil {
 		return public.IssuedPersonalAccessToken{}, shared.NotConfigured("personal access token store")
 	}
 	if pat.Environment == "" {
@@ -289,7 +289,7 @@ func (s *Service) CreatePATTx(ctx context.Context, tx db.GlobalTx, pat public.Pe
 		return public.IssuedPersonalAccessToken{}, err
 	}
 	pat.ID, pat.TokenPrefix = uuid.NewV7(), prefix
-	pat, err = s.credentials.CreatePAT(ctx, tx, pat, digest[:])
+	pat, err = s.pats.CreatePAT(ctx, tx, pat, digest[:])
 	if err != nil {
 		return public.IssuedPersonalAccessToken{}, err
 	}
@@ -325,7 +325,7 @@ func (s *Service) patGrantable(ctx context.Context, in public.CreatePersonalAcce
 
 // ListPersonalAccessTokens returns filtered, keyset-paginated PAT metadata for the authenticated user.
 func (s *Service) ListPersonalAccessTokens(ctx context.Context, in public.ListPersonalAccessTokensInput) (public.ListPersonalAccessTokensResult, error) {
-	if s.credentials == nil {
+	if s.pats == nil {
 		return public.ListPersonalAccessTokensResult{}, shared.NotConfigured("personal access token store")
 	}
 	if in.UserID.IsZero() {
@@ -345,7 +345,7 @@ func (s *Service) ListPersonalAccessTokens(ctx context.Context, in public.ListPe
 			return userErr
 		}
 		var listErr error
-		rows, listErr = s.credentials.ListPATs(txCtx, r, filter)
+		rows, listErr = s.pats.ListPATs(txCtx, r, filter)
 		return listErr
 	})
 	if err != nil {
@@ -362,7 +362,7 @@ func (s *Service) ListPersonalAccessTokens(ctx context.Context, in public.ListPe
 
 // RotatePersonalAccessToken issues one successor without changing scope or extending expiry.
 func (s *Service) RotatePersonalAccessToken(ctx context.Context, user public.UserID, in public.RotateCredentialInput) (public.IssuedPersonalAccessToken, error) {
-	if s.credentials == nil {
+	if s.pats == nil {
 		return public.IssuedPersonalAccessToken{}, shared.NotConfigured("personal access token store")
 	}
 	if in.ID == uuid.Nil() {
@@ -380,7 +380,7 @@ func (s *Service) RotatePersonalAccessToken(ctx context.Context, user public.Use
 		if _, activeErr := s.sessions.ActiveUserForWrite(txCtx, tx, user); activeErr != nil {
 			return activeErr
 		}
-		old, getErr := s.credentials.GetPATForUpdate(txCtx, tx, user, in.ID)
+		old, getErr := s.pats.GetPATForUpdate(txCtx, tx, user, in.ID)
 		if getErr != nil {
 			return getErr
 		}
@@ -396,7 +396,7 @@ func (s *Service) RotatePersonalAccessToken(ctx context.Context, user public.Use
 		if rotErr != nil {
 			return rotErr
 		}
-		pat, oldDigest, rotErr = s.credentials.RotatePAT(txCtx, tx, user, in.ID, ports.CredentialRotation{
+		pat, oldDigest, rotErr = s.pats.RotatePAT(txCtx, tx, user, in.ID, ports.CredentialRotation{
 			NewID: succ.Record.ID, Prefix: prefix, TokenSHA256: digest[:], At: now, GraceEndsAt: graceEnd,
 		})
 		if rotErr != nil {
@@ -414,7 +414,7 @@ func (s *Service) RotatePersonalAccessToken(ctx context.Context, user public.Use
 
 // RevokePersonalAccessToken immediately disables a token owned by the authenticated user.
 func (s *Service) RevokePersonalAccessToken(ctx context.Context, user public.UserID, id uuid.UUID) error {
-	if s.credentials == nil {
+	if s.pats == nil {
 		return shared.NotConfigured("personal access token store")
 	}
 	if user.IsZero() || id == uuid.Nil() {
@@ -427,7 +427,7 @@ func (s *Service) RevokePersonalAccessToken(ctx context.Context, user public.Use
 		}
 		now := s.clock.Now()
 		var err error
-		digest, err = s.credentials.RevokePAT(txCtx, tx, user, id, now)
+		digest, err = s.pats.RevokePAT(txCtx, tx, user, id, now)
 		if err != nil {
 			return err
 		}
@@ -450,7 +450,7 @@ func (s *Service) checkTeamActor(in public.TeamActor) error {
 	if in.TeamID.IsZero() || in.ActorID.IsZero() {
 		return domain.Invalid("team_id and actor_id are required")
 	}
-	if s.tx == nil || s.teams == nil {
+	if s.tx == nil || s.teams == nil || s.teamMembers == nil {
 		return shared.NotConfigured("team database ports")
 	}
 	return nil
@@ -505,7 +505,7 @@ func (s *Service) requireMemberPermission(ctx context.Context, tx db.Reader, in 
 	if err := s.policy.CheckMachinePermUpperBound(ctx, perm); err != nil {
 		return err
 	}
-	member, err := s.teams.GetTeamMember(ctx, tx, in.TeamID, in.ActorID)
+	member, err := s.teamMembers.GetTeamMember(ctx, tx, in.TeamID, in.ActorID)
 	if err != nil && !shared.HasCode(err, public.CodeMemberNotFound) {
 		return err
 	}

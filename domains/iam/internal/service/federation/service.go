@@ -20,12 +20,15 @@ import (
 // StaffOIDCProviderName is the neutral provider identifier used on the isolated staff plane (P0-03).
 const StaffOIDCProviderName = "oidc"
 
-// Deps bundles the dependencies required by the federation service.
+// Deps bundles the narrow dependencies required by the federation service.
 type Deps struct {
 	AdminWriter      db.Transactor
-	Teams            ports.TeamRepository
+	Teams            ports.TeamCoreRepository
+	TeamMembers      ports.TeamMemberRepository
 	Waitlist         ports.WaitlistRepository
-	Ceremonies       ports.CeremonyRepository
+	OAuth            ports.OAuthRepository
+	Staff            ports.StaffRepository
+	DeviceAuth       ports.DeviceAuthRepository
 	Providers        *iamspi.IdentityProviderRegistry
 	FactorSvc        *factor.Service
 	CredSvc          *credential.Service
@@ -46,9 +49,12 @@ type Deps struct {
 // and RFC 8628 CLI device authorization.
 type Service struct {
 	adminWriter      db.Transactor
-	teams            ports.TeamRepository
+	teams            ports.TeamCoreRepository
+	teamMembers      ports.TeamMemberRepository
 	waitlist         ports.WaitlistRepository
-	ceremonies       ports.CeremonyRepository
+	oauth            ports.OAuthRepository
+	staff            ports.StaffRepository
+	deviceAuth       ports.DeviceAuthRepository
 	providers        *iamspi.IdentityProviderRegistry
 	factorSvc        *factor.Service
 	credSvc          *credential.Service
@@ -78,8 +84,11 @@ func New(d Deps) *Service {
 	return &Service{
 		adminWriter:      d.AdminWriter,
 		teams:            d.Teams,
+		teamMembers:      d.TeamMembers,
 		waitlist:         d.Waitlist,
-		ceremonies:       d.Ceremonies,
+		oauth:            d.OAuth,
+		staff:            d.Staff,
+		deviceAuth:       d.DeviceAuth,
 		providers:        d.Providers,
 		factorSvc:        d.FactorSvc,
 		credSvc:          d.CredSvc,
@@ -98,14 +107,14 @@ func New(d Deps) *Service {
 }
 
 func (s *Service) withinAdminWrite(ctx context.Context, fn func(context.Context, db.GlobalTx) error) error {
-	if s.adminWriter == nil || s.ceremonies == nil {
+	if s.adminWriter == nil || s.staff == nil {
 		return shared.NotConfigured("staff database ports")
 	}
 	return s.adminWriter.WithinGlobalTx(ctx, nil, fn)
 }
 
 func (s *Service) readStaff(ctx context.Context, fn func(context.Context, db.GlobalReader) error) error {
-	if s.adminWriter == nil || s.ceremonies == nil {
+	if s.adminWriter == nil || s.staff == nil {
 		return shared.NotConfigured("staff database ports")
 	}
 	return fn(ctx, s.adminWriter)

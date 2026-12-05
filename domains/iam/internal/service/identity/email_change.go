@@ -32,7 +32,7 @@ const (
 // BeginEmailChange starts a strong or double-confirmation mailbox change after fresh step-up.
 // Rate-limiting happens BEFORE opening any PG FOR UPDATE transaction (P1-12).
 func (s *Service) BeginEmailChange(ctx context.Context, actor public.SessionActor, rawEmail, clientIP string) (public.EmailChange, error) {
-	if s.ceremonies == nil || s.settings.OTPPepper.IsEmpty() || !s.mailer.Configured() || s.globalEvents == nil {
+	if s.emailChanges == nil || s.settings.OTPPepper.IsEmpty() || !s.mailer.Configured() || s.globalEvents == nil {
 		return public.EmailChange{}, shared.NotConfigured("email change")
 	}
 	email, err := domain.NormalizeIdentityEmail(rawEmail)
@@ -136,7 +136,7 @@ func (s *Service) stageEmailChange(ctx context.Context, tx db.GlobalTx, user pub
 		change.OldCodeHMAC = s.emailChangeHMAC(change.RequestID, emailChangeSideOld, user.EmailNormalized, oldCode)
 		oldPayload = notif.EmailChangeConfirmPayload{VerifyCode: crypto.NewBearer(oldCode), NewEmailMasked: masked, ValidMinutes: validMinutes, CancelURL: crypto.NewBearer(cancelURL)}
 	}
-	if err := s.ceremonies.InsertEmailChange(ctx, tx, change); err != nil {
+	if err := s.emailChanges.InsertEmailChange(ctx, tx, change); err != nil {
 		return nil, err
 	}
 	return []notif.CriticalMessage{
@@ -162,7 +162,7 @@ func (s *Service) GetPendingEmailChange(ctx context.Context, userID public.UserI
 	if userID.IsZero() {
 		return public.PendingEmailChange{}, false, domain.Invalid("user_id is required")
 	}
-	if s.ceremonies == nil {
+	if s.emailChanges == nil {
 		return public.PendingEmailChange{}, false, shared.NotConfigured("email change")
 	}
 	var (
@@ -171,7 +171,7 @@ func (s *Service) GetPendingEmailChange(ctx context.Context, userID public.UserI
 	)
 	err := s.readGlobal(ctx, func(txCtx context.Context, r db.GlobalReader) error {
 		var readErr error
-		pending, found, readErr = s.ceremonies.GetPendingEmailChangeByUser(txCtx, r, userID, s.clock.Now())
+		pending, found, readErr = s.emailChanges.GetPendingEmailChangeByUser(txCtx, r, userID, s.clock.Now())
 		return readErr
 	})
 	if err != nil {
@@ -182,7 +182,7 @@ func (s *Service) GetPendingEmailChange(ctx context.Context, userID public.UserI
 
 // ConfirmEmailChange verifies both required proofs and atomically cuts over email and sessions.
 func (s *Service) ConfirmEmailChange(ctx context.Context, actor public.SessionActor, proof public.EmailChangeProof) (public.RotatedSession, error) {
-	if s.ceremonies == nil || s.settings.OTPPepper.IsEmpty() || !s.mailer.Configured() {
+	if s.emailChanges == nil || s.sessionRepo == nil || s.settings.OTPPepper.IsEmpty() || !s.mailer.Configured() {
 		return public.RotatedSession{}, shared.NotConfigured("email change")
 	}
 	var (
@@ -193,7 +193,7 @@ func (s *Service) ConfirmEmailChange(ctx context.Context, actor public.SessionAc
 	err := s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, session public.Session) error {
 		deferred = nil
 		denied = false
-		row, lockErr := s.ceremonies.LockEmailChange(txCtx, tx, user.ID, proof.RequestID)
+		row, lockErr := s.emailChanges.LockEmailChange(txCtx, tx, user.ID, proof.RequestID)
 		if shared.HasCode(lockErr, public.CodeEmailChangeInvalid) {
 			return domain.EmailChangeInvalid()
 		}
@@ -209,7 +209,7 @@ func (s *Service) ConfirmEmailChange(ctx context.Context, actor public.SessionAc
 		newOK := crypto.ConstantTimeEqual(row.NewCodeHMAC, s.emailChangeHMAC(row.RequestID, emailChangeSideNew, row.NewEmail, proof.NewCode))
 		if completeErr := changeAgg.Complete(user.EmailNormalized, oldOK, newOK, now); completeErr != nil {
 			denied = true
-			return s.ceremonies.IncrementEmailChangeAttempts(txCtx, tx, row.RequestID)
+			return s.emailChanges.IncrementEmailChangeAttempts(txCtx, tx, row.RequestID)
 		}
 		var cutErr error
 		out, cutErr = s.cutOverEmailChange(txCtx, tx, user, session, changeAgg.Record, now, &deferred)
@@ -236,10 +236,10 @@ func (s *Service) cutOverEmailChange(
 	now time.Time,
 	deferred *[]notif.CriticalMessage,
 ) (public.RotatedSession, error) {
-	if err := s.ceremonies.CompleteEmailChange(ctx, tx, change, now); err != nil {
+	if err := s.emailChanges.CompleteEmailChange(ctx, tx, change, now); err != nil {
 		return public.RotatedSession{}, err
 	}
-	if _, err := s.credentials.RevokeOtherSessions(ctx, tx, user.ID, session.ID, now); err != nil {
+	if _, err := s.sessionRepo.RevokeOtherSessions(ctx, tx, user.ID, session.ID, now); err != nil {
 		return public.RotatedSession{}, err
 	}
 	token, err := crypto.RandomBase62(public.SessionTokenLength)
@@ -247,7 +247,7 @@ func (s *Service) cutOverEmailChange(
 		return public.RotatedSession{}, apperr.Wrap(err, apperr.KindInternal, public.CodeStoreFailed, "failed to generate session token")
 	}
 	digest := crypto.SHA256Sum(token)
-	if _, err := s.credentials.RotateSessionDigest(ctx, tx, session.ID, digest[:]); err != nil {
+	if _, err := s.sessionRepo.RotateSessionDigest(ctx, tx, session.ID, digest[:]); err != nil {
 		return public.RotatedSession{}, err
 	}
 	maskedNew := domain.MaskEmail(change.NewEmail)
@@ -277,11 +277,11 @@ func (s *Service) cutOverEmailChange(
 // AbortPendingEmailChange cancels the authenticated customer's own pending email change requests
 // without requiring the emailed cancel token and without revoking any active sessions.
 func (s *Service) AbortPendingEmailChange(ctx context.Context, actor public.SessionActor) error {
-	if s.ceremonies == nil {
+	if s.emailChanges == nil {
 		return shared.NotConfigured("email change")
 	}
 	return s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, _ public.Session) error {
-		abortedIDs, err := s.ceremonies.AbortPendingEmailChanges(txCtx, tx, user.ID)
+		abortedIDs, err := s.emailChanges.AbortPendingEmailChanges(txCtx, tx, user.ID)
 		if err != nil {
 			return err
 		}
@@ -308,12 +308,12 @@ func (s *Service) CancelEmailChange(ctx context.Context, token, clientIP string)
 	if !public.IsEmailChangeCancelTokenShape(token) {
 		return domain.Invalid("invalid email change cancel token")
 	}
-	if s.ceremonies == nil || s.users == nil {
+	if s.emailChanges == nil || s.users == nil {
 		return shared.NotConfigured("email change")
 	}
 	digest := crypto.SHA256Sum(token)
 	return s.sessions.WithinFactors(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
-		id, user, findErr := s.ceremonies.FindEmailChangeByCancelDigest(txCtx, tx, digest[:])
+		id, user, findErr := s.emailChanges.FindEmailChangeByCancelDigest(txCtx, tx, digest[:])
 		if shared.HasCode(findErr, public.CodeEmailChangeInvalid) {
 			return nil
 		}
@@ -323,7 +323,7 @@ func (s *Service) CancelEmailChange(ctx context.Context, token, clientIP string)
 		if _, lockErr := s.users.LockCustomer(txCtx, tx, user); lockErr != nil {
 			return lockErr
 		}
-		row, err := s.ceremonies.LockEmailChange(txCtx, tx, user, id)
+		row, err := s.emailChanges.LockEmailChange(txCtx, tx, user, id)
 		if shared.HasCode(err, public.CodeEmailChangeInvalid) {
 			return nil
 		}
@@ -336,7 +336,7 @@ func (s *Service) CancelEmailChange(ctx context.Context, token, clientIP string)
 		if err != nil || !canceled {
 			return err
 		}
-		if _, err := s.ceremonies.CancelEmailChange(txCtx, tx, row, now); err != nil {
+		if _, err := s.emailChanges.CancelEmailChange(txCtx, tx, row, now); err != nil {
 			return err
 		}
 		return s.security.RecordEvent(txCtx, tx, ports.AuthSecurityEvent{

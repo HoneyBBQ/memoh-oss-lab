@@ -17,12 +17,12 @@ func (s *Service) ListSessions(ctx context.Context, userID public.UserID, curren
 	if userID.IsZero() || currentID == uuid.Nil() {
 		return nil, domain.Invalid("user and current session are required")
 	}
-	if s.credentials == nil {
-		return nil, shared.NotConfigured("credential repository")
+	if s.sessionRepo == nil {
+		return nil, shared.NotConfigured("session repository")
 	}
 	var out []public.SessionView
 	err := s.sessions.WithinGlobal(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
-		sessions, err := s.credentials.ListSessions(txCtx, tx, userID, s.clock.Now())
+		sessions, err := s.sessionRepo.ListSessions(txCtx, tx, userID, s.clock.Now())
 		if err != nil {
 			return err
 		}
@@ -57,8 +57,8 @@ func (s *Service) revokeSessions(ctx context.Context, userID public.UserID, id u
 	if userID.IsZero() || id == uuid.Nil() {
 		return domain.Invalid("user and session are required")
 	}
-	if s.credentials == nil || s.users == nil {
-		return shared.NotConfigured("customer database ports")
+	if s.sessionRepo == nil {
+		return shared.NotConfigured("session repository")
 	}
 	return s.sessions.WithinGlobal(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
 		at := s.clock.Now()
@@ -82,10 +82,10 @@ func (s *Service) revokeSessionScope(
 	at time.Time,
 ) (string, bool, error) {
 	if others {
-		_, err := s.credentials.RevokeOtherSessions(ctx, tx, userID, id, at)
+		_, err := s.sessionRepo.RevokeOtherSessions(ctx, tx, userID, id, at)
 		return shared.AuditSessionRevokeOthers, false, err
 	}
-	_, err := s.credentials.RevokeSession(ctx, tx, userID, id, at)
+	_, err := s.sessionRepo.RevokeSession(ctx, tx, userID, id, at)
 	if logout && shared.HasCode(err, public.CodeSessionNotFound) {
 		return "", true, nil
 	}

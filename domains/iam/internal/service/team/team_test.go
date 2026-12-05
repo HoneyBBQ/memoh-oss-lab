@@ -4,17 +4,15 @@ import (
 	"bytes"
 	"context"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 	"uuid"
 
-	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
+	"github.com/felinics/memoh/v2/domains/iam/internal/iamtest"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/team"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
-	notif "github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
@@ -29,263 +27,19 @@ import (
 	"github.com/felinics/memoh/v2/kernel/redis/redistest"
 )
 
-type fakeTeamUsers struct {
-	ports.UserRepository
-	users map[public.UserID]public.User
-}
-
-type fakeTeamRepo struct {
-	ports.TeamRepository
-	teams       map[public.TeamID]public.Team
-	members     map[public.TeamID][]public.TeamMember
-	lastMembers ports.ListTeamMembersFilter
-}
-
-type fakeInvRepo struct {
-	ports.InvitationRepository
-	items   []public.TeamInvitation
-	digests map[uuid.UUID][]byte
-}
-
-type fakeDefaultMailer struct {
-	prepared []notif.DefaultEmailMessage
-	enqueued []notif.DefaultEmailMessage
-}
-
-func (f *fakeTeamUsers) GetUserByID(_ context.Context, _ db.GlobalReader, id public.UserID) (public.User, error) {
-	u, ok := f.users[id]
-	if !ok {
-		return public.User{}, apperr.New(apperr.KindNotFound, public.CodeUserNotFound, "not found")
-	}
-	return u, nil
-}
-
-func (f *fakeTeamUsers) LockCustomer(ctx context.Context, _ db.WriteTx, id public.UserID) (public.User, error) {
-	return f.GetUserByID(ctx, nil, id)
-}
-
-func (f *fakeTeamUsers) GetUserByNormalizedEmail(_ context.Context, _ db.GlobalReader, email string) (public.User, error) {
-	for _, u := range f.users {
-		if u.EmailNormalized == email {
-			return u, nil
-		}
-	}
-	return public.User{}, apperr.New(apperr.KindNotFound, public.CodeUserNotFound, "not found")
-}
-
-func (f *fakeTeamUsers) InsertAuthSecurityEvent(_ context.Context, _ db.GlobalExec, _ ports.AuthSecurityEvent) error {
-	return nil
-}
-
-func (f *fakeTeamRepo) LockTeamOwner(context.Context, db.WriteTx, public.UserID) error { return nil }
-
-func (f *fakeTeamRepo) LockTeamLifecycle(context.Context, db.WriteTx, public.TeamID) error {
-	return nil
-}
-
-func (f *fakeTeamRepo) InsertTeam(_ context.Context, _ db.Tx, t public.Team) (public.Team, error) {
-	if f.teams == nil {
-		f.teams = make(map[public.TeamID]public.Team)
-	}
-	f.teams[t.ID] = t
-	return t, nil
-}
-
-func (f *fakeTeamRepo) InsertTeamMember(_ context.Context, _ db.Tx, m public.TeamMember) (public.TeamMember, error) {
-	if f.members == nil {
-		f.members = make(map[public.TeamID][]public.TeamMember)
-	}
-	f.members[m.TeamID] = append(f.members[m.TeamID], m)
-	return m, nil
-}
-
-func (f *fakeTeamRepo) GetTeamByID(_ context.Context, _ db.Reader, id public.TeamID) (public.Team, error) {
-	t, ok := f.teams[id]
-	if !ok {
-		return public.Team{}, apperr.New(apperr.KindNotFound, public.CodeTeamNotFound, "not found")
-	}
-	return t, nil
-}
-
-func (f *fakeTeamRepo) GetTeamForUpdate(ctx context.Context, tx db.Tx, id public.TeamID) (public.Team, error) {
-	return f.GetTeamByID(ctx, tx, id)
-}
-
-func (f *fakeTeamRepo) GetTeamMember(_ context.Context, _ db.Reader, teamID public.TeamID, userID public.UserID) (public.TeamMember, error) {
-	for _, m := range f.members[teamID] {
-		if m.UserID == userID {
-			return m, nil
-		}
-	}
-	return public.TeamMember{}, apperr.New(apperr.KindNotFound, public.CodeMemberNotFound, "not found")
-}
-
-func (f *fakeTeamRepo) ListTeamMembers(_ context.Context, _ db.Reader, teamID public.TeamID) ([]public.TeamMember, error) {
-	return append([]public.TeamMember(nil), f.members[teamID]...), nil
-}
-
-func (f *fakeTeamRepo) ListTeamMembersPaginated(_ context.Context, _ db.Reader, filter ports.ListTeamMembersFilter) ([]public.TeamMember, error) {
-	f.lastMembers = filter
-	var out []public.TeamMember
-	for _, m := range f.members[filter.TeamID] {
-		if filter.CursorTs != nil && !m.JoinedAt.After(*filter.CursorTs) && (!m.JoinedAt.Equal(*filter.CursorTs) || m.UserID.UUID().String() <= filter.CursorUserID.String()) {
-			continue
-		}
-		out = append(out, m)
-		if int32(len(out)) >= filter.Limit {
-			break
-		}
-	}
-	return out, nil
-}
-
-func (f *fakeTeamRepo) UpdateTeamStatus(_ context.Context, _ db.Tx, id public.TeamID, status public.TeamStatus, deleteAfter *time.Time, at time.Time) (public.Team, error) {
-	t := f.teams[id]
-	t.Status = status
-	t.DeleteAfter = deleteAfter
-	t.UpdatedAt = at
-	f.teams[id] = t
-	return t, nil
-}
-
-func (f *fakeTeamRepo) UpdateTeamMemberRole(_ context.Context, _ db.Tx, teamID public.TeamID, userID public.UserID, role public.Role) (public.TeamMember, error) {
-	for i, m := range f.members[teamID] {
-		if m.UserID == userID {
-			f.members[teamID][i].Role = role
-			return f.members[teamID][i], nil
-		}
-	}
-	return public.TeamMember{}, apperr.New(apperr.KindNotFound, public.CodeMemberNotFound, "not found")
-}
-
-func (f *fakeTeamRepo) ListTeamsByIDs(_ context.Context, _ db.GlobalReader, ids []public.TeamID) ([]public.Team, error) {
-	var out []public.Team
-	for _, id := range ids {
-		if t, ok := f.teams[id]; ok {
-			out = append(out, t)
-		}
-	}
-	return out, nil
-}
-
-func (f *fakeTeamRepo) ListUserMemberships(_ context.Context, _ db.GlobalReader, userID public.UserID, statuses []string) ([]public.Membership, error) {
-	var out []public.Membership
-	for tid, members := range f.members {
-		t := f.teams[tid]
-		if len(statuses) > 0 && !slices.Contains(statuses, string(t.Status)) {
-			continue
-		}
-		for _, m := range members {
-			if m.UserID == userID {
-				out = append(out, public.Membership{Team: t, Member: m})
-			}
-		}
-	}
-	return out, nil
-}
-
-func (f *fakeTeamRepo) ListOwnedActiveTeamIDsInTx(_ context.Context, _ db.Reader, userID public.UserID, ownerRoles []string) ([]public.TeamID, error) {
-	var out []public.TeamID
-	for tid, members := range f.members {
-		t := f.teams[tid]
-		if t.Status == public.TeamDeleted {
-			continue
-		}
-		for _, m := range members {
-			if m.UserID == userID && slices.Contains(ownerRoles, string(m.Role)) {
-				out = append(out, tid)
-			}
-		}
-	}
-	return out, nil
-}
-
-func (f *fakeInvRepo) HasActivePendingTeamInvitation(_ context.Context, _ db.Reader, teamID public.TeamID, normalizedEmail string, now time.Time) (bool, error) {
-	for _, inv := range f.items {
-		if inv.TeamID == teamID && strings.EqualFold(inv.EmailNormalized, normalizedEmail) && inv.Status == public.InvitationPending && inv.ExpiresAt.After(now) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-func (f *fakeInvRepo) InsertTeamInvitation(_ context.Context, _ db.Tx, inv public.TeamInvitation, digest []byte) (public.TeamInvitation, error) {
-	if f.digests == nil {
-		f.digests = make(map[uuid.UUID][]byte)
-	}
-	f.items = append(f.items, inv)
-	f.digests[inv.ID] = append([]byte(nil), digest...)
-	return inv, nil
-}
-
-func (f *fakeInvRepo) GetTeamInvitationByIDForUpdate(_ context.Context, _ db.Tx, teamID public.TeamID, id uuid.UUID) (public.TeamInvitation, error) {
-	for _, inv := range f.items {
-		if inv.TeamID == teamID && inv.ID == id {
-			return inv, nil
-		}
-	}
-	return public.TeamInvitation{}, apperr.New(apperr.KindNotFound, public.CodeInviteNotFound, "not found")
-}
-
-func (f *fakeInvRepo) RotatePendingTeamInvitation(_ context.Context, _ db.Tx, teamID public.TeamID, id uuid.UUID, newDigest []byte, newExpiresAt time.Time) (public.TeamInvitation, error) {
-	for i, inv := range f.items {
-		if inv.TeamID == teamID && inv.ID == id && inv.Status == public.InvitationPending {
-			inv.ExpiresAt = newExpiresAt
-			f.items[i] = inv
-			f.digests[id] = append([]byte(nil), newDigest...)
-			return inv, nil
-		}
-	}
-	return public.TeamInvitation{}, apperr.New(apperr.KindNotFound, public.CodeInviteNotFound, "not found")
-}
-
-func (f *fakeInvRepo) RevokeTeamInvitation(_ context.Context, _ db.Tx, teamID public.TeamID, id uuid.UUID) (public.TeamInvitation, error) {
-	for i, inv := range f.items {
-		if inv.TeamID == teamID && inv.ID == id && inv.Status == public.InvitationPending {
-			inv.Status = public.InvitationRevoked
-			f.items[i] = inv
-			return inv, nil
-		}
-	}
-	return public.TeamInvitation{}, apperr.New(apperr.KindNotFound, public.CodeInviteNotFound, "not found")
-}
-
-func (f *fakeInvRepo) ListTeamInvitations(_ context.Context, _ db.Reader, filter ports.ListTeamInvitationsFilter) ([]public.TeamInvitation, error) {
-	var out []public.TeamInvitation
-	for _, inv := range f.items {
-		if inv.TeamID == filter.TeamID {
-			out = append(out, inv)
-		}
-	}
-	if int32(len(out)) > filter.Limit {
-		out = out[:filter.Limit]
-	}
-	return out, nil
-}
-
-func (m *fakeDefaultMailer) EnqueueDefault(_ context.Context, msg notif.DefaultEmailMessage) error {
-	m.enqueued = append(m.enqueued, msg)
-	return nil
-}
-
-func (m *fakeDefaultMailer) PrepareDefault(_ context.Context, msg notif.DefaultEmailMessage) (jobs.BatchItem, error) {
-	m.prepared = append(m.prepared, msg)
-	return jobs.BatchItem{}, nil
-}
-
 func TestSingleTxSPIMiddlewareAndPATScopeEnforcementAndPagination(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
-	ownerID := public.NewUserID()
-	memberID := public.NewUserID()
+	owner := iamtest.NewTestUser(func(u *public.User) {
+		u.Email, u.EmailNormalized, u.DisplayName = "owner@example.com", "owner@example.com", "Owner"
+	})
+	member := iamtest.NewTestUser(func(u *public.User) {
+		u.Email, u.EmailNormalized, u.DisplayName = "member@example.com", "member@example.com", "Member"
+	})
 
-	users := &fakeTeamUsers{users: map[public.UserID]public.User{
-		ownerID:  {ID: ownerID, Email: "owner@example.com", EmailNormalized: "owner@example.com", DisplayName: "Owner", Status: public.UserActive, Locale: "en-US"},
-		memberID: {ID: memberID, Email: "member@example.com", EmailNormalized: "member@example.com", DisplayName: "Member", Status: public.UserActive, Locale: "en-US"},
-	}}
-	teams := &fakeTeamRepo{}
-	invs := &fakeInvRepo{}
+	st := iamtest.NewMemStore()
+	st.Users.Seed(owner, member)
 	tx := &dbtest.FakeTeamTransactor{}
 	globalTx := &dbtest.FakeGlobalTransactor{}
 	sysReader := &dbtest.FakeSystemReadRunner{}
@@ -327,20 +81,21 @@ func TestSingleTxSPIMiddlewareAndPATScopeEnforcementAndPagination(t *testing.T) 
 	clock := shared.NewClock(func() time.Time { return now })
 	policy := shared.NewPolicy(nil, public.EnvLive)
 	settings := shared.CustomerSettings{TeamDeletionGrace: 7 * 24 * time.Hour}
-	security := shared.NewSecurityRecorder(users, pub, pub, nil, nil, clock)
+	security := shared.NewSecurityRecorder(st.SecurityEvents, pub, pub, nil, nil, clock)
 	rates := shared.NewRateGuard(redistest.NewFakeRateLimiter(true), nil, shared.RateLimitSettings{Invite: 10})
-	sessions := shared.NewSessionHelper(globalTx, ports.Repositories{Users: users, Teams: teams}, security, nil, rates, clock, settings)
+	sessions := shared.NewSessionHelper(globalTx, st.Repositories(), security, nil, rates, clock, settings)
 
 	svc := team.New(team.Deps{
 		Tx:           tx,
 		SystemReader: sysReader,
-		Users:        users,
-		Teams:        teams,
-		Invitations:  invs,
+		Teams:        st.Teams,
+		TeamMembers:  st.Teams,
+		TeamPurge:    st.Teams,
+		Invitations:  st.Invitations,
 		Events:       pub,
 		Jobs:         enq,
 		Flags:        flags.NewStore(nil),
-		DefaultMail:  &fakeDefaultMailer{},
+		DefaultMail:  &iamtest.FakeDefaultMailer{},
 		Middlewares:  mw,
 		Sessions:     sessions,
 		Security:     security,
@@ -351,7 +106,7 @@ func TestSingleTxSPIMiddlewareAndPATScopeEnforcementAndPagination(t *testing.T) 
 	})
 
 	created, err := svc.CreateTeam(t.Context(), public.CreateTeamInput{
-		OwnerID:     ownerID,
+		OwnerID:     owner.ID,
 		Slug:        "alpha-team",
 		DisplayName: "Alpha Team",
 	})
@@ -366,9 +121,9 @@ func TestSingleTxSPIMiddlewareAndPATScopeEnforcementAndPagination(t *testing.T) 
 	}
 
 	// Add second member directly to test pagination and transfer.
-	teams.members[created.Team.ID] = append(teams.members[created.Team.ID], public.TeamMember{
+	st.Teams.SeedMember(public.TeamMember{
 		TeamID:   created.Team.ID,
-		UserID:   memberID,
+		UserID:   member.ID,
 		Role:     public.RoleAdmin,
 		JoinedAt: now.Add(time.Minute),
 	})
@@ -377,13 +132,13 @@ func TestSingleTxSPIMiddlewareAndPATScopeEnforcementAndPagination(t *testing.T) 
 	patCtx := authctx.WithContext(t.Context(), authctx.AuthContext{
 		Plane:          authctx.PlaneCustomer,
 		CredentialKind: authctx.CredentialPAT,
-		ActorID:        ownerID.UUID(),
+		ActorID:        owner.ID.UUID(),
 		TeamID:         created.Team.ID.UUID(),
 		Permissions:    []authctx.Permission{public.PermTeamRead},
 	})
 	_, err = svc.CreateInvitation(patCtx, public.CreateInvitationInput{
 		TeamID:  created.Team.ID,
-		ActorID: ownerID,
+		ActorID: owner.ID,
 		Email:   "newbie@example.com",
 		Role:    public.RoleMember,
 	})
@@ -392,7 +147,7 @@ func TestSingleTxSPIMiddlewareAndPATScopeEnforcementAndPagination(t *testing.T) 
 	// Pagination on ListTeamMembers (limit=1 returns page 1 + cursor, page 2 returns remaining item).
 	page1, err := svc.ListTeamMembers(t.Context(), public.ListTeamMembersInput{
 		TeamID:  created.Team.ID,
-		ActorID: ownerID,
+		ActorID: owner.ID,
 		Limit:   1,
 	})
 	if err != nil || len(page1.Items) != 1 || page1.NextPageToken == "" {
@@ -400,7 +155,7 @@ func TestSingleTxSPIMiddlewareAndPATScopeEnforcementAndPagination(t *testing.T) 
 	}
 	page2, err := svc.ListTeamMembers(t.Context(), public.ListTeamMembersInput{
 		TeamID:    created.Team.ID,
-		ActorID:   ownerID,
+		ActorID:   owner.ID,
 		Limit:     1,
 		PageToken: page1.NextPageToken,
 	})
@@ -410,50 +165,50 @@ func TestSingleTxSPIMiddlewareAndPATScopeEnforcementAndPagination(t *testing.T) 
 	// Invalid cursor returns KindInvalidInput.
 	_, err = svc.ListTeamMembers(t.Context(), public.ListTeamMembersInput{
 		TeamID:    created.Team.ID,
-		ActorID:   ownerID,
+		ActorID:   owner.ID,
 		PageToken: "not-a-valid-cursor",
 	})
 	_ = apperrtest.RequireKind(t, err, apperr.KindInvalidInput)
 
-	// Batch TeamReader ListTeamsByIDsGlobal.
-	batch, err := svc.ListTeamsByIDsGlobal(t.Context(), []public.TeamID{created.Team.ID, created.Team.ID})
-	if err != nil || len(batch) != 1 || batch[created.Team.ID].Slug != "alpha-team" {
-		t.Fatalf("ListTeamsByIDsGlobal = (%+v, %v)", batch, err)
+	// Batch TeamReader ListTeamsByIDsGlobal deduplicates duplicate IDs and drops zero IDs.
+	batch, err := svc.ListTeamsByIDsGlobal(t.Context(), []public.TeamID{created.Team.ID, {}, created.Team.ID})
+	if err != nil || len(batch) != 1 || batch[created.Team.ID].Slug != "alpha-team" || !slices.Equal(st.Teams.LastListByIDs(), []public.TeamID{created.Team.ID}) {
+		t.Fatalf("ListTeamsByIDsGlobal = (%+v, %v, queried=%v)", batch, err, st.Teams.LastListByIDs())
 	}
 
 	// DEV-02: Authenticated customer session with empty SessionID must ALWAYS fail closed on step-up actions.
 	emptySessCtx := authctx.WithContext(t.Context(), authctx.AuthContext{
 		Plane:          authctx.PlaneCustomer,
 		CredentialKind: authctx.CredentialSession,
-		ActorID:        ownerID.UUID(),
+		ActorID:        owner.ID.UUID(),
 		TeamID:         created.Team.ID.UUID(),
 		SessionID:      "",
 		Permissions:    public.PermissionsForRole(public.RoleOwner),
 	})
 	_, emptyErr := svc.TransferOwnership(emptySessCtx, public.TeamMemberInput{
 		TeamID:  created.Team.ID,
-		ActorID: ownerID,
-		UserID:  memberID,
+		ActorID: owner.ID,
+		UserID:  member.ID,
 	})
 	_ = apperrtest.RequireCode(t, emptyErr, public.CodeTeamForbidden)
 	_, emptyErr = svc.ScheduleTeamDeletion(emptySessCtx, public.TeamActor{
 		TeamID:  created.Team.ID,
-		ActorID: ownerID,
+		ActorID: owner.ID,
 	})
 	_ = apperrtest.RequireCode(t, emptyErr, public.CodeTeamForbidden)
 
 	// TransferOwnership + ScheduleTeamDeletion verify single-tx ScopedReader/Reader injection.
 	if _, transferErr := svc.TransferOwnership(t.Context(), public.TeamMemberInput{
 		TeamID:  created.Team.ID,
-		ActorID: ownerID,
-		UserID:  memberID,
+		ActorID: owner.ID,
+		UserID:  member.ID,
 	}); transferErr != nil {
 		t.Fatalf("TransferOwnership failed: %v", transferErr)
 	}
 	if !transferScopeSeen || len(transferToOwnerIDs) != 0 {
 		t.Fatalf("expected SPI TransferOwnershipMiddleware to receive active tx db.ScopedReader and 0 owned teams, got seen=%v ids=%v", transferScopeSeen, transferToOwnerIDs)
 	}
-	if _, delErr := svc.ScheduleTeamDeletion(t.Context(), public.TeamActor{TeamID: created.Team.ID, ActorID: memberID}); delErr != nil {
+	if _, delErr := svc.ScheduleTeamDeletion(t.Context(), public.TeamActor{TeamID: created.Team.ID, ActorID: member.ID}); delErr != nil {
 		t.Fatalf("ScheduleTeamDeletion failed: %v", delErr)
 	}
 	if !deleteReaderSeen {
@@ -461,14 +216,14 @@ func TestSingleTxSPIMiddlewareAndPATScopeEnforcementAndPagination(t *testing.T) 
 	}
 
 	// ListMyTeams status filter honors PENDING_DELETION for owner.
-	pending, err := svc.ListMyTeams(t.Context(), memberID, []public.TeamStatus{public.TeamPendingDeletion})
+	pending, err := svc.ListMyTeams(t.Context(), member.ID, []public.TeamStatus{public.TeamPendingDeletion})
 	if err != nil || len(pending) != 1 || pending[0].Team.Status != public.TeamPendingDeletion {
 		t.Fatalf("ListMyTeams(PENDING_DELETION) = (%+v, %v)", pending, err)
 	}
 
-	// Second CreateTeam for memberID passes the already-owned PENDING_DELETION team ID into CreateTeamMiddleware.
+	// Second CreateTeam for member passes the already-owned PENDING_DELETION team ID into CreateTeamMiddleware.
 	if _, err := svc.CreateTeam(t.Context(), public.CreateTeamInput{
-		OwnerID:     memberID,
+		OwnerID:     member.ID,
 		Slug:        "beta-team",
 		DisplayName: "Beta Team",
 	}); err != nil {
@@ -484,36 +239,37 @@ func TestInvitationDedupResendGetCurrentTeamRoleAndNegativeLimit(t *testing.T) {
 
 	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
 	curTime := now
-	ownerID := public.NewUserID()
-	users := &fakeTeamUsers{users: map[public.UserID]public.User{
-		ownerID: {ID: ownerID, Email: "owner@example.com", EmailNormalized: "owner@example.com", DisplayName: "Owner", Status: public.UserActive, Locale: "en-US"},
-	}}
-	teams := &fakeTeamRepo{}
-	invs := &fakeInvRepo{}
-	mailer := &fakeDefaultMailer{}
+	owner := iamtest.NewTestUser(func(u *public.User) {
+		u.Email, u.EmailNormalized, u.DisplayName = "owner@example.com", "owner@example.com", "Owner"
+	})
+
+	st := iamtest.NewMemStore()
+	st.Users.Seed(owner)
+	mailer := &iamtest.FakeDefaultMailer{}
 	tx := &dbtest.FakeTeamTransactor{}
 	globalTx := &dbtest.FakeGlobalTransactor{}
 	pub := &eventstest.FakePublisher{}
 	clock := shared.NewClock(func() time.Time { return curTime })
 	policy := shared.NewPolicy(nil, public.EnvLive)
 	settings := shared.CustomerSettings{InvitationTTL: 24 * time.Hour}
-	security := shared.NewSecurityRecorder(users, pub, pub, nil, nil, clock)
+	security := shared.NewSecurityRecorder(st.SecurityEvents, pub, pub, nil, nil, clock)
 	rates := shared.NewRateGuard(redistest.NewFakeRateLimiter(true), nil, shared.RateLimitSettings{Invite: 20})
-	sessions := shared.NewSessionHelper(globalTx, ports.Repositories{Users: users, Teams: teams}, security, nil, rates, clock, settings)
+	sessions := shared.NewSessionHelper(globalTx, st.Repositories(), security, nil, rates, clock, settings)
 
 	svc := team.New(team.Deps{
-		Tx: tx, Users: users, Teams: teams, Invitations: invs, Events: pub, DefaultMail: mailer,
-		Sessions: sessions, Security: security, Rates: rates, Policy: policy, Clock: clock, Settings: settings,
+		Tx: tx, Teams: st.Teams, TeamMembers: st.Teams, TeamPurge: st.Teams, Invitations: st.Invitations,
+		Events: pub, DefaultMail: mailer, Sessions: sessions, Security: security, Rates: rates,
+		Policy: policy, Clock: clock, Settings: settings,
 	})
 
-	created, err := svc.CreateTeam(t.Context(), public.CreateTeamInput{OwnerID: ownerID, Slug: "gamma", DisplayName: "Gamma"})
+	created, err := svc.CreateTeam(t.Context(), public.CreateTeamInput{OwnerID: owner.ID, Slug: "gamma", DisplayName: "Gamma"})
 	if err != nil {
 		t.Fatalf("CreateTeam: %v", err)
 	}
 	teamID := created.Team.ID
 
 	// 1. GetCurrentTeam resolves caller's role for session/PAT and empty role for Team API key.
-	ownerCtx := authctxtest.WithCustomer(t.Context(), ownerID.UUID(), teamID.UUID(), public.PermissionsForRole(public.RoleOwner)...)
+	ownerCtx := authctxtest.WithCustomer(t.Context(), owner.ID.UUID(), teamID.UUID(), public.PermissionsForRole(public.RoleOwner)...)
 	gotTeam, gotRole, err := svc.GetCurrentTeam(ownerCtx, teamID)
 	if err != nil || gotTeam.ID != teamID || gotRole != public.RoleOwner {
 		t.Fatalf("GetCurrentTeam(session) = (%+v, %q, %v), want OWNER", gotTeam, gotRole, err)
@@ -527,17 +283,17 @@ func TestInvitationDedupResendGetCurrentTeamRoleAndNegativeLimit(t *testing.T) {
 	// 2. P1-6: Duplicate simultaneous PENDING invitation returns 409 Conflict (iam.invitation_already_pending).
 	inv1, err := svc.CreateInvitation(ownerCtx, public.CreateInvitationInput{
 		TeamID:  teamID,
-		ActorID: ownerID,
+		ActorID: owner.ID,
 		Email:   "Guest@Example.com",
 		Role:    public.RoleMember,
 	})
 	if err != nil {
 		t.Fatalf("first CreateInvitation failed: %v", err)
 	}
-	origDigest := append([]byte(nil), invs.digests[inv1.ID]...)
+	origDigest := st.Invitations.Digest(inv1.ID)
 	_, dupErr := svc.CreateInvitation(ownerCtx, public.CreateInvitationInput{
 		TeamID:  teamID,
-		ActorID: ownerID,
+		ActorID: owner.ID,
 		Email:   "guest@example.com",
 		Role:    public.RoleAdmin,
 	})
@@ -547,38 +303,39 @@ func TestInvitationDedupResendGetCurrentTeamRoleAndNegativeLimit(t *testing.T) {
 	curTime = now.Add(2 * time.Hour)
 	resent, err := svc.ResendInvitation(ownerCtx, public.ResendInvitationInput{
 		TeamID:       teamID,
-		ActorID:      ownerID,
+		ActorID:      owner.ID,
 		InvitationID: inv1.ID,
 	})
 	if err != nil {
 		t.Fatalf("ResendInvitation failed: %v", err)
 	}
-	if resent.ID != inv1.ID || !resent.ExpiresAt.After(inv1.ExpiresAt) || bytes.Equal(origDigest, invs.digests[inv1.ID]) {
+	if resent.ID != inv1.ID || !resent.ExpiresAt.After(inv1.ExpiresAt) || bytes.Equal(origDigest, st.Invitations.Digest(inv1.ID)) {
 		t.Fatalf("ResendInvitation did not rotate token & extend expiry: before=%+v after=%+v", inv1, resent)
 	}
-	if len(mailer.enqueued) != 2 || mailer.enqueued[0].DedupKey == mailer.enqueued[1].DedupKey {
-		t.Fatalf("expected distinct dedup keys for initial and resent invites, got %+v", mailer.enqueued)
+	enqueued := mailer.Enqueued()
+	if len(enqueued) != 2 || enqueued[0].DedupKey == enqueued[1].DedupKey {
+		t.Fatalf("expected distinct dedup keys for initial and resent invites, got %+v", enqueued)
 	}
 
 	// 4. Revoked invite rejects ResendInvitation (KindPrecondition) and allows creating a fresh invite for same email.
 	if _, revErr := svc.RevokeInvitation(ownerCtx, public.RevokeInvitationInput{
-		TeamID: teamID, ActorID: ownerID, InvitationID: inv1.ID,
+		TeamID: teamID, ActorID: owner.ID, InvitationID: inv1.ID,
 	}); revErr != nil {
 		t.Fatalf("RevokeInvitation failed: %v", revErr)
 	}
 	_, resendRevokedErr := svc.ResendInvitation(ownerCtx, public.ResendInvitationInput{
-		TeamID: teamID, ActorID: ownerID, InvitationID: inv1.ID,
+		TeamID: teamID, ActorID: owner.ID, InvitationID: inv1.ID,
 	})
 	_ = apperrtest.RequireError(t, resendRevokedErr, apperr.KindPrecondition, public.CodeInviteNotPending)
 	if _, reinvErr := svc.CreateInvitation(ownerCtx, public.CreateInvitationInput{
-		TeamID: teamID, ActorID: ownerID, Email: "guest@example.com", Role: public.RoleMember,
+		TeamID: teamID, ActorID: owner.ID, Email: "guest@example.com", Role: public.RoleMember,
 	}); reinvErr != nil {
 		t.Fatalf("CreateInvitation after revoke failed: %v", reinvErr)
 	}
 
 	// 5. Negative limit returns 400 (KindInvalidInput / pagination.invalid_limit) on ListTeamMembers & ListInvitations.
-	_, err = svc.ListTeamMembers(ownerCtx, public.ListTeamMembersInput{TeamID: teamID, ActorID: ownerID, Limit: -1})
+	_, err = svc.ListTeamMembers(ownerCtx, public.ListTeamMembersInput{TeamID: teamID, ActorID: owner.ID, Limit: -1})
 	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
-	_, err = svc.ListInvitations(ownerCtx, public.ListTeamInvitationsInput{TeamID: teamID, ActorID: ownerID, Limit: -5})
+	_, err = svc.ListInvitations(ownerCtx, public.ListTeamInvitationsInput{TeamID: teamID, ActorID: owner.ID, Limit: -5})
 	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
 }

@@ -1,7 +1,6 @@
 package transport_test
 
 import (
-	"context"
 	"encoding/json/v2"
 	"io"
 	"net/http"
@@ -18,7 +17,7 @@ import (
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1/iamadminv1connect"
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
-	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
+	"github.com/felinics/memoh/v2/domains/iam/internal/iamtest"
 	"github.com/felinics/memoh/v2/domains/iam/internal/transport"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
@@ -30,144 +29,10 @@ import (
 	"github.com/felinics/memoh/v2/kernel/rpckit/rpckittest"
 )
 
-type stubIdentityProvider struct {
-	name            string
-	plane           iamspi.IdentityPlane
-	callbackMethod  string
-	crossSitePost   bool
-	authorizeOrigin string
-	hintsFn         func(params map[string]string) map[string]string
-}
-
-type hardeningStubService struct {
-	transport.AuthIdentityService
-	transport.AuthFactorService
-	transport.AuthFederationService
-	transport.AccountIdentityService
-	transport.TeamService
-	transport.AdminAuthService
-	transport.StaffAuthService
-
-	lastSecIn          ports.AdminListAuthSecurityEventsInput
-	lastWaitlistIn     public.ListWaitlistInput
-	transferCalls      int
-	cancelCalls        int
-	lastCancelToken    string
-	cancelErr          error
-	lastOAuthIn        public.OAuthCallbackInput
-	oauthResult        public.OAuthLogin
-	lastStaffProvider  string
-	lastStaffIn        public.OAuthCallbackInput
-	staffStartURLByPrv map[string]string
-	staffLoginResult   public.StaffLogin
-	lastMFATicket      string
-	lastPasskeyMFATk   string
-	loginResult        public.LoginResult
-}
-
-func (p stubIdentityProvider) Name() string                      { return p.name }
-func (p stubIdentityProvider) Plane() iamspi.IdentityPlane       { return p.plane }
-func (p stubIdentityProvider) CallbackMethod() string            { return p.callbackMethod }
-func (p stubIdentityProvider) AllowsCrossSitePost() bool         { return p.crossSitePost }
-func (p stubIdentityProvider) AuthoritativeEmail() bool          { return true }
-func (p stubIdentityProvider) AllowsAutoLink() bool              { return true }
-func (p stubIdentityProvider) AllowedAuthorizeOrigins() []string { return []string{p.authorizeOrigin} }
-
-func (p stubIdentityProvider) ExtractCallbackHints(params map[string]string) map[string]string {
-	if p.hintsFn != nil {
-		return p.hintsFn(params)
-	}
-	return nil
-}
-
-func (p stubIdentityProvider) AuthURL(_ context.Context, _, _, _ string) (string, error) {
-	return p.authorizeOrigin + "/authorize", nil
-}
-
-func (p stubIdentityProvider) Exchange(_ context.Context, _, _, _ string) (iamspi.ExternalAuthIdentity, error) {
-	return iamspi.ExternalAuthIdentity{}, nil
-}
-
-func (s *hardeningStubService) ListAuthSecurityEvents(_ context.Context, in ports.AdminListAuthSecurityEventsInput) (ports.AdminListAuthSecurityEventsResult, error) {
-	s.lastSecIn = in
-	return ports.AdminListAuthSecurityEventsResult{}, nil
-}
-
-func (s *hardeningStubService) ListWaitlistEntries(_ context.Context, in public.ListWaitlistInput) (public.ListWaitlistResult, error) {
-	s.lastWaitlistIn = in
-	return public.ListWaitlistResult{NextPageToken: "wl-next"}, nil
-}
-
-func (s *hardeningStubService) TransferOwnership(_ context.Context, in public.TeamMemberInput) (public.TeamMember, error) {
-	s.transferCalls++
-	return public.TeamMember{TeamID: in.TeamID, UserID: in.UserID, Role: public.RoleOwner, JoinedAt: time.Now().UTC()}, nil
-}
-
-func (s *hardeningStubService) CancelEmailChange(_ context.Context, token, _ string) error {
-	s.cancelCalls++
-	s.lastCancelToken = token
-	return s.cancelErr
-}
-
-func (s *hardeningStubService) FinishOAuth(_ context.Context, in public.OAuthCallbackInput) (public.OAuthLogin, bool, error) {
-	s.lastOAuthIn = in
-	return s.oauthResult, true, nil
-}
-
-func (s *hardeningStubService) StartStaffAuth(_ context.Context, providerName, _ string) (public.OAuthStart, error) {
-	s.lastStaffProvider = providerName
-	return public.OAuthStart{
-		AuthorizeURL:   s.staffStartURLByPrv[providerName],
-		BrowserBinding: "staff-binding-token-123456789012",
-	}, nil
-}
-
-func (s *hardeningStubService) FinishStaffOIDC(_ context.Context, in public.OAuthCallbackInput) (public.StaffLogin, bool, error) {
-	s.lastStaffIn = in
-	return s.staffLoginResult, true, nil
-}
-
-func (s *hardeningStubService) VerifyMFAChallenge(_ context.Context, proof public.MFAProof, _ public.LoginClient) (public.LoginResult, error) {
-	s.lastMFATicket = proof.Ticket
-	if proof.Ticket == "" {
-		return public.LoginResult{}, apperr.New(apperr.KindUnauthenticated, public.CodeMFAInvalid, "invalid MFA challenge")
-	}
-	return s.loginResult, nil
-}
-
-func (s *hardeningStubService) BeginPasskeyMFAChallenge(_ context.Context, ticket, _ string) (public.WebAuthnOptions, error) {
-	s.lastPasskeyMFATk = ticket
-	if ticket == "" {
-		return public.WebAuthnOptions{}, apperr.New(apperr.KindUnauthenticated, public.CodeMFAInvalid, "invalid MFA challenge")
-	}
-	return public.WebAuthnOptions{ChallengeID: uuid.NewV4(), OptionsJSON: `{}`}, nil
-}
-
-func (s *hardeningStubService) FinishPasskeyMFAChallenge(_ context.Context, ticket string, _ uuid.UUID, _ string, _ public.LoginClient) (public.LoginResult, error) {
-	s.lastPasskeyMFATk = ticket
-	if ticket == "" {
-		return public.LoginResult{}, apperr.New(apperr.KindUnauthenticated, public.CodeMFAInvalid, "invalid MFA challenge")
-	}
-	return s.loginResult, nil
-}
-
-func (s *hardeningStubService) services(providers *iamspi.IdentityProviderRegistry) transport.Services {
-	return transport.Services{
-		AuthIdentity:    s,
-		AuthFactor:      s,
-		AuthFederation:  s,
-		AccountIdentity: s,
-		Team:            s,
-		AdminAuth:       s,
-		StaffAuth:       s,
-		Providers:       providers,
-	}
-}
-
 func TestListAuthSecurityEventsTypeIDAndUUIDParsingAndWaitlistFilters(t *testing.T) {
 	t.Parallel()
 
-	stub := &hardeningStubService{}
+	stub := &stubTransportService{}
 	h := transport.New(stub.services(nil), transport.Options{})
 	srv := rpckittest.NewEdgeServer(
 		t,
@@ -240,7 +105,7 @@ func TestListAuthSecurityEventsTypeIDAndUUIDParsingAndWaitlistFilters(t *testing
 func TestTransferTeamOwnershipForbidsPATAndAllowsBrowserSession(t *testing.T) {
 	t.Parallel()
 
-	stub := &hardeningStubService{}
+	stub := &stubTransportService{}
 	h := transport.New(stub.services(nil), transport.Options{})
 
 	teamID := public.NewTeamID()
@@ -283,7 +148,7 @@ func TestEmailChangeCancelGetIsNonMutatingAndPostCancels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stub := &hardeningStubService{}
+	stub := &stubTransportService{}
 	h := transport.New(stub.services(nil), transport.Options{
 		FrontendBaseURL: "https://app.example.com",
 	})
@@ -403,19 +268,23 @@ func TestDynamicSPIOAuthRoutesAndMFATicketCookieFallback(t *testing.T) {
 	sessionToken := strings.Repeat("M", public.SessionTokenLength)
 
 	providers, err := iamspi.NewIdentityProviderRegistry(
-		stubIdentityProvider{
-			name:            "custom_oidc",
-			plane:           iamspi.IdentityPlaneCustomer,
-			callbackMethod:  http.MethodGet,
-			authorizeOrigin: "https://idp.example.test",
+		&iamtest.StubIdentityProvider{
+			ProviderName:  "custom_oidc",
+			IdentityPlane: iamspi.IdentityPlaneCustomer,
+			Method:        http.MethodGet,
+			AuthEmail:     true,
+			AutoLink:      true,
+			Origins:       []string{"https://idp.example.test"},
 		},
-		stubIdentityProvider{
-			name:            "form_post_idp",
-			plane:           iamspi.IdentityPlaneCustomer,
-			callbackMethod:  http.MethodPost,
-			crossSitePost:   true,
-			authorizeOrigin: "https://form.example.test",
-			hintsFn: func(params map[string]string) map[string]string {
+		&iamtest.StubIdentityProvider{
+			ProviderName:  "form_post_idp",
+			IdentityPlane: iamspi.IdentityPlaneCustomer,
+			Method:        http.MethodPost,
+			CrossSitePost: true,
+			AuthEmail:     true,
+			AutoLink:      true,
+			Origins:       []string{"https://form.example.test"},
+			HintsFn: func(params map[string]string) map[string]string {
 				return map[string]string{iamspi.CallbackHintDisplayName: params["profile_name"]}
 			},
 		},
@@ -434,7 +303,7 @@ func TestDynamicSPIOAuthRoutesAndMFATicketCookieFallback(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			stub := &hardeningStubService{
+			stub := &stubTransportService{
 				oauthResult: public.OAuthLogin{
 					LoginResult: public.LoginResult{
 						Outcome:    public.LoginMFARequired,
@@ -582,26 +451,32 @@ func TestDynamicSPIStaffRoutesAndFormPostMaxBodyBytes(t *testing.T) {
 	t.Parallel()
 
 	providers, err := iamspi.NewIdentityProviderRegistry(
-		stubIdentityProvider{
-			name:            "form_post_customer",
-			plane:           iamspi.IdentityPlaneCustomer,
-			callbackMethod:  http.MethodPost,
-			crossSitePost:   true,
-			authorizeOrigin: "https://cust-form.example.test",
+		&iamtest.StubIdentityProvider{
+			ProviderName:  "form_post_customer",
+			IdentityPlane: iamspi.IdentityPlaneCustomer,
+			Method:        http.MethodPost,
+			CrossSitePost: true,
+			AuthEmail:     true,
+			AutoLink:      true,
+			Origins:       []string{"https://cust-form.example.test"},
 		},
-		stubIdentityProvider{
-			name:            "oidc",
-			plane:           iamspi.IdentityPlaneStaff,
-			callbackMethod:  http.MethodGet,
-			authorizeOrigin: "https://staff-oidc.example.test",
+		&iamtest.StubIdentityProvider{
+			ProviderName:  "oidc",
+			IdentityPlane: iamspi.IdentityPlaneStaff,
+			Method:        http.MethodGet,
+			AuthEmail:     true,
+			AutoLink:      true,
+			Origins:       []string{"https://staff-oidc.example.test"},
 		},
-		stubIdentityProvider{
-			name:            "corp_staff_post",
-			plane:           iamspi.IdentityPlaneStaff,
-			callbackMethod:  http.MethodPost,
-			crossSitePost:   true,
-			authorizeOrigin: "https://corp-staff.example.test",
-			hintsFn: func(params map[string]string) map[string]string {
+		&iamtest.StubIdentityProvider{
+			ProviderName:  "corp_staff_post",
+			IdentityPlane: iamspi.IdentityPlaneStaff,
+			Method:        http.MethodPost,
+			CrossSitePost: true,
+			AuthEmail:     true,
+			AutoLink:      true,
+			Origins:       []string{"https://corp-staff.example.test"},
+			HintsFn: func(params map[string]string) map[string]string {
 				return map[string]string{iamspi.CallbackHintDisplayName: params["staff_name"]}
 			},
 		},
@@ -611,7 +486,7 @@ func TestDynamicSPIStaffRoutesAndFormPostMaxBodyBytes(t *testing.T) {
 	}
 
 	staffID := uuid.NewV7()
-	stub := &hardeningStubService{
+	stub := &stubTransportService{
 		staffStartURLByPrv: map[string]string{
 			"oidc":            "https://staff-oidc.example.test/authorize?state=s1",
 			"corp_staff_post": "https://corp-staff.example.test/authorize?state=s2",

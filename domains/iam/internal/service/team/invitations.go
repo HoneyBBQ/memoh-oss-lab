@@ -438,7 +438,7 @@ func (s *Service) AcceptInvitationTx(ctx context.Context, tx db.Tx, team public.
 	if _, err := s.invitations.RespondTeamInvitation(ctx, tx, invite.TeamID, invite.ID, id, now, true); err != nil {
 		return public.TeamMember{}, err
 	}
-	member, err := s.teams.GetTeamMember(ctx, tx, invite.TeamID, id)
+	member, err := s.teamMembers.GetTeamMember(ctx, tx, invite.TeamID, id)
 	if shared.HasCode(err, public.CodeMemberNotFound) {
 		teamAgg, loadErr := s.loadTeamAggregate(ctx, tx, team)
 		if loadErr != nil {

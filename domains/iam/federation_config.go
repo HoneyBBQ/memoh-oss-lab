@@ -123,25 +123,21 @@ func defaultCustomerOAuth() CustomerOAuthConfig {
 
 func (c Config) withFederationDefaults() Config {
 	d := DefaultConfig()
-	for value, fallback := range map[*string]string{
-		&c.PublicBaseURL: d.PublicBaseURL, &c.AdminBaseURL: d.AdminBaseURL,
-		&c.FrontendBaseURL: d.FrontendBaseURL, &c.AdminFrontendBaseURL: d.AdminFrontendBaseURL,
-		&c.OAuth.Google.IssuerURL: d.OAuth.Google.IssuerURL, &c.OAuth.Apple.IssuerURL: d.OAuth.Apple.IssuerURL,
-		&c.OAuth.GitHub.AuthURL: d.OAuth.GitHub.AuthURL, &c.OAuth.GitHub.TokenURL: d.OAuth.GitHub.TokenURL,
-		&c.OAuth.GitHub.APIBaseURL: d.OAuth.GitHub.APIBaseURL,
-	} {
-		if *value == "" {
-			*value = fallback
-		}
-	}
+	defaultString(&c.PublicBaseURL, d.PublicBaseURL)
+	defaultString(&c.AdminBaseURL, d.AdminBaseURL)
+	defaultString(&c.FrontendBaseURL, d.FrontendBaseURL)
+	defaultString(&c.AdminFrontendBaseURL, d.AdminFrontendBaseURL)
+	defaultString(&c.OAuth.Google.IssuerURL, d.OAuth.Google.IssuerURL)
+	defaultString(&c.OAuth.Apple.IssuerURL, d.OAuth.Apple.IssuerURL)
+	defaultString(&c.OAuth.GitHub.AuthURL, d.OAuth.GitHub.AuthURL)
+	defaultString(&c.OAuth.GitHub.TokenURL, d.OAuth.GitHub.TokenURL)
+	defaultString(&c.OAuth.GitHub.APIBaseURL, d.OAuth.GitHub.APIBaseURL)
 	c.PublicBaseURL = strings.TrimSuffix(c.PublicBaseURL, "/")
 	c.AdminBaseURL = strings.TrimSuffix(c.AdminBaseURL, "/")
 	c.FrontendBaseURL = strings.TrimSuffix(c.FrontendBaseURL, "/")
 	c.AdminFrontendBaseURL = strings.TrimSuffix(c.AdminFrontendBaseURL, "/")
 	c.OAuth.GitHub.APIBaseURL = strings.TrimSuffix(c.OAuth.GitHub.APIBaseURL, "/")
-	if c.StaffAuth.SessionTTLHours == 0 {
-		c.StaffAuth.SessionTTLHours = d.StaffAuth.SessionTTLHours
-	}
+	defaultZero(&c.StaffAuth.SessionTTLHours, d.StaffAuth.SessionTTLHours)
 	return c
 }
 

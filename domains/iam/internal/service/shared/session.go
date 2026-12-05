@@ -21,18 +21,18 @@ const (
 	MethodTOTP     = "totp"
 	MethodRecovery = "recovery_code"
 	MethodEmailOTP = "email_otp"
-
-	oauthLinkedFallback = "linked"
 )
 
 // SessionHelper centralizes customer locking, live session validation, browser session issuance,
 // and enrolled factor snapshots so feature services stay small and consistent.
 type SessionHelper struct {
 	globalTx    db.GlobalTransactor
-	users       ports.UserRepository
-	teams       ports.TeamRepository
-	credentials ports.CredentialRepository
-	ceremonies  ports.CeremonyRepository
+	users       ports.UserCoreRepository
+	passkeys    ports.PasskeyRepository
+	mfa         ports.MFARepository
+	teamMembers ports.TeamMemberRepository
+	sessions    ports.SessionRepository
+	oauth       ports.OAuthRepository
 	security    *SecurityRecorder
 	mailer      *CriticalMailer
 	rates       *RateGuard
@@ -40,7 +40,7 @@ type SessionHelper struct {
 	settings    CustomerSettings
 }
 
-// NewSessionHelper constructs a SessionHelper.
+// NewSessionHelper constructs a SessionHelper from narrow repository ports.
 func NewSessionHelper(
 	globalTx db.GlobalTransactor,
 	repos ports.Repositories,
@@ -53,9 +53,11 @@ func NewSessionHelper(
 	return &SessionHelper{
 		globalTx:    globalTx,
 		users:       repos.Users,
-		teams:       repos.Teams,
-		credentials: repos.Credentials,
-		ceremonies:  repos.Ceremonies,
+		passkeys:    repos.Passkeys,
+		mfa:         repos.MFA,
+		teamMembers: repos.TeamMembers,
+		sessions:    repos.Sessions,
+		oauth:       repos.OAuth,
 		security:    security,
 		mailer:      mailer,
 		rates:       rates,
@@ -95,9 +97,9 @@ func (h *SessionHelper) WithinActorRead(ctx context.Context, actorID public.User
 	})
 }
 
-// WithinFactors executes fn inside a global transaction after confirming factor repositories are wired.
+// WithinFactors executes fn inside a global transaction after confirming core session repositories are wired.
 func (h *SessionHelper) WithinFactors(ctx context.Context, fn func(context.Context, db.GlobalTx) error) error {
-	if h == nil || h.users == nil || h.credentials == nil || h.ceremonies == nil {
+	if h == nil || h.users == nil || h.sessions == nil {
 		return NotConfigured("factor database ports")
 	}
 	return h.WithinGlobal(ctx, fn)
@@ -158,7 +160,10 @@ func (h *SessionHelper) FindUser(ctx context.Context, r db.GlobalReader, email s
 
 // LockLiveSession locks a customer browser session and verifies it is neither revoked nor expired.
 func (h *SessionHelper) LockLiveSession(ctx context.Context, tx db.GlobalTx, id uuid.UUID) (public.Session, error) {
-	session, err := h.credentials.LockCustomerSession(ctx, tx, id)
+	if h == nil || h.sessions == nil {
+		return public.Session{}, NotConfigured("session repository")
+	}
+	session, err := h.sessions.LockCustomerSession(ctx, tx, id)
 	if err != nil && !HasCode(err, public.CodeSessionNotFound) {
 		return public.Session{}, err
 	}
@@ -197,7 +202,10 @@ func (h *SessionHelper) EmailLoginAvailable(user public.User) bool {
 
 // LoadEnrolledFactors builds the User aggregate's anti-lockout factor snapshot inside an active GlobalTx.
 func (h *SessionHelper) LoadEnrolledFactors(ctx context.Context, tx db.GlobalTx, user public.User) (domain.EnrolledFactors, error) {
-	keys, err := h.users.ListPasskeys(ctx, tx, user.ID)
+	if h == nil || h.passkeys == nil || h.mfa == nil {
+		return domain.EnrolledFactors{}, NotConfigured("factor database ports")
+	}
+	keys, err := h.passkeys.ListPasskeys(ctx, tx, user.ID)
 	if err != nil {
 		return domain.EnrolledFactors{}, err
 	}
@@ -205,26 +213,18 @@ func (h *SessionHelper) LoadEnrolledFactors(ctx context.Context, tx db.GlobalTx,
 	for _, k := range keys {
 		passkeyIDs = append(passkeyIDs, k.ID)
 	}
-	factor, err := h.users.GetTOTPFactor(ctx, tx, user.ID)
+	factor, err := h.mfa.GetTOTPFactor(ctx, tx, user.ID)
 	if err != nil {
 		return domain.EnrolledFactors{}, err
 	}
 	var oauthProviders []string
-	if h.ceremonies != nil {
-		links, listErr := h.ceremonies.ListOAuthIdentities(ctx, tx, user.ID)
+	if h.oauth != nil {
+		links, listErr := h.oauth.ListOAuthIdentities(ctx, tx, user.ID)
 		if listErr != nil {
 			return domain.EnrolledFactors{}, listErr
 		}
 		for _, link := range links {
 			oauthProviders = append(oauthProviders, link.Provider)
-		}
-	} else {
-		linked, hasErr := h.users.HasOAuthIdentity(ctx, tx, user.ID)
-		if hasErr != nil {
-			return domain.EnrolledFactors{}, hasErr
-		}
-		if linked {
-			oauthProviders = []string{oauthLinkedFallback}
 		}
 	}
 	return domain.EnrolledFactors{
@@ -237,10 +237,13 @@ func (h *SessionHelper) LoadEnrolledFactors(ctx context.Context, tx db.GlobalTx,
 
 // CompleteSessionLogin lists visible/restorable teams (matching ListMyTeams — P1-13) and issues a browser session.
 func (h *SessionHelper) CompleteSessionLogin(ctx context.Context, tx db.GlobalTx, user public.User, client public.LoginClient, strong bool) (public.LoginResult, error) {
+	if h == nil || h.teamMembers == nil {
+		return public.LoginResult{}, NotConfigured("team member repository")
+	}
 	var teams []public.Membership
 	if err := db.WithActorScope(ctx, tx, user.ID.UUID(), func(aCtx context.Context) error {
 		var listErr error
-		teams, listErr = h.teams.ListUserMemberships(aCtx, tx, user.ID, nil)
+		teams, listErr = h.teamMembers.ListUserMemberships(aCtx, tx, user.ID, nil)
 		return listErr
 	}); err != nil {
 		return public.LoginResult{}, err
@@ -265,6 +268,9 @@ func (h *SessionHelper) IssueBrowserSession(
 	client public.LoginClient,
 	strong bool,
 ) (public.LoginResult, error) {
+	if h == nil || h.sessions == nil {
+		return public.LoginResult{}, NotConfigured("session repository")
+	}
 	now := h.clock.Now()
 	token, err := crypto.RandomBase62(public.SessionTokenLength)
 	if err != nil {
@@ -284,7 +290,7 @@ func (h *SessionHelper) IssueBrowserSession(
 		metadata.AAL = AAL2
 		metadata.StepUpVerifiedAt = &now
 	}
-	session, err := h.credentials.CreateSession(ctx, tx, metadata, digest[:])
+	session, err := h.sessions.CreateSession(ctx, tx, metadata, digest[:])
 	if err != nil {
 		return public.LoginResult{}, err
 	}

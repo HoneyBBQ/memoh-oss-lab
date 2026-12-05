@@ -10,27 +10,45 @@ import (
 	kcrypto "github.com/felinics/memoh/v2/kernel/crypto"
 )
 
+// Canonical IAM operational and route defaults shared by domain config, services, and transport.
 const (
-	defaultPersonalTeamName     = "Personal Team"
-	defaultPasskeyNickname      = "Passkey"
-	defaultCLIClientName        = "Memoh CLI"
-	defaultWaitlistCooldown     = 7 * 24 * time.Hour
-	defaultInvitationTTL        = 7 * 24 * time.Hour
-	defaultEmailChangeTTL       = 20 * time.Minute
-	defaultFactorChallengeTTL   = 5 * time.Minute
-	defaultFirstFactorWindow    = 15 * time.Minute
-	defaultFactorAlertTTL       = 24 * time.Hour
-	defaultOAuthStateTTL        = 10 * time.Minute
-	defaultDeviceLifetime       = 10 * time.Minute
-	defaultDevicePollInterval   = 5
-	defaultLoginPath            = "/login"
-	defaultTeamInvitePathPrefix = "/teams/invites/"
-	defaultPublicIPRateLimit    = 30
-	defaultPublicEmailRateLimit = 5
-	defaultAuthActionRateLimit  = 10
-	defaultInviteRateLimit      = 30
-	defaultPATRotationGrace     = 5 * time.Minute
-	defaultPATMaxRotationGrace  = 24 * time.Hour
+	HoursPerDay                      = 24
+	DefaultPersonalTeamName          = "Personal Team"
+	DefaultPasskeyNickname           = "Passkey"
+	DefaultCLIClientName             = "Memoh CLI"
+	DefaultWaitlistCooldownHours     = 7 * HoursPerDay
+	DefaultInvitationTTLHours        = 7 * HoursPerDay
+	DefaultOAuthStateTTLMinutes      = 10
+	DefaultEmailChangeTTLMinutes     = 20
+	DefaultFactorChallengeTTLMinutes = 5
+	DefaultFirstFactorWindowMinutes  = 15
+	DefaultFactorAlertTTLHours       = HoursPerDay
+	DefaultDeviceCodeTTLMinutes      = 10
+	DefaultDevicePollIntervalSeconds = 5
+	DefaultPATRotationGraceMinutes   = 5
+	DefaultPATMaxRotationGraceHours  = HoursPerDay
+	DefaultPublicRateLimitPerIP      = 30
+	DefaultPublicRateLimitPerEmail   = 5
+	DefaultAuthActionRateLimit       = 10
+	DefaultInviteRateLimit           = 30
+
+	DefaultLoginPath             = "/login"
+	DefaultMFAPath               = "/login/mfa"
+	DefaultWaitlistPath          = "/waitlist"
+	DefaultDeviceVerifyPath      = "/device"
+	DefaultTeamInvitePathPrefix  = "/teams/invites/"
+	DefaultEmailChangeResultPath = "/settings/email-change"
+
+	defaultWaitlistCooldown    = DefaultWaitlistCooldownHours * time.Hour
+	defaultInvitationTTL       = DefaultInvitationTTLHours * time.Hour
+	defaultEmailChangeTTL      = DefaultEmailChangeTTLMinutes * time.Minute
+	defaultFactorChallengeTTL  = DefaultFactorChallengeTTLMinutes * time.Minute
+	defaultFirstFactorWindow   = DefaultFirstFactorWindowMinutes * time.Minute
+	defaultFactorAlertTTL      = DefaultFactorAlertTTLHours * time.Hour
+	defaultOAuthStateTTL       = DefaultOAuthStateTTLMinutes * time.Minute
+	defaultDeviceLifetime      = DefaultDeviceCodeTTLMinutes * time.Minute
+	defaultPATRotationGrace    = DefaultPATRotationGraceMinutes * time.Minute
+	defaultPATMaxRotationGrace = DefaultPATMaxRotationGraceHours * time.Hour
 )
 
 // RateLimitSettings holds bounded rate-limit thresholds per IAM bucket class.
@@ -90,42 +108,42 @@ func (s RateLimitSettings) PublicIPOrDefault() int64 {
 	if s.PublicPerIP > 0 {
 		return s.PublicPerIP
 	}
-	return defaultPublicIPRateLimit
+	return DefaultPublicRateLimitPerIP
 }
 
 func (s RateLimitSettings) PublicEmailOrDefault() int64 {
 	if s.PublicPerEmail > 0 {
 		return s.PublicPerEmail
 	}
-	return defaultPublicEmailRateLimit
+	return DefaultPublicRateLimitPerEmail
 }
 
 func (s RateLimitSettings) AuthActionOrDefault() int64 {
 	if s.AuthAction > 0 {
 		return s.AuthAction
 	}
-	return defaultAuthActionRateLimit
+	return DefaultAuthActionRateLimit
 }
 
 func (s RateLimitSettings) InviteOrDefault() int64 {
 	if s.Invite > 0 {
 		return s.Invite
 	}
-	return defaultInviteRateLimit
+	return DefaultInviteRateLimit
 }
 
 func (s CustomerSettings) PersonalTeamNameOrDefault() string {
 	if v := strings.TrimSpace(s.DefaultPersonalTeamName); v != "" {
 		return v
 	}
-	return defaultPersonalTeamName
+	return DefaultPersonalTeamName
 }
 
 func (s CustomerSettings) PasskeyNicknameOrDefault() string {
 	if v := strings.TrimSpace(s.DefaultPasskeyNickname); v != "" {
 		return v
 	}
-	return defaultPasskeyNickname
+	return DefaultPasskeyNickname
 }
 
 func (s CustomerSettings) WaitlistCooldownOrDefault() time.Duration {
@@ -174,14 +192,14 @@ func (s CustomerSettings) LoginPathOrDefault() string {
 	if v := strings.TrimSpace(s.LoginPath); v != "" {
 		return v
 	}
-	return defaultLoginPath
+	return DefaultLoginPath
 }
 
 func (s CustomerSettings) TeamInvitePathPrefixOrDefault() string {
 	if v := strings.TrimSpace(s.TeamInvitePathPrefix); v != "" {
 		return v
 	}
-	return defaultTeamInvitePathPrefix
+	return DefaultTeamInvitePathPrefix
 }
 
 func (s CustomerSettings) EmailChangeCancelPathOrDefault() string {
@@ -241,12 +259,12 @@ func (s FederationSettings) DevicePollIntervalOrDefault() int32 {
 	if s.DevicePollInterval > 0 {
 		return s.DevicePollInterval
 	}
-	return defaultDevicePollInterval
+	return DefaultDevicePollIntervalSeconds
 }
 
 func (s FederationSettings) DefaultCLIClientNameOrDefault() string {
 	if v := strings.TrimSpace(s.DefaultClientName); v != "" {
 		return v
 	}
-	return defaultCLIClientName
+	return DefaultCLIClientName
 }

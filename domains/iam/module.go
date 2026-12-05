@@ -44,14 +44,11 @@ import (
 	"github.com/felinics/memoh/v2/kernel/rpckit"
 )
 
-const hoursPerDay = 24
-
 var (
 	_ app.PublicMounter      = (*Module)(nil)
 	_ app.AdminMounter       = (*Module)(nil)
 	_ app.InternalMounter    = (*Module)(nil)
 	_ app.WorkerRegistrar    = (*Module)(nil)
-	_ app.EventRegistrar     = (*Module)(nil)
 	_ app.FlagRegistrar      = (*Module)(nil)
 	_ app.MetricRunner       = (*Module)(nil)
 	_ app.Closer             = (*Module)(nil)
@@ -71,6 +68,32 @@ type resolvedInfra struct {
 	negCache     NegativeCache
 	globalEvents events.GlobalPublisher
 	auditor      authctx.AdminAuditor
+}
+
+type serviceWiringDeps struct {
+	cfg          Config
+	deps         Dependencies
+	infra        resolvedInfra
+	repos        ports.Repositories
+	metrics      *metrics.Recorder
+	policy       *shared.Policy
+	custSettings shared.CustomerSettings
+	fedSettings  shared.FederationSettings
+	rates        *shared.RateGuard
+	mailer       *shared.CriticalMailer
+	security     *shared.SecurityRecorder
+	sessions     *shared.SessionHelper
+	providers    *iamspi.IdentityProviderRegistry
+	clock        shared.Clock
+}
+
+type wiredServices struct {
+	team       *team.Service
+	factor     *factor.Service
+	credential *credential.Service
+	identity   *identity.Service
+	federation *federation.Service
+	admin      *admin.Service
 }
 
 // NegativeCache is a minimal short-lived negative-lookup cache for shedding invalid-credential DB traffic.
@@ -160,21 +183,23 @@ func New(cfg Config, deps Dependencies) *Module {
 	custSettings, rateSettings := buildSettings(cfg)
 	rates := shared.NewRateGuard(infra.limiter, rec, rateSettings)
 	mailer := shared.NewCriticalMailer(deps.Critical, deps.Jobs)
-	security := shared.NewSecurityRecorder(repos.Users, deps.Events, infra.globalEvents, deps.LocaleMatcher, rec, clock)
+	security := shared.NewSecurityRecorder(repos.SecurityEvents, deps.Events, infra.globalEvents, deps.LocaleMatcher, rec, clock)
 	sessions := shared.NewSessionHelper(infra.globalTx, repos, security, mailer, rates, clock, custSettings)
 	providers, fedSettings, transportOpts := buildFederationWiring(
 		cfg, deps.Extension.IdentityProviders, deps.MeterProvider, deps.TracerProvider, deps.Logger, deps.Now,
 	)
 
-	teamSvc, factorSvc, credSvc, identitySvc, fedSvc, adminSvc := wireServices(
-		cfg, deps, infra, repos, rec, policy, custSettings, fedSettings, rates, mailer, security, sessions, providers, clock,
-	)
+	svcs := wireServices(serviceWiringDeps{
+		cfg: cfg, deps: deps, infra: infra, repos: repos, metrics: rec, policy: policy,
+		custSettings: custSettings, fedSettings: fedSettings, rates: rates, mailer: mailer,
+		security: security, sessions: sessions, providers: providers, clock: clock,
+	})
 	handlers := transport.New(transport.Services{
-		AuthIdentity: identitySvc, AuthFactor: factorSvc, AuthFederation: fedSvc,
-		AccountIdentity: identitySvc, AccountFactor: factorSvc, AccountFederation: fedSvc,
-		Team: teamSvc, Credential: credSvc,
-		AdminAccount: adminSvc, AdminAuth: adminSvc, AdminStaff: adminSvc, StaffAuth: fedSvc, AdminTeam: adminSvc,
-		Authz: credSvc, Providers: providers,
+		AuthIdentity: svcs.identity, AuthFactor: svcs.factor, AuthFederation: svcs.federation,
+		AccountIdentity: svcs.identity, AccountFactor: svcs.factor, AccountFederation: svcs.federation,
+		Team: svcs.team, Credential: svcs.credential,
+		AdminAccount: svcs.admin, AdminAuth: svcs.admin, AdminStaff: svcs.admin, StaffAuth: svcs.federation, AdminTeam: svcs.admin,
+		Authz: svcs.credential, Providers: providers,
 	}, transportOpts)
 
 	return &Module{
@@ -185,11 +210,11 @@ func New(cfg Config, deps Dependencies) *Module {
 		providers:       providers,
 		staffAuth:       cloneStaffAuthConfig(cfg.StaffAuth),
 		baseStaffRoles:  snapshotStaffRoleNames(policy.StaffRoles),
-		teamSvc:         teamSvc,
-		credSvc:         credSvc,
-		identitySvc:     identitySvc,
-		federationSvc:   fedSvc,
-		adminSvc:        adminSvc,
+		teamSvc:         svcs.team,
+		credSvc:         svcs.credential,
+		identitySvc:     svcs.identity,
+		federationSvc:   svcs.federation,
+		adminSvc:        svcs.admin,
 		metricsRec:      rec,
 		handlers:        handlers,
 		jobOpts: iamjobs.Options{
@@ -234,83 +259,71 @@ func resolveInfra(deps Dependencies) resolvedInfra {
 func initMetricsRecorder(deps Dependencies, reader ports.StateMetricsReader) *metrics.Recorder {
 	var sampler metrics.Sampler
 	if reader != nil && !deps.DisableStateMetrics {
-		switch {
-		case deps.SystemReader != nil:
+		if crossRead := shared.NewCrossTenantReader(deps.SystemReader, deps.AdminReader); crossRead != nil {
 			sampler = func(ctx context.Context) (ports.StateMetricsSnapshot, error) {
 				var snap ports.StateMetricsSnapshot
-				err := deps.SystemReader.WithinSystemRead(ctx, func(readCtx context.Context, r db.GlobalReader) error {
+				err := crossRead.WithinCrossTenantRead(ctx, func(readCtx context.Context, r db.GlobalReader) error {
 					var sampleErr error
 					snap, sampleErr = reader.SampleStateMetrics(readCtx, r)
 					return sampleErr
 				})
 				return snap, err
 			}
-		case deps.AdminReader != nil:
-			sampler = func(ctx context.Context) (ports.StateMetricsSnapshot, error) {
-				return reader.SampleStateMetrics(ctx, deps.AdminReader)
-			}
 		}
 	}
 	return metrics.New(deps.MeterProvider, deps.Logger, deps.Pool, sampler)
 }
 
-func wireServices(
-	cfg Config,
-	deps Dependencies,
-	infra resolvedInfra,
-	repos ports.Repositories,
-	rec *metrics.Recorder,
-	policy *shared.Policy,
-	custSettings shared.CustomerSettings,
-	fedSettings shared.FederationSettings,
-	rates *shared.RateGuard,
-	mailer *shared.CriticalMailer,
-	security *shared.SecurityRecorder,
-	sessions *shared.SessionHelper,
-	providers *iamspi.IdentityProviderRegistry,
-	clock shared.Clock,
-) (*team.Service, *factor.Service, *credential.Service, *identity.Service, *federation.Service, *admin.Service) {
-	wa := initWebAuthn(cfg.WebAuthn, cfg.FactorChallengeTTLMinutes)
-	pendingLinks := store.NewPendingOAuthLinkStore(deps.Redis, clock.Now)
+func wireServices(w serviceWiringDeps) wiredServices {
+	wa := initWebAuthn(w.cfg.WebAuthn, w.cfg.FactorChallengeTTLMinutes)
+	pendingLinks := store.NewPendingOAuthLinkStore(w.deps.Redis, w.clock.Now)
 
 	teamSvc := team.New(team.Deps{
-		Tx: infra.teamTx, SystemReader: infra.sysReader, AdminReader: deps.AdminReader,
-		Users: repos.Users, Teams: repos.Teams, Invitations: repos.Invitations,
-		Events: deps.Events, Jobs: deps.Jobs, Flags: deps.Flags, DefaultMail: deps.Default,
-		Middlewares: deps.Extension.TeamMiddlewares, Sessions: sessions, Security: security,
-		Rates: rates, Policy: policy, Metrics: rec, Locale: deps.LocaleMatcher, Clock: clock, Settings: custSettings,
+		Tx: w.infra.teamTx, SystemReader: w.infra.sysReader, AdminReader: w.deps.AdminReader,
+		Teams: w.repos.Teams, TeamMembers: w.repos.TeamMembers, TeamPurge: w.repos.TeamPurge, Invitations: w.repos.Invitations,
+		Events: w.deps.Events, Jobs: w.deps.Jobs, Flags: w.deps.Flags, DefaultMail: w.deps.Default,
+		Middlewares: w.deps.Extension.TeamMiddlewares, Sessions: w.sessions, Security: w.security,
+		Rates: w.rates, Policy: w.policy, Metrics: w.metrics, Locale: w.deps.LocaleMatcher, Clock: w.clock, Settings: w.custSettings,
 	})
 	factorSvc := factor.New(factor.Deps{
-		Users: repos.Users, Credentials: repos.Credentials, Ceremonies: repos.Ceremonies,
-		WebAuthn: wa, PendingOAuthLinks: pendingLinks, Sessions: sessions, Security: security,
-		Mailer: mailer, Rates: rates, Metrics: rec, Locale: deps.LocaleMatcher, Clock: clock, Settings: custSettings,
+		Passkeys: w.repos.Passkeys, MFA: w.repos.MFA, SessionRepo: w.repos.Sessions,
+		OTP: w.repos.OTP, WebAuthnChallenges: w.repos.WebAuthnChallenges, MFAChallenges: w.repos.MFAChallenges, OAuth: w.repos.OAuth,
+		WebAuthn: wa, PendingOAuthLinks: pendingLinks, Sessions: w.sessions, Security: w.security,
+		Mailer: w.mailer, Rates: w.rates, Metrics: w.metrics, Locale: w.deps.LocaleMatcher, Clock: w.clock, Settings: w.custSettings,
 	})
 	credSvc := credential.New(credential.Deps{
-		Tx: infra.teamTx, GlobalTx: infra.globalTx, GlobalRead: infra.globalRead, GlobalExec: infra.globalExec,
-		Teams: repos.Teams, Credentials: repos.Credentials, NegCache: infra.negCache,
-		Sessions: sessions, Security: security, Policy: policy, Metrics: rec, Clock: clock, Settings: custSettings,
+		Tx: w.infra.teamTx, GlobalTx: w.infra.globalTx, GlobalRead: w.infra.globalRead, GlobalExec: w.infra.globalExec,
+		Teams: w.repos.Teams, TeamMembers: w.repos.TeamMembers,
+		SessionRepo: w.repos.Sessions, TeamAPIKeys: w.repos.TeamAPIKeys, PATs: w.repos.PATs, NegCache: w.infra.negCache,
+		Sessions: w.sessions, Security: w.security, Policy: w.policy, Metrics: w.metrics, Clock: w.clock, Settings: w.custSettings,
 	})
 	identitySvc := identity.New(identity.Deps{
-		Tx: infra.teamTx, GlobalRead: infra.globalRead, GlobalExec: infra.globalExec,
-		SystemReader: infra.sysReader, AdminReader: deps.AdminReader,
-		Users: repos.Users, Teams: repos.Teams, Waitlist: repos.Waitlist, Credentials: repos.Credentials, Ceremonies: repos.Ceremonies,
-		Events: deps.Events, GlobalEvents: infra.globalEvents, Flags: deps.Flags, Middlewares: deps.Extension.TeamMiddlewares,
-		TeamSvc: teamSvc, FactorSvc: factorSvc, Sessions: sessions, Security: security,
-		Mailer: mailer, Rates: rates, Policy: policy, Metrics: rec, Locale: deps.LocaleMatcher, Clock: clock, Settings: custSettings,
+		Tx: w.infra.teamTx, GlobalRead: w.infra.globalRead, GlobalExec: w.infra.globalExec,
+		SystemReader: w.infra.sysReader, AdminReader: w.deps.AdminReader,
+		Users: w.repos.Users, Teams: w.repos.Teams, TeamMembers: w.repos.TeamMembers, Waitlist: w.repos.Waitlist,
+		SessionRepo: w.repos.Sessions, OTP: w.repos.OTP, EmailChanges: w.repos.EmailChanges, Maintenance: w.repos.Maintenance,
+		Events: w.deps.Events, GlobalEvents: w.infra.globalEvents, Flags: w.deps.Flags, Middlewares: w.deps.Extension.TeamMiddlewares,
+		TeamSvc: teamSvc, FactorSvc: factorSvc, Sessions: w.sessions, Security: w.security,
+		Mailer: w.mailer, Rates: w.rates, Policy: w.policy, Metrics: w.metrics, Locale: w.deps.LocaleMatcher, Clock: w.clock, Settings: w.custSettings,
 	})
 	fedSvc := federation.New(federation.Deps{
-		AdminWriter: infra.adminWriter, Teams: repos.Teams, Waitlist: repos.Waitlist, Ceremonies: repos.Ceremonies,
-		Providers: providers, FactorSvc: factorSvc, CredSvc: credSvc, IdentitySvc: identitySvc,
-		Sessions: sessions, Security: security, Rates: rates, Policy: policy, Metrics: rec,
-		Locale: deps.LocaleMatcher, Logger: deps.Logger, Clock: clock, CustomerSettings: custSettings, Settings: fedSettings,
+		AdminWriter: w.infra.adminWriter, Teams: w.repos.Teams, TeamMembers: w.repos.TeamMembers, Waitlist: w.repos.Waitlist,
+		OAuth: w.repos.OAuth, Staff: w.repos.Staff, DeviceAuth: w.repos.DeviceAuth,
+		Providers: w.providers, FactorSvc: factorSvc, CredSvc: credSvc, IdentitySvc: identitySvc,
+		Sessions: w.sessions, Security: w.security, Rates: w.rates, Policy: w.policy, Metrics: w.metrics,
+		Locale: w.deps.LocaleMatcher, Logger: w.deps.Logger, Clock: w.clock, CustomerSettings: w.custSettings, Settings: w.fedSettings,
 	})
 	adminSvc := admin.New(admin.Deps{
-		AdminReader: deps.AdminReader, AdminWriter: infra.adminWriter, SystemReader: infra.sysReader,
-		Users: repos.Users, Teams: repos.Teams, Waitlist: repos.Waitlist, Credentials: repos.Credentials, Ceremonies: repos.Ceremonies,
-		GlobalEvents: infra.globalEvents, Auditor: infra.auditor, Security: security,
-		Policy: policy, Metrics: rec, Locale: deps.LocaleMatcher, Clock: clock, Settings: custSettings,
+		AdminReader: w.deps.AdminReader, AdminWriter: w.infra.adminWriter, SystemReader: w.infra.sysReader,
+		Users: w.repos.Users, SecurityEvents: w.repos.SecurityEvents, Teams: w.repos.Teams, TeamMembers: w.repos.TeamMembers,
+		Waitlist: w.repos.Waitlist, SessionRepo: w.repos.Sessions, Staff: w.repos.Staff,
+		GlobalEvents: w.infra.globalEvents, Auditor: w.infra.auditor, Security: w.security,
+		Policy: w.policy, Metrics: w.metrics, Locale: w.deps.LocaleMatcher, Clock: w.clock, Settings: w.custSettings,
 	})
-	return teamSvc, factorSvc, credSvc, identitySvc, fedSvc, adminSvc
+	return wiredServices{
+		team: teamSvc, factor: factorSvc, credential: credSvc,
+		identity: identitySvc, federation: fedSvc, admin: adminSvc,
+	}
 }
 
 func initWebAuthn(cfg WebAuthnConfig, challengeTTLMinutes int) ports.WebAuthnProvider {
@@ -340,9 +353,9 @@ func buildSettings(cfg Config) (shared.CustomerSettings, shared.RateLimitSetting
 		OTPTTL:                  time.Duration(cfg.OTPTTLMinutes) * time.Minute,
 		OTPMaxAttempts:          cfg.OTPMaxAttempts,
 		SessionTTL:              time.Duration(cfg.SessionTTLHours) * time.Hour,
-		TeamDeletionGrace:       time.Duration(cfg.TeamDeleteGraceDays) * hoursPerDay * time.Hour,
-		PATDefaultTTL:           time.Duration(cfg.DefaultPATExpiryDays) * hoursPerDay * time.Hour,
-		PATMaxTTL:               time.Duration(cfg.MaxPATExpiryDays) * hoursPerDay * time.Hour,
+		TeamDeletionGrace:       time.Duration(cfg.TeamDeleteGraceDays) * shared.HoursPerDay * time.Hour,
+		PATDefaultTTL:           time.Duration(cfg.DefaultPATExpiryDays) * shared.HoursPerDay * time.Hour,
+		PATMaxTTL:               time.Duration(cfg.MaxPATExpiryDays) * shared.HoursPerDay * time.Hour,
 		PATRotationGrace:        time.Duration(cfg.patRotationGraceMinutes()) * time.Minute,
 		PATRotationGraceSet:     cfg.PATRotationGraceMinutes != nil,
 		PATMaxRotationGrace:     time.Duration(cfg.PATMaxRotationGraceHours) * time.Hour,
@@ -518,9 +531,6 @@ func (m *Module) RegisterInternal(reg *rpckit.ServiceRegistrar, router *httpkit.
 func (m *Module) RegisterWorkers(reg *jobs.Registry) {
 	iamjobs.Register(reg, m.teamSvc, m.identitySvc, m.jobOpts)
 }
-
-// RegisterEventSubscribers registers domain event consumers onto reg.
-func (m *Module) RegisterEventSubscribers(*events.SubscriberRegistry) {}
 
 // RegisterFlags registers IAM feature flag definitions and applies the configured AdmissionMode default.
 func (m *Module) RegisterFlags(reg *flags.Registry) error {

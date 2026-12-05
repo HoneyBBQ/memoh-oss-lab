@@ -50,8 +50,11 @@ func (s *Service) StartOAuth(ctx context.Context, providerName, returnTo, invite
 	if err != nil {
 		return public.OAuthStart{}, err
 	}
+	if s.oauth == nil {
+		return public.OAuthStart{}, shared.NotConfigured("oauth repository")
+	}
 	if err := s.sessions.WithinFactors(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
-		return s.ceremonies.CreateOAuthState(txCtx, tx, stateRow)
+		return s.oauth.CreateOAuthState(txCtx, tx, stateRow)
 	}); err != nil {
 		return public.OAuthStart{}, err
 	}
@@ -72,11 +75,14 @@ func (s *Service) BeginOAuthLink(ctx context.Context, actor public.SessionActor,
 	if err != nil {
 		return public.OAuthStart{}, err
 	}
+	if s.oauth == nil {
+		return public.OAuthStart{}, shared.NotConfigured("oauth repository")
+	}
 	if err := s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, _ public.User, session public.Session) error {
 		if stepErr := domain.CheckStepUp(session.StepUpVerifiedAt, s.customerSettings.StepUpWindow, s.clock.Now()); stepErr != nil {
 			return stepErr
 		}
-		return s.ceremonies.CreateOAuthState(txCtx, tx, stateRow)
+		return s.oauth.CreateOAuthState(txCtx, tx, stateRow)
 	}); err != nil {
 		return public.OAuthStart{}, err
 	}
@@ -131,10 +137,13 @@ func (s *Service) finishOAuth(ctx context.Context, in public.OAuthCallbackInput)
 
 // ListOAuthIdentities returns customer-visible metadata for all external identities linked to the actor.
 func (s *Service) ListOAuthIdentities(ctx context.Context, actor public.SessionActor) ([]public.OAuthIdentity, error) {
+	if s.oauth == nil {
+		return nil, shared.NotConfigured("oauth repository")
+	}
 	var out []public.OAuthIdentity
 	err := s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, _ public.Session) error {
 		var listErr error
-		out, listErr = s.ceremonies.ListOAuthIdentities(txCtx, tx, user.ID)
+		out, listErr = s.oauth.ListOAuthIdentities(txCtx, tx, user.ID)
 		return listErr
 	})
 	return out, err
@@ -142,6 +151,9 @@ func (s *Service) ListOAuthIdentities(ctx context.Context, actor public.SessionA
 
 // UnlinkOAuthIdentity removes all links for providerName after step-up and anti-lockout verification.
 func (s *Service) UnlinkOAuthIdentity(ctx context.Context, actor public.SessionActor, providerName string) error {
+	if s.oauth == nil {
+		return shared.NotConfigured("oauth repository")
+	}
 	normalized := strings.ToLower(strings.TrimSpace(providerName))
 	if normalized == "" {
 		return domain.Invalid("provider is required")
@@ -161,7 +173,7 @@ func (s *Service) UnlinkOAuthIdentity(ctx context.Context, actor public.SessionA
 		}); valErr != nil {
 			return valErr
 		}
-		deletedIDs, err := s.ceremonies.DeleteOAuthIdentities(txCtx, tx, user.ID, normalized)
+		deletedIDs, err := s.oauth.DeleteOAuthIdentities(txCtx, tx, user.ID, normalized)
 		if err != nil {
 			return err
 		}
@@ -225,12 +237,15 @@ func (s *Service) consumeCustomerOAuthState(ctx context.Context, providerName st
 	if strings.TrimSpace(in.State) == "" || strings.TrimSpace(in.Code) == "" || strings.TrimSpace(in.BrowserBinding) == "" {
 		return ports.OAuthState{}, oauthInvalidState()
 	}
+	if s.oauth == nil {
+		return ports.OAuthState{}, shared.NotConfigured("oauth repository")
+	}
 	stateDigest := crypto.SHA256Sum(in.State)
 	bindingDigest := crypto.SHA256Sum(in.BrowserBinding)
 	var row ports.OAuthState
 	err := s.sessions.WithinFactors(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
 		now := s.clock.Now()
-		locked, lockErr := s.ceremonies.LockOAuthState(txCtx, tx, stateDigest[:], oauthPlaneCustomer, providerName, now)
+		locked, lockErr := s.oauth.LockOAuthState(txCtx, tx, stateDigest[:], oauthPlaneCustomer, providerName, now)
 		if lockErr != nil {
 			if shared.HasCode(lockErr, public.CodeOAuthInvalidState) {
 				return oauthInvalidState()
@@ -240,7 +255,7 @@ func (s *Service) consumeCustomerOAuthState(ctx context.Context, providerName st
 		if !crypto.ConstantTimeEqual(locked.BrowserBindingSHA256, bindingDigest[:]) {
 			return oauthInvalidState()
 		}
-		if err := s.ceremonies.ConsumeOAuthState(txCtx, tx, locked.ID, now); err != nil {
+		if err := s.oauth.ConsumeOAuthState(txCtx, tx, locked.ID, now); err != nil {
 			return err
 		}
 		row = locked
@@ -259,15 +274,15 @@ func (s *Service) finishOAuthLink(ctx context.Context, stateRow ports.OAuthState
 	}
 	return s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, _ public.Session) error {
 		now := s.clock.Now()
-		if err := s.ceremonies.LockOAuthSubject(txCtx, tx, providerName, ext.Subject); err != nil {
+		if err := s.oauth.LockOAuthSubject(txCtx, tx, providerName, ext.Subject); err != nil {
 			return err
 		}
-		existing, err := s.ceremonies.FindOAuthIdentity(txCtx, tx, providerName, ext.Subject)
+		existing, err := s.oauth.FindOAuthIdentity(txCtx, tx, providerName, ext.Subject)
 		if err == nil {
 			if existing.UserID != user.ID {
 				return apperr.New(apperr.KindConflict, public.CodeOAuthAlreadyLinked, "identity is already linked")
 			}
-			return s.ceremonies.RecordOAuthUse(txCtx, tx, existing.ID, user.ID, now)
+			return s.oauth.RecordOAuthUse(txCtx, tx, existing.ID, user.ID, now)
 		}
 		if !shared.HasCode(err, public.CodeOAuthIdentityNotFound) {
 			return err
@@ -280,7 +295,7 @@ func (s *Service) finishOAuthLink(ctx context.Context, stateRow ports.OAuthState
 			Subject:       ext.Subject,
 			EmailVerified: ext.EmailVerified && ext.Email != "",
 		}
-		if err := s.ceremonies.CreateOAuthIdentity(txCtx, tx, link); err != nil {
+		if err := s.oauth.CreateOAuthIdentity(txCtx, tx, link); err != nil {
 			return err
 		}
 		return s.security.EmitFactorAlert(
@@ -335,10 +350,10 @@ func (s *Service) evaluateCustomerOAuthLogin(
 	err := s.sessions.WithinFactors(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
 		out, decision, pendingLink = public.OAuthLogin{}, identity.LoginDecision{}, nil
 		now := s.clock.Now()
-		if err := s.ceremonies.LockOAuthSubject(txCtx, tx, provider.Name(), ext.Subject); err != nil {
+		if err := s.oauth.LockOAuthSubject(txCtx, tx, provider.Name(), ext.Subject); err != nil {
 			return err
 		}
-		existing, err := s.ceremonies.FindOAuthIdentity(txCtx, tx, provider.Name(), ext.Subject)
+		existing, err := s.oauth.FindOAuthIdentity(txCtx, tx, provider.Name(), ext.Subject)
 		if err == nil {
 			res, loginErr := s.loginExistingOAuthLink(txCtx, tx, existing, client, now)
 			out.LoginResult = res
@@ -387,7 +402,7 @@ func (s *Service) loginExistingOAuthLink(
 	if err != nil {
 		return public.LoginResult{}, err
 	}
-	if useErr := s.ceremonies.RecordOAuthUse(ctx, tx, existing.ID, user.ID, now); useErr != nil {
+	if useErr := s.oauth.RecordOAuthUse(ctx, tx, existing.ID, user.ID, now); useErr != nil {
 		return public.LoginResult{}, useErr
 	}
 	res, err := s.factorSvc.GatePrimaryLogin(ctx, tx, user, primaryMethodOAuth, client)
@@ -435,10 +450,10 @@ func (s *Service) loginMatchedEmailUser(
 		Subject:       ext.Subject,
 		EmailVerified: ext.EmailVerified,
 	}
-	if createErr := s.ceremonies.CreateOAuthIdentity(ctx, tx, link); createErr != nil {
+	if createErr := s.oauth.CreateOAuthIdentity(ctx, tx, link); createErr != nil {
 		return public.LoginResult{}, false, nil, createErr
 	}
-	if useErr := s.ceremonies.RecordOAuthUse(ctx, tx, link.ID, locked.ID, now); useErr != nil {
+	if useErr := s.oauth.RecordOAuthUse(ctx, tx, link.ID, locked.ID, now); useErr != nil {
 		return public.LoginResult{}, false, nil, useErr
 	}
 	if alertErr := s.security.EmitFactorAlert(
@@ -463,10 +478,10 @@ func (s *Service) oauthSignup(
 		InvitationToken: stateRow.InviteToken,
 		UserDisplayName: ext.DisplayName,
 		Validate: func(ctx context.Context, tx db.Tx, _ string) error {
-			if err := s.ceremonies.LockOAuthSubject(ctx, tx, providerName, ext.Subject); err != nil {
+			if err := s.oauth.LockOAuthSubject(ctx, tx, providerName, ext.Subject); err != nil {
 				return err
 			}
-			_, err := s.ceremonies.FindOAuthIdentity(ctx, tx, providerName, ext.Subject)
+			_, err := s.oauth.FindOAuthIdentity(ctx, tx, providerName, ext.Subject)
 			if err == nil {
 				return identity.ErrConcurrentSignup
 			}
@@ -485,10 +500,10 @@ func (s *Service) oauthSignup(
 				Subject:       ext.Subject,
 				EmailVerified: ext.EmailVerified,
 			}
-			if err := s.ceremonies.CreateOAuthIdentity(ctx, tx, link); err != nil {
+			if err := s.oauth.CreateOAuthIdentity(ctx, tx, link); err != nil {
 				return err
 			}
-			return s.ceremonies.RecordOAuthUse(ctx, tx, link.ID, user.ID, now)
+			return s.oauth.RecordOAuthUse(ctx, tx, link.ID, user.ID, now)
 		},
 	}
 }

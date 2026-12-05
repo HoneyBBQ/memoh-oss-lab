@@ -140,7 +140,7 @@ func (s *Service) RestoreTeam(ctx context.Context, actor public.TeamActor) (publ
 
 // PurgeExpiredTeam finalizes only a currently pending team whose deadline has passed.
 func (s *Service) PurgeExpiredTeam(ctx context.Context, id public.TeamID) error {
-	if s.tx == nil || s.teams == nil || s.events == nil {
+	if s.tx == nil || s.teams == nil || s.teamPurge == nil || s.events == nil {
 		return shared.NotConfigured("team purge")
 	}
 	var purged bool
@@ -186,8 +186,8 @@ func (s *Service) ScanExpiredPendingDeletionTeams(
 	cursor ports.TeamPurgeCursor,
 	limit int,
 ) ([]public.TeamID, ports.TeamPurgeCursor, bool, error) {
-	if s.teams == nil {
-		return nil, cursor, false, shared.NotConfigured("team repository")
+	if s.teamPurge == nil {
+		return nil, cursor, false, shared.NotConfigured("team purge repository")
 	}
 	if limit <= 0 {
 		return nil, cursor, false, nil
@@ -237,7 +237,7 @@ func (s *Service) listExpiredPendingDeletionTeamsGlobal(
 	var rows []ports.ExpiredPendingDeletionTeam
 	err := s.crossRead.WithinCrossTenantRead(ctx, func(txCtx context.Context, r db.GlobalReader) error {
 		var listErr error
-		rows, listErr = s.teams.ListExpiredPendingDeletionTeams(txCtx, r, now, cursor, limit)
+		rows, listErr = s.teamPurge.ListExpiredPendingDeletionTeams(txCtx, r, now, cursor, limit)
 		return listErr
 	})
 	return rows, err
@@ -249,7 +249,7 @@ func (s *Service) PersistTeamDeletion(ctx context.Context, tx db.Tx, team public
 	if err != nil {
 		return public.Team{}, nil, err
 	}
-	digests, err := s.teams.RevokeTeamCredentialsForDeletion(ctx, tx, team.ID, evt.DeletedAt)
+	digests, err := s.teamPurge.RevokeTeamCredentialsForDeletion(ctx, tx, team.ID, evt.DeletedAt)
 	if err != nil {
 		return public.Team{}, nil, err
 	}

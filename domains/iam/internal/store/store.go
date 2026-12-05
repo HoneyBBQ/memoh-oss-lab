@@ -23,13 +23,27 @@ import (
 const gucCleanupTimeout = 5 * time.Second
 
 var (
-	_ ports.UserRepository       = (*Store)(nil)
-	_ ports.TeamRepository       = (*Store)(nil)
-	_ ports.InvitationRepository = (*Store)(nil)
-	_ ports.WaitlistRepository   = (*Store)(nil)
-	_ ports.CredentialRepository = (*Store)(nil)
-	_ ports.CeremonyRepository   = (*Store)(nil)
-	_ ports.StateMetricsReader   = (*Store)(nil)
+	_ ports.UserCoreRepository          = (*Store)(nil)
+	_ ports.SecurityEventRepository     = (*Store)(nil)
+	_ ports.PasskeyRepository           = (*Store)(nil)
+	_ ports.MFARepository               = (*Store)(nil)
+	_ ports.TeamCoreRepository          = (*Store)(nil)
+	_ ports.TeamMemberRepository        = (*Store)(nil)
+	_ ports.TeamPurgeRepository         = (*Store)(nil)
+	_ ports.InvitationRepository        = (*Store)(nil)
+	_ ports.WaitlistRepository          = (*Store)(nil)
+	_ ports.SessionRepository           = (*Store)(nil)
+	_ ports.TeamAPIKeyRepository        = (*Store)(nil)
+	_ ports.PATRepository               = (*Store)(nil)
+	_ ports.OTPRepository               = (*Store)(nil)
+	_ ports.WebAuthnChallengeRepository = (*Store)(nil)
+	_ ports.MFAChallengeRepository      = (*Store)(nil)
+	_ ports.EmailChangeRepository       = (*Store)(nil)
+	_ ports.OAuthRepository             = (*Store)(nil)
+	_ ports.StaffRepository             = (*Store)(nil)
+	_ ports.DeviceAuthRepository        = (*Store)(nil)
+	_ ports.MaintenanceRepository       = (*Store)(nil)
+	_ ports.StateMetricsReader          = (*Store)(nil)
 )
 
 // Store adapts sqlcgen.Queries to pure IAM domain models and safe apperr values.
@@ -42,16 +56,30 @@ func New() *Store {
 	return &Store{q: sqlcgen.New()}
 }
 
-// Repositories returns the aggregate-scoped repository ports backed by this Store.
+// Repositories returns the narrow persistence ports backed by this Store.
 func (s *Store) Repositories() ports.Repositories {
 	return ports.Repositories{
-		Users:        s,
-		Teams:        s,
-		Invitations:  s,
-		Waitlist:     s,
-		Credentials:  s,
-		Ceremonies:   s,
-		StateMetrics: s,
+		Users:              s,
+		SecurityEvents:     s,
+		Passkeys:           s,
+		MFA:                s,
+		Teams:              s,
+		TeamMembers:        s,
+		TeamPurge:          s,
+		Invitations:        s,
+		Waitlist:           s,
+		Sessions:           s,
+		TeamAPIKeys:        s,
+		PATs:               s,
+		OTP:                s,
+		WebAuthnChallenges: s,
+		MFAChallenges:      s,
+		EmailChanges:       s,
+		OAuth:              s,
+		Staff:              s,
+		DeviceAuth:         s,
+		Maintenance:        s,
+		StateMetrics:       s,
 	}
 }
 

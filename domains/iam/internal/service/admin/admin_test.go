@@ -1,13 +1,13 @@
 package admin_test
 
 import (
-	"context"
 	"errors"
-	"strings"
+	"slices"
 	"testing"
 	"time"
 	"uuid"
 
+	"github.com/felinics/memoh/v2/domains/iam/internal/iamtest"
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/admin"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
@@ -17,35 +17,10 @@ import (
 	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/authctx/authctxtest"
-	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/events/eventstest"
 	"github.com/felinics/memoh/v2/kernel/pagination"
 )
-
-type fakeAdminWaitlist struct {
-	ports.WaitlistRepository
-	entries     []public.WaitlistEntry
-	decideCalls int
-}
-
-type fakeAdminUsers struct {
-	ports.UserRepository
-	users  []public.User
-	events []ports.AuthSecurityEvent
-}
-
-type fakeAdminCeremonies struct {
-	ports.CeremonyRepository
-	staff         map[uuid.UUID]public.StaffUser
-	oidcByKey     map[string]uuid.UUID
-	lockedGov     int
-	revokedByUser map[uuid.UUID]int
-}
-
-type fakeAdminTeams struct {
-	ports.TeamRepository
-}
 
 type customGovRoleContributor struct{}
 
@@ -69,155 +44,49 @@ func (customGovRoleContributor) ExtraStaffRoles() []iamspi.StaffRoleSpec {
 	}
 }
 
-func (f *fakeAdminWaitlist) DecideWaitlistEntry(_ context.Context, _ db.GlobalTx, d ports.WaitlistDecision) (public.WaitlistEntry, error) {
-	f.decideCalls++
-	return public.WaitlistEntry{
-		ID:              d.EntryID,
-		EmailNormalized: "secret-applicant@example.com",
-		Locale:          "en-US",
-		Status:          public.WaitlistApproved,
-		DecisionReason:  d.Reason,
-	}, nil
-}
-
-func (f *fakeAdminWaitlist) ListWaitlistEntries(_ context.Context, _ db.GlobalReader, filter ports.ListWaitlistFilter) ([]public.WaitlistEntry, error) {
-	var out []public.WaitlistEntry
-	for _, e := range f.entries {
-		if filter.CursorTs != nil && !e.CreatedAt.Before(*filter.CursorTs) {
-			continue
-		}
-		out = append(out, e)
-		if int32(len(out)) >= filter.Limit {
-			break
-		}
-	}
-	return out, nil
-}
-
-func (f *fakeAdminUsers) ListUsers(_ context.Context, _ db.GlobalReader, filter ports.ListUsersFilter) ([]public.User, error) {
-	var out []public.User
-	for _, u := range f.users {
-		if filter.CursorTs != nil && !u.CreatedAt.Before(*filter.CursorTs) {
-			continue
-		}
-		out = append(out, u)
-		if int32(len(out)) >= filter.Limit {
-			break
-		}
-	}
-	return out, nil
-}
-
-func (f *fakeAdminUsers) InsertAuthSecurityEvent(_ context.Context, _ db.GlobalExec, evt ports.AuthSecurityEvent) error {
-	f.events = append(f.events, evt)
-	return nil
-}
-
-func (f *fakeAdminCeremonies) LockStaffGovernance(context.Context, db.GlobalTx) error {
-	f.lockedGov++
-	return nil
-}
-
-func (f *fakeAdminCeremonies) LockStaffUserByID(_ context.Context, _ db.GlobalTx, staffID uuid.UUID) (public.StaffUser, error) {
-	u, ok := f.staff[staffID]
-	if !ok {
-		return public.StaffUser{}, apperr.New(apperr.KindNotFound, public.CodeUserNotFound, "staff user not found")
-	}
-	return u, nil
-}
-
-func (f *fakeAdminCeremonies) CountActiveStaffByRole(_ context.Context, _ db.GlobalTx, role string) (int64, error) {
-	var n int64
-	for _, u := range f.staff {
-		if u.Role == role && u.Status == public.StaffStatusActive {
-			n++
-		}
-	}
-	return n, nil
-}
-
-func (f *fakeAdminCeremonies) InsertStaffUser(_ context.Context, _ db.GlobalTx, user public.StaffUser, issuer, subject string) (public.StaffUser, error) {
-	if f.staff == nil {
-		f.staff = make(map[uuid.UUID]public.StaffUser)
-	}
-	if f.oidcByKey == nil {
-		f.oidcByKey = make(map[string]uuid.UUID)
-	}
-	for _, existing := range f.staff {
-		if strings.EqualFold(existing.Email, user.Email) {
-			return public.StaffUser{}, apperr.New(apperr.KindConflict, public.CodeStaffIdentityConflict, "staff email is already in use")
-		}
-	}
-	key := issuer + "\x00" + subject
-	if _, dup := f.oidcByKey[key]; dup {
-		return public.StaffUser{}, apperr.New(apperr.KindConflict, public.CodeStaffIdentityConflict, "staff OIDC identity is already in use")
-	}
-	f.staff[user.ID] = user
-	f.oidcByKey[key] = user.ID
-	return user, nil
-}
-
-func (f *fakeAdminCeremonies) UpdateStaffUserStatus(_ context.Context, _ db.GlobalTx, staffID uuid.UUID, status string, at time.Time) (public.StaffUser, error) {
-	u, ok := f.staff[staffID]
-	if !ok {
-		return public.StaffUser{}, apperr.New(apperr.KindNotFound, public.CodeUserNotFound, "staff user not found")
-	}
-	u.Status = status
-	u.UpdatedAt = at
-	f.staff[staffID] = u
-	return u, nil
-}
-
-func (f *fakeAdminCeremonies) UpdateStaffUserRole(_ context.Context, _ db.GlobalTx, staffID uuid.UUID, role string, at time.Time) (public.StaffUser, error) {
-	u, ok := f.staff[staffID]
-	if !ok {
-		return public.StaffUser{}, apperr.New(apperr.KindNotFound, public.CodeUserNotFound, "staff user not found")
-	}
-	u.Role = role
-	u.UpdatedAt = at
-	f.staff[staffID] = u
-	return u, nil
-}
-
-func (f *fakeAdminCeremonies) RevokeAllStaffSessions(_ context.Context, _ db.GlobalTx, staffID uuid.UUID, _ time.Time) ([][]byte, error) {
-	if f.revokedByUser == nil {
-		f.revokedByUser = make(map[uuid.UUID]int)
-	}
-	f.revokedByUser[staffID]++
-	return [][]byte{{1}, {2}}, nil
-}
-
 func TestAdminFailClosedAuditorZeroPIIWaitlistEventAndPagination(t *testing.T) {
 	t.Parallel()
 
-	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	now := iamtest.DefaultNow()
 	entryID := uuid.NewV7()
 	staffID := uuid.NewV7()
 
-	wl := &fakeAdminWaitlist{
-		entries: []public.WaitlistEntry{
-			{ID: uuid.NewV7(), EmailNormalized: "b@example.com", Status: public.WaitlistWaiting, CreatedAt: now.Add(-time.Minute)},
-			{ID: uuid.NewV7(), EmailNormalized: "a@example.com", Status: public.WaitlistWaiting, CreatedAt: now.Add(-2 * time.Minute)},
-		},
-	}
-	users := &fakeAdminUsers{
-		users: []public.User{
-			{ID: public.NewUserID(), Email: "u2@example.com", Status: public.UserActive, CreatedAt: now.Add(-time.Minute)},
-			{ID: public.NewUserID(), Email: "u1@example.com", Status: public.UserActive, CreatedAt: now.Add(-2 * time.Minute)},
-		},
-	}
+	st := iamtest.NewMemStore()
+	st.Waitlist.Seed(
+		iamtest.NewTestWaitlistEntry(func(e *public.WaitlistEntry) {
+			e.EmailNormalized = "b@example.com"
+			e.CreatedAt = now.Add(-time.Minute)
+		}),
+		iamtest.NewTestWaitlistEntry(func(e *public.WaitlistEntry) {
+			e.EmailNormalized = "a@example.com"
+			e.CreatedAt = now.Add(-2 * time.Minute)
+		}),
+	)
+	st.Users.Seed(
+		iamtest.NewTestUser(func(u *public.User) {
+			u.Email = "u2@example.com"
+			u.EmailNormalized = "u2@example.com"
+			u.CreatedAt = now.Add(-time.Minute)
+		}),
+		iamtest.NewTestUser(func(u *public.User) {
+			u.Email = "u1@example.com"
+			u.EmailNormalized = "u1@example.com"
+			u.CreatedAt = now.Add(-2 * time.Minute)
+		}),
+	)
+
 	pub := &eventstest.FakePublisher{}
 	adminWriter := dbtest.NewFakeTransactor()
 	clock := shared.NewClock(func() time.Time { return now })
-	security := shared.NewSecurityRecorder(users, pub, pub, nil, nil, clock)
+	security := shared.NewSecurityRecorder(st.SecurityEvents, pub, pub, nil, nil, clock)
 	policy := shared.NewPolicy(nil, public.EnvLive)
 
 	// 1. P1-13: DecideWaitlistEntry MUST fail closed when StaffAuditor == nil!
 	unwiredSvc := admin.New(admin.Deps{
 		AdminReader:  dbtest.FakeGlobalReader(),
 		AdminWriter:  adminWriter,
-		Users:        users,
-		Waitlist:     wl,
+		Users:        st.Users,
+		Waitlist:     st.Waitlist,
 		GlobalEvents: pub,
 		Auditor:      nil,
 		Security:     security,
@@ -230,8 +99,8 @@ func TestAdminFailClosedAuditorZeroPIIWaitlistEventAndPagination(t *testing.T) {
 		Approved: true,
 		Reason:   "approved",
 	})
-	if err == nil || wl.decideCalls != 0 {
-		t.Fatalf("P1-13: expected fail-closed error when auditor is nil, got err=%v calls=%d", err, wl.decideCalls)
+	if err == nil || st.Waitlist.DecideCalls() != 0 {
+		t.Fatalf("P1-13: expected fail-closed error when auditor is nil, got err=%v calls=%d", err, st.Waitlist.DecideCalls())
 	}
 
 	// 2. With auditor wired: DecideWaitlistEntry succeeds on AdminWriter and publishes zero-PII WaitlistApprovedV1 (P1-09).
@@ -239,8 +108,8 @@ func TestAdminFailClosedAuditorZeroPIIWaitlistEventAndPagination(t *testing.T) {
 	svc := admin.New(admin.Deps{
 		AdminReader:  dbtest.FakeGlobalReader(),
 		AdminWriter:  adminWriter,
-		Users:        users,
-		Waitlist:     wl,
+		Users:        st.Users,
+		Waitlist:     st.Waitlist,
 		GlobalEvents: pub,
 		Auditor:      auditor,
 		Security:     security,
@@ -305,75 +174,87 @@ func TestStaffGovernancePrivilegeIsolationDominanceLastSuperadminAndNegativeLimi
 	t.Parallel()
 
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	super1ID := uuid.NewV7()
+	super1 := iamtest.NewTestStaffUser(func(u *public.StaffUser) {
+		u.Email = "sa1@memoh.ai"
+		u.DisplayName = "SA One"
+		u.Role = public.StaffSuperadmin
+		u.CreatedAt, u.UpdatedAt = now, now
+	})
 	super2ID := uuid.NewV7()
-	opsID := uuid.NewV7()
-	juniorID := uuid.NewV7()
+	ops := iamtest.NewTestStaffUser(func(u *public.StaffUser) {
+		u.Email = "ops@memoh.ai"
+		u.DisplayName = "Ops One"
+		u.Role = public.StaffOps
+		u.CreatedAt, u.UpdatedAt = now, now
+	})
+	junior := iamtest.NewTestStaffUser(func(u *public.StaffUser) {
+		u.Email = "jr@memoh.ai"
+		u.DisplayName = "Junior Admin"
+		u.Role = "JUNIOR_ADMIN"
+		u.CreatedAt, u.UpdatedAt = now, now
+	})
 
-	cer := &fakeAdminCeremonies{
-		staff: map[uuid.UUID]public.StaffUser{
-			super1ID: {ID: super1ID, Email: "sa1@memoh.ai", DisplayName: "SA One", Role: public.StaffSuperadmin, Status: public.StaffStatusActive, CreatedAt: now, UpdatedAt: now},
-			opsID:    {ID: opsID, Email: "ops@memoh.ai", DisplayName: "Ops One", Role: public.StaffOps, Status: public.StaffStatusActive, CreatedAt: now, UpdatedAt: now},
-			juniorID: {ID: juniorID, Email: "jr@memoh.ai", DisplayName: "Junior Admin", Role: "JUNIOR_ADMIN", Status: public.StaffStatusActive, CreatedAt: now, UpdatedAt: now},
-		},
-	}
-	users := &fakeAdminUsers{}
+	st := iamtest.NewMemStore()
+	st.Staff.Seed(super1, ops, junior)
 	auditor := &authctxtest.FakeAdminAuditor{}
 	adminWriter := dbtest.NewFakeTransactor()
 	clock := shared.NewClock(func() time.Time { return now })
-	security := shared.NewSecurityRecorder(users, nil, nil, nil, nil, clock)
+	security := shared.NewSecurityRecorder(st.SecurityEvents, nil, nil, nil, nil, clock)
 	policy := shared.NewPolicy([]iamspi.PermissionContributor{customGovRoleContributor{}}, public.EnvLive)
 
 	svc := admin.New(admin.Deps{
-		AdminReader: dbtest.FakeGlobalReader(),
-		AdminWriter: adminWriter,
-		Users:       users,
-		Teams:       &fakeAdminTeams{},
-		Waitlist:    &fakeAdminWaitlist{},
-		Ceremonies:  cer,
-		Auditor:     auditor,
-		Security:    security,
-		Policy:      policy,
-		Clock:       clock,
+		AdminReader:    dbtest.FakeGlobalReader(),
+		AdminWriter:    adminWriter,
+		Users:          st.Users,
+		SecurityEvents: st.SecurityEvents,
+		Teams:          st.Teams,
+		TeamMembers:    st.Teams,
+		Waitlist:       st.Waitlist,
+		SessionRepo:    st.Sessions,
+		Staff:          st.Staff,
+		Auditor:        auditor,
+		Security:       security,
+		Policy:         policy,
+		Clock:          clock,
 	})
 
-	opsCtx := authctxtest.WithStaff(t.Context(), opsID, public.StaffOps, public.StaffPermissions(public.StaffOps)...)
-	super1Ctx := authctxtest.WithStaff(t.Context(), super1ID, public.StaffSuperadmin, public.StaffPermissions(public.StaffSuperadmin)...)
+	opsCtx := authctxtest.WithStaff(t.Context(), ops.ID, public.StaffOps, public.StaffPermissions(public.StaffOps)...)
+	super1Ctx := authctxtest.WithStaff(t.Context(), super1.ID, public.StaffSuperadmin, public.StaffPermissions(public.StaffSuperadmin)...)
 	super2Ctx := authctxtest.WithStaff(t.Context(), super2ID, public.StaffSuperadmin, public.StaffPermissions(public.StaffSuperadmin)...)
-	juniorCtx := authctxtest.WithStaff(t.Context(), juniorID, "JUNIOR_ADMIN", policy.StaffPermissions("JUNIOR_ADMIN")...)
+	juniorCtx := authctxtest.WithStaff(t.Context(), junior.ID, "JUNIOR_ADMIN", policy.StaffPermissions("JUNIOR_ADMIN")...)
 
 	// 1. C2 Service-layer guard: OPS denied 403 on all 4 governance ops even without RPC interceptor.
-	_, err := svc.UpdateStaffUserStatus(opsCtx, super1ID, public.StaffStatusDisabled, "ops attempt")
+	_, err := svc.UpdateStaffUserStatus(opsCtx, super1.ID, public.StaffStatusDisabled, "ops attempt")
 	_ = apperrtest.RequireError(t, err, apperr.KindPermissionDenied, authctx.CodeForbidden)
 	_, err = svc.CreateStaffUser(opsCtx, ports.AdminCreateStaffUserInput{Email: "x@memoh.ai", Role: public.StaffReadOnly, Reason: "ops attempt"})
 	_ = apperrtest.RequireError(t, err, apperr.KindPermissionDenied, authctx.CodeForbidden)
-	_, err = svc.UpdateStaffUserRole(opsCtx, opsID, public.StaffSuperadmin, "ops escalate")
+	_, err = svc.UpdateStaffUserRole(opsCtx, ops.ID, public.StaffSuperadmin, "ops escalate")
 	_ = apperrtest.RequireError(t, err, apperr.KindPermissionDenied, authctx.CodeForbidden)
-	_, err = svc.RevokeStaffSessions(opsCtx, super1ID, "ops revoke")
+	_, err = svc.RevokeStaffSessions(opsCtx, super1.ID, "ops revoke")
 	_ = apperrtest.RequireError(t, err, apperr.KindPermissionDenied, authctx.CodeForbidden)
 
 	// 2. Role Dominance: JUNIOR_ADMIN (priority 60) cannot mutate SUPERADMIN (priority 100) or assign SUPERADMIN.
-	_, err = svc.UpdateStaffUserStatus(juniorCtx, super1ID, public.StaffStatusDisabled, "dominance check")
+	_, err = svc.UpdateStaffUserStatus(juniorCtx, super1.ID, public.StaffStatusDisabled, "dominance check")
 	_ = apperrtest.RequireError(t, err, apperr.KindPermissionDenied, public.CodeStaffRoleDominance)
-	_, err = svc.UpdateStaffUserRole(juniorCtx, super1ID, public.StaffOps, "dominance check")
+	_, err = svc.UpdateStaffUserRole(juniorCtx, super1.ID, public.StaffOps, "dominance check")
 	_ = apperrtest.RequireError(t, err, apperr.KindPermissionDenied, public.CodeStaffRoleDominance)
-	_, err = svc.UpdateStaffUserRole(juniorCtx, opsID, public.StaffSuperadmin, "dominance promote")
+	_, err = svc.UpdateStaffUserRole(juniorCtx, ops.ID, public.StaffSuperadmin, "dominance promote")
 	_ = apperrtest.RequireError(t, err, apperr.KindPermissionDenied, public.CodeStaffRoleDominance)
 	_, err = svc.CreateStaffUser(juniorCtx, ports.AdminCreateStaffUserInput{Email: "up@memoh.ai", Role: public.StaffSuperadmin, Reason: "dominance create"})
 	_ = apperrtest.RequireError(t, err, apperr.KindPermissionDenied, public.CodeStaffRoleDominance)
-	_, err = svc.RevokeStaffSessions(juniorCtx, super1ID, "dominance revoke")
+	_, err = svc.RevokeStaffSessions(juniorCtx, super1.ID, "dominance revoke")
 	_ = apperrtest.RequireError(t, err, apperr.KindPermissionDenied, public.CodeStaffRoleDominance)
 
 	// 3. Self-mutation protection: SUPERADMIN cannot disable or demote themselves.
-	_, err = svc.UpdateStaffUserStatus(super1Ctx, super1ID, public.StaffStatusDisabled, "self disable")
+	_, err = svc.UpdateStaffUserStatus(super1Ctx, super1.ID, public.StaffStatusDisabled, "self disable")
 	_ = apperrtest.RequireError(t, err, apperr.KindPrecondition, public.CodeStaffSelfMutationForbidden)
-	_, err = svc.UpdateStaffUserRole(super1Ctx, super1ID, public.StaffOps, "self demote")
+	_, err = svc.UpdateStaffUserRole(super1Ctx, super1.ID, public.StaffOps, "self demote")
 	_ = apperrtest.RequireError(t, err, apperr.KindPrecondition, public.CodeStaffSelfMutationForbidden)
 
 	// 4. Last-active-SUPERADMIN conservation: another caller with SUPERADMIN rank CANNOT disable or demote the sole active SUPERADMIN!
-	_, err = svc.UpdateStaffUserStatus(super2Ctx, super1ID, public.StaffStatusDisabled, "disable last superadmin")
+	_, err = svc.UpdateStaffUserStatus(super2Ctx, super1.ID, public.StaffStatusDisabled, "disable last superadmin")
 	_ = apperrtest.RequireError(t, err, apperr.KindPrecondition, public.CodeLastSuperadminProtected)
-	_, err = svc.UpdateStaffUserRole(super2Ctx, super1ID, public.StaffOps, "demote last superadmin")
+	_, err = svc.UpdateStaffUserRole(super2Ctx, super1.ID, public.StaffOps, "demote last superadmin")
 	_ = apperrtest.RequireError(t, err, apperr.KindPrecondition, public.CodeLastSuperadminProtected)
 
 	// 5. CreateStaffUser: validates partial OIDC, creates second SUPERADMIN, rejects duplicate email.
@@ -398,31 +279,31 @@ func TestStaffGovernancePrivilegeIsolationDominanceLastSuperadminAndNegativeLimi
 	if err != nil || demoted.Role != public.StaffOps {
 		t.Fatalf("UpdateStaffUserRole failed: %+v err=%v", demoted, err)
 	}
-	// Promote back to SUPERADMIN, then disable!
 	promoted, err := svc.UpdateStaffUserRole(super1Ctx, createdSA.ID, public.StaffSuperadmin, "re-promote")
 	if err != nil || promoted.Role != public.StaffSuperadmin {
 		t.Fatalf("re-promote failed: %+v err=%v", promoted, err)
 	}
 	disabled, err := svc.UpdateStaffUserStatus(super1Ctx, createdSA.ID, public.StaffStatusDisabled, "offboard sa2")
-	if err != nil || disabled.Status != public.StaffStatusDisabled || cer.revokedByUser[createdSA.ID] != 1 {
-		t.Fatalf("disable second superadmin failed: %+v revokes=%d err=%v", disabled, cer.revokedByUser[createdSA.ID], err)
+	if err != nil || disabled.Status != public.StaffStatusDisabled || st.Staff.RevokedCalls(createdSA.ID) != 1 {
+		t.Fatalf("disable second superadmin failed: %+v revokes=%d err=%v", disabled, st.Staff.RevokedCalls(createdSA.ID), err)
 	}
 
 	// 7. RevokeStaffSessions succeeds for lower/equal rank target and emits canonical stf_... target_id in security event.
-	revokedCount, err := svc.RevokeStaffSessions(super1Ctx, opsID, "incident response")
+	revokedCount, err := svc.RevokeStaffSessions(super1Ctx, ops.ID, "incident response")
 	if err != nil || revokedCount != 2 {
 		t.Fatalf("RevokeStaffSessions = (%d, %v), want (2, nil)", revokedCount, err)
 	}
-	lastEvt := users.events[len(users.events)-1]
-	if lastEvt.Action != shared.AuditStaffAccountRevokeSessions || lastEvt.TargetID != public.FormatStaffID(opsID) {
+	events := st.SecurityEvents.Events()
+	lastEvt := events[len(events)-1]
+	if lastEvt.Action != shared.AuditStaffAccountRevokeSessions || lastEvt.TargetID != public.FormatStaffID(ops.ID) {
 		t.Fatalf("expected canonical stf_ TargetID in security event, got %+v", lastEvt)
 	}
 
 	// 8. Fail-closed auditor blocks governance mutations before DB access.
 	unwiredSvc := admin.New(admin.Deps{
-		AdminReader: dbtest.FakeGlobalReader(), AdminWriter: adminWriter, Ceremonies: cer, Auditor: nil, Policy: policy, Clock: clock,
+		AdminReader: dbtest.FakeGlobalReader(), AdminWriter: adminWriter, Staff: st.Staff, Auditor: nil, Policy: policy, Clock: clock,
 	})
-	_, err = unwiredSvc.RevokeStaffSessions(super1Ctx, opsID, "no auditor")
+	_, err = unwiredSvc.RevokeStaffSessions(super1Ctx, ops.ID, "no auditor")
 	if err == nil {
 		t.Fatal("expected nil auditor to fail closed on RevokeStaffSessions")
 	}
@@ -446,30 +327,30 @@ func TestAdminWritesUseSameTxStaffAudit(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
-	superID := uuid.NewV7()
+	super := iamtest.NewTestStaffUser(func(u *public.StaffUser) {
+		u.Email = "sa@memoh.ai"
+		u.DisplayName = "SA"
+		u.Role = public.StaffSuperadmin
+		u.CreatedAt, u.UpdatedAt = now, now
+	})
 	entryID := uuid.NewV7()
 
-	cer := &fakeAdminCeremonies{
-		staff: map[uuid.UUID]public.StaffUser{
-			superID: {ID: superID, Email: "sa@memoh.ai", DisplayName: "SA", Role: public.StaffSuperadmin, Status: public.StaffStatusActive, CreatedAt: now, UpdatedAt: now},
-		},
-	}
-	users := &fakeAdminUsers{}
-	wl := &fakeAdminWaitlist{}
+	st := iamtest.NewMemStore()
+	st.Staff.Seed(super)
 	pub := &eventstest.FakePublisher{}
 	txAud := &authctxtest.FakeTxAdminAuditor{}
 	adminWriter := dbtest.NewFakeTransactor()
 	clock := shared.NewClock(func() time.Time { return now })
-	security := shared.NewSecurityRecorder(users, pub, pub, nil, nil, clock)
+	security := shared.NewSecurityRecorder(st.SecurityEvents, pub, pub, nil, nil, clock)
 	policy := shared.NewPolicy(nil, public.EnvLive)
 
 	svc := admin.New(admin.Deps{
 		AdminReader:  dbtest.FakeGlobalReader(),
 		AdminWriter:  adminWriter,
-		Users:        users,
-		Teams:        &fakeAdminTeams{},
-		Waitlist:     wl,
-		Ceremonies:   cer,
+		Users:        st.Users,
+		Teams:        st.Teams,
+		Waitlist:     st.Waitlist,
+		Staff:        st.Staff,
 		GlobalEvents: pub,
 		Auditor:      txAud,
 		Security:     security,
@@ -477,7 +358,7 @@ func TestAdminWritesUseSameTxStaffAudit(t *testing.T) {
 		Clock:        clock,
 	})
 
-	staffCtx := authctxtest.WithStaff(t.Context(), superID, public.StaffSuperadmin, public.StaffPermissions(public.StaffSuperadmin)...)
+	staffCtx := authctxtest.WithStaff(t.Context(), super.ID, public.StaffSuperadmin, public.StaffPermissions(public.StaffSuperadmin)...)
 
 	// 1. Governance write commits audit record inside the same GlobalTx without calling WithAdminAuditScope.
 	created, err := svc.CreateStaffUser(staffCtx, ports.AdminCreateStaffUserInput{
@@ -496,7 +377,7 @@ func TestAdminWritesUseSameTxStaffAudit(t *testing.T) {
 	// 2. Ops write (DecideWaitlistEntry) also commits audit record inside the same GlobalTx.
 	if _, decideErr := svc.DecideWaitlistEntry(staffCtx, public.DecideWaitlistInput{
 		EntryID:  entryID,
-		StaffID:  superID,
+		StaffID:  super.ID,
 		Approved: true,
 		Reason:   "approved waitlist applicant",
 	}); decideErr != nil {
@@ -528,5 +409,51 @@ func TestAdminWritesUseSameTxStaffAudit(t *testing.T) {
 	}
 	if txAud.FailureCalls() != 1 {
 		t.Fatalf("audit persistence failure must not trigger duplicate failure best-effort record, got %d", txAud.FailureCalls())
+	}
+}
+
+func TestAdminDirectoryListByIDsDeduplicatesAndDropsZeroIDs(t *testing.T) {
+	t.Parallel()
+
+	u1 := iamtest.NewTestUser(func(u *public.User) { u.Email, u.EmailNormalized = "u1@example.com", "u1@example.com" })
+	u2 := iamtest.NewTestUser(func(u *public.User) { u.Email, u.EmailNormalized = "u2@example.com", "u2@example.com" })
+	s1 := iamtest.NewTestStaffUser(func(u *public.StaffUser) { u.Email = "s1@memoh.ai" })
+	s2 := iamtest.NewTestStaffUser(func(u *public.StaffUser) { u.Email = "s2@memoh.ai" })
+
+	st := iamtest.NewMemStore()
+	st.Users.Seed(u1, u2)
+	st.Staff.Seed(s1, s2)
+
+	svc := admin.New(admin.Deps{
+		SystemReader: &dbtest.FakeSystemReadRunner{},
+		Users:        st.Users,
+		Staff:        st.Staff,
+	})
+
+	// Empty and all-zero inputs short-circuit without hitting repositories.
+	emptyUsers, err := svc.ListUsersByIDsGlobal(t.Context(), []public.UserID{{}, {}})
+	if err != nil || len(emptyUsers) != 0 || st.Users.ListByIDsCalls() != 0 {
+		t.Fatalf("all-zero ListUsersByIDsGlobal = (%+v, %v, calls=%d), want empty and 0 repo calls", emptyUsers, err, st.Users.ListByIDsCalls())
+	}
+	emptyStaff, err := svc.ListStaffUsersByIDsGlobal(t.Context(), []uuid.UUID{uuid.Nil(), uuid.Nil()})
+	if err != nil || len(emptyStaff) != 0 || st.Staff.ListByIDsCalls() != 0 {
+		t.Fatalf("all-zero ListStaffUsersByIDsGlobal = (%+v, %v, calls=%d), want empty and 0 repo calls", emptyStaff, err, st.Staff.ListByIDsCalls())
+	}
+
+	// Duplicate and zero IDs are collapsed in stable order before querying persistence.
+	gotUsers, err := svc.ListUsersByIDsGlobal(t.Context(), []public.UserID{u1.ID, {}, u2.ID, u1.ID, u2.ID})
+	if err != nil || len(gotUsers) != 2 || gotUsers[u1.ID].Email != "u1@example.com" || gotUsers[u2.ID].Email != "u2@example.com" {
+		t.Fatalf("ListUsersByIDsGlobal = (%+v, %v)", gotUsers, err)
+	}
+	if !slices.Equal(st.Users.LastListByIDs(), []public.UserID{u1.ID, u2.ID}) {
+		t.Fatalf("ListUsersByIDs received %v, want deduplicated [%s %s]", st.Users.LastListByIDs(), u1.ID, u2.ID)
+	}
+
+	gotStaff, err := svc.ListStaffUsersByIDsGlobal(t.Context(), []uuid.UUID{s1.ID, uuid.Nil(), s2.ID, s1.ID, s2.ID})
+	if err != nil || len(gotStaff) != 2 || gotStaff[s1.ID].Email != "s1@memoh.ai" || gotStaff[s2.ID].Email != "s2@memoh.ai" {
+		t.Fatalf("ListStaffUsersByIDsGlobal = (%+v, %v)", gotStaff, err)
+	}
+	if !slices.Equal(st.Staff.LastListByIDs(), []uuid.UUID{s1.ID, s2.ID}) {
+		t.Fatalf("ListStaffUsersByIDs received %v, want deduplicated [%s %s]", st.Staff.LastListByIDs(), s1.ID, s2.ID)
 	}
 }

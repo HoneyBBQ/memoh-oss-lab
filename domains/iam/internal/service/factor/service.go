@@ -17,36 +17,44 @@ import (
 
 // Deps bundles the narrow dependencies required by the factor service.
 type Deps struct {
-	Users             ports.UserRepository
-	Credentials       ports.CredentialRepository
-	Ceremonies        ports.CeremonyRepository
-	WebAuthn          ports.WebAuthnProvider
-	PendingOAuthLinks ports.PendingOAuthLinkStore
-	Sessions          *shared.SessionHelper
-	Security          *shared.SecurityRecorder
-	Mailer            *shared.CriticalMailer
-	Rates             *shared.RateGuard
-	Metrics           *metrics.Recorder
-	Locale            *i18n.Matcher
-	Clock             shared.Clock
-	Settings          shared.CustomerSettings
+	Passkeys           ports.PasskeyRepository
+	MFA                ports.MFARepository
+	SessionRepo        ports.SessionRepository
+	OTP                ports.OTPRepository
+	WebAuthnChallenges ports.WebAuthnChallengeRepository
+	MFAChallenges      ports.MFAChallengeRepository
+	OAuth              ports.OAuthRepository
+	WebAuthn           ports.WebAuthnProvider
+	PendingOAuthLinks  ports.PendingOAuthLinkStore
+	Sessions           *shared.SessionHelper
+	Security           *shared.SecurityRecorder
+	Mailer             *shared.CriticalMailer
+	Rates              *shared.RateGuard
+	Metrics            *metrics.Recorder
+	Locale             *i18n.Matcher
+	Clock              shared.Clock
+	Settings           shared.CustomerSettings
 }
 
 // Service orchestrates passkey ceremonies, TOTP/recovery MFA, step-up assurance, and deferred OAuth MFA links.
 type Service struct {
-	users             ports.UserRepository
-	credentials       ports.CredentialRepository
-	ceremonies        ports.CeremonyRepository
-	wa                ports.WebAuthnProvider
-	pendingOAuthLinks ports.PendingOAuthLinkStore
-	sessions          *shared.SessionHelper
-	security          *shared.SecurityRecorder
-	mailer            *shared.CriticalMailer
-	rates             *shared.RateGuard
-	metrics           *metrics.Recorder
-	locale            *i18n.Matcher
-	clock             shared.Clock
-	settings          shared.CustomerSettings
+	passkeys           ports.PasskeyRepository
+	mfa                ports.MFARepository
+	sessionRepo        ports.SessionRepository
+	otp                ports.OTPRepository
+	webauthnChallenges ports.WebAuthnChallengeRepository
+	mfaChallenges      ports.MFAChallengeRepository
+	oauth              ports.OAuthRepository
+	wa                 ports.WebAuthnProvider
+	pendingOAuthLinks  ports.PendingOAuthLinkStore
+	sessions           *shared.SessionHelper
+	security           *shared.SecurityRecorder
+	mailer             *shared.CriticalMailer
+	rates              *shared.RateGuard
+	metrics            *metrics.Recorder
+	locale             *i18n.Matcher
+	clock              shared.Clock
+	settings           shared.CustomerSettings
 }
 
 // New constructs a factor Service.
@@ -56,28 +64,35 @@ func New(d Deps) *Service {
 		loc = i18n.DefaultMatcher()
 	}
 	return &Service{
-		users:             d.Users,
-		credentials:       d.Credentials,
-		ceremonies:        d.Ceremonies,
-		wa:                d.WebAuthn,
-		pendingOAuthLinks: d.PendingOAuthLinks,
-		sessions:          d.Sessions,
-		security:          d.Security,
-		mailer:            d.Mailer,
-		rates:             d.Rates,
-		metrics:           d.Metrics,
-		locale:            loc,
-		clock:             d.Clock,
-		settings:          d.Settings,
+		passkeys:           d.Passkeys,
+		mfa:                d.MFA,
+		sessionRepo:        d.SessionRepo,
+		otp:                d.OTP,
+		webauthnChallenges: d.WebAuthnChallenges,
+		mfaChallenges:      d.MFAChallenges,
+		oauth:              d.OAuth,
+		wa:                 d.WebAuthn,
+		pendingOAuthLinks:  d.PendingOAuthLinks,
+		sessions:           d.Sessions,
+		security:           d.Security,
+		mailer:             d.Mailer,
+		rates:              d.Rates,
+		metrics:            d.Metrics,
+		locale:             loc,
+		clock:              d.Clock,
+		settings:           d.Settings,
 	}
 }
 
 func (s *Service) customerFactors(ctx context.Context, tx db.GlobalTx, id public.UserID) ([]ports.Passkey, ports.TOTPFactor, error) {
-	keys, err := s.users.ListPasskeys(ctx, tx, id)
+	if s.passkeys == nil || s.mfa == nil {
+		return nil, ports.TOTPFactor{}, shared.NotConfigured("factor database ports")
+	}
+	keys, err := s.passkeys.ListPasskeys(ctx, tx, id)
 	if err != nil {
 		return nil, ports.TOTPFactor{}, err
 	}
-	factor, err := s.users.GetTOTPFactor(ctx, tx, id)
+	factor, err := s.mfa.GetTOTPFactor(ctx, tx, id)
 	return keys, factor, err
 }
 
@@ -93,15 +108,18 @@ func (s *Service) completePendingOAuthLinkTx(
 	if pending == nil || pending.UserID != user.ID || pending.Provider == "" || pending.Subject == "" {
 		return nil
 	}
-	if err := s.ceremonies.LockOAuthSubject(ctx, tx, pending.Provider, pending.Subject); err != nil {
+	if s.oauth == nil {
+		return shared.NotConfigured("oauth repository")
+	}
+	if err := s.oauth.LockOAuthSubject(ctx, tx, pending.Provider, pending.Subject); err != nil {
 		return err
 	}
-	existing, err := s.ceremonies.FindOAuthIdentity(ctx, tx, pending.Provider, pending.Subject)
+	existing, err := s.oauth.FindOAuthIdentity(ctx, tx, pending.Provider, pending.Subject)
 	if err == nil {
 		if existing.UserID != user.ID {
 			return apperr.New(apperr.KindConflict, public.CodeOAuthAlreadyLinked, "identity is already linked")
 		}
-		return s.ceremonies.RecordOAuthUse(ctx, tx, existing.ID, user.ID, now)
+		return s.oauth.RecordOAuthUse(ctx, tx, existing.ID, user.ID, now)
 	}
 	if !shared.HasCode(err, public.CodeOAuthIdentityNotFound) {
 		return err
@@ -114,10 +132,10 @@ func (s *Service) completePendingOAuthLinkTx(
 		Subject:       pending.Subject,
 		EmailVerified: pending.EmailVerified && pending.ProviderEmail != "",
 	}
-	if err := s.ceremonies.CreateOAuthIdentity(ctx, tx, link); err != nil {
+	if err := s.oauth.CreateOAuthIdentity(ctx, tx, link); err != nil {
 		return err
 	}
-	if err := s.ceremonies.RecordOAuthUse(ctx, tx, link.ID, user.ID, now); err != nil {
+	if err := s.oauth.RecordOAuthUse(ctx, tx, link.ID, user.ID, now); err != nil {
 		return err
 	}
 	return s.security.EmitFactorAlert(

@@ -1,9 +1,7 @@
 package iam_test
 
 import (
-	"context"
 	"errors"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +16,7 @@ import (
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
 	"github.com/felinics/memoh/v2/domains/iam"
+	"github.com/felinics/memoh/v2/domains/iam/internal/iamtest"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
 	"github.com/felinics/memoh/v2/kernel/authctx"
@@ -38,33 +37,6 @@ type expectedRule struct {
 }
 
 type extraSupportContributor struct{}
-
-type stubModuleProvider struct {
-	name  string
-	plane iamspi.IdentityPlane
-}
-
-func (p stubModuleProvider) Name() string                { return p.name }
-func (p stubModuleProvider) Plane() iamspi.IdentityPlane { return p.plane }
-func (p stubModuleProvider) CallbackMethod() string      { return http.MethodGet }
-func (p stubModuleProvider) AllowsCrossSitePost() bool   { return false }
-func (p stubModuleProvider) AuthoritativeEmail() bool    { return true }
-func (p stubModuleProvider) AllowsAutoLink() bool        { return true }
-func (p stubModuleProvider) AllowedAuthorizeOrigins() []string {
-	return []string{"https://idp.example"}
-}
-
-func (p stubModuleProvider) ExtractCallbackHints(map[string]string) map[string]string {
-	return nil
-}
-
-func (p stubModuleProvider) AuthURL(context.Context, string, string, string) (string, error) {
-	return "https://idp.example/auth", nil
-}
-
-func (p stubModuleProvider) Exchange(context.Context, string, string, string) (iamspi.ExternalAuthIdentity, error) {
-	return iamspi.ExternalAuthIdentity{}, nil
-}
 
 func TestModuleRegistersConnectProceduresFlagsWorkersGUCsAndExtractsErrors(t *testing.T) {
 	t.Parallel()
@@ -473,8 +445,8 @@ func TestModuleStateMetricsPrefersSystemReaderAndExposesRegisteredAuthMethods(t 
 	extMod := iam.New(cfg, iam.Dependencies{
 		Extension: iamspi.Extension{
 			IdentityProviders: []iamspi.IdentityProvider{
-				stubModuleProvider{name: "corp_sso", plane: iamspi.IdentityPlaneCustomer},
-				stubModuleProvider{name: "corp_staff", plane: iamspi.IdentityPlaneStaff},
+				&iamtest.StubIdentityProvider{ProviderName: "corp_sso", IdentityPlane: iamspi.IdentityPlaneCustomer, AuthEmail: true, AutoLink: true},
+				&iamtest.StubIdentityProvider{ProviderName: "corp_staff", IdentityPlane: iamspi.IdentityPlaneStaff, AuthEmail: true, AutoLink: true},
 			},
 		},
 	})
@@ -495,7 +467,7 @@ func TestModuleStateMetricsPrefersSystemReaderAndExposesRegisteredAuthMethods(t 
 	noWAMod := iam.New(noWACfg, iam.Dependencies{
 		Extension: iamspi.Extension{
 			IdentityProviders: []iamspi.IdentityProvider{
-				stubModuleProvider{name: "acme_idp", plane: iamspi.IdentityPlaneCustomer},
+				&iamtest.StubIdentityProvider{ProviderName: "acme_idp", IdentityPlane: iamspi.IdentityPlaneCustomer, AuthEmail: true, AutoLink: true},
 			},
 		},
 	})

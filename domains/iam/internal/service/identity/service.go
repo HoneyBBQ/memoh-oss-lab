@@ -25,11 +25,14 @@ type Deps struct {
 	GlobalExec   db.GlobalExec
 	SystemReader db.SystemReadRunner
 	AdminReader  db.GlobalReader
-	Users        ports.UserRepository
-	Teams        ports.TeamRepository
+	Users        ports.UserCoreRepository
+	Teams        ports.TeamCoreRepository
+	TeamMembers  ports.TeamMemberRepository
 	Waitlist     ports.WaitlistRepository
-	Credentials  ports.CredentialRepository
-	Ceremonies   ports.CeremonyRepository
+	SessionRepo  ports.SessionRepository
+	OTP          ports.OTPRepository
+	EmailChanges ports.EmailChangeRepository
+	Maintenance  ports.MaintenanceRepository
 	Events       events.Publisher
 	GlobalEvents events.GlobalPublisher
 	Flags        flags.Evaluator
@@ -53,11 +56,14 @@ type Service struct {
 	globalRead   db.GlobalReader
 	globalExec   db.GlobalExec
 	crossRead    db.CrossTenantReader
-	users        ports.UserRepository
-	teams        ports.TeamRepository
+	users        ports.UserCoreRepository
+	teams        ports.TeamCoreRepository
+	teamMembers  ports.TeamMemberRepository
 	waitlist     ports.WaitlistRepository
-	credentials  ports.CredentialRepository
-	ceremonies   ports.CeremonyRepository
+	sessionRepo  ports.SessionRepository
+	otp          ports.OTPRepository
+	emailChanges ports.EmailChangeRepository
+	maintenance  ports.MaintenanceRepository
 	events       events.Publisher
 	globalEvents events.GlobalPublisher
 	flags        flags.Evaluator
@@ -81,23 +87,19 @@ func New(d Deps) *Service {
 	if loc == nil {
 		loc = i18n.DefaultMatcher()
 	}
-	var crossRead db.CrossTenantReader
-	switch {
-	case d.SystemReader != nil:
-		crossRead = db.SystemCrossTenantReader(d.SystemReader)
-	case d.AdminReader != nil:
-		crossRead = db.DirectCrossTenantReader(d.AdminReader)
-	}
 	return &Service{
 		tx:           d.Tx,
 		globalRead:   d.GlobalRead,
 		globalExec:   d.GlobalExec,
-		crossRead:    crossRead,
+		crossRead:    shared.NewCrossTenantReader(d.SystemReader, d.AdminReader),
 		users:        d.Users,
 		teams:        d.Teams,
+		teamMembers:  d.TeamMembers,
 		waitlist:     d.Waitlist,
-		credentials:  d.Credentials,
-		ceremonies:   d.Ceremonies,
+		sessionRepo:  d.SessionRepo,
+		otp:          d.OTP,
+		emailChanges: d.EmailChanges,
+		maintenance:  d.Maintenance,
 		events:       d.Events,
 		globalEvents: d.GlobalEvents,
 		flags:        d.Flags,
@@ -119,20 +121,20 @@ func New(d Deps) *Service {
 // PurgeExpiredOperationalStateBatch deletes one bounded batch of expired ephemeral IAM auth artifacts.
 // Matches kernel/jobs.CleanupSpec.DeleteBatch for Type 2 periodic maintenance cleanup.
 func (s *Service) PurgeExpiredOperationalStateBatch(ctx context.Context, now time.Time, limit int) (int64, error) {
-	if s.ceremonies == nil {
-		return 0, shared.NotConfigured("ceremony repository")
+	if s.maintenance == nil {
+		return 0, shared.NotConfigured("maintenance repository")
 	}
 	if limit <= 0 {
 		return 0, nil
 	}
 	batchLimit := clampInt32(limit)
 	if s.globalExec != nil {
-		return s.ceremonies.PurgeExpiredOperationalStateBatch(ctx, s.globalExec, now.UTC(), batchLimit)
+		return s.maintenance.PurgeExpiredOperationalStateBatch(ctx, s.globalExec, now.UTC(), batchLimit)
 	}
 	var deleted int64
 	err := s.sessions.WithinGlobal(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
 		var purgeErr error
-		deleted, purgeErr = s.ceremonies.PurgeExpiredOperationalStateBatch(txCtx, tx, now.UTC(), batchLimit)
+		deleted, purgeErr = s.maintenance.PurgeExpiredOperationalStateBatch(txCtx, tx, now.UTC(), batchLimit)
 		return purgeErr
 	})
 	return deleted, err

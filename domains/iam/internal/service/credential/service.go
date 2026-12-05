@@ -31,8 +31,11 @@ type Deps struct {
 	GlobalTx    db.GlobalTransactor
 	GlobalRead  db.GlobalReader
 	GlobalExec  db.GlobalExec
-	Teams       ports.TeamRepository
-	Credentials ports.CredentialRepository
+	Teams       ports.TeamCoreRepository
+	TeamMembers ports.TeamMemberRepository
+	SessionRepo ports.SessionRepository
+	TeamAPIKeys ports.TeamAPIKeyRepository
+	PATs        ports.PATRepository
 	NegCache    ports.NegativeCache
 	Sessions    *shared.SessionHelper
 	Security    *shared.SecurityRecorder
@@ -48,8 +51,11 @@ type Service struct {
 	globalTx    db.GlobalTransactor
 	globalRead  db.GlobalReader
 	globalExec  db.GlobalExec
-	teams       ports.TeamRepository
-	credentials ports.CredentialRepository
+	teams       ports.TeamCoreRepository
+	teamMembers ports.TeamMemberRepository
+	sessionRepo ports.SessionRepository
+	teamAPIKeys ports.TeamAPIKeyRepository
+	pats        ports.PATRepository
 	negCache    ports.NegativeCache
 	sessions    *shared.SessionHelper
 	security    *shared.SecurityRecorder
@@ -101,7 +107,10 @@ func New(d Deps) *Service {
 		globalRead:  d.GlobalRead,
 		globalExec:  d.GlobalExec,
 		teams:       d.Teams,
-		credentials: d.Credentials,
+		teamMembers: d.TeamMembers,
+		sessionRepo: d.SessionRepo,
+		teamAPIKeys: d.TeamAPIKeys,
+		pats:        d.PATs,
 		negCache:    d.NegCache,
 		sessions:    d.Sessions,
 		security:    d.Security,

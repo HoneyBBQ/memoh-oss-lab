@@ -53,8 +53,11 @@ func (s *Service) StartStaffAuth(ctx context.Context, providerName, clientIP str
 	if err != nil {
 		return public.OAuthStart{}, err
 	}
+	if s.oauth == nil {
+		return public.OAuthStart{}, shared.NotConfigured("oauth repository")
+	}
 	if err := s.withinAdminWrite(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
-		return s.ceremonies.CreateOAuthState(txCtx, tx, stateRow)
+		return s.oauth.CreateOAuthState(txCtx, tx, stateRow)
 	}); err != nil {
 		return public.OAuthStart{}, err
 	}
@@ -130,7 +133,7 @@ func (s *Service) breakGlassLogin(ctx context.Context, in public.BreakGlassInput
 	var login public.StaffLogin
 	err = s.withinAdminWrite(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
 		now := s.clock.Now()
-		staff, upsertErr := s.ceremonies.UpsertStaffUser(txCtx, tx, public.StaffUser{
+		staff, upsertErr := s.staff.UpsertStaffUser(txCtx, tx, public.StaffUser{
 			ID:           uuid.NewV7(),
 			Email:        email,
 			DisplayName:  displayName,
@@ -165,7 +168,7 @@ func (s *Service) ResolveStaffSession(ctx context.Context, token string) (authct
 	)
 	if err := s.readStaff(ctx, func(readCtx context.Context, r db.GlobalReader) error {
 		var resErr error
-		staffID, sessionID, role, resErr = s.ceremonies.ResolveStaffSession(readCtx, r, digest[:], s.clock.Now())
+		staffID, sessionID, role, resErr = s.staff.ResolveStaffSession(readCtx, r, digest[:], s.clock.Now())
 		return resErr
 	}); err != nil {
 		if ae, ok := errors.AsType[*apperr.Error](err); ok && ae.Kind == apperr.KindNotFound {
@@ -195,7 +198,7 @@ func (s *Service) GetStaffMe(ctx context.Context, staffID, sessionID uuid.UUID) 
 	var user public.StaffUser
 	err := s.readStaff(ctx, func(readCtx context.Context, r db.GlobalReader) error {
 		var readErr error
-		user, readErr = s.ceremonies.GetLiveStaffUser(readCtx, r, staffID, sessionID, s.clock.Now())
+		user, readErr = s.staff.GetLiveStaffUser(readCtx, r, staffID, sessionID, s.clock.Now())
 		return readErr
 	})
 	return user, err
@@ -207,7 +210,7 @@ func (s *Service) StaffLogout(ctx context.Context, staffID, sessionID uuid.UUID)
 		return invalidStaffSession()
 	}
 	return s.withinAdminWrite(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
-		return s.ceremonies.RevokeStaffSession(txCtx, tx, staffID, sessionID, s.clock.Now())
+		return s.staff.RevokeStaffSession(txCtx, tx, staffID, sessionID, s.clock.Now())
 	})
 }
 
@@ -237,7 +240,7 @@ func (s *Service) issueStaffSessionTx(
 		UserAgent:    domain.SummarizeUserAgent(client.UserAgent),
 		ExpiresAt:    now.Add(ttl),
 	}
-	if err := s.ceremonies.CreateStaffSession(ctx, tx, sess, digest[:]); err != nil {
+	if err := s.staff.CreateStaffSession(ctx, tx, sess, digest[:]); err != nil {
 		return public.StaffLogin{}, err
 	}
 	if err := s.security.RecordEvent(ctx, tx, ports.AuthSecurityEvent{
@@ -307,12 +310,15 @@ func (s *Service) consumeStaffOIDCState(ctx context.Context, providerName string
 	if strings.TrimSpace(in.State) == "" || strings.TrimSpace(in.Code) == "" || strings.TrimSpace(in.BrowserBinding) == "" {
 		return ports.OAuthState{}, oauthInvalidState()
 	}
+	if s.oauth == nil {
+		return ports.OAuthState{}, shared.NotConfigured("oauth repository")
+	}
 	stateDigest := crypto.SHA256Sum(in.State)
 	bindingDigest := crypto.SHA256Sum(in.BrowserBinding)
 	var stateRow ports.OAuthState
 	err := s.withinAdminWrite(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
 		now := s.clock.Now()
-		locked, lockErr := s.ceremonies.LockOAuthState(txCtx, tx, stateDigest[:], oauthPlaneStaff, providerName, now)
+		locked, lockErr := s.oauth.LockOAuthState(txCtx, tx, stateDigest[:], oauthPlaneStaff, providerName, now)
 		if lockErr != nil {
 			if shared.HasCode(lockErr, public.CodeOAuthInvalidState) {
 				return oauthInvalidState()
@@ -322,7 +328,7 @@ func (s *Service) consumeStaffOIDCState(ctx context.Context, providerName string
 		if !crypto.ConstantTimeEqual(locked.BrowserBindingSHA256, bindingDigest[:]) {
 			return oauthInvalidState()
 		}
-		if consumeErr := s.ceremonies.ConsumeOAuthState(txCtx, tx, locked.ID, now); consumeErr != nil {
+		if consumeErr := s.oauth.ConsumeOAuthState(txCtx, tx, locked.ID, now); consumeErr != nil {
 			return consumeErr
 		}
 		stateRow = locked
@@ -375,7 +381,7 @@ func (s *Service) syncStaffAndIssueSession(
 	var login public.StaffLogin
 	err := s.withinAdminWrite(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
 		now := s.clock.Now()
-		staff, upsertErr := s.ceremonies.UpsertStaffUser(txCtx, tx, public.StaffUser{
+		staff, upsertErr := s.staff.UpsertStaffUser(txCtx, tx, public.StaffUser{
 			ID:          uuid.NewV7(),
 			Email:       ext.Email,
 			DisplayName: displayName,

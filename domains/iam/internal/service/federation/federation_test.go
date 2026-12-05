@@ -2,17 +2,14 @@ package federation_test
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"errors"
 	"log/slog"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
-	"uuid"
 
-	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
+	"github.com/felinics/memoh/v2/domains/iam/internal/iamtest"
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/factor"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/federation"
@@ -23,153 +20,11 @@ import (
 	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/crypto"
-	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/redis/redistest"
 )
 
-type stubIdentityProvider struct {
-	name               string
-	plane              iamspi.IdentityPlane
-	authoritativeEmail bool
-	allowsAutoLink     bool
-	exchangeIdentity   iamspi.ExternalAuthIdentity
-	exchangeErr        error
-}
-
-type fakeFedUsers struct {
-	ports.UserRepository
-	user public.User
-}
-
-type fakeFedCeremonies struct {
-	ports.CeremonyRepository
-	states        map[[32]byte]ports.OAuthState
-	oauthCreated  int
-	staffUsers    map[string]public.StaffUser
-	staffSessions int
-	mfaChallenges int
-}
-
-type memPendingOAuthLinks struct {
-	items map[[32]byte]ports.PendingOAuthLink
-}
-
 type supportRoleContributor struct{}
-
-type fakeFedCreds struct {
-	ports.CredentialRepository
-}
-
-func (p *stubIdentityProvider) Name() string                { return p.name }
-func (p *stubIdentityProvider) Plane() iamspi.IdentityPlane { return p.plane }
-func (p *stubIdentityProvider) CallbackMethod() string      { return http.MethodGet }
-func (p *stubIdentityProvider) AllowsCrossSitePost() bool   { return false }
-func (p *stubIdentityProvider) AuthoritativeEmail() bool    { return p.authoritativeEmail }
-func (p *stubIdentityProvider) AllowsAutoLink() bool        { return p.allowsAutoLink }
-func (p *stubIdentityProvider) AllowedAuthorizeOrigins() []string {
-	return []string{"https://idp.example.com"}
-}
-
-func (p *stubIdentityProvider) ExtractCallbackHints(map[string]string) map[string]string { return nil }
-
-func (p *stubIdentityProvider) AuthURL(_ context.Context, state, _, _ string) (string, error) {
-	return "https://idp.example.com/authorize?state=" + state, nil
-}
-
-func (p *stubIdentityProvider) Exchange(context.Context, string, string, string) (iamspi.ExternalAuthIdentity, error) {
-	if p.exchangeErr != nil {
-		return iamspi.ExternalAuthIdentity{}, p.exchangeErr
-	}
-	return p.exchangeIdentity, nil
-}
-
-func (f *fakeFedUsers) GetUserByNormalizedEmail(_ context.Context, _ db.GlobalReader, email string) (public.User, error) {
-	if f.user.EmailNormalized == email {
-		return f.user, nil
-	}
-	return public.User{}, apperr.New(apperr.KindNotFound, public.CodeUserNotFound, "not found")
-}
-
-func (f *fakeFedUsers) LockCustomer(context.Context, db.WriteTx, public.UserID) (public.User, error) {
-	return f.user, nil
-}
-
-func (f *fakeFedUsers) GetMFAStatus(context.Context, db.GlobalTx, public.UserID) (public.MFAStatus, error) {
-	return public.MFAStatus{TOTPEnabled: true, PasskeyCount: 1}, nil
-}
-
-func (f *fakeFedUsers) InsertAuthSecurityEvent(context.Context, db.GlobalExec, ports.AuthSecurityEvent) error {
-	return nil
-}
-
-func (m *memPendingOAuthLinks) Save(_ context.Context, digest []byte, link ports.PendingOAuthLink, _ time.Duration) error {
-	if m.items == nil {
-		m.items = make(map[[32]byte]ports.PendingOAuthLink)
-	}
-	m.items[[32]byte(digest)] = link
-	return nil
-}
-
-func (m *memPendingOAuthLinks) Load(_ context.Context, digest []byte) (ports.PendingOAuthLink, bool, error) {
-	v, ok := m.items[[32]byte(digest)]
-	return v, ok, nil
-}
-
-func (m *memPendingOAuthLinks) Delete(_ context.Context, digest []byte) {
-	delete(m.items, [32]byte(digest))
-}
-
-func (f *fakeFedCeremonies) CreateOAuthState(_ context.Context, _ db.GlobalTx, s ports.OAuthState) error {
-	if f.states == nil {
-		f.states = make(map[[32]byte]ports.OAuthState)
-	}
-	f.states[[32]byte(s.StateSHA256)] = s
-	return nil
-}
-
-func (f *fakeFedCeremonies) LockOAuthState(_ context.Context, _ db.GlobalTx, digest []byte, plane, provider string, _ time.Time) (ports.OAuthState, error) {
-	s, ok := f.states[[32]byte(digest)]
-	if !ok || s.Plane != plane || s.Provider != provider {
-		return ports.OAuthState{}, apperr.New(apperr.KindNotFound, public.CodeOAuthInvalidState, "invalid state")
-	}
-	return s, nil
-}
-
-func (f *fakeFedCeremonies) ConsumeOAuthState(context.Context, db.GlobalTx, uuid.UUID, time.Time) error {
-	return nil
-}
-
-func (f *fakeFedCeremonies) LockOAuthSubject(context.Context, db.WriteTx, string, string) error {
-	return nil
-}
-
-func (f *fakeFedCeremonies) FindOAuthIdentity(context.Context, db.GlobalReader, string, string) (ports.OAuthIdentity, error) {
-	return ports.OAuthIdentity{}, apperr.New(apperr.KindNotFound, public.CodeOAuthIdentityNotFound, "not found")
-}
-
-func (f *fakeFedCeremonies) CreateOAuthIdentity(context.Context, db.GlobalExec, ports.OAuthIdentity) error {
-	f.oauthCreated++
-	return nil
-}
-
-func (f *fakeFedCeremonies) CreateMFAChallenge(context.Context, db.GlobalTx, domain.MFAChallengeRecord, []byte) error {
-	f.mfaChallenges++
-	return nil
-}
-
-func (f *fakeFedCeremonies) UpsertStaffUser(_ context.Context, _ db.GlobalTx, u public.StaffUser, _, _ string, _ time.Time) (public.StaffUser, error) {
-	if f.staffUsers == nil {
-		f.staffUsers = make(map[string]public.StaffUser)
-	}
-	f.staffUsers[u.Email] = u
-	return u, nil
-}
-
-func (f *fakeFedCeremonies) CreateStaffSession(context.Context, db.GlobalTx, ports.StaffSession, []byte) error {
-	f.staffSessions++
-	return nil
-}
 
 func (supportRoleContributor) ExtraTeamPermissions(public.Role) []authctx.Permission { return nil }
 
@@ -189,24 +44,26 @@ func (supportRoleContributor) ExtraStaffRoles() []iamspi.StaffRoleSpec {
 func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDeviceRateLimit(t *testing.T) {
 	t.Parallel()
 
-	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	userID := public.NewUserID()
-	users := &fakeFedUsers{user: public.User{
-		ID: userID, Email: "alice@example.com", EmailNormalized: "alice@example.com", Status: public.UserActive,
-	}}
-	ceremonies := &fakeFedCeremonies{}
+	now := iamtest.DefaultNow()
+	user := iamtest.NewTestUser()
+
+	st := iamtest.NewMemStore()
+	st.Users.Seed(user)
+	st.MFA.SeedTOTP(ports.TOTPFactor{UserID: user.ID, VerifiedAt: &now})
+	st.Passkeys.Seed(ports.Passkey{UserID: user.ID})
+
 	adminWriter := dbtest.NewFakeTransactor()
 	customerTx := &dbtest.FakeGlobalTransactor{}
 	limiter := redistest.NewFakeRateLimiter(true)
 	clock := shared.NewClock(func() time.Time { return now })
 
 	// Custom customer provider "corp_sso" + neutral staff "oidc" provider registered via SPI!
-	custProvider := &stubIdentityProvider{
-		name:               "corp_sso",
-		plane:              iamspi.IdentityPlaneCustomer,
-		authoritativeEmail: true,
-		allowsAutoLink:     true,
-		exchangeIdentity: iamspi.ExternalAuthIdentity{
+	custProvider := &iamtest.StubIdentityProvider{
+		ProviderName:  "corp_sso",
+		IdentityPlane: iamspi.IdentityPlaneCustomer,
+		AuthEmail:     true,
+		AutoLink:      true,
+		ExchangeIdentity: iamspi.ExternalAuthIdentity{
 			Issuer:             "https://idp.example.com",
 			Subject:            "corp-sub-1",
 			Email:              "alice@example.com",
@@ -214,10 +71,10 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 			AuthoritativeEmail: true,
 		},
 	}
-	staffProvider := &stubIdentityProvider{
-		name:  federation.StaffOIDCProviderName,
-		plane: iamspi.IdentityPlaneStaff,
-		exchangeIdentity: iamspi.ExternalAuthIdentity{
+	staffProvider := &iamtest.StubIdentityProvider{
+		ProviderName:  federation.StaffOIDCProviderName,
+		IdentityPlane: iamspi.IdentityPlaneStaff,
+		ExchangeIdentity: iamspi.ExternalAuthIdentity{
 			Issuer:        "https://idp.example.com",
 			Subject:       "staff-sub-1",
 			Email:         "ops@example.com",
@@ -226,10 +83,10 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 			Groups:        []string{"readonly-grp", "support-grp"},
 		},
 	}
-	customStaffProvider := &stubIdentityProvider{
-		name:  "corp_staff_sso",
-		plane: iamspi.IdentityPlaneStaff,
-		exchangeIdentity: iamspi.ExternalAuthIdentity{
+	customStaffProvider := &iamtest.StubIdentityProvider{
+		ProviderName:  "corp_staff_sso",
+		IdentityPlane: iamspi.IdentityPlaneStaff,
+		ExchangeIdentity: iamspi.ExternalAuthIdentity{
 			Issuer:        "https://corp-staff.example.com",
 			Subject:       "corp-staff-sub-1",
 			Email:         "corp-ops@example.com",
@@ -245,14 +102,16 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 
 	// Register custom SUPPORT staff role via SPI PermissionContributor (P0-06).
 	policy := shared.NewPolicy([]iamspi.PermissionContributor{supportRoleContributor{}}, public.EnvLive)
-	security := shared.NewSecurityRecorder(users, nil, nil, nil, nil, clock)
+	security := shared.NewSecurityRecorder(st.SecurityEvents, nil, nil, nil, nil, clock)
 	rates := shared.NewRateGuard(limiter, nil, shared.RateLimitSettings{PublicPerIP: 10})
 	custSettings := shared.CustomerSettings{FactorChallengeTTL: 5 * time.Minute, SessionTTL: time.Hour}
-	sessions := shared.NewSessionHelper(customerTx, ports.Repositories{Users: users, Credentials: fakeFedCreds{}, Ceremonies: ceremonies}, security, nil, rates, clock, custSettings)
-	pendingStore := &memPendingOAuthLinks{}
+	sessions := shared.NewSessionHelper(customerTx, st.Repositories(), security, nil, rates, clock, custSettings)
+	pendingStore := iamtest.NewMemPendingOAuthLinks()
 	factorSvc := factor.New(factor.Deps{
-		Users:             users,
-		Ceremonies:        ceremonies,
+		Passkeys:          st.Passkeys,
+		MFA:               st.MFA,
+		MFAChallenges:     st.MFAChallenges,
+		OAuth:             st.OAuth,
 		PendingOAuthLinks: pendingStore,
 		Sessions:          sessions,
 		Security:          security,
@@ -268,7 +127,9 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 
 	svc := federation.New(federation.Deps{
 		AdminWriter:      adminWriter,
-		Ceremonies:       ceremonies,
+		OAuth:            st.OAuth,
+		Staff:            st.Staff,
+		DeviceAuth:       st.DeviceAuth,
 		Providers:        reg,
 		FactorSvc:        factorSvc,
 		Sessions:         sessions,
@@ -307,8 +168,8 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 	if err != nil || !consumed || out.Outcome != public.LoginMFARequired || out.MFATicket == "" {
 		t.Fatalf("P0-14: expected MFA_REQUIRED on auto-link, got out=%+v consumed=%v err=%v", out, consumed, err)
 	}
-	if ceremonies.oauthCreated != 0 {
-		t.Fatalf("P0-14: CreateOAuthIdentity must NOT be called before MFA passes (got %d calls)", ceremonies.oauthCreated)
+	if st.OAuth.CreatedCount() != 0 {
+		t.Fatalf("P0-14: CreateOAuthIdentity must NOT be called before MFA passes (got %d calls)", st.OAuth.CreatedCount())
 	}
 	digest := crypto.SHA256Sum(out.MFATicket)
 	pending, found, err := pendingStore.Load(t.Context(), digest[:])
@@ -367,7 +228,7 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 	}
 
 	// 3b. Raw provider.Exchange error maps to CodeOAuthInvalidIdentity (403), while existing *apperr.Error is preserved.
-	staffProvider.exchangeErr = errors.New("invalid ID token subject or nonce")
+	staffProvider.ExchangeErr = errors.New("invalid ID token subject or nonce")
 	badStart, err := svc.StartStaffOIDC(t.Context(), "198.51.100.2")
 	if err != nil {
 		t.Fatalf("StartStaffOIDC(badNonce): %v", err)
@@ -380,7 +241,7 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 		ClientIP:       "198.51.100.2",
 	})
 	_ = apperrtest.RequireError(t, exchErr, apperr.KindPermissionDenied, public.CodeOAuthInvalidIdentity)
-	staffProvider.exchangeErr = apperr.New(apperr.KindDependency, public.CodeOAuthUnavailable, "upstream unavailable")
+	staffProvider.ExchangeErr = apperr.New(apperr.KindDependency, public.CodeOAuthUnavailable, "upstream unavailable")
 	unavailStart, err := svc.StartStaffOIDC(t.Context(), "198.51.100.3")
 	if err != nil {
 		t.Fatalf("StartStaffOIDC(unavail): %v", err)
@@ -393,7 +254,7 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 		ClientIP:       "198.51.100.3",
 	})
 	_ = apperrtest.RequireError(t, exchErr, apperr.KindDependency, public.CodeOAuthUnavailable)
-	staffProvider.exchangeErr = nil
+	staffProvider.ExchangeErr = nil
 
 	// 3c. Unknown/forged OAuth state normalizes store KindNotFound to KindPermissionDenied (no existence oracle).
 	_, _, stateErr := svc.FinishOAuth(t.Context(), public.OAuthCallbackInput{

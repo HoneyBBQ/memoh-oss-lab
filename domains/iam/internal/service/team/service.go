@@ -36,8 +36,9 @@ type Deps struct {
 	Tx           db.TeamTransactor
 	SystemReader db.SystemReadRunner
 	AdminReader  db.GlobalReader
-	Users        ports.UserRepository
-	Teams        ports.TeamRepository
+	Teams        ports.TeamCoreRepository
+	TeamMembers  ports.TeamMemberRepository
+	TeamPurge    ports.TeamPurgeRepository
 	Invitations  ports.InvitationRepository
 	Events       events.Publisher
 	Jobs         jobs.Enqueuer
@@ -58,8 +59,9 @@ type Deps struct {
 type Service struct {
 	tx          db.TeamTransactor
 	crossRead   db.CrossTenantReader
-	users       ports.UserRepository
-	teams       ports.TeamRepository
+	teams       ports.TeamCoreRepository
+	teamMembers ports.TeamMemberRepository
+	teamPurge   ports.TeamPurgeRepository
 	invitations ports.InvitationRepository
 	events      events.Publisher
 	jobs        jobs.Enqueuer
@@ -82,18 +84,12 @@ func New(d Deps) *Service {
 	if loc == nil {
 		loc = i18n.DefaultMatcher()
 	}
-	var crossRead db.CrossTenantReader
-	switch {
-	case d.SystemReader != nil:
-		crossRead = db.SystemCrossTenantReader(d.SystemReader)
-	case d.AdminReader != nil:
-		crossRead = db.DirectCrossTenantReader(d.AdminReader)
-	}
 	return &Service{
 		tx:          d.Tx,
-		crossRead:   crossRead,
-		users:       d.Users,
+		crossRead:   shared.NewCrossTenantReader(d.SystemReader, d.AdminReader),
 		teams:       d.Teams,
+		teamMembers: d.TeamMembers,
+		teamPurge:   d.TeamPurge,
 		invitations: d.Invitations,
 		events:      d.Events,
 		jobs:        d.Jobs,
@@ -126,7 +122,7 @@ func (s *Service) CreateTeam(ctx context.Context, in public.CreateTeamInput) (pu
 	if err != nil {
 		return public.Membership{}, err
 	}
-	if s.tx == nil || s.teams == nil {
+	if s.tx == nil || s.teams == nil || s.teamMembers == nil {
 		return public.Membership{}, shared.NotConfigured("team database transactor")
 	}
 
@@ -141,7 +137,7 @@ func (s *Service) CreateTeam(ctx context.Context, in public.CreateTeamInput) (pu
 		var ownedTeamIDs []public.TeamID
 		if listErr := db.WithActorScope(txCtx, tx, in.OwnerID.UUID(), func(aCtx context.Context) error {
 			var qErr error
-			ownedTeamIDs, qErr = s.teams.ListOwnedActiveTeamIDsInTx(aCtx, tx, in.OwnerID, s.policy.OwnerRoles())
+			ownedTeamIDs, qErr = s.teamMembers.ListOwnedActiveTeamIDsInTx(aCtx, tx, in.OwnerID, s.policy.OwnerRoles())
 			return qErr
 		}); listErr != nil {
 			return listErr
@@ -172,7 +168,7 @@ func (s *Service) PersistNewTeam(ctx context.Context, tx db.Tx, teamAgg *domain.
 	if err != nil {
 		return public.Membership{}, err
 	}
-	member, err := s.teams.InsertTeamMember(ctx, tx, teamAgg.Members[0])
+	member, err := s.teamMembers.InsertTeamMember(ctx, tx, teamAgg.Members[0])
 	if err != nil {
 		return public.Membership{}, err
 	}
@@ -210,8 +206,8 @@ func (s *Service) GetCurrentTeam(ctx context.Context, teamID public.TeamID) (pub
 			return domain.TeamNotFound()
 		}
 		out = team
-		if hasAuth && ac.CredentialKind != authctx.CredentialTeamAPIKey && ac.ActorID != uuid.Nil() {
-			member, memErr := s.teams.GetTeamMember(txCtx, r, teamID, public.UserIDFromUUID(ac.ActorID))
+		if hasAuth && ac.CredentialKind != authctx.CredentialTeamAPIKey && ac.ActorID != uuid.Nil() && s.teamMembers != nil {
+			member, memErr := s.teamMembers.GetTeamMember(txCtx, r, teamID, public.UserIDFromUUID(ac.ActorID))
 			if memErr != nil && !shared.HasCode(memErr, public.CodeMemberNotFound) {
 				return memErr
 			}
@@ -261,7 +257,7 @@ func (s *Service) ListTeamsByIDsGlobal(ctx context.Context, teamIDs []public.Tea
 	if s.teams == nil {
 		return nil, shared.NotConfigured("team repository")
 	}
-	deduped := dedupeTeamIDs(teamIDs)
+	deduped := shared.DedupeIDs(teamIDs, public.TeamID.IsZero)
 	if len(deduped) == 0 {
 		return map[public.TeamID]public.Team{}, nil
 	}
@@ -276,28 +272,12 @@ func (s *Service) ListTeamsByIDsGlobal(ctx context.Context, teamIDs []public.Tea
 	return out, nil
 }
 
-func dedupeTeamIDs(teamIDs []public.TeamID) []public.TeamID {
-	deduped := make([]public.TeamID, 0, len(teamIDs))
-	seen := make(map[public.TeamID]struct{}, len(teamIDs))
-	for _, id := range teamIDs {
-		if id.IsZero() {
-			continue
-		}
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
-		deduped = append(deduped, id)
-	}
-	return deduped
-}
-
 // GetTeamSummary reads both the team record and its primary OWNER inside a single team-scoped FORCE RLS read tx.
 func (s *Service) GetTeamSummary(ctx context.Context, teamID public.TeamID) (public.TeamSummary, error) {
 	if teamID.IsZero() {
 		return public.TeamSummary{}, domain.Invalid("team_id is required")
 	}
-	if s.tx == nil || s.teams == nil {
+	if s.tx == nil || s.teams == nil || s.teamMembers == nil {
 		return public.TeamSummary{}, shared.NotConfigured("team database transactor")
 	}
 	var out public.TeamSummary
@@ -306,7 +286,7 @@ func (s *Service) GetTeamSummary(ctx context.Context, teamID public.TeamID) (pub
 		if readErr != nil {
 			return readErr
 		}
-		members, listErr := s.teams.ListTeamMembers(txCtx, r, teamID)
+		members, listErr := s.teamMembers.ListTeamMembers(txCtx, r, teamID)
 		if listErr != nil {
 			return listErr
 		}
@@ -357,12 +337,12 @@ func (s *Service) ListOwnedActiveTeams(ctx context.Context, ownerUserID public.U
 	if ownerUserID.IsZero() {
 		return nil, domain.Invalid("owner_user_id is required")
 	}
-	if s.teams == nil {
-		return nil, shared.NotConfigured("team repository")
+	if s.teamMembers == nil {
+		return nil, shared.NotConfigured("team member repository")
 	}
 	var teams []public.Team
 	err := s.sessions.WithinActorRead(ctx, ownerUserID, func(txCtx context.Context, r db.GlobalReader) error {
-		memberships, err := s.teams.ListUserMemberships(txCtx, r, ownerUserID, nil)
+		memberships, err := s.teamMembers.ListUserMemberships(txCtx, r, ownerUserID, nil)
 		if err != nil {
 			return err
 		}
@@ -385,8 +365,8 @@ func (s *Service) ListMyTeams(ctx context.Context, actor public.UserID, statuses
 	if actor.IsZero() {
 		return nil, domain.Invalid("user_id is required")
 	}
-	if s.teams == nil {
-		return nil, shared.NotConfigured("team repository")
+	if s.teamMembers == nil {
+		return nil, shared.NotConfigured("team member repository")
 	}
 	statusStrings, err := normalizeTeamStatusFilter(statuses)
 	if err != nil {
@@ -398,7 +378,7 @@ func (s *Service) ListMyTeams(ctx context.Context, actor public.UserID, statuses
 			return userErr
 		}
 		var listErr error
-		memberships, listErr = s.teams.ListUserMemberships(txCtx, r, actor, statusStrings)
+		memberships, listErr = s.teamMembers.ListUserMemberships(txCtx, r, actor, statusStrings)
 		return listErr
 	})
 	if err != nil {
@@ -414,7 +394,7 @@ func (s *Service) ListMyTeams(ctx context.Context, actor public.UserID, statuses
 func (s *Service) GetTeamMembership(ctx context.Context, in public.TeamActor) (public.Membership, error) {
 	var out public.Membership
 	err := s.withTeamRead(ctx, in, func(txCtx context.Context, tx db.Reader, team public.Team) error {
-		member, err := s.teams.GetTeamMember(txCtx, tx, in.TeamID, in.ActorID)
+		member, err := s.teamMembers.GetTeamMember(txCtx, tx, in.TeamID, in.ActorID)
 		out = public.Membership{Team: team, Member: member}
 		return err
 	})
@@ -459,7 +439,7 @@ func (s *Service) ListTeamMembers(ctx context.Context, in public.ListTeamMembers
 			return permErr
 		}
 		var listErr error
-		rows, listErr = s.teams.ListTeamMembersPaginated(txCtx, tx, filter)
+		rows, listErr = s.teamMembers.ListTeamMembersPaginated(txCtx, tx, filter)
 		return listErr
 	})
 	if err != nil {
@@ -530,7 +510,7 @@ func (s *Service) UpdateMemberRole(ctx context.Context, in public.UpdateMemberRo
 		if err != nil {
 			return err
 		}
-		changed, err = s.teams.UpdateTeamMemberRole(txCtx, tx, in.TeamID, in.UserID, updated.Role)
+		changed, err = s.teamMembers.UpdateTeamMemberRole(txCtx, tx, in.TeamID, in.UserID, updated.Role)
 		if err != nil {
 			return err
 		}
@@ -584,7 +564,7 @@ func (s *Service) LeaveTeam(ctx context.Context, in public.TeamActor) error {
 
 // RemoveMemberTx deletes a team membership and emits a team audit event inside tx.
 func (s *Service) RemoveMemberTx(ctx context.Context, tx db.Tx, in public.TeamActor, id public.UserID, action string) error {
-	if _, err := s.teams.DeleteTeamMember(ctx, tx, in.TeamID, id); err != nil {
+	if _, err := s.teamMembers.DeleteTeamMember(ctx, tx, in.TeamID, id); err != nil {
 		return err
 	}
 	return s.security.RecordTeamAudit(ctx, tx, in.TeamID, in.ActorID, action, shared.AuditTargetUser, id.String(), nil)
@@ -637,7 +617,7 @@ func (s *Service) RequireMemberPermission(ctx context.Context, tx db.Reader, in 
 	if err := s.policy.CheckMachinePermUpperBound(ctx, perm); err != nil {
 		return err
 	}
-	member, err := s.teams.GetTeamMember(ctx, tx, in.TeamID, in.ActorID)
+	member, err := s.teamMembers.GetTeamMember(ctx, tx, in.TeamID, in.ActorID)
 	if err != nil && !shared.HasCode(err, public.CodeMemberNotFound) {
 		return err
 	}
@@ -700,7 +680,7 @@ func (s *Service) transferOwnershipTx(txCtx context.Context, tx db.Tx, in public
 	var toOwnerTeamIDs []public.TeamID
 	if listErr := db.WithActorScope(txCtx, tx, in.UserID.UUID(), func(aCtx context.Context) error {
 		var qErr error
-		toOwnerTeamIDs, qErr = s.teams.ListOwnedActiveTeamIDsInTx(aCtx, tx, in.UserID, s.policy.OwnerRoles())
+		toOwnerTeamIDs, qErr = s.teamMembers.ListOwnedActiveTeamIDsInTx(aCtx, tx, in.UserID, s.policy.OwnerRoles())
 		return qErr
 	}); listErr != nil {
 		return public.TeamMember{}, listErr
@@ -711,11 +691,11 @@ func (s *Service) transferOwnershipTx(txCtx context.Context, tx db.Tx, in public
 			return ctxErr
 		}
 		var updErr error
-		owner, updErr = s.teams.UpdateTeamMemberRole(txCtx, tx, in.TeamID, promoted.UserID, promoted.Role)
+		owner, updErr = s.teamMembers.UpdateTeamMemberRole(txCtx, tx, in.TeamID, promoted.UserID, promoted.Role)
 		if updErr != nil {
 			return updErr
 		}
-		if _, demoteErr := s.teams.UpdateTeamMemberRole(txCtx, tx, in.TeamID, demoted.UserID, demoted.Role); demoteErr != nil {
+		if _, demoteErr := s.teamMembers.UpdateTeamMemberRole(txCtx, tx, in.TeamID, demoted.UserID, demoted.Role); demoteErr != nil {
 			return demoteErr
 		}
 		if s.events != nil {
@@ -733,7 +713,7 @@ func (s *Service) transferOwnershipTx(txCtx context.Context, tx db.Tx, in public
 }
 
 func (s *Service) persistAddedMember(ctx context.Context, tx db.Tx, in public.TeamMember, evt public.TeamMemberAddedV1) (public.TeamMember, error) {
-	member, err := s.teams.InsertTeamMember(ctx, tx, in)
+	member, err := s.teamMembers.InsertTeamMember(ctx, tx, in)
 	if err != nil || s.events == nil {
 		return member, err
 	}
@@ -748,7 +728,7 @@ func (s *Service) checkTeamActor(in public.TeamActor) error {
 	if in.TeamID.IsZero() || in.ActorID.IsZero() {
 		return domain.Invalid("team_id and actor_id are required")
 	}
-	if s.tx == nil || s.teams == nil {
+	if s.tx == nil || s.teams == nil || s.teamMembers == nil {
 		return shared.NotConfigured("team database ports")
 	}
 	return nil
@@ -795,7 +775,7 @@ func (s *Service) lockTeam(ctx context.Context, tx db.Tx, teamID public.TeamID) 
 }
 
 func (s *Service) loadTeamAggregate(ctx context.Context, tx db.Reader, team public.Team) (*domain.Team, error) {
-	members, err := s.teams.ListTeamMembers(ctx, tx, team.ID)
+	members, err := s.teamMembers.ListTeamMembers(ctx, tx, team.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -817,7 +797,7 @@ func (s *Service) requireOwnerPermission(ctx context.Context, tx db.Tx, in publi
 	if err := s.policy.CheckMachinePermUpperBound(ctx, perm); err != nil {
 		return err
 	}
-	member, err := s.teams.GetTeamMember(ctx, tx, in.TeamID, in.ActorID)
+	member, err := s.teamMembers.GetTeamMember(ctx, tx, in.TeamID, in.ActorID)
 	if err != nil && !shared.HasCode(err, public.CodeMemberNotFound) {
 		return err
 	}

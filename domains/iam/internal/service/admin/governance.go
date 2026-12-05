@@ -45,14 +45,14 @@ func (s *Service) CreateStaffUser(ctx context.Context, in ports.AdminCreateStaff
 		Reason:     in.Reason,
 		Metadata:   map[string]any{shared.AuditMetaRole: spec.user.Role},
 	}, func(txCtx context.Context, tx db.GlobalTx) error {
-		if lockErr := s.ceremonies.LockStaffGovernance(txCtx, tx); lockErr != nil {
+		if lockErr := s.staff.LockStaffGovernance(txCtx, tx); lockErr != nil {
 			return lockErr
 		}
 		now := s.clock.Now()
 		spec.user.CreatedAt = now
 		spec.user.UpdatedAt = now
 		var insErr error
-		created, insErr = s.ceremonies.InsertStaffUser(txCtx, tx, spec.user, spec.oidcIssuer, spec.oidcSubject)
+		created, insErr = s.staff.InsertStaffUser(txCtx, tx, spec.user, spec.oidcIssuer, spec.oidcSubject)
 		if insErr != nil {
 			return insErr
 		}
@@ -139,10 +139,10 @@ func (s *Service) RevokeStaffSessions(ctx context.Context, staffID uuid.UUID, re
 		TargetID:   public.FormatStaffID(staffID),
 		Reason:     reason,
 	}, func(txCtx context.Context, tx db.GlobalTx) error {
-		if lockErr := s.ceremonies.LockStaffGovernance(txCtx, tx); lockErr != nil {
+		if lockErr := s.staff.LockStaffGovernance(txCtx, tx); lockErr != nil {
 			return lockErr
 		}
-		target, lockErr := s.ceremonies.LockStaffUserByID(txCtx, tx, staffID)
+		target, lockErr := s.staff.LockStaffUserByID(txCtx, tx, staffID)
 		if lockErr != nil {
 			return lockErr
 		}
@@ -150,7 +150,7 @@ func (s *Service) RevokeStaffSessions(ctx context.Context, staffID uuid.UUID, re
 			return domErr
 		}
 		now := s.clock.Now()
-		digests, revErr := s.ceremonies.RevokeAllStaffSessions(txCtx, tx, staffID, now)
+		digests, revErr := s.staff.RevokeAllStaffSessions(txCtx, tx, staffID, now)
 		if revErr != nil {
 			return revErr
 		}
@@ -161,7 +161,7 @@ func (s *Service) RevokeStaffSessions(ctx context.Context, staffID uuid.UUID, re
 }
 
 func (s *Service) requireStaffGovernance(ctx context.Context) (authctx.AuthContext, int, error) {
-	if s.ceremonies == nil {
+	if s.staff == nil {
 		return authctx.AuthContext{}, 0, shared.NotConfigured("staff repository")
 	}
 	if err := authctx.AuthorizeStaff(ctx, public.PermStaffGovernanceWrite); err != nil {
@@ -235,7 +235,7 @@ func (s *Service) checkStaffRoleDominance(targetRole string, callerRank int) (in
 }
 
 func (s *Service) ensureNotLastActiveSuperadmin(ctx context.Context, tx db.GlobalTx, msg string) error {
-	activeCount, err := s.ceremonies.CountActiveStaffByRole(ctx, tx, public.StaffSuperadmin)
+	activeCount, err := s.staff.CountActiveStaffByRole(ctx, tx, public.StaffSuperadmin)
 	if err != nil {
 		return err
 	}
@@ -253,10 +253,10 @@ func (s *Service) updateStaffStatusTx(
 	staffID uuid.UUID,
 	status, reason string,
 ) (public.StaffUser, error) {
-	if err := s.ceremonies.LockStaffGovernance(txCtx, tx); err != nil {
+	if err := s.staff.LockStaffGovernance(txCtx, tx); err != nil {
 		return public.StaffUser{}, err
 	}
-	target, err := s.ceremonies.LockStaffUserByID(txCtx, tx, staffID)
+	target, err := s.staff.LockStaffUserByID(txCtx, tx, staffID)
 	if err != nil {
 		return public.StaffUser{}, err
 	}
@@ -269,12 +269,12 @@ func (s *Service) updateStaffStatusTx(
 		}
 	}
 	now := s.clock.Now()
-	updated, err := s.ceremonies.UpdateStaffUserStatus(txCtx, tx, staffID, status, now)
+	updated, err := s.staff.UpdateStaffUserStatus(txCtx, tx, staffID, status, now)
 	if err != nil {
 		return public.StaffUser{}, err
 	}
 	if status == public.StaffStatusDisabled {
-		if _, revErr := s.ceremonies.RevokeAllStaffSessions(txCtx, tx, staffID, now); revErr != nil {
+		if _, revErr := s.staff.RevokeAllStaffSessions(txCtx, tx, staffID, now); revErr != nil {
 			return public.StaffUser{}, revErr
 		}
 	}
@@ -294,10 +294,10 @@ func (s *Service) updateStaffRoleTx(
 	newRank int,
 	reason string,
 ) (public.StaffUser, error) {
-	if err := s.ceremonies.LockStaffGovernance(txCtx, tx); err != nil {
+	if err := s.staff.LockStaffGovernance(txCtx, tx); err != nil {
 		return public.StaffUser{}, err
 	}
-	target, err := s.ceremonies.LockStaffUserByID(txCtx, tx, staffID)
+	target, err := s.staff.LockStaffUserByID(txCtx, tx, staffID)
 	if err != nil {
 		return public.StaffUser{}, err
 	}
@@ -314,7 +314,7 @@ func (s *Service) updateStaffRoleTx(
 		}
 	}
 	now := s.clock.Now()
-	updated, err := s.ceremonies.UpdateStaffUserRole(txCtx, tx, staffID, role, now)
+	updated, err := s.staff.UpdateStaffUserRole(txCtx, tx, staffID, role, now)
 	if err != nil {
 		return public.StaffUser{}, err
 	}

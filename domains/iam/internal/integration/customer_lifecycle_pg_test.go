@@ -548,7 +548,7 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 		sweeper := team.New(team.Deps{
 			SystemReader: workerPool,
 			AdminReader:  adminReader,
-			Teams:        store.New().Repositories().Teams,
+			TeamPurge:    store.New().Repositories().TeamPurge,
 		})
 		beforeDue, _, _, scanBeforeErr := sweeper.ScanExpiredPendingDeletionTeams(ctx, time.Now().UTC(), ports.TeamPurgeCursor{}, 10)
 		okResult(t, scanBeforeErr)

@@ -18,6 +18,7 @@ import (
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
+	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
@@ -25,12 +26,7 @@ import (
 )
 
 const (
-	defaultLoginPath             = "/login"
-	defaultMFAPath               = "/login/mfa"
-	defaultWaitlistPath          = "/waitlist"
-	defaultDeviceVerifyPath      = "/device"
-	defaultEmailChangeResultPath = "/settings/email-change"
-	defaultMFATicketTTL          = 5 * time.Minute
+	defaultMFATicketTTL = time.Duration(shared.DefaultFactorChallengeTTLMinutes) * time.Minute
 
 	serviceNameAuth       = "AuthService"
 	serviceNameAccount    = "AccountService"
@@ -323,28 +319,28 @@ func (o Options) loginPath() string {
 	if v := strings.TrimSpace(o.LoginPath); v != "" {
 		return v
 	}
-	return defaultLoginPath
+	return shared.DefaultLoginPath
 }
 
 func (o Options) mfaPath() string {
 	if v := strings.TrimSpace(o.MFAPath); v != "" {
 		return v
 	}
-	return defaultMFAPath
+	return shared.DefaultMFAPath
 }
 
 func (o Options) waitlistPath() string {
 	if v := strings.TrimSpace(o.WaitlistPath); v != "" {
 		return v
 	}
-	return defaultWaitlistPath
+	return shared.DefaultWaitlistPath
 }
 
 func (o Options) deviceVerifyPath() string {
 	if v := strings.TrimSpace(o.DeviceVerifyPath); v != "" {
 		return v
 	}
-	return defaultDeviceVerifyPath
+	return shared.DefaultDeviceVerifyPath
 }
 
 func (o Options) emailChangeCancelPath() string {
@@ -358,7 +354,7 @@ func (o Options) emailChangeResultPath() string {
 	if v := strings.TrimSpace(o.EmailChangeResultPath); v != "" {
 		return v
 	}
-	return defaultEmailChangeResultPath
+	return shared.DefaultEmailChangeResultPath
 }
 
 func mergeOrigins(groups ...[]string) []string {

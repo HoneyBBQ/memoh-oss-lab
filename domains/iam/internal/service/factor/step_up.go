@@ -76,29 +76,7 @@ func (s *Service) verifyStepUp(ctx context.Context, actor public.SessionActor, p
 	var denied bool
 	err := s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, session public.Session) error {
 		denied = false
-		keys, factor, facErr := s.customerFactors(txCtx, tx, user.ID)
-		if facErr != nil {
-			return facErr
-		}
-		now := s.clock.Now()
-		if proof.TOTPCode != "" {
-			return s.verifyStepUpTOTP(txCtx, tx, factor, session.ID, proof.TOTPCode, now)
-		}
-		if len(keys) > 0 || factor.VerifiedAt != nil {
-			return apperr.New(apperr.KindPermissionDenied, public.CodeStepUpRequired, "step-up requires a passkey or verified TOTP")
-		}
-		if !s.sessions.EmailLoginAvailable(user) {
-			return shared.NotConfigured("email step-up verification")
-		}
-		ok, verErr := s.verifyStepUpEmail(txCtx, tx, user, session, proof, now)
-		if verErr != nil {
-			return verErr
-		}
-		denied = !ok
-		if denied {
-			return nil
-		}
-		return s.credentials.VerifySessionStepUp(txCtx, tx, session.ID, shared.AAL1, now)
+		return s.verifyStepUpTx(txCtx, tx, user, session, proof, &denied)
 	})
 	if err == nil && denied {
 		return domain.OTPInvalid()
@@ -106,9 +84,45 @@ func (s *Service) verifyStepUp(ctx context.Context, actor public.SessionActor, p
 	return err
 }
 
+func (s *Service) verifyStepUpTx(
+	txCtx context.Context,
+	tx db.GlobalTx,
+	user public.User,
+	session public.Session,
+	proof public.StepUpProof,
+	denied *bool,
+) error {
+	keys, factor, facErr := s.customerFactors(txCtx, tx, user.ID)
+	if facErr != nil {
+		return facErr
+	}
+	now := s.clock.Now()
+	if proof.TOTPCode != "" {
+		return s.verifyStepUpTOTP(txCtx, tx, factor, session.ID, proof.TOTPCode, now)
+	}
+	if len(keys) > 0 || factor.VerifiedAt != nil {
+		return apperr.New(apperr.KindPermissionDenied, public.CodeStepUpRequired, "step-up requires a passkey or verified TOTP")
+	}
+	if !s.sessions.EmailLoginAvailable(user) {
+		return shared.NotConfigured("email step-up verification")
+	}
+	ok, verErr := s.verifyStepUpEmail(txCtx, tx, user, session, proof, now)
+	if verErr != nil {
+		return verErr
+	}
+	*denied = !ok
+	if *denied {
+		return nil
+	}
+	if s.sessionRepo == nil {
+		return shared.NotConfigured("session repository")
+	}
+	return s.sessionRepo.VerifySessionStepUp(txCtx, tx, session.ID, shared.AAL1, now)
+}
+
 // RequireStepUp locks the live session and checks its current assurance timestamp.
 func (s *Service) RequireStepUp(ctx context.Context, tx db.GlobalTx, sessionID uuid.UUID) error {
-	if s.credentials == nil {
+	if s.sessionRepo == nil {
 		return shared.NotConfigured("factor database ports")
 	}
 	session, err := s.sessions.LockLiveSession(ctx, tx, sessionID)
@@ -129,11 +143,17 @@ func (s *Service) verifyStepUpTOTP(ctx context.Context, tx db.GlobalTx, factor p
 	if !ok {
 		return domain.OTPInvalid()
 	}
-	return s.credentials.VerifySessionStepUp(ctx, tx, sessionID, shared.AAL2, now)
+	if s.sessionRepo == nil {
+		return shared.NotConfigured("session repository")
+	}
+	return s.sessionRepo.VerifySessionStepUp(ctx, tx, sessionID, shared.AAL2, now)
 }
 
 func (s *Service) verifyStepUpEmail(ctx context.Context, tx db.GlobalTx, user public.User, session public.Session, proof public.StepUpProof, now time.Time) (bool, error) {
-	row, err := s.ceremonies.LockStepUpOTP(ctx, tx, proof.ChallengeID)
+	if s.otp == nil {
+		return false, shared.NotConfigured("OTP repository")
+	}
+	row, err := s.otp.LockStepUpOTP(ctx, tx, proof.ChallengeID)
 	if shared.HasCode(err, public.CodeOTPChallengeNotFound) {
 		return false, domain.OTPInvalid()
 	}
@@ -146,7 +166,7 @@ func (s *Service) verifyStepUpEmail(ctx context.Context, tx db.GlobalTx, user pu
 	}
 	digest := s.stepUpHMAC(row.ID, session.ID, user.EmailNormalized, proof.OTPCode)
 	ok := len(proof.OTPCode) == stepUpCodeDigits && crypto.ConstantTimeEqual(row.CodeHMAC, digest)
-	updated, err := s.ceremonies.AttemptOrConsumeOTPChallenge(ctx, tx, row.ID, now, ok)
+	updated, err := s.otp.AttemptOrConsumeOTPChallenge(ctx, tx, row.ID, now, ok)
 	return ok && updated, err
 }
 
@@ -227,7 +247,10 @@ func (s *Service) issueEmailStepUpTx(
 	if aggErr != nil {
 		return aggErr
 	}
-	if createErr := s.ceremonies.CreateOTPChallenge(txCtx, tx, otpAgg.Record); createErr != nil {
+	if s.otp == nil {
+		return shared.NotConfigured("OTP repository")
+	}
+	if createErr := s.otp.CreateOTPChallenge(txCtx, tx, otpAgg.Record); createErr != nil {
 		return createErr
 	}
 	if enqErr := s.mailer.EnqueueInTx(txCtx, tx, notif.CriticalMessage{

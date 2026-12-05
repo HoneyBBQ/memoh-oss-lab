@@ -10,7 +10,7 @@ import (
 	"github.com/pquerna/otp/totp"
 	"go.opentelemetry.io/otel/attribute"
 
-	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
+	"github.com/felinics/memoh/v2/domains/iam/internal/iamtest"
 	"github.com/felinics/memoh/v2/domains/iam/internal/metrics"
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/factor"
@@ -27,225 +27,24 @@ import (
 	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
-type fakeFactorUsers struct {
-	ports.UserRepository
-	user          public.User
-	passkeys      []ports.Passkey
-	totp          ports.TOTPFactor
-	recoveryCodes []ports.RecoveryCode
-}
-
-type fakeFactorTeams struct {
-	ports.TeamRepository
-}
-
-type fakeFactorCreds struct {
-	ports.CredentialRepository
-	session public.Session
-}
-
-type fakeFactorCeremonies struct {
-	ports.CeremonyRepository
-	mfaByDigest        map[[32]byte]domain.MFAChallengeRecord
-	oauthLinks         []ports.OAuthIdentity
-	challengeUserID    uuid.UUID
-	challengeExpiresAt time.Time
-}
-
-type memPendingOAuthLinks struct {
-	items map[[32]byte]ports.PendingOAuthLink
-}
-
-type stubRegWebAuthn struct {
-	ports.WebAuthnProvider
-	result ports.WebAuthnRegistrationResult
-}
-
-func (s stubRegWebAuthn) FinishRegistration(public.User, []ports.Passkey, []byte, *uuid.UUID, string) (ports.WebAuthnRegistrationResult, error) {
-	return s.result, nil
-}
-
-func (f *fakeFactorUsers) LockCustomer(context.Context, db.WriteTx, public.UserID) (public.User, error) {
-	return f.user, nil
-}
-
-func (f *fakeFactorUsers) ListPasskeys(context.Context, db.GlobalTx, public.UserID) ([]ports.Passkey, error) {
-	return f.passkeys, nil
-}
-
-func (f *fakeFactorUsers) GetTOTPFactor(context.Context, db.GlobalTx, public.UserID) (ports.TOTPFactor, error) {
-	return f.totp, nil
-}
-
-func (f *fakeFactorUsers) UpsertPendingTOTP(_ context.Context, _ db.GlobalTx, fac ports.TOTPFactor) error {
-	f.totp = fac
-	return nil
-}
-
-func (f *fakeFactorUsers) RecordTOTPStep(_ context.Context, _ db.GlobalTx, _ public.UserID, step int64, at time.Time) error {
-	f.totp.LastUsedStep = step
-	f.totp.VerifiedAt = &at
-	f.totp.UpdatedAt = at
-	return nil
-}
-
-func (f *fakeFactorUsers) GetMFAStatus(context.Context, db.GlobalTx, public.UserID) (public.MFAStatus, error) {
-	return public.MFAStatus{
-		TOTPEnabled:            f.totp.VerifiedAt != nil,
-		PasskeyCount:           int32(len(f.passkeys)),
-		RecoveryCodesRemaining: int32(len(f.recoveryCodes)),
-	}, nil
-}
-
-func (f *fakeFactorUsers) DeleteRecoveryCodes(context.Context, db.GlobalTx, public.UserID, bool) error {
-	f.recoveryCodes = nil
-	return nil
-}
-
-func (f *fakeFactorUsers) InsertRecoveryCode(_ context.Context, _ db.GlobalTx, _ public.UserID, c ports.RecoveryCode, _ time.Time) error {
-	f.recoveryCodes = append(f.recoveryCodes, c)
-	return nil
-}
-
-func (f *fakeFactorUsers) ListUnusedRecoveryCodes(context.Context, db.GlobalTx, public.UserID) ([]ports.RecoveryCode, error) {
-	return append([]ports.RecoveryCode(nil), f.recoveryCodes...), nil
-}
-
-func (f *fakeFactorUsers) UseRecoveryCode(_ context.Context, _ db.GlobalTx, id uuid.UUID, _ time.Time) error {
-	for i, c := range f.recoveryCodes {
-		if c.ID == id {
-			f.recoveryCodes = append(f.recoveryCodes[:i], f.recoveryCodes[i+1:]...)
-			return nil
-		}
-	}
-	return nil
-}
-
-func (f *fakeFactorUsers) InsertPasskey(_ context.Context, _ db.GlobalTx, key ports.Passkey) (public.Passkey, error) {
-	f.passkeys = append(f.passkeys, key)
-	return key.Passkey, nil
-}
-
-func (f *fakeFactorUsers) InsertAuthSecurityEvent(context.Context, db.GlobalExec, ports.AuthSecurityEvent) error {
-	return nil
-}
-
-func (fakeFactorTeams) ListUserMemberships(context.Context, db.GlobalReader, public.UserID, []string) ([]public.Membership, error) {
-	return nil, nil
-}
-
-func (f *fakeFactorCreds) LockCustomerSession(context.Context, db.GlobalTx, uuid.UUID) (public.Session, error) {
-	return f.session, nil
-}
-
-func (f *fakeFactorCreds) CreateSession(_ context.Context, _ db.GlobalExec, s public.Session, _ []byte) (public.Session, error) {
-	return s, nil
-}
-
-func (f *fakeFactorCreds) VerifySessionStepUp(context.Context, db.GlobalTx, uuid.UUID, string, time.Time) error {
-	return nil
-}
-
-func (f *fakeFactorCeremonies) LockWebAuthnChallenge(_ context.Context, _ db.GlobalTx, id uuid.UUID, purpose string) (ports.WebAuthnChallenge, error) {
-	return ports.WebAuthnChallenge{
-		ID:          id,
-		Purpose:     purpose,
-		UserID:      new(f.challengeUserID),
-		SessionJSON: []byte(`{}`),
-		ExpiresAt:   f.challengeExpiresAt,
-	}, nil
-}
-
-func (f *fakeFactorCeremonies) ConsumeWebAuthnChallenge(context.Context, db.GlobalTx, uuid.UUID, time.Time) error {
-	return nil
-}
-
-func (f *fakeFactorCeremonies) CreateMFAChallenge(_ context.Context, _ db.GlobalTx, c domain.MFAChallengeRecord, digest []byte) error {
-	if f.mfaByDigest == nil {
-		f.mfaByDigest = make(map[[32]byte]domain.MFAChallengeRecord)
-	}
-	f.mfaByDigest[[32]byte(digest)] = c
-	return nil
-}
-
-func (f *fakeFactorCeremonies) LockMFAChallenge(_ context.Context, _ db.GlobalTx, digest []byte) (domain.MFAChallengeRecord, error) {
-	c, ok := f.mfaByDigest[[32]byte(digest)]
-	if !ok {
-		return domain.MFAChallengeRecord{}, apperr.New(apperr.KindUnauthenticated, public.CodeMFAInvalid, "invalid")
-	}
-	return c, nil
-}
-
-func (f *fakeFactorCeremonies) AttemptOrConsumeMFAChallenge(_ context.Context, _ db.GlobalTx, id uuid.UUID, at time.Time, consume bool) error {
-	for k, c := range f.mfaByDigest {
-		if c.ID == id {
-			if consume {
-				c.ConsumedAt = &at
-			} else {
-				c.Attempts++
-			}
-			f.mfaByDigest[k] = c
-		}
-	}
-	return nil
-}
-
-func (f *fakeFactorCeremonies) LockOAuthSubject(context.Context, db.WriteTx, string, string) error {
-	return nil
-}
-
-func (f *fakeFactorCeremonies) FindOAuthIdentity(_ context.Context, _ db.GlobalReader, provider, subject string) (ports.OAuthIdentity, error) {
-	for _, l := range f.oauthLinks {
-		if l.Provider == provider && l.Subject == subject {
-			return l, nil
-		}
-	}
-	return ports.OAuthIdentity{}, apperr.New(apperr.KindNotFound, public.CodeOAuthIdentityNotFound, "not found")
-}
-
-func (f *fakeFactorCeremonies) CreateOAuthIdentity(_ context.Context, _ db.GlobalExec, link ports.OAuthIdentity) error {
-	f.oauthLinks = append(f.oauthLinks, link)
-	return nil
-}
-
-func (f *fakeFactorCeremonies) RecordOAuthUse(context.Context, db.GlobalExec, uuid.UUID, public.UserID, time.Time) error {
-	return nil
-}
-
-func (m *memPendingOAuthLinks) Save(_ context.Context, digest []byte, link ports.PendingOAuthLink, _ time.Duration) error {
-	if m.items == nil {
-		m.items = make(map[[32]byte]ports.PendingOAuthLink)
-	}
-	m.items[[32]byte(digest)] = link
-	return nil
-}
-
-func (m *memPendingOAuthLinks) Load(_ context.Context, digest []byte) (ports.PendingOAuthLink, bool, error) {
-	v, ok := m.items[[32]byte(digest)]
-	return v, ok, nil
-}
-
-func (m *memPendingOAuthLinks) Delete(_ context.Context, digest []byte) {
-	delete(m.items, [32]byte(digest))
-}
-
 func TestUnifiedPasskeyMFARecoveryDeferredOAuthLinkAndRateLimit(t *testing.T) {
 	t.Parallel()
 
-	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	userID := public.NewUserID()
-	sessID := uuid.NewV4()
-	user := public.User{ID: userID, Email: "passkey-only@example.com", EmailNormalized: "passkey-only@example.com", Status: public.UserActive, Locale: "en-US"}
+	now := iamtest.DefaultNow()
+	user := iamtest.NewTestUser(func(u *public.User) {
+		u.Email, u.EmailNormalized = "passkey-only@example.com", "passkey-only@example.com"
+	})
+	sess := iamtest.NewTestSession(user.ID, func(s *public.Session) {
+		s.ExpiresAt = now.Add(time.Hour)
+		s.StepUpVerifiedAt = &now
+	})
 
 	// Pure-Passkey user (NO TOTP!) to verify P0-14 unified MFA + recovery codes + deferred OAuth auto-link.
-	users := &fakeFactorUsers{
-		user:     user,
-		passkeys: []ports.Passkey{{ID: uuid.NewV7(), UserID: userID}},
-	}
-	creds := &fakeFactorCreds{
-		session: public.Session{ID: sessID, UserID: userID, ExpiresAt: now.Add(time.Hour), StepUpVerifiedAt: &now},
-	}
-	ceremonies := &fakeFactorCeremonies{}
+	st := iamtest.NewMemStore()
+	st.Users.Seed(user)
+	st.Passkeys.Seed(ports.Passkey{ID: uuid.NewV7(), UserID: user.ID})
+	st.Sessions.Seed(sess)
+
 	pub := &eventstest.FakePublisher{}
 	limiter := redistest.NewFakeRateLimiter(true)
 	clock := shared.NewClock(func() time.Time { return now })
@@ -255,28 +54,30 @@ func TestUnifiedPasskeyMFARecoveryDeferredOAuthLinkAndRateLimit(t *testing.T) {
 		SessionTTL:         time.Hour,
 		FactorChallengeTTL: 5 * time.Minute,
 	}
-	security := shared.NewSecurityRecorder(users, pub, pub, nil, nil, clock)
+	security := shared.NewSecurityRecorder(st.SecurityEvents, pub, pub, nil, nil, clock)
 	rates := shared.NewRateGuard(limiter, nil, shared.RateLimitSettings{PublicPerIP: 10})
 	globalTx := &dbtest.FakeGlobalTransactor{}
-	sessions := shared.NewSessionHelper(globalTx, ports.Repositories{
-		Users: users, Teams: fakeFactorTeams{}, Credentials: creds, Ceremonies: ceremonies,
-	}, security, nil, rates, clock, settings)
-	pendingStore := &memPendingOAuthLinks{}
+	sessions := shared.NewSessionHelper(globalTx, st.Repositories(), security, nil, rates, clock, settings)
+	pendingStore := iamtest.NewMemPendingOAuthLinks()
 
 	svc := factor.New(factor.Deps{
-		Users:             users,
-		Credentials:       creds,
-		Ceremonies:        ceremonies,
-		PendingOAuthLinks: pendingStore,
-		Sessions:          sessions,
-		Security:          security,
-		Rates:             rates,
-		Clock:             clock,
-		Settings:          settings,
+		Passkeys:           st.Passkeys,
+		MFA:                st.MFA,
+		SessionRepo:        st.Sessions,
+		OTP:                st.OTP,
+		WebAuthnChallenges: st.WebAuthnChallenges,
+		MFAChallenges:      st.MFAChallenges,
+		OAuth:              st.OAuth,
+		PendingOAuthLinks:  pendingStore,
+		Sessions:           sessions,
+		Security:           security,
+		Rates:              rates,
+		Clock:              clock,
+		Settings:           settings,
 	})
 
 	// 1. P0-14: Pure-Passkey user CAN generate recovery codes (not blocked by TOTP-only check!).
-	codes, err := svc.RegenerateRecoveryCodes(t.Context(), public.SessionActor{UserID: userID, SessionID: sessID})
+	codes, err := svc.RegenerateRecoveryCodes(t.Context(), public.SessionActor{UserID: user.ID, SessionID: sess.ID})
 	if err != nil || len(codes) == 0 {
 		t.Fatalf("P0-14: pure-Passkey user RegenerateRecoveryCodes failed: len=%d err=%v", len(codes), err)
 	}
@@ -296,7 +97,7 @@ func TestUnifiedPasskeyMFARecoveryDeferredOAuthLinkAndRateLimit(t *testing.T) {
 
 	// 3. P0-14: Save deferred OAuth link outside DB tx; link must NOT exist before MFA passes!
 	if saveErr := svc.SavePendingOAuthLink(t.Context(), mfaRes.MFATicket, ports.PendingOAuthLink{
-		UserID:        userID,
+		UserID:        user.ID,
 		Provider:      "google",
 		Subject:       "sub-123",
 		ProviderEmail: user.EmailNormalized,
@@ -304,7 +105,7 @@ func TestUnifiedPasskeyMFARecoveryDeferredOAuthLinkAndRateLimit(t *testing.T) {
 	}); saveErr != nil {
 		t.Fatalf("SavePendingOAuthLink failed: %v", saveErr)
 	}
-	if len(ceremonies.oauthLinks) != 0 {
+	if len(st.OAuth.Links()) != 0 {
 		t.Fatal("P0-14: OAuth identity must NOT be persisted before MFA passes")
 	}
 
@@ -316,8 +117,9 @@ func TestUnifiedPasskeyMFARecoveryDeferredOAuthLinkAndRateLimit(t *testing.T) {
 	if err != nil || loginRes.Outcome != public.LoginAuthenticated {
 		t.Fatalf("P0-14: VerifyMFAChallenge with recovery code on pure-Passkey user failed: res=%+v err=%v", loginRes, err)
 	}
-	if len(ceremonies.oauthLinks) != 1 || ceremonies.oauthLinks[0].Subject != "sub-123" {
-		t.Fatalf("P0-14: expected deferred OAuth link to be persisted upon MFA pass, got %+v", ceremonies.oauthLinks)
+	links := st.OAuth.Links()
+	if len(links) != 1 || links[0].Subject != "sub-123" {
+		t.Fatalf("P0-14: expected deferred OAuth link to be persisted upon MFA pass, got %+v", links)
 	}
 	alertFound := false
 	for _, env := range pub.Events {
@@ -342,19 +144,23 @@ func TestFinishPasskeyRegistrationRecordsCOSEAlgorithmMetric(t *testing.T) {
 
 	prov := telemetrytest.NewProviders(t)
 
-	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	userID := public.NewUserID()
-	sessID := uuid.NewV4()
-	user := public.User{ID: userID, Email: "pqc-passkey@example.com", EmailNormalized: "pqc-passkey@example.com", Status: public.UserActive, Locale: "en-US"}
+	now := iamtest.DefaultNow()
+	user := iamtest.NewTestUser(func(u *public.User) {
+		u.Email, u.EmailNormalized = "pqc-passkey@example.com", "pqc-passkey@example.com"
+	})
+	sess := iamtest.NewTestSession(user.ID, func(s *public.Session) {
+		s.CreatedAt = now
+		s.ExpiresAt = now.Add(time.Hour)
+	})
 
-	users := &fakeFactorUsers{user: user}
-	creds := &fakeFactorCreds{
-		session: public.Session{ID: sessID, UserID: userID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
-	}
-	ceremonies := &fakeFactorCeremonies{
-		challengeUserID:    userID.UUID(),
-		challengeExpiresAt: now.Add(5 * time.Minute),
-	}
+	st := iamtest.NewMemStore()
+	st.Users.Seed(user)
+	st.Sessions.Seed(sess)
+	st.WebAuthnChallenges.SetFallback(ports.WebAuthnChallenge{
+		UserID:    new(user.ID.UUID()),
+		ExpiresAt: now.Add(5 * time.Minute),
+	})
+
 	pub := &eventstest.FakePublisher{}
 	clock := shared.NewClock(func() time.Time { return now })
 	rec := metrics.New(prov.MeterProvider, nil, nil, nil)
@@ -363,17 +169,16 @@ func TestFinishPasskeyRegistrationRecordsCOSEAlgorithmMetric(t *testing.T) {
 		FirstFactorWindow:  15 * time.Minute,
 		FactorChallengeTTL: 5 * time.Minute,
 	}
-	security := shared.NewSecurityRecorder(users, pub, pub, nil, rec, clock)
+	security := shared.NewSecurityRecorder(st.SecurityEvents, pub, pub, nil, rec, clock)
 	globalTx := &dbtest.FakeGlobalTransactor{}
-	sessions := shared.NewSessionHelper(globalTx, ports.Repositories{
-		Users: users, Teams: fakeFactorTeams{}, Credentials: creds, Ceremonies: ceremonies,
-	}, security, nil, nil, clock, settings)
+	sessions := shared.NewSessionHelper(globalTx, st.Repositories(), security, nil, nil, clock, settings)
 
 	svc := factor.New(factor.Deps{
-		Users:       users,
-		Credentials: creds,
-		Ceremonies:  ceremonies,
-		WebAuthn: stubRegWebAuthn{result: ports.WebAuthnRegistrationResult{
+		Passkeys:           st.Passkeys,
+		MFA:                st.MFA,
+		SessionRepo:        st.Sessions,
+		WebAuthnChallenges: st.WebAuthnChallenges,
+		WebAuthn: &iamtest.FakeWebAuthnProvider{RegistrationResult: ports.WebAuthnRegistrationResult{
 			CredentialID:    []byte("cred-1"),
 			PublicKey:       []byte("pk-1"),
 			COSEAlgorithm:   "ML-DSA-87",
@@ -388,7 +193,7 @@ func TestFinishPasskeyRegistrationRecordsCOSEAlgorithmMetric(t *testing.T) {
 
 	if _, err := svc.FinishPasskeyRegistration(
 		t.Context(),
-		public.SessionActor{UserID: userID, SessionID: sessID},
+		public.SessionActor{UserID: user.ID, SessionID: sess.ID},
 		uuid.NewV4(),
 		"YubiKey PQC",
 		"{}",
@@ -405,15 +210,18 @@ func TestTOTPEnrollmentUsesKeyringAndSurvivesKeyRotation(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	userID := public.NewUserID()
-	sessID := uuid.NewV4()
-	user := public.User{ID: userID, Email: "totp-rotate@example.com", EmailNormalized: "totp-rotate@example.com", Status: public.UserActive, Locale: "en-US"}
+	user := iamtest.NewTestUser(func(u *public.User) {
+		u.Email, u.EmailNormalized = "totp-rotate@example.com", "totp-rotate@example.com"
+	})
+	sess := iamtest.NewTestSession(user.ID, func(s *public.Session) {
+		s.CreatedAt = now
+		s.ExpiresAt = now.Add(time.Hour)
+	})
 
-	users := &fakeFactorUsers{user: user}
-	creds := &fakeFactorCreds{
-		session: public.Session{ID: sessID, UserID: userID, CreatedAt: now, ExpiresAt: now.Add(time.Hour)},
-	}
-	ceremonies := &fakeFactorCeremonies{}
+	st := iamtest.NewMemStore()
+	st.Users.Seed(user)
+	st.Sessions.Seed(sess)
+
 	pub := &eventstest.FakePublisher{}
 	clock := shared.NewClock(func() time.Time { return now })
 	limiter := redistest.NewFakeRateLimiter(true)
@@ -440,24 +248,23 @@ func TestTOTPEnrollmentUsesKeyringAndSurvivesKeyRotation(t *testing.T) {
 			StepUpWindow:      5 * time.Minute,
 			FirstFactorWindow: 15 * time.Minute,
 		}
-		security := shared.NewSecurityRecorder(users, pub, pub, nil, nil, clock)
-		sessions := shared.NewSessionHelper(globalTx, ports.Repositories{
-			Users: users, Teams: fakeFactorTeams{}, Credentials: creds, Ceremonies: ceremonies,
-		}, security, nil, rates, clock, settings)
+		security := shared.NewSecurityRecorder(st.SecurityEvents, pub, pub, nil, nil, clock)
+		sessions := shared.NewSessionHelper(globalTx, st.Repositories(), security, nil, rates, clock, settings)
 		return factor.New(factor.Deps{
-			Users: users, Credentials: creds, Ceremonies: ceremonies,
+			Passkeys: st.Passkeys, MFA: st.MFA, SessionRepo: st.Sessions,
 			Sessions: sessions, Security: security, Rates: rates, Clock: clock, Settings: settings,
 		})
 	}
 
 	// Enroll under v1 keyring.
 	enrollSvc := buildSvc(krV1, config.NewSecret(keyV1))
-	enrolled, err := enrollSvc.BeginTOTPEnrollment(t.Context(), public.SessionActor{UserID: userID, SessionID: sessID})
+	enrolled, err := enrollSvc.BeginTOTPEnrollment(t.Context(), public.SessionActor{UserID: user.ID, SessionID: sess.ID})
 	if err != nil {
 		t.Fatalf("BeginTOTPEnrollment failed: %v", err)
 	}
+	totpFac, _ := st.MFA.TOTP(user.ID)
 	var env kcrypto.SealedEnvelope
-	if unmarshalErr := json.Unmarshal(users.totp.SecretCiphertext, &env); unmarshalErr != nil || env.V != 1 || env.Kid != "v1" {
+	if unmarshalErr := json.Unmarshal(totpFac.SecretCiphertext, &env); unmarshalErr != nil || env.V != 1 || env.Kid != "v1" {
 		t.Fatalf("expected stored TOTP ciphertext to be SealedEnvelope kid=v1, got env=%+v err=%v", env, unmarshalErr)
 	}
 
@@ -467,7 +274,7 @@ func TestTOTPEnrollmentUsesKeyringAndSurvivesKeyRotation(t *testing.T) {
 		t.Fatalf("totp.GenerateCode: %v", err)
 	}
 	rotatedSvc := buildSvc(krV2, config.NewSecret(keyV2), config.NewSecret(keyV1))
-	codes, err := rotatedSvc.ConfirmTOTPEnrollment(t.Context(), public.SessionActor{UserID: userID, SessionID: sessID}, code)
+	codes, err := rotatedSvc.ConfirmTOTPEnrollment(t.Context(), public.SessionActor{UserID: user.ID, SessionID: sess.ID}, code)
 	if err != nil || len(codes) == 0 {
 		t.Fatalf("ConfirmTOTPEnrollment after key rotation failed: codes=%d err=%v", len(codes), err)
 	}

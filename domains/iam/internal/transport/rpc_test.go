@@ -19,10 +19,8 @@ import (
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/authz/v1/iamauthzv1connect"
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
-	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/internal/transport"
 	"github.com/felinics/memoh/v2/domains/iam/public"
-	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/authctx/authctxtest"
 	"github.com/felinics/memoh/v2/kernel/config"
@@ -32,395 +30,18 @@ import (
 	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
-type stubLoginIdentity struct {
-	transport.AuthIdentityService
-	login public.LoginResult
-}
-
-type stubIAMTransport struct {
-	transport.AuthIdentityService
-	transport.AuthFactorService
-	transport.AuthFederationService
-	transport.AccountIdentityService
-	transport.AccountFactorService
-	transport.AccountFederationService
-	transport.TeamService
-	transport.CredentialService
-	transport.AdminAccountService
-	transport.AdminAuthService
-	transport.AdminStaffService
-	transport.StaffAuthService
-	transport.AdminTeamService
-	transport.AuthzService
-
-	users           []public.User
-	teams           map[public.TeamID]public.Team
-	staffUsers      []public.StaffUser
-	stepUpExpiresAt *time.Time
-	pendingChange   *public.PendingEmailChange
-	abortedChange   bool
-	resentInviteID  uuid.UUID
-	declinedToken   string
-	lastMyStatuses  []public.TeamStatus
-	lastMembersIn   public.ListTeamMembersInput
-	lastInvitesIn   public.ListTeamInvitationsInput
-	lastTeamKeysIn  public.ListTeamAPIKeysInput
-	lastPATsIn      public.ListPersonalAccessTokensInput
-	lastListUsersIn ports.AdminListUsersInput
-	lastGetUserIn   ports.AdminGetUserInput
-	lastListTeamsIn ports.AdminListTeamsInput
-	lastListStaffIn ports.AdminListStaffUsersInput
-	lastCreateStaff ports.AdminCreateStaffUserInput
-	lastStaffStatus struct {
-		id     uuid.UUID
-		status string
-		reason string
-	}
-	lastStaffRole struct {
-		id     uuid.UUID
-		role   string
-		reason string
-	}
-	lastRevokedStaff uuid.UUID
-	breakGlassResult public.StaffLogin
-	waitlistDecider  uuid.UUID
-}
-
-func (s *stubIAMTransport) CreateTeam(_ context.Context, in public.CreateTeamInput) (public.Membership, error) {
-	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
-	tm := public.Team{
-		ID:          public.NewTeamID(),
-		Slug:        in.Slug,
-		DisplayName: in.DisplayName,
-		CreatedBy:   in.OwnerID,
-		Status:      public.TeamActive,
-		CreatedAt:   now,
-	}
-	s.teams[tm.ID] = tm
-	return public.Membership{
-		Team: tm,
-		Member: public.TeamMember{
-			TeamID:   tm.ID,
-			UserID:   in.OwnerID,
-			Role:     public.RoleOwner,
-			JoinedAt: now,
-		},
-	}, nil
-}
-
-func (s *stubIAMTransport) GetCurrentTeam(_ context.Context, teamID public.TeamID) (public.Team, public.Role, error) {
-	tm, ok := s.teams[teamID]
-	if !ok {
-		return public.Team{}, "", apperr.New(apperr.KindNotFound, public.CodeTeamNotFound, "team not found")
-	}
-	return tm, public.RoleOwner, nil
-}
-
-func (s *stubIAMTransport) ListMyTeams(_ context.Context, actor public.UserID, statuses []public.TeamStatus) ([]public.Membership, error) {
-	s.lastMyStatuses = statuses
-	out := make([]public.Membership, 0, len(s.teams))
-	for _, tm := range s.teams {
-		out = append(out, public.Membership{
-			Team:   tm,
-			Member: public.TeamMember{TeamID: tm.ID, UserID: actor, Role: public.RoleOwner, JoinedAt: tm.CreatedAt},
-		})
-	}
-	return out, nil
-}
-
-func (s *stubIAMTransport) UpdateTeam(_ context.Context, in public.UpdateTeamInput) (public.Team, error) {
-	tm, ok := s.teams[in.TeamID]
-	if !ok {
-		return public.Team{}, apperr.New(apperr.KindNotFound, public.CodeTeamNotFound, "team not found")
-	}
-	if in.DisplayName != nil {
-		tm.DisplayName = *in.DisplayName
-	}
-	if in.Slug != nil {
-		tm.Slug = *in.Slug
-	}
-	s.teams[in.TeamID] = tm
-	return tm, nil
-}
-
-func (s *stubIAMTransport) ListTeamMembers(_ context.Context, in public.ListTeamMembersInput) (public.ListTeamMembersResult, error) {
-	s.lastMembersIn = in
-	return public.ListTeamMembersResult{
-		Items: []public.TeamMember{{
-			TeamID: in.TeamID, UserID: in.ActorID, Role: public.RoleOwner,
-			JoinedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
-			Email:    "ada@memoh.ai", DisplayName: "Ada Lovelace", UserStatus: public.UserActive,
-		}},
-		NextPageToken: "next-members",
-	}, nil
-}
-
-func (s *stubIAMTransport) ResendInvitation(_ context.Context, in public.ResendInvitationInput) (public.TeamInvitation, error) {
-	s.resentInviteID = in.InvitationID
-	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
-	return public.TeamInvitation{
-		ID: in.InvitationID, TeamID: in.TeamID, EmailNormalized: "guest@example.com", Role: public.RoleMember,
-		InvitedByUserID: in.ActorID, Status: public.InvitationPending,
-		ExpiresAt: now.Add(7 * 24 * time.Hour), CreatedAt: now,
-	}, nil
-}
-
-func (s *stubIAMTransport) ListInvitations(_ context.Context, in public.ListTeamInvitationsInput) (public.ListTeamInvitationsResult, error) {
-	s.lastInvitesIn = in
-	return public.ListTeamInvitationsResult{
-		Items: []public.TeamInvitation{{
-			ID: uuid.NewV7(), TeamID: in.TeamID, EmailNormalized: "guest@example.com", Role: public.RoleMember,
-			InvitedByUserID: in.ActorID, Status: public.InvitationPending,
-			ExpiresAt: time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC), CreatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
-		}},
-		NextPageToken: "next-invites",
-	}, nil
-}
-
-func (s *stubIAMTransport) InspectInvitation(_ context.Context, in public.InspectInvitationInput) (public.InvitationPreview, error) {
-	if in.Token == "bad" {
-		return public.InvitationPreview{}, apperr.New(apperr.KindNotFound, public.CodeInviteNotFound, "invitation not found")
-	}
-	return public.InvitationPreview{
-		TeamName:    "Ada Labs",
-		TeamSlug:    "ada-labs",
-		Role:        public.RoleMember,
-		MaskedEmail: "b***@example.com",
-		Status:      public.InvitationPending,
-		ExpiresAt:   time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC),
-	}, nil
-}
-
-func (s *stubIAMTransport) DeclineInvitation(_ context.Context, in public.RespondInvitationInput) error {
-	s.declinedToken = in.Token
-	return nil
-}
-
-func (s *stubIAMTransport) ListTeamAPIKeys(_ context.Context, in public.ListTeamAPIKeysInput) (public.ListTeamAPIKeysResult, error) {
-	s.lastTeamKeysIn = in
-	return public.ListTeamAPIKeysResult{
-		Items: []public.TeamAPIKey{{
-			ID: uuid.NewV7(), TeamID: in.TeamID, Name: "CI", KeyPrefix: "mc_tk_live_123", Environment: public.EnvLive,
-			CreatedByUserID: in.ActorID, CreatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
-		}},
-		NextPageToken: "next-keys",
-	}, nil
-}
-
-func (s *stubIAMTransport) ListPersonalAccessTokens(_ context.Context, in public.ListPersonalAccessTokensInput) (public.ListPersonalAccessTokensResult, error) {
-	s.lastPATsIn = in
-	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	return public.ListPersonalAccessTokensResult{
-		Items: []public.PersonalAccessToken{{
-			ID: uuid.NewV7(), UserID: in.UserID, Name: "CLI", TokenPrefix: "mc_pat_live_123", Environment: public.EnvLive,
-			ExpiresAt: now.Add(24 * time.Hour), CreatedAt: now,
-		}},
-		NextPageToken: "next-pats",
-	}, nil
-}
-
-func (s *stubIAMTransport) GetMe(_ context.Context, _ public.UserID, _ uuid.UUID) (public.User, *time.Time, error) {
-	return s.users[0], s.stepUpExpiresAt, nil
-}
-
-func (s *stubIAMTransport) AbortPendingEmailChange(_ context.Context, _ public.SessionActor) error {
-	s.abortedChange = true
-	return nil
-}
-
-func (s *stubIAMTransport) GetPendingEmailChange(_ context.Context, _ public.UserID) (public.PendingEmailChange, bool, error) {
-	if s.pendingChange == nil {
-		return public.PendingEmailChange{}, false, nil
-	}
-	return *s.pendingChange, true, nil
-}
-
-func (s *stubIAMTransport) ListUsers(_ context.Context, in ports.AdminListUsersInput) (ports.AdminListUsersResult, error) {
-	s.lastListUsersIn = in
-	return ports.AdminListUsersResult{Users: s.users, NextCursor: "next-users"}, nil
-}
-
-func (s *stubIAMTransport) GetUser(_ context.Context, in ports.AdminGetUserInput) (public.User, error) {
-	s.lastGetUserIn = in
-	if len(s.users) > 0 {
-		return s.users[0], nil
-	}
-	return public.User{}, apperr.New(apperr.KindNotFound, public.CodeUserNotFound, "user not found")
-}
-
-func (s *stubIAMTransport) ListTeams(_ context.Context, in ports.AdminListTeamsInput) (ports.AdminListTeamsResult, error) {
-	s.lastListTeamsIn = in
-	out := make([]public.Team, 0, len(s.teams))
-	for _, tm := range s.teams {
-		out = append(out, tm)
-	}
-	return ports.AdminListTeamsResult{Teams: out, NextCursor: "next-teams"}, nil
-}
-
-func (s *stubIAMTransport) GetTeam(_ context.Context, teamID public.TeamID, _ string) (public.Team, []public.TeamMember, error) {
-	tm, ok := s.teams[teamID]
-	if !ok {
-		return public.Team{}, nil, apperr.New(apperr.KindNotFound, public.CodeTeamNotFound, "team not found")
-	}
-	return tm, []public.TeamMember{{
-		TeamID: teamID, UserID: tm.CreatedBy, Role: public.RoleOwner,
-		Email: "alice@example.com", DisplayName: "Alice", UserStatus: public.UserActive,
-	}}, nil
-}
-
-func (s *stubIAMTransport) SuspendTeam(_ context.Context, teamID public.TeamID, _ string) (public.Team, error) {
-	tm := s.teams[teamID]
-	tm.Status = public.TeamSuspended
-	s.teams[teamID] = tm
-	return tm, nil
-}
-
-func (s *stubIAMTransport) UnsuspendTeam(_ context.Context, teamID public.TeamID, _ string) (public.Team, error) {
-	tm := s.teams[teamID]
-	tm.Status = public.TeamActive
-	s.teams[teamID] = tm
-	return tm, nil
-}
-
-func (s *stubIAMTransport) SuspendUser(_ context.Context, userID public.UserID, _ string) (public.User, int32, error) {
-	return public.User{ID: userID, Status: public.UserSuspended, CreatedAt: time.Now().UTC()}, 2, nil
-}
-
-func (s *stubIAMTransport) UnsuspendUser(_ context.Context, userID public.UserID, _ string) (public.User, error) {
-	return public.User{ID: userID, Status: public.UserActive, CreatedAt: time.Now().UTC()}, nil
-}
-
-func (s *stubIAMTransport) RevokeUserSessions(_ context.Context, _ public.UserID, _ string) (int32, error) {
-	return 3, nil
-}
-
-func (s *stubIAMTransport) ListWaitlistEntries(_ context.Context, _ public.ListWaitlistInput) (public.ListWaitlistResult, error) {
-	now := time.Now().UTC()
-	var decider *uuid.UUID
-	if s.waitlistDecider != uuid.Nil() {
-		decider = &s.waitlistDecider
-	}
-	return public.ListWaitlistResult{
-		Items: []public.WaitlistEntry{{
-			ID: uuid.NewV7(), EmailNormalized: "wait@example.com", Status: public.WaitlistApproved,
-			DecidedByStaffID: decider, DecisionReason: "verified", CreatedAt: now, UpdatedAt: now,
-		}},
-	}, nil
-}
-
-func (s *stubIAMTransport) ListAuthSecurityEvents(_ context.Context, _ ports.AdminListAuthSecurityEventsInput) (ports.AdminListAuthSecurityEventsResult, error) {
-	id := uuid.NewV7()
-	teamUUID := uuid.NewV7()
-	return ports.AdminListAuthSecurityEventsResult{
-		Events: []ports.AuthSecurityEvent{{
-			ID: id, OccurredAt: time.Now().UTC(), ActorType: "STAFF", ActorID: &id,
-			ImpersonatorStaffID: &id, ContextTeamID: &teamUUID,
-			Action: "iam.staff.user.suspend", TargetType: "USER", TargetID: id.String(), Outcome: "success",
-		}},
-		NextCursor: "next-sec",
-	}, nil
-}
-
-func (s *stubIAMTransport) ListStaffUsers(_ context.Context, in ports.AdminListStaffUsersInput) (ports.AdminListStaffUsersResult, error) {
-	s.lastListStaffIn = in
-	return ports.AdminListStaffUsersResult{StaffUsers: s.staffUsers, NextCursor: "next-staff"}, nil
-}
-
-func (s *stubIAMTransport) GetStaffMe(_ context.Context, staffID, _ uuid.UUID) (public.StaffUser, error) {
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	return public.StaffUser{
-		ID: staffID, Email: "sa@memoh.ai", DisplayName: "Super Admin", Role: public.StaffSuperadmin,
-		Status: public.StaffStatusActive, CreatedAt: now.Add(-time.Hour), UpdatedAt: now,
-	}, nil
-}
-
-func (s *stubIAMTransport) CreateStaffUser(_ context.Context, in ports.AdminCreateStaffUserInput) (public.StaffUser, error) {
-	s.lastCreateStaff = in
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	return public.StaffUser{
-		ID: uuid.NewV7(), Email: in.Email, DisplayName: in.DisplayName, Role: in.Role,
-		Status: public.StaffStatusActive, CreatedAt: now, UpdatedAt: now,
-	}, nil
-}
-
-func (s *stubIAMTransport) UpdateStaffUserStatus(_ context.Context, id uuid.UUID, status, reason string) (public.StaffUser, error) {
-	s.lastStaffStatus.id, s.lastStaffStatus.status, s.lastStaffStatus.reason = id, status, reason
-	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	return public.StaffUser{
-		ID: id, Email: "ops@memoh.ai", DisplayName: "Ops Staff", Role: public.StaffOps, Status: status,
-		CreatedAt: now.Add(-time.Hour), UpdatedAt: now,
-	}, nil
-}
-
-func (s *stubIAMTransport) UpdateStaffUserRole(_ context.Context, id uuid.UUID, role, reason string) (public.StaffUser, error) {
-	s.lastStaffRole.id, s.lastStaffRole.role, s.lastStaffRole.reason = id, role, reason
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	return public.StaffUser{
-		ID: id, Email: "ops@memoh.ai", DisplayName: "Ops Staff", Role: role, Status: public.StaffStatusActive,
-		CreatedAt: now.Add(-time.Hour), UpdatedAt: now,
-	}, nil
-}
-
-func (s *stubIAMTransport) RevokeStaffSessions(_ context.Context, id uuid.UUID, _ string) (int32, error) {
-	s.lastRevokedStaff = id
-	return 4, nil
-}
-
-func (s *stubIAMTransport) BreakGlassLogin(_ context.Context, _ public.BreakGlassInput) (public.StaffLogin, error) {
-	return s.breakGlassResult, nil
-}
-
-func (s *stubIAMTransport) ResolveAccess(_ context.Context, in ports.ResolveAccessInput) (ports.ResolveAccessResult, error) {
-	return ports.ResolveAccessResult{
-		Valid: true, Allowed: in.BearerToken == "good", Plane: authctx.PlaneMachine,
-		CredentialKind: authctx.CredentialTeamAPIKey, CredentialID: uuid.NewV7().String(),
-		TeamID: in.TeamID.String(), TeamStatus: string(public.TeamActive), Permissions: []string{string(public.PermTeamRead)},
-		CacheTTLSeconds: 15,
-	}, nil
-}
-
-func (s *stubIAMTransport) services() transport.Services {
-	return transport.Services{
-		AuthIdentity:      s,
-		AuthFactor:        s,
-		AuthFederation:    s,
-		AccountIdentity:   s,
-		AccountFactor:     s,
-		AccountFederation: s,
-		Team:              s,
-		Credential:        s,
-		AdminAccount:      s,
-		AdminAuth:         s,
-		AdminStaff:        s,
-		StaffAuth:         s,
-		AdminTeam:         s,
-		Authz:             s,
-	}
-}
-
-func (s stubLoginIdentity) VerifyEmailOTP(_ context.Context, _ public.VerifyEmailOTPInput) (public.LoginResult, error) {
-	return s.login, nil
-}
-
-func (s stubLoginIdentity) Logout(_ context.Context, user public.UserID, sessionID uuid.UUID) error {
-	if user != s.login.User.ID || sessionID != s.login.Session.ID {
-		return apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "incorrect logout principal")
-	}
-	return nil
-}
-
 func TestIAMConnectTransportRoundTrip(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	ownerID := public.NewUserID()
 	stepUpExp := now.Add(5 * time.Minute)
-	stub := &stubIAMTransport{
+	stub := &stubTransportService{
 		users:           []public.User{{ID: ownerID, Email: "ada@memoh.ai", DisplayName: "Ada Lovelace", CreatedAt: now}},
 		teams:           make(map[public.TeamID]public.Team),
 		stepUpExpiresAt: &stepUpExp,
 	}
-	h := transport.New(stub.services(), transport.Options{})
+	h := transport.New(stub.services(nil), transport.Options{})
 
 	var activeTeamUUID uuid.UUID
 	activeActorUUID := ownerID.UUID()
@@ -611,12 +232,12 @@ func TestIAMAuthCookieFlagsAndTypedAdmissionOutcomes(t *testing.T) {
 			expires := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
 			user := public.User{ID: public.NewUserID()}
 			membership := public.Membership{Team: public.Team{ID: public.NewTeamID()}}
-			stub := stubLoginIdentity{login: public.LoginResult{
+			stub := &stubTransportService{loginResult: public.LoginResult{
 				Outcome: tc.outcome, User: user, Teams: []public.Membership{membership},
 				Session: public.Session{ID: uuid.NewV4(), ExpiresAt: expires}, SessionToken: strings.Repeat("X", public.SessionTokenLength),
 				MFATicket: "mc_mfa_tok", MFAMethods: []string{"totp", "passkey"},
 			}}
-			h := transport.New(transport.Services{AuthIdentity: stub}, transport.Options{})
+			h := transport.New(stub.services(nil), transport.Options{})
 
 			// Verify wide-event auth backfill directly on AuthHandler.VerifyEmailOTP for authenticated outcome.
 			if tc.outcome == public.LoginAuthenticated {
@@ -638,7 +259,7 @@ func TestIAMAuthCookieFlagsAndTypedAdmissionOutcomes(t *testing.T) {
 				rpckittest.WithAuthenticator(httpkit.AuthenticatorFunc(func(r *http.Request) (authctx.AuthContext, error) {
 					if r.Header.Get("Cookie") != "" {
 						ac := authctxtest.Customer(user.ID.UUID(), uuid.Nil())
-						ac.SessionID = stub.login.Session.ID.String()
+						ac.SessionID = stub.loginResult.Session.ID.String()
 						return ac, nil
 					}
 					return authctx.AuthContext{Plane: authctx.PlaneAnonymous}, nil
@@ -668,7 +289,7 @@ func TestIAMAuthCookieFlagsAndTypedAdmissionOutcomes(t *testing.T) {
 			if resp.Msg.GetUser().GetId() != user.ID.String() || resp.Msg.GetActiveTeamId() != membership.Team.ID.String() || len(resp.Msg.GetTeams()) != 1 {
 				t.Fatal("authenticated login did not return the user and active team")
 			}
-			if strings.Contains(resp.Msg.String(), stub.login.SessionToken) {
+			if strings.Contains(resp.Msg.String(), stub.loginResult.SessionToken) {
 				t.Fatal("browser session token was serialized in the protobuf body")
 			}
 			cookies := (&http.Response{Header: resp.Header()}).Cookies()
@@ -680,7 +301,7 @@ func TestIAMAuthCookieFlagsAndTypedAdmissionOutcomes(t *testing.T) {
 				t.Fatal("authenticated response did not set a cookie")
 			}
 			cookie := cookies[0]
-			if cookie.Name != wantName || cookie.Value != stub.login.SessionToken || cookie.Secure != tc.tls || !cookie.HttpOnly ||
+			if cookie.Name != wantName || cookie.Value != stub.loginResult.SessionToken || cookie.Secure != tc.tls || !cookie.HttpOnly ||
 				cookie.SameSite != http.SameSiteLaxMode || cookie.Path != "/" || cookie.Domain != "" || !cookie.Expires.Equal(expires) {
 				t.Fatal("session cookie flags or scope incorrect")
 			}
@@ -708,7 +329,7 @@ func TestAdminAndInternalIAMTransportRoundTrip(t *testing.T) {
 	teamID := public.NewTeamID()
 	userID := public.NewUserID()
 	staffID := uuid.NewV7()
-	stub := &stubIAMTransport{
+	stub := &stubTransportService{
 		users: []public.User{{ID: userID, Email: "alice@example.com", DisplayName: "Alice", Status: public.UserActive, CreatedAt: now}},
 		teams: map[public.TeamID]public.Team{
 			teamID: {ID: teamID, Slug: "ops", DisplayName: "Ops", CreatedBy: userID, Status: public.TeamActive, CreatedAt: now},
@@ -724,7 +345,7 @@ func TestAdminAndInternalIAMTransportRoundTrip(t *testing.T) {
 		},
 		waitlistDecider: staffID,
 	}
-	h := transport.New(stub.services(), transport.Options{})
+	h := transport.New(stub.services(nil), transport.Options{})
 
 	// Verify BreakGlassLogin backfills wide-event auth with canonical stf_... TypeID.
 	bgCtx, we := telemetry.NewWideEvent(httpkit.WithRequestMeta(t.Context(), httpkit.RequestMeta{LocalPlainHTTP: true}))

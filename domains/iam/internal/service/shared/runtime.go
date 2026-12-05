@@ -186,6 +186,39 @@ func HasCode(err error, code string) bool {
 	return ok && value.Code == code
 }
 
+// NewCrossTenantReader selects the preferred cross-tenant read handle,
+// prioritizing least-privilege SystemReader (role_system_ro) over AdminReader (role_admin_ro).
+func NewCrossTenantReader(sysReader db.SystemReadRunner, adminReader db.GlobalReader) db.CrossTenantReader {
+	switch {
+	case sysReader != nil:
+		return db.SystemCrossTenantReader(sysReader)
+	case adminReader != nil:
+		return db.DirectCrossTenantReader(adminReader)
+	default:
+		return nil
+	}
+}
+
+// DedupeIDs returns ids with duplicate and zero values removed while preserving first-seen order.
+func DedupeIDs[ID comparable](ids []ID, isZero func(ID) bool) []ID {
+	if len(ids) == 0 {
+		return nil
+	}
+	deduped := make([]ID, 0, len(ids))
+	seen := make(map[ID]struct{}, len(ids))
+	for _, id := range ids {
+		if isZero != nil && isZero(id) {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		deduped = append(deduped, id)
+	}
+	return deduped
+}
+
 // NotConfigured returns an internal configuration error for a missing port.
 func NotConfigured(port string) error {
 	return apperr.New(apperr.KindInternal, public.CodeStoreFailed, port+" is not configured")

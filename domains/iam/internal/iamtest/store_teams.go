@@ -1,0 +1,555 @@
+package iamtest
+
+import (
+	"bytes"
+	"context"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"uuid"
+
+	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
+	"github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/db"
+)
+
+var (
+	_ ports.TeamCoreRepository   = (*TeamRepo)(nil)
+	_ ports.TeamMemberRepository = (*TeamRepo)(nil)
+	_ ports.TeamPurgeRepository  = (*TeamRepo)(nil)
+	_ ports.InvitationRepository = (*InvitationRepo)(nil)
+	_ ports.WaitlistRepository   = (*WaitlistRepo)(nil)
+)
+
+// TeamRepo is a thread-safe in-memory implementation of TeamCoreRepository, TeamMemberRepository, and TeamPurgeRepository.
+type TeamRepo struct {
+	mu                sync.Mutex
+	teams             map[public.TeamID]public.Team
+	order             []public.TeamID
+	members           map[public.TeamID][]public.TeamMember
+	lastMembersFilter ports.ListTeamMembersFilter
+	lastListByIDs     []public.TeamID
+	listByIDsCalls    int
+}
+
+// InvitationRepo is a thread-safe in-memory InvitationRepository.
+type InvitationRepo struct {
+	mu      sync.Mutex
+	items   []public.TeamInvitation
+	digests map[uuid.UUID][]byte
+}
+
+// WaitlistRepo is a thread-safe in-memory WaitlistRepository.
+type WaitlistRepo struct {
+	mu          sync.Mutex
+	entries     []public.WaitlistEntry
+	decideCalls int
+}
+
+// NewTeamRepo constructs an initialized TeamRepo.
+func NewTeamRepo() *TeamRepo {
+	return &TeamRepo{
+		teams:   make(map[public.TeamID]public.Team),
+		members: make(map[public.TeamID][]public.TeamMember),
+	}
+}
+
+// NewInvitationRepo constructs an initialized InvitationRepo.
+func NewInvitationRepo() *InvitationRepo {
+	return &InvitationRepo{digests: make(map[uuid.UUID][]byte)}
+}
+
+// NewWaitlistRepo constructs an initialized WaitlistRepo.
+func NewWaitlistRepo() *WaitlistRepo {
+	return &WaitlistRepo{}
+}
+
+func (r *TeamRepo) SeedTeam(team public.Team) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.teams[team.ID]; !exists {
+		r.order = append(r.order, team.ID)
+	}
+	r.teams[team.ID] = team
+}
+
+func (r *TeamRepo) SeedMember(member public.TeamMember) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.members[member.TeamID] = append(r.members[member.TeamID], member)
+}
+
+func (r *TeamRepo) LastMembersFilter() ports.ListTeamMembersFilter {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastMembersFilter
+}
+
+func (r *TeamRepo) LastListByIDs() []public.TeamID {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]public.TeamID(nil), r.lastListByIDs...)
+}
+
+func (r *TeamRepo) ListByIDsCalls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.listByIDsCalls
+}
+
+func (r *TeamRepo) InsertTeam(_ context.Context, _ db.Tx, team public.Team) (public.Team, error) {
+	r.SeedTeam(team)
+	return team, nil
+}
+
+func (r *TeamRepo) GetTeamByID(_ context.Context, _ db.Reader, id public.TeamID) (public.Team, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	team, ok := r.teams[id]
+	if !ok {
+		return public.Team{}, apperr.New(apperr.KindNotFound, public.CodeTeamNotFound, errMsgNotFound)
+	}
+	return team, nil
+}
+
+func (r *TeamRepo) GetTeamByIDGlobal(ctx context.Context, _ db.GlobalReader, id public.TeamID) (public.Team, error) {
+	return r.GetTeamByID(ctx, nil, id)
+}
+
+func (r *TeamRepo) ListTeamsByIDs(_ context.Context, _ db.GlobalReader, ids []public.TeamID) ([]public.Team, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.listByIDsCalls++
+	r.lastListByIDs = append([]public.TeamID(nil), ids...)
+	out := make([]public.Team, 0, len(ids))
+	for _, id := range ids {
+		if team, ok := r.teams[id]; ok {
+			out = append(out, team)
+		}
+	}
+	return out, nil
+}
+
+func (r *TeamRepo) SearchTeamsAdmin(_ context.Context, _ db.GlobalReader, filter ports.ListTeamsFilter) ([]public.Team, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []public.Team
+	for _, id := range r.order {
+		team := r.teams[id]
+		if filter.CursorTs != nil && !team.UpdatedAt.Before(*filter.CursorTs) {
+			continue
+		}
+		out = append(out, team)
+		if filter.Limit > 0 && int32Len(len(out)) >= filter.Limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (r *TeamRepo) GetTeamForUpdate(ctx context.Context, tx db.Tx, teamID public.TeamID) (public.Team, error) {
+	return r.GetTeamByID(ctx, tx, teamID)
+}
+
+func (r *TeamRepo) UpdateTeamStatus(_ context.Context, _ db.Tx, teamID public.TeamID, status public.TeamStatus, deleteAfter *time.Time, at time.Time) (public.Team, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	team := r.teams[teamID]
+	team.Status = status
+	team.DeleteAfter = deleteAfter
+	team.UpdatedAt = at
+	r.teams[teamID] = team
+	return team, nil
+}
+
+func (r *TeamRepo) UpdateTeamProfile(_ context.Context, _ db.Tx, teamID public.TeamID, displayName, slug string, at time.Time) (public.Team, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	team, ok := r.teams[teamID]
+	if !ok {
+		return public.Team{}, apperr.New(apperr.KindNotFound, public.CodeTeamNotFound, errMsgNotFound)
+	}
+	team.DisplayName = displayName
+	team.Slug = slug
+	team.UpdatedAt = at
+	r.teams[teamID] = team
+	return team, nil
+}
+
+func (r *TeamRepo) LockTeamOwner(context.Context, db.WriteTx, public.UserID) error { return nil }
+func (r *TeamRepo) LockTeamLifecycle(context.Context, db.WriteTx, public.TeamID) error {
+	return nil
+}
+
+func (r *TeamRepo) InsertTeamMember(_ context.Context, _ db.Tx, member public.TeamMember) (public.TeamMember, error) {
+	r.SeedMember(member)
+	return member, nil
+}
+
+func (r *TeamRepo) GetTeamMember(_ context.Context, _ db.Reader, teamID public.TeamID, userID public.UserID) (public.TeamMember, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, m := range r.members[teamID] {
+		if m.UserID == userID {
+			return m, nil
+		}
+	}
+	return public.TeamMember{}, apperr.New(apperr.KindNotFound, public.CodeMemberNotFound, errMsgNotFound)
+}
+
+func (r *TeamRepo) ListTeamMembers(_ context.Context, _ db.Reader, teamID public.TeamID) ([]public.TeamMember, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]public.TeamMember(nil), r.members[teamID]...), nil
+}
+
+func (r *TeamRepo) ListTeamMembersPaginated(_ context.Context, _ db.Reader, filter ports.ListTeamMembersFilter) ([]public.TeamMember, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lastMembersFilter = filter
+	var out []public.TeamMember
+	for _, m := range r.members[filter.TeamID] {
+		if filter.CursorTs != nil && !m.JoinedAt.After(*filter.CursorTs) &&
+			(!m.JoinedAt.Equal(*filter.CursorTs) || m.UserID.UUID().String() <= filter.CursorUserID.String()) {
+			continue
+		}
+		out = append(out, m)
+		if filter.Limit > 0 && int32Len(len(out)) >= filter.Limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (r *TeamRepo) ListTeamMembersGlobal(ctx context.Context, _ db.GlobalReader, teamID public.TeamID) ([]public.TeamMember, error) {
+	return r.ListTeamMembers(ctx, nil, teamID)
+}
+
+func (r *TeamRepo) CountTeamMembersByRole(_ context.Context, _ db.Reader, teamID public.TeamID, role public.Role) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var count int64
+	for _, m := range r.members[teamID] {
+		if m.Role == role {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (r *TeamRepo) UpdateTeamMemberRole(_ context.Context, _ db.Tx, teamID public.TeamID, userID public.UserID, role public.Role) (public.TeamMember, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, m := range r.members[teamID] {
+		if m.UserID == userID {
+			r.members[teamID][i].Role = role
+			return r.members[teamID][i], nil
+		}
+	}
+	return public.TeamMember{}, apperr.New(apperr.KindNotFound, public.CodeMemberNotFound, errMsgNotFound)
+}
+
+func (r *TeamRepo) DeleteTeamMember(_ context.Context, _ db.Tx, teamID public.TeamID, userID public.UserID) (public.TeamMember, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	list := r.members[teamID]
+	for i, m := range list {
+		if m.UserID == userID {
+			r.members[teamID] = append(list[:i], list[i+1:]...)
+			return m, nil
+		}
+	}
+	return public.TeamMember{}, apperr.New(apperr.KindNotFound, public.CodeMemberNotFound, errMsgNotFound)
+}
+
+func (r *TeamRepo) ListUserMemberships(_ context.Context, _ db.GlobalReader, userID public.UserID, statuses []string) ([]public.Membership, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []public.Membership
+	for _, tid := range r.order {
+		team := r.teams[tid]
+		if len(statuses) > 0 && !slices.Contains(statuses, string(team.Status)) {
+			continue
+		}
+		for _, m := range r.members[tid] {
+			if m.UserID == userID {
+				out = append(out, public.Membership{Team: team, Member: m})
+			}
+		}
+	}
+	return out, nil
+}
+
+func (r *TeamRepo) ListOwnedActiveTeamIDsInTx(_ context.Context, _ db.Reader, userID public.UserID, ownerRoles []string) ([]public.TeamID, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []public.TeamID
+	for _, tid := range r.order {
+		team := r.teams[tid]
+		if team.Status == public.TeamDeleted {
+			continue
+		}
+		for _, m := range r.members[tid] {
+			if m.UserID == userID && slices.Contains(ownerRoles, string(m.Role)) {
+				out = append(out, tid)
+			}
+		}
+	}
+	return out, nil
+}
+
+func (r *TeamRepo) ListExpiredPendingDeletionTeams(_ context.Context, _ db.GlobalReader, now time.Time, _ *ports.TeamPurgeCursor, limit int32) ([]ports.ExpiredPendingDeletionTeam, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []ports.ExpiredPendingDeletionTeam
+	for _, tid := range r.order {
+		team := r.teams[tid]
+		if team.Status == public.TeamPendingDeletion && team.DeleteAfter != nil && !team.DeleteAfter.After(now) {
+			out = append(out, ports.ExpiredPendingDeletionTeam{TeamID: team.ID, DeleteAfter: *team.DeleteAfter})
+			if limit > 0 && int32Len(len(out)) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (r *TeamRepo) RevokeTeamCredentialsForDeletion(context.Context, db.Tx, public.TeamID, time.Time) ([][]byte, error) {
+	return nil, nil
+}
+
+func (r *InvitationRepo) Digest(id uuid.UUID) []byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]byte(nil), r.digests[id]...)
+}
+
+func (r *InvitationRepo) DiscoverTeamInvitationByHash(_ context.Context, _ db.GlobalTx, digest []byte) (public.TeamInvitation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, inv := range r.items {
+		if bytes.Equal(r.digests[inv.ID], digest) {
+			return inv, nil
+		}
+	}
+	return public.TeamInvitation{}, apperr.New(apperr.KindNotFound, public.CodeInviteNotFound, errMsgNotFound)
+}
+
+func (r *InvitationRepo) HasActivePendingTeamInvitation(_ context.Context, _ db.Reader, teamID public.TeamID, normalizedEmail string, now time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, inv := range r.items {
+		if inv.TeamID == teamID && strings.EqualFold(inv.EmailNormalized, normalizedEmail) &&
+			inv.Status == public.InvitationPending && inv.ExpiresAt.After(now) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (r *InvitationRepo) InsertTeamInvitation(_ context.Context, _ db.Tx, invite public.TeamInvitation, digest []byte) (public.TeamInvitation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.items = append(r.items, invite)
+	r.digests[invite.ID] = append([]byte(nil), digest...)
+	return invite, nil
+}
+
+func (r *InvitationRepo) GetTeamInvitationForUpdate(_ context.Context, _ db.Tx, teamID public.TeamID, digest []byte) (public.TeamInvitation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, inv := range r.items {
+		if inv.TeamID == teamID && bytes.Equal(r.digests[inv.ID], digest) {
+			return inv, nil
+		}
+	}
+	return public.TeamInvitation{}, apperr.New(apperr.KindNotFound, public.CodeInviteNotFound, errMsgNotFound)
+}
+
+func (r *InvitationRepo) GetTeamInvitationByIDForUpdate(_ context.Context, _ db.Tx, teamID public.TeamID, id uuid.UUID) (public.TeamInvitation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, inv := range r.items {
+		if inv.TeamID == teamID && inv.ID == id {
+			return inv, nil
+		}
+	}
+	return public.TeamInvitation{}, apperr.New(apperr.KindNotFound, public.CodeInviteNotFound, errMsgNotFound)
+}
+
+func (r *InvitationRepo) RotatePendingTeamInvitation(_ context.Context, _ db.Tx, teamID public.TeamID, id uuid.UUID, newDigest []byte, newExpiresAt time.Time) (public.TeamInvitation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, inv := range r.items {
+		if inv.TeamID == teamID && inv.ID == id && inv.Status == public.InvitationPending {
+			inv.ExpiresAt = newExpiresAt
+			r.items[i] = inv
+			r.digests[id] = append([]byte(nil), newDigest...)
+			return inv, nil
+		}
+	}
+	return public.TeamInvitation{}, apperr.New(apperr.KindNotFound, public.CodeInviteNotFound, errMsgNotFound)
+}
+
+func (r *InvitationRepo) RespondTeamInvitation(_ context.Context, _ db.Tx, teamID public.TeamID, id uuid.UUID, userID public.UserID, at time.Time, accept bool) (public.TeamInvitation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, inv := range r.items {
+		if inv.TeamID == teamID && inv.ID == id && inv.Status == public.InvitationPending {
+			if accept {
+				inv.Status = public.InvitationAccepted
+				inv.AcceptedByUserID = &userID
+				inv.AcceptedAt = &at
+			} else {
+				inv.Status = public.InvitationRevoked
+			}
+			r.items[i] = inv
+			return inv, nil
+		}
+	}
+	return public.TeamInvitation{}, apperr.New(apperr.KindNotFound, public.CodeInviteNotFound, errMsgNotFound)
+}
+
+func (r *InvitationRepo) RevokeTeamInvitation(_ context.Context, _ db.Tx, teamID public.TeamID, id uuid.UUID) (public.TeamInvitation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, inv := range r.items {
+		if inv.TeamID == teamID && inv.ID == id && inv.Status == public.InvitationPending {
+			inv.Status = public.InvitationRevoked
+			r.items[i] = inv
+			return inv, nil
+		}
+	}
+	return public.TeamInvitation{}, apperr.New(apperr.KindNotFound, public.CodeInviteNotFound, errMsgNotFound)
+}
+
+func (r *InvitationRepo) ListTeamInvitations(_ context.Context, _ db.Reader, filter ports.ListTeamInvitationsFilter) ([]public.TeamInvitation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []public.TeamInvitation
+	for _, inv := range r.items {
+		if inv.TeamID == filter.TeamID {
+			out = append(out, inv)
+		}
+	}
+	if filter.Limit > 0 && int32Len(len(out)) > filter.Limit {
+		out = out[:filter.Limit]
+	}
+	return out, nil
+}
+
+func (r *WaitlistRepo) Seed(entries ...public.WaitlistEntry) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.entries = append(r.entries, entries...)
+}
+
+func (r *WaitlistRepo) DecideCalls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.decideCalls
+}
+
+func (r *WaitlistRepo) LockAdmissionEmail(context.Context, db.WriteTx, string) error { return nil }
+
+func (r *WaitlistRepo) GetWaitlistEntryByID(_ context.Context, _ db.GlobalReader, id uuid.UUID) (public.WaitlistEntry, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, e := range r.entries {
+		if e.ID == id {
+			return e, nil
+		}
+	}
+	return public.WaitlistEntry{}, apperr.New(apperr.KindNotFound, public.CodeWaitlistNotFound, errMsgNotFound)
+}
+
+func (r *WaitlistRepo) GetWaitlistEntryByEmail(_ context.Context, _ db.GlobalReader, normalizedEmail string) (public.WaitlistEntry, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, e := range r.entries {
+		if e.EmailNormalized == normalizedEmail {
+			return e, nil
+		}
+	}
+	return public.WaitlistEntry{}, apperr.New(apperr.KindNotFound, public.CodeWaitlistNotFound, errMsgNotFound)
+}
+
+func (r *WaitlistRepo) GetWaitlistEntryByEmailForUpdateInTeam(ctx context.Context, _ db.Tx, normalizedEmail string) (public.WaitlistEntry, error) {
+	return r.GetWaitlistEntryByEmail(ctx, nil, normalizedEmail)
+}
+
+func (r *WaitlistRepo) UpsertWaitlistEntry(_ context.Context, _ db.GlobalExec, entry public.WaitlistEntry, _ time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, existing := range r.entries {
+		if existing.EmailNormalized == entry.EmailNormalized {
+			r.entries[i] = entry
+			return false, nil
+		}
+	}
+	r.entries = append(r.entries, entry)
+	return true, nil
+}
+
+func (r *WaitlistRepo) DecideWaitlistEntry(_ context.Context, _ db.GlobalTx, d ports.WaitlistDecision) (public.WaitlistEntry, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.decideCalls++
+	status := public.WaitlistRejected
+	if d.Approved {
+		status = public.WaitlistApproved
+	}
+	for i, e := range r.entries {
+		if e.ID == d.EntryID {
+			e.Status = status
+			e.DecisionReason = d.Reason
+			e.DecidedByStaffID = &d.StaffID
+			e.CooldownUntil = d.CooldownUntil
+			e.UpdatedAt = d.At
+			r.entries[i] = e
+			return e, nil
+		}
+	}
+	return public.WaitlistEntry{
+		ID:               d.EntryID,
+		EmailNormalized:  "applicant@example.com",
+		Locale:           defaultTestLocale,
+		Status:           status,
+		DecidedByStaffID: &d.StaffID,
+		DecisionReason:   d.Reason,
+		CooldownUntil:    d.CooldownUntil,
+		UpdatedAt:        d.At,
+	}, nil
+}
+
+func (r *WaitlistRepo) ListWaitlistEntries(_ context.Context, _ db.GlobalReader, filter ports.ListWaitlistFilter) ([]public.WaitlistEntry, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []public.WaitlistEntry
+	for _, e := range r.entries {
+		if filter.CursorTs != nil && !e.CreatedAt.Before(*filter.CursorTs) {
+			continue
+		}
+		out = append(out, e)
+		if filter.Limit > 0 && int32Len(len(out)) >= filter.Limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (r *WaitlistRepo) ConvertWaitlistEntry(_ context.Context, _ db.GlobalExec, normalizedEmail string, at time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, e := range r.entries {
+		if e.EmailNormalized == normalizedEmail {
+			e.Status = public.WaitlistConverted
+			e.UpdatedAt = at
+			r.entries[i] = e
+			return true, nil
+		}
+	}
+	return false, nil
+}

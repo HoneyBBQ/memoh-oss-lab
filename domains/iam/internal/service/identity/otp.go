@@ -59,7 +59,7 @@ func (s *Service) SendEmailOTP(ctx context.Context, in public.SendEmailOTPInput,
 	if err != nil {
 		return public.SendEmailOTPResult{}, err
 	}
-	if s.settings.OTPPepper.IsEmpty() || !s.mailer.Configured() || s.ceremonies == nil {
+	if s.settings.OTPPepper.IsEmpty() || !s.mailer.Configured() || s.otp == nil {
 		return public.SendEmailOTPResult{}, shared.NotConfigured("email OTP delivery and pepper")
 	}
 	if limitErr := s.rates.LimitPublicRequest(ctx, rateLimitOTPSend, in.ClientIP, email); limitErr != nil {
@@ -112,7 +112,7 @@ func (s *Service) sendEmailOTPTx(
 	if err != nil {
 		return err
 	}
-	if err := s.ceremonies.CreateOTPChallenge(ctx, tx, challenge.Record); err != nil {
+	if err := s.otp.CreateOTPChallenge(ctx, tx, challenge.Record); err != nil {
 		return err
 	}
 	return s.mailer.EnqueueInTx(ctx, tx, notif.CriticalMessage{
@@ -198,14 +198,14 @@ func (s *Service) verifyEmailOTP(ctx context.Context, in public.VerifyEmailOTPIn
 }
 
 func (s *Service) verifyLoginChallenge(ctx context.Context, in public.VerifyEmailOTPInput) (LoginDecision, error) {
-	if s.ceremonies == nil || s.users == nil {
+	if s.otp == nil || s.users == nil {
 		return LoginDecision{}, shared.NotConfigured("customer database ports")
 	}
 	var out LoginDecision
 	var denial error
 	err := s.sessions.WithinGlobal(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
 		out, denial = LoginDecision{}, nil
-		row, lockErr := s.ceremonies.GetOTPChallengeForUpdate(txCtx, tx, in.ChallengeID)
+		row, lockErr := s.otp.GetOTPChallengeForUpdate(txCtx, tx, in.ChallengeID)
 		if shared.HasCode(lockErr, public.CodeOTPChallengeNotFound) {
 			return domain.OTPInvalid()
 		}
@@ -220,7 +220,7 @@ func (s *Service) verifyLoginChallenge(ctx context.Context, in public.VerifyEmai
 		matched := (in.Email == "" || in.Email == row.EmailNormalized) && s.correctOTPCode(row, in.Code)
 		if recErr := challenge.RecordVerification(otpPurpose, in.Email, matched, now); recErr != nil {
 			denial = recErr
-			if _, updErr := s.ceremonies.AttemptOrConsumeOTPChallenge(txCtx, tx, row.ID, now, false); updErr != nil {
+			if _, updErr := s.otp.AttemptOrConsumeOTPChallenge(txCtx, tx, row.ID, now, false); updErr != nil {
 				return updErr
 			}
 			return s.security.RecordEvent(txCtx, tx, ports.AuthSecurityEvent{
@@ -406,13 +406,13 @@ func (s *Service) provisionNewTeamUser(
 ) error {
 	return s.tx.WithinTeamTx(ctx, teamID.UUID(), nil, func(txCtx context.Context, tx db.Tx) error {
 		var ownedTeamIDs []public.TeamID
-		if s.teams != nil {
+		if s.teams != nil && s.teamMembers != nil {
 			if lockErr := s.teams.LockTeamOwner(txCtx, tx, userID); lockErr != nil {
 				return lockErr
 			}
 			if listErr := db.WithActorScope(txCtx, tx, userID.UUID(), func(aCtx context.Context) error {
 				var err error
-				ownedTeamIDs, err = s.teams.ListOwnedActiveTeamIDsInTx(aCtx, tx, userID, s.policy.OwnerRoles())
+				ownedTeamIDs, err = s.teamMembers.ListOwnedActiveTeamIDsInTx(aCtx, tx, userID, s.policy.OwnerRoles())
 				return err
 			}); listErr != nil {
 				return listErr
@@ -539,7 +539,7 @@ func (s *Service) joinInitialTeam(ctx context.Context, tx db.Tx, user public.Use
 }
 
 func (s *Service) revalidateChallenge(ctx context.Context, tx db.Tx, in public.VerifyEmailOTPInput, email string) error {
-	row, err := s.ceremonies.GetOTPChallengeForUpdate(ctx, tx, in.ChallengeID)
+	row, err := s.otp.GetOTPChallengeForUpdate(ctx, tx, in.ChallengeID)
 	if shared.HasCode(err, public.CodeOTPChallengeNotFound) {
 		return domain.OTPInvalid()
 	}
@@ -554,7 +554,7 @@ func (s *Service) revalidateChallenge(ctx context.Context, tx db.Tx, in public.V
 }
 
 func (s *Service) consumeChallenge(ctx context.Context, tx db.WriteTx, id uuid.UUID) error {
-	ok, err := s.ceremonies.AttemptOrConsumeOTPChallenge(ctx, tx, id, s.clock.Now(), true)
+	ok, err := s.otp.AttemptOrConsumeOTPChallenge(ctx, tx, id, s.clock.Now(), true)
 	if err != nil {
 		return err
 	}

@@ -160,7 +160,7 @@ func (s *Service) GetTeam(ctx context.Context, teamID public.TeamID, reason stri
 	if err := s.requireAdminRead(); err != nil {
 		return public.Team{}, nil, err
 	}
-	if s.teams == nil {
+	if s.teams == nil || s.teamMembers == nil {
 		return public.Team{}, nil, shared.NotConfigured("team repository")
 	}
 	if teamID.IsZero() {
@@ -182,7 +182,7 @@ func (s *Service) GetTeam(ctx context.Context, teamID public.TeamID, reason stri
 		if getErr != nil {
 			return getErr
 		}
-		members, getErr = s.teams.ListTeamMembersGlobal(auditCtx, s.adminReader, teamID)
+		members, getErr = s.teamMembers.ListTeamMembersGlobal(auditCtx, s.adminReader, teamID)
 		return getErr
 	})
 	return team, members, err
@@ -257,8 +257,8 @@ func (s *Service) transitionTeamStatus(ctx context.Context, teamID public.TeamID
 
 // SuspendUser suspends an active customer account and revokes all active browser sessions on AdminWriter (P0-10).
 func (s *Service) SuspendUser(ctx context.Context, userID public.UserID, reason string) (public.User, int32, error) {
-	if s.users == nil || s.credentials == nil {
-		return public.User{}, 0, shared.NotConfigured("user and credential repositories")
+	if s.users == nil || s.sessionRepo == nil {
+		return public.User{}, 0, shared.NotConfigured("user and session repositories")
 	}
 	if userID.IsZero() {
 		return public.User{}, 0, domain.Invalid("user_id is required")
@@ -287,7 +287,7 @@ func (s *Service) SuspendUser(ctx context.Context, userID public.UserID, reason 
 		if err != nil {
 			return err
 		}
-		digests, err := s.credentials.RevokeOtherSessions(txCtx, tx, userID, uuid.Nil(), now)
+		digests, err := s.sessionRepo.RevokeOtherSessions(txCtx, tx, userID, uuid.Nil(), now)
 		if err != nil {
 			return err
 		}
@@ -353,8 +353,8 @@ func (s *Service) UnsuspendUser(ctx context.Context, userID public.UserID, reaso
 
 // RevokeUserSessions revokes every live browser session for userID on AdminWriter (P0-10).
 func (s *Service) RevokeUserSessions(ctx context.Context, userID public.UserID, reason string) (int32, error) {
-	if s.users == nil || s.credentials == nil {
-		return 0, shared.NotConfigured("user and credential repositories")
+	if s.users == nil || s.sessionRepo == nil {
+		return 0, shared.NotConfigured("user and session repositories")
 	}
 	if userID.IsZero() {
 		return 0, domain.Invalid("user_id is required")
@@ -371,7 +371,7 @@ func (s *Service) RevokeUserSessions(ctx context.Context, userID public.UserID, 
 		if _, err := s.users.LockCustomer(txCtx, tx, userID); err != nil {
 			return err
 		}
-		digests, err := s.credentials.RevokeOtherSessions(txCtx, tx, userID, uuid.Nil(), now)
+		digests, err := s.sessionRepo.RevokeOtherSessions(txCtx, tx, userID, uuid.Nil(), now)
 		if err != nil {
 			return err
 		}
@@ -490,8 +490,8 @@ func (s *Service) ListAuthSecurityEvents(ctx context.Context, in ports.AdminList
 	if err := s.requireAdminRead(); err != nil {
 		return ports.AdminListAuthSecurityEventsResult{}, err
 	}
-	if s.users == nil {
-		return ports.AdminListAuthSecurityEventsResult{}, shared.NotConfigured("user repository")
+	if s.securityEvents == nil {
+		return ports.AdminListAuthSecurityEventsResult{}, shared.NotConfigured("security event repository")
 	}
 	filter, limit, err := buildAuthSecurityEventsFilter(in)
 	if err != nil {
@@ -507,7 +507,7 @@ func (s *Service) ListAuthSecurityEvents(ctx context.Context, in ports.AdminList
 		Metadata:   map[string]any{shared.AuditMetaLimit: limit},
 	}, func(auditCtx context.Context) error {
 		var listErr error
-		rows, listErr = s.users.ListAuthSecurityEvents(auditCtx, s.adminReader, filter)
+		rows, listErr = s.securityEvents.ListAuthSecurityEvents(auditCtx, s.adminReader, filter)
 		return listErr
 	})
 	if err != nil {
@@ -527,7 +527,7 @@ func (s *Service) ListStaffUsers(ctx context.Context, in ports.AdminListStaffUse
 	if err := s.requireAdminRead(); err != nil {
 		return ports.AdminListStaffUsersResult{}, err
 	}
-	if s.ceremonies == nil {
+	if s.staff == nil {
 		return ports.AdminListStaffUsersResult{}, shared.NotConfigured("staff repository")
 	}
 	limit, err := pagination.ValidateLimit(in.Limit, defaultAdminListLimit, maxAdminListLimit)
@@ -566,7 +566,7 @@ func (s *Service) ListStaffUsers(ctx context.Context, in ports.AdminListStaffUse
 		Metadata:   map[string]any{shared.AuditMetaLimit: limit},
 	}, func(auditCtx context.Context) error {
 		var listErr error
-		rows, listErr = s.ceremonies.ListStaffUsers(auditCtx, s.adminReader, filter)
+		rows, listErr = s.staff.ListStaffUsers(auditCtx, s.adminReader, filter)
 		return listErr
 	})
 	if err != nil {

@@ -106,7 +106,7 @@ const (
 
 // SecurityRecorder persists append-only auth security events and emits zero-PII security alerts.
 type SecurityRecorder struct {
-	users        ports.UserRepository
+	eventsRepo   ports.SecurityEventRepository
 	events       events.Publisher
 	globalEvents events.GlobalPublisher
 	locale       *i18n.Matcher
@@ -116,7 +116,7 @@ type SecurityRecorder struct {
 
 // NewSecurityRecorder constructs a SecurityRecorder.
 func NewSecurityRecorder(
-	users ports.UserRepository,
+	eventsRepo ports.SecurityEventRepository,
 	teamEvents events.Publisher,
 	globalEvents events.GlobalPublisher,
 	locale *i18n.Matcher,
@@ -127,7 +127,7 @@ func NewSecurityRecorder(
 		locale = i18n.DefaultMatcher()
 	}
 	return &SecurityRecorder{
-		users:        users,
+		eventsRepo:   eventsRepo,
 		events:       teamEvents,
 		globalEvents: globalEvents,
 		locale:       locale,
@@ -138,10 +138,10 @@ func NewSecurityRecorder(
 
 // RecordEvent appends an auth security event and increments the OTel counter.
 func (r *SecurityRecorder) RecordEvent(ctx context.Context, exec db.GlobalExec, evt ports.AuthSecurityEvent) error {
-	if r == nil || r.users == nil {
+	if r == nil || r.eventsRepo == nil {
 		return nil
 	}
-	if err := r.users.InsertAuthSecurityEvent(ctx, exec, evt); err != nil {
+	if err := r.eventsRepo.InsertAuthSecurityEvent(ctx, exec, evt); err != nil {
 		return err
 	}
 	r.metrics.RecordAuthEvent(ctx, evt.Action, evt.Outcome)

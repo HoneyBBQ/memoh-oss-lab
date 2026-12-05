@@ -35,10 +35,10 @@ func (s *Service) GetMe(ctx context.Context, actor public.UserID, sessionID uuid
 		if err != nil {
 			return err
 		}
-		if sessionID == uuid.Nil() || s.credentials == nil {
+		if sessionID == uuid.Nil() || s.sessionRepo == nil {
 			return nil
 		}
-		sess, sessErr := s.credentials.GetSessionByID(txCtx, r, actor, sessionID)
+		sess, sessErr := s.sessionRepo.GetSessionByID(txCtx, r, actor, sessionID)
 		if shared.HasCode(sessErr, public.CodeSessionNotFound) {
 			return nil
 		}
@@ -66,7 +66,7 @@ func (s *Service) UpdateMyProfile(ctx context.Context, in public.UpdateMyProfile
 	if in.UserID.IsZero() {
 		return public.User{}, domain.Invalid("user_id is required")
 	}
-	if s.teams == nil || s.users == nil {
+	if s.users == nil {
 		return public.User{}, shared.NotConfigured("customer database ports")
 	}
 	var canonicalLocale *string
@@ -103,7 +103,7 @@ func (s *Service) UpdateMyProfile(ctx context.Context, in public.UpdateMyProfile
 // DeleteMyAccount erases personal data while retaining the opaque user UUID for historical references.
 // Expedites PENDING_DELETION sole-owned teams and detaches SUSPENDED sole-owned teams so GDPR erasure is never deadlocked (P0-13).
 func (s *Service) DeleteMyAccount(ctx context.Context, actor public.SessionActor) error {
-	if s.users == nil || s.teams == nil || s.globalEvents == nil {
+	if s.users == nil || s.teams == nil || s.teamMembers == nil || s.globalEvents == nil {
 		return shared.NotConfigured("account erasure ports")
 	}
 	err := s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, session public.Session) error {
@@ -150,7 +150,7 @@ func (s *Service) removeCustomerMemberships(ctx context.Context, tx db.GlobalTx,
 	var memberships []public.Membership
 	if err := db.WithActorScope(ctx, tx, user.UUID(), func(aCtx context.Context) error {
 		var listErr error
-		memberships, listErr = s.teams.ListUserMemberships(aCtx, tx, user, nil)
+		memberships, listErr = s.teamMembers.ListUserMemberships(aCtx, tx, user, nil)
 		return listErr
 	}); err != nil {
 		return nil, err
@@ -180,7 +180,7 @@ func (s *Service) removeCustomerFromTeam(ctx context.Context, tx db.Tx, actor pu
 	if err != nil || teamRec.Status == public.TeamDeleted {
 		return false, err
 	}
-	members, err := s.teams.ListTeamMembers(ctx, tx, actor.TeamID)
+	members, err := s.teamMembers.ListTeamMembers(ctx, tx, actor.TeamID)
 	if err != nil {
 		return false, err
 	}

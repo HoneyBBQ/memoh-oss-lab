@@ -25,43 +25,47 @@ const (
 
 // Deps bundles the dependencies required by the admin service.
 type Deps struct {
-	AdminReader  db.GlobalReader
-	AdminWriter  db.Transactor
-	SystemReader db.SystemReadRunner
-	Users        ports.UserRepository
-	Teams        ports.TeamRepository
-	Waitlist     ports.WaitlistRepository
-	Credentials  ports.CredentialRepository
-	Ceremonies   ports.CeremonyRepository
-	GlobalEvents events.GlobalPublisher
-	Auditor      authctx.AdminAuditor
-	Security     *shared.SecurityRecorder
-	Policy       *shared.Policy
-	Metrics      *metrics.Recorder
-	Locale       *i18n.Matcher
-	Clock        shared.Clock
-	Settings     shared.CustomerSettings
+	AdminReader    db.GlobalReader
+	AdminWriter    db.Transactor
+	SystemReader   db.SystemReadRunner
+	Users          ports.UserCoreRepository
+	SecurityEvents ports.SecurityEventRepository
+	Teams          ports.TeamCoreRepository
+	TeamMembers    ports.TeamMemberRepository
+	Waitlist       ports.WaitlistRepository
+	SessionRepo    ports.SessionRepository
+	Staff          ports.StaffRepository
+	GlobalEvents   events.GlobalPublisher
+	Auditor        authctx.AdminAuditor
+	Security       *shared.SecurityRecorder
+	Policy         *shared.Policy
+	Metrics        *metrics.Recorder
+	Locale         *i18n.Matcher
+	Clock          shared.Clock
+	Settings       shared.CustomerSettings
 }
 
 // Service implements staff-plane administration operations (using role_admin_ro for reads
 // and role_admin_rw for writes) and peer-domain DirectoryReader queries.
 type Service struct {
-	adminReader  db.GlobalReader
-	adminWriter  db.Transactor
-	crossRead    db.CrossTenantReader
-	users        ports.UserRepository
-	teams        ports.TeamRepository
-	waitlist     ports.WaitlistRepository
-	credentials  ports.CredentialRepository
-	ceremonies   ports.CeremonyRepository
-	globalEvents events.GlobalPublisher
-	auditor      authctx.AdminAuditor
-	security     *shared.SecurityRecorder
-	policy       *shared.Policy
-	metrics      *metrics.Recorder
-	locale       *i18n.Matcher
-	clock        shared.Clock
-	settings     shared.CustomerSettings
+	adminReader    db.GlobalReader
+	adminWriter    db.Transactor
+	crossRead      db.CrossTenantReader
+	users          ports.UserCoreRepository
+	securityEvents ports.SecurityEventRepository
+	teams          ports.TeamCoreRepository
+	teamMembers    ports.TeamMemberRepository
+	waitlist       ports.WaitlistRepository
+	sessionRepo    ports.SessionRepository
+	staff          ports.StaffRepository
+	globalEvents   events.GlobalPublisher
+	auditor        authctx.AdminAuditor
+	security       *shared.SecurityRecorder
+	policy         *shared.Policy
+	metrics        *metrics.Recorder
+	locale         *i18n.Matcher
+	clock          shared.Clock
+	settings       shared.CustomerSettings
 }
 
 // New constructs an admin Service.
@@ -70,30 +74,25 @@ func New(d Deps) *Service {
 	if loc == nil {
 		loc = i18n.DefaultMatcher()
 	}
-	var crossRead db.CrossTenantReader
-	switch {
-	case d.SystemReader != nil:
-		crossRead = db.SystemCrossTenantReader(d.SystemReader)
-	case d.AdminReader != nil:
-		crossRead = db.DirectCrossTenantReader(d.AdminReader)
-	}
 	return &Service{
-		adminReader:  d.AdminReader,
-		adminWriter:  d.AdminWriter,
-		crossRead:    crossRead,
-		users:        d.Users,
-		teams:        d.Teams,
-		waitlist:     d.Waitlist,
-		credentials:  d.Credentials,
-		ceremonies:   d.Ceremonies,
-		globalEvents: d.GlobalEvents,
-		auditor:      d.Auditor,
-		security:     d.Security,
-		policy:       d.Policy,
-		metrics:      d.Metrics,
-		locale:       loc,
-		clock:        d.Clock,
-		settings:     d.Settings,
+		adminReader:    d.AdminReader,
+		adminWriter:    d.AdminWriter,
+		crossRead:      shared.NewCrossTenantReader(d.SystemReader, d.AdminReader),
+		users:          d.Users,
+		securityEvents: d.SecurityEvents,
+		teams:          d.Teams,
+		teamMembers:    d.TeamMembers,
+		waitlist:       d.Waitlist,
+		sessionRepo:    d.SessionRepo,
+		staff:          d.Staff,
+		globalEvents:   d.GlobalEvents,
+		auditor:        d.Auditor,
+		security:       d.Security,
+		policy:         d.Policy,
+		metrics:        d.Metrics,
+		locale:         loc,
+		clock:          d.Clock,
+		settings:       d.Settings,
 	}
 }
 
@@ -119,7 +118,7 @@ func (s *Service) ListUsersByIDsGlobal(ctx context.Context, userIDs []public.Use
 	if s.users == nil {
 		return nil, shared.NotConfigured("user repository")
 	}
-	return listDirectoryByIDs(ctx, s, userIDs, s.users.ListUsersByIDs, func(u public.User) public.UserID { return u.ID })
+	return listDirectoryByIDs(ctx, s, userIDs, public.UserID.IsZero, s.users.ListUsersByIDs, func(u public.User) public.UserID { return u.ID })
 }
 
 // GetStaffUserByIDGlobal implements public.DirectoryReader.
@@ -127,13 +126,13 @@ func (s *Service) GetStaffUserByIDGlobal(ctx context.Context, staffID uuid.UUID)
 	if staffID == uuid.Nil() {
 		return public.StaffUser{}, domain.Invalid("staff_user_id is required")
 	}
-	if s.ceremonies == nil {
+	if s.staff == nil {
 		return public.StaffUser{}, shared.NotConfigured("staff repository")
 	}
 	var out public.StaffUser
 	err := s.withinDirectoryRead(ctx, func(rCtx context.Context, r db.GlobalReader) error {
 		var getErr error
-		out, getErr = s.ceremonies.GetStaffUserByID(rCtx, r, staffID)
+		out, getErr = s.staff.GetStaffUserByID(rCtx, r, staffID)
 		return getErr
 	})
 	return out, err
@@ -141,10 +140,15 @@ func (s *Service) GetStaffUserByIDGlobal(ctx context.Context, staffID uuid.UUID)
 
 // ListStaffUsersByIDsGlobal implements public.DirectoryReader.
 func (s *Service) ListStaffUsersByIDsGlobal(ctx context.Context, staffIDs []uuid.UUID) (map[uuid.UUID]public.StaffUser, error) {
-	if s.ceremonies == nil {
+	if s.staff == nil {
 		return nil, shared.NotConfigured("staff repository")
 	}
-	return listDirectoryByIDs(ctx, s, staffIDs, s.ceremonies.ListStaffUsersByIDs, func(u public.StaffUser) uuid.UUID { return u.ID })
+	return listDirectoryByIDs(
+		ctx, s, staffIDs,
+		func(id uuid.UUID) bool { return id == uuid.Nil() },
+		s.staff.ListStaffUsersByIDs,
+		func(u public.StaffUser) uuid.UUID { return u.ID },
+	)
 }
 
 // SearchTeamsAdmin implements public.DirectoryReader for peer domains searching teams by slug/display name.
@@ -203,16 +207,18 @@ func listDirectoryByIDs[ID comparable, T any](
 	ctx context.Context,
 	s *Service,
 	ids []ID,
+	isZero func(ID) bool,
 	fetch func(context.Context, db.GlobalReader, []ID) ([]T, error),
 	idOf func(T) ID,
 ) (map[ID]T, error) {
-	if len(ids) == 0 {
+	deduped := shared.DedupeIDs(ids, isZero)
+	if len(deduped) == 0 {
 		return map[ID]T{}, nil
 	}
 	var rows []T
 	if err := s.withinDirectoryRead(ctx, func(rCtx context.Context, r db.GlobalReader) error {
 		var listErr error
-		rows, listErr = fetch(rCtx, r, ids)
+		rows, listErr = fetch(rCtx, r, deduped)
 		return listErr
 	}); err != nil {
 		return nil, err
