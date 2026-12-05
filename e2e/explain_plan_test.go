@@ -1,0 +1,979 @@
+package e2e_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+	"uuid"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/felinics/memoh/v2/bootstrap"
+	"github.com/felinics/memoh/v2/e2e/harness"
+	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/db/dbtest"
+)
+
+const (
+	explainTenantCount          = 500
+	explainUserCount            = 2000
+	explainMembersPerUser       = 5
+	explainActiveSessionCount   = 10000
+	explainTerminalSessionCount = 10000
+	explainDueSessionCount      = 50
+	explainOAuthStateCount      = 5000
+	explainPATCount             = 10000
+	explainAPIKeysPerTeam       = 20
+	explainActiveOTPCount       = 12000
+	explainDueOTPCount          = 50
+	explainInvitationsPerTeam   = 20
+	explainDueInviteCount       = 50
+	explainInboxPerUser         = 10
+	explainTargetUserExtraInbox = 200
+	explainRecentDeliveryCount  = 5000
+	explainFailedDeliveryCount  = 10000
+	explainDueDeliveryCount     = 50
+	explainActiveCooldownCount  = 10000
+	explainDueCooldownCount     = 50
+	explainRecentDedupCount     = 10000
+	explainDueDedupCount        = 50
+	explainEventsPerTeam        = 40
+	explainGlobalEventCount     = 500
+	explainCleanupBatchLimit    = int32(2000)
+)
+
+const (
+	sqlResolveSessionWithTeam = `
+SELECT s.id, s.user_id, s.last_seen_at, s.expires_at, s.revoked_at,
+       u.status AS user_status,
+       coalesce(t.status, '')::text AS team_status,
+       coalesce(m.role, '')::text AS team_role
+FROM iam_sessions AS s
+JOIN iam_users AS u ON u.id = s.user_id
+LEFT JOIN iam_teams AS t ON t.id = $1
+LEFT JOIN iam_team_members AS m ON m.team_id = $1 AND m.user_id = s.user_id
+WHERE s.token_sha256 = $2`
+
+	sqlResolvePATWithTeam = `
+SELECT p.id, p.user_id, p.scopes, p.scoped_team_id, p.expires_at, p.grace_ends_at, p.last_used_at, p.revoked_at,
+       u.status AS user_status,
+       coalesce(t.status, '')::text AS team_status,
+       coalesce(m.role, '')::text AS team_role
+FROM iam_personal_access_tokens AS p
+JOIN iam_users AS u ON u.id = p.user_id
+LEFT JOIN iam_teams AS t ON t.id = $1
+LEFT JOIN iam_team_members AS m ON m.team_id = $1 AND m.user_id = p.user_id
+WHERE p.token_sha256 = $2`
+
+	sqlResolveTeamAPIKey = `
+SELECT k.id, k.team_id, k.name, k.key_prefix, k.scopes, k.environment, k.created_by_user_id,
+       k.expires_at, k.grace_ends_at, k.rotated_from_id, k.last_used_at, k.revoked_at, k.created_at,
+       t.status AS team_status
+FROM iam_team_api_keys AS k
+JOIN iam_teams AS t ON t.id = k.team_id
+WHERE k.team_id = $1 AND k.token_sha256 = $2`
+
+	sqlGetTeamAPIKeyByHash = `
+SELECT id, team_id, name, key_prefix, scopes, environment, created_by_user_id, expires_at, grace_ends_at,
+       rotated_from_id, last_used_at, revoked_at, created_at
+FROM iam_team_api_keys
+WHERE token_sha256 = $1
+  AND NULLIF(current_setting('app.team_id', true), '') IS NULL
+  AND token_sha256 = decode(NULLIF(current_setting('app.api_key_sha256', true), ''), 'hex')`
+
+	sqlGetTeamByID = `
+SELECT id, slug, display_name, status, delete_after, created_by, created_at, updated_at
+FROM iam_teams
+WHERE id = $1`
+
+	sqlGetTeamMember = `
+SELECT m.team_id, m.user_id, m.role, m.joined_at,
+       u.email, u.display_name, u.status AS user_status
+FROM iam_team_members AS m
+JOIN iam_users AS u ON u.id = m.user_id
+WHERE m.team_id = $1 AND m.user_id = $2`
+
+	sqlListUserMemberships = `
+SELECT m.team_id, m.user_id, m.role, m.joined_at,
+       t.id, t.slug, t.display_name, t.status, t.delete_after, t.created_by, t.created_at, t.updated_at,
+       u.email AS user_email, u.display_name AS user_display_name, u.status AS user_status
+FROM iam_team_members AS m
+JOIN iam_teams AS t ON t.id = m.team_id
+JOIN iam_users AS u ON u.id = m.user_id
+WHERE m.user_id = $1
+  AND m.user_id = NULLIF(current_setting('app.actor_id', true), '')::uuid
+  AND (COALESCE(cardinality($2::text[]), 0) = 0 OR t.status = ANY($2::text[]))
+ORDER BY m.joined_at ASC, m.team_id ASC`
+
+	sqlListInboxItems = `
+SELECT created_at, id, recipient_user_id, scope_team_id, category, severity, locale,
+       title, body, action_path, read_at, dedup_key
+FROM notif_inbox_items
+WHERE recipient_user_id = $1
+  AND (
+    $2::boolean IS NULL
+    OR ($2::boolean = true AND read_at IS NOT NULL)
+    OR ($2::boolean = false AND read_at IS NULL)
+  )
+  AND ($3::uuid IS NULL OR scope_team_id = $3::uuid)
+  AND (COALESCE(cardinality($4::text[]), 0) = 0 OR category = ANY($4::text[]))
+  AND (COALESCE(cardinality($5::text[]), 0) = 0 OR severity = ANY($5::text[]))
+  AND (
+    $6::timestamptz IS NULL
+    OR (created_at, id) < ($6::timestamptz, $7::uuid)
+  )
+ORDER BY created_at DESC, id DESC
+LIMIT $8`
+
+	sqlCountUnreadInboxItems = `
+SELECT count(*)
+FROM notif_inbox_items
+WHERE recipient_user_id = $1
+  AND read_at IS NULL
+  AND ($2::uuid IS NULL OR scope_team_id = $2::uuid)`
+
+	sqlPurgeExpiredOTPChallenges = `
+DELETE FROM iam_otp_challenges
+WHERE id IN (
+    SELECT id FROM iam_otp_challenges
+    WHERE expires_at <= $1::timestamptz
+    LIMIT $2::int
+)`
+
+	sqlPurgeExpiredCustomerSessions = `
+DELETE FROM iam_sessions
+WHERE id IN (
+    SELECT s.id FROM iam_sessions AS s
+    WHERE s.expires_at <= $1::timestamptz
+      AND NOT EXISTS (SELECT 1 FROM iam_oauth_states AS o WHERE o.initiator_session_id = s.id)
+    LIMIT $2::int
+)`
+
+	sqlExpirePastDueInvitations = `
+UPDATE iam_team_invitations
+SET status = 'EXPIRED'
+WHERE id IN (
+    SELECT id FROM iam_team_invitations
+    WHERE status = 'PENDING' AND expires_at <= $1::timestamptz
+    LIMIT $2::int
+)`
+
+	sqlListExpiredPendingDeletionTeams = `
+SELECT id, delete_after
+FROM iam_teams
+WHERE status = 'PENDING_DELETION'
+  AND delete_after IS NOT NULL
+  AND delete_after <= $1::timestamptz
+  AND (
+    $2::timestamptz IS NULL
+    OR (delete_after, id) > ($2::timestamptz, $3::uuid)
+  )
+ORDER BY delete_after ASC, id ASC
+LIMIT $4`
+
+	sqlPurgeExpiredCooldowns = `
+DELETE FROM notif_cooldowns
+WHERE ctid IN (
+    SELECT ctid FROM notif_cooldowns
+    WHERE expires_at <= $1::timestamptz
+    LIMIT $2::int
+)`
+
+	sqlPurgeAgedDeliveryDedup = `
+DELETE FROM notif_delivery_dedup
+WHERE ctid IN (
+    SELECT ctid FROM notif_delivery_dedup
+    WHERE status = 'SENT'
+      AND created_at < $1::timestamptz
+    LIMIT $2::int
+)`
+
+	sqlPurgeAgedDeliveries = `
+DELETE FROM notif_deliveries
+WHERE ctid IN (
+    SELECT ctid FROM notif_deliveries
+    WHERE created_at < $1::timestamptz
+    LIMIT $2::int
+)`
+
+	sqlLoadStoredDomainEvent = `
+SELECT id, source, event_type, team_id, subject, occurred_at, traceparent, payload
+FROM sys_domain_events
+WHERE id = $1 AND team_id = $2`
+
+	sqlListTeamDomainEvents = `
+SELECT id, source, event_type, team_id, subject, occurred_at, traceparent, payload
+FROM sys_domain_events
+WHERE team_id = $1
+ORDER BY occurred_at DESC, id DESC
+LIMIT $2`
+)
+
+type explainSeedFixture struct {
+	now                 time.Time
+	targetTeamID        uuid.UUID
+	targetUserID        uuid.UUID
+	targetSessionDigest []byte
+	targetPATDigest     []byte
+	targetAPIKeyDigest  []byte
+	targetInboxCursorTS time.Time
+	targetInboxCursorID uuid.UUID
+	targetTeamEventID   uuid.UUID
+	targetGlobalEventID uuid.UUID
+}
+
+type explainPlanCase struct {
+	name             string
+	roleScope        string
+	run              func(context.Context) (harness.ExplainPlan, error)
+	forbiddenSeqTabs []string
+	checkNoSeqScan   bool
+	maxSharedBlocks  int64
+	maxFilteredRows  int64
+}
+
+func TestOSSExplainPlans100k(t *testing.T) {
+	var fx explainSeedFixture
+	seedStart := time.Now()
+	testDB := harness.StartSeededTemplate(t, bootstrap.RunMigrations, func(ctx context.Context, conn *pgx.Conn) error {
+		var err error
+		fx, err = seedOSSExplainFixture(ctx, conn)
+		return err
+	})
+	t.Logf("seeded 500-tenant ~155k-row PostgreSQL 18 fixture in %s", time.Since(seedStart).Round(time.Millisecond))
+
+	appPool := testDB.OpenRolePool(t, dbtest.RoleAppTenant, 4)
+	workerPool := testDB.OpenRolePool(t, dbtest.RoleWorker, 4)
+
+	for _, tc := range buildOSSExplainCases(fx, appPool, workerPool) {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, err := tc.run(t.Context())
+			if err != nil {
+				t.Fatalf("EXPLAIN %s failed: %v", tc.name, err)
+			}
+			t.Logf(
+				"EXPLAIN_REPORT | %-36s | %-30s | %s | filters=%v",
+				tc.name,
+				tc.roleScope,
+				harness.Summary(plan),
+				harness.PlanFilters(plan),
+			)
+			if tc.checkNoSeqScan {
+				harness.AssertNoSeqScan(t, plan, tc.forbiddenSeqTabs...)
+			}
+			harness.AssertZeroTempBlocks(t, plan)
+			harness.AssertMaxBuffers(t, plan, tc.maxSharedBlocks)
+			harness.AssertMaxFilteredRows(t, plan, tc.maxFilteredRows)
+		})
+	}
+}
+
+func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) []explainPlanCase {
+	var (
+		nilBool *bool
+		nilUUID *uuid.UUID
+		nilTime *time.Time
+		noTags  []string
+	)
+	cursorTS := fx.targetInboxCursorTS
+	cursorID := fx.targetInboxCursorID
+	apiKeyHex := hex.EncodeToString(fx.targetAPIKeyDigest)
+
+	return []explainPlanCase{
+		{
+			name:      "ResolveSessionWithTeam",
+			roleScope: "role_app_tenant/WithinTeamRead",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainTeamRead(ctx, appPool, fx.targetTeamID, sqlResolveSessionWithTeam, fx.targetTeamID, fx.targetSessionDigest)
+			},
+			checkNoSeqScan:  true,
+			maxSharedBlocks: 40,
+			maxFilteredRows: 10,
+		},
+		{
+			name:      "ResolvePATWithTeam",
+			roleScope: "role_app_tenant/WithinTeamRead",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainTeamRead(ctx, appPool, fx.targetTeamID, sqlResolvePATWithTeam, fx.targetTeamID, fx.targetPATDigest)
+			},
+			checkNoSeqScan:  true,
+			maxSharedBlocks: 40,
+			maxFilteredRows: 10,
+		},
+		{
+			name:      "ResolveTeamAPIKey",
+			roleScope: "role_app_tenant/WithinTeamRead",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainTeamRead(ctx, appPool, fx.targetTeamID, sqlResolveTeamAPIKey, fx.targetTeamID, fx.targetAPIKeyDigest)
+			},
+			checkNoSeqScan:  true,
+			maxSharedBlocks: 30,
+			maxFilteredRows: 10,
+		},
+		{
+			name:      "GetTeamAPIKeyByHash",
+			roleScope: "role_app_tenant/WithinGlobalRead",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainGlobalRead(
+					ctx, appPool, map[string]string{"app.api_key_sha256": apiKeyHex},
+					sqlGetTeamAPIKeyByHash, fx.targetAPIKeyDigest,
+				)
+			},
+			checkNoSeqScan:  true,
+			maxSharedBlocks: 20,
+			maxFilteredRows: 10,
+		},
+		{
+			name:      "GetCurrentTeam_GetTeamByID",
+			roleScope: "role_app_tenant/WithinTeamRead",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainTeamRead(ctx, appPool, fx.targetTeamID, sqlGetTeamByID, fx.targetTeamID)
+			},
+			checkNoSeqScan:  true,
+			maxSharedBlocks: 20,
+			maxFilteredRows: 5,
+		},
+		{
+			name:      "GetCurrentTeam_GetTeamMember",
+			roleScope: "role_app_tenant/WithinTeamRead",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainTeamRead(ctx, appPool, fx.targetTeamID, sqlGetTeamMember, fx.targetTeamID, fx.targetUserID)
+			},
+			checkNoSeqScan:  true,
+			maxSharedBlocks: 20,
+			maxFilteredRows: 5,
+		},
+		{
+			name:      "ListUserMemberships",
+			roleScope: "role_app_tenant/WithinActorRead",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainActorRead(ctx, appPool, fx.targetUserID, sqlListUserMemberships, fx.targetUserID, noTags)
+			},
+			checkNoSeqScan:  true,
+			maxSharedBlocks: 80,
+			maxFilteredRows: 20,
+		},
+		{
+			name:      "ListInboxItems_Page1",
+			roleScope: "role_app_tenant/WithinActorRead",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainActorRead(
+					ctx, appPool, fx.targetUserID, sqlListInboxItems,
+					fx.targetUserID, nilBool, nilUUID, noTags, noTags, nilTime, nilUUID, int32(25),
+				)
+			},
+			checkNoSeqScan:  true,
+			maxSharedBlocks: 60,
+			maxFilteredRows: 10,
+		},
+		{
+			name:      "ListInboxItems_Page2_Keyset",
+			roleScope: "role_app_tenant/WithinActorRead",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainActorRead(
+					ctx, appPool, fx.targetUserID, sqlListInboxItems,
+					fx.targetUserID, nilBool, nilUUID, noTags, noTags, &cursorTS, &cursorID, int32(25),
+				)
+			},
+			checkNoSeqScan:  true,
+			maxSharedBlocks: 60,
+			maxFilteredRows: 10,
+		},
+		{
+			name:      "CountUnreadInboxItems",
+			roleScope: "role_app_tenant/WithinActorRead",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainActorRead(ctx, appPool, fx.targetUserID, sqlCountUnreadInboxItems, fx.targetUserID, nilUUID)
+			},
+			checkNoSeqScan:  true,
+			maxSharedBlocks: 40,
+			maxFilteredRows: 10,
+		},
+		{
+			name:      "IAM_PurgeExpiredOTPChallenges",
+			roleScope: "role_worker/RollbackTx",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainRollbackTx(ctx, workerPool, nil, sqlPurgeExpiredOTPChallenges, fx.now, explainCleanupBatchLimit)
+			},
+			checkNoSeqScan:  true,
+			maxSharedBlocks: 500,
+			maxFilteredRows: 10,
+		},
+		{
+			name:      "IAM_PurgeExpiredCustomerSessions",
+			roleScope: "role_worker/RollbackTx",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainRollbackTx(ctx, workerPool, nil, sqlPurgeExpiredCustomerSessions, fx.now, explainCleanupBatchLimit)
+			},
+			checkNoSeqScan:   true,
+			forbiddenSeqTabs: []string{"iam_sessions"},
+			maxSharedBlocks:  800,
+			maxFilteredRows:  10,
+		},
+		{
+			name:      "IAM_ExpirePastDueInvitations",
+			roleScope: "role_worker/RollbackTx",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainRollbackTx(ctx, workerPool, nil, sqlExpirePastDueInvitations, fx.now, explainCleanupBatchLimit)
+			},
+			checkNoSeqScan:  true,
+			maxSharedBlocks: 1500,
+			maxFilteredRows: 10,
+		},
+		{
+			name:      "IAM_ListExpiredPendingDeletionTeams",
+			roleScope: "role_worker/WithinSystemRead",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainSystemRead(
+					ctx, workerPool, sqlListExpiredPendingDeletionTeams,
+					fx.now, nilTime, nilUUID, int32(100),
+				)
+			},
+			checkNoSeqScan:  true,
+			maxSharedBlocks: 40,
+			maxFilteredRows: 20,
+		},
+		{
+			name:      "Notif_PurgeExpiredCooldowns",
+			roleScope: "role_worker/RollbackTx",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainRollbackTx(ctx, workerPool, nil, sqlPurgeExpiredCooldowns, fx.now, explainCleanupBatchLimit)
+			},
+			checkNoSeqScan:  true,
+			maxSharedBlocks: 500,
+			maxFilteredRows: 10,
+		},
+		{
+			name:      "Notif_PurgeAgedDeliveryDedup",
+			roleScope: "role_worker/RollbackTx",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainRollbackTx(
+					ctx, workerPool, nil, sqlPurgeAgedDeliveryDedup,
+					fx.now.Add(-7*24*time.Hour), explainCleanupBatchLimit,
+				)
+			},
+			checkNoSeqScan:  true,
+			maxSharedBlocks: 500,
+			maxFilteredRows: 50,
+		},
+		{
+			name:      "Notif_PurgeAgedDeliveries",
+			roleScope: "role_worker/RollbackTx",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainRollbackTx(
+					ctx, workerPool, nil, sqlPurgeAgedDeliveries,
+					fx.now.Add(-90*24*time.Hour), explainCleanupBatchLimit,
+				)
+			},
+			checkNoSeqScan:  true,
+			maxSharedBlocks: 500,
+			maxFilteredRows: 10,
+		},
+		{
+			name:      "SysDomainEvents_LoadTeamEvent",
+			roleScope: "role_app_tenant/WithinTeamRead",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainTeamRead(ctx, appPool, fx.targetTeamID, sqlLoadStoredDomainEvent, fx.targetTeamEventID, fx.targetTeamID)
+			},
+			checkNoSeqScan:  true,
+			maxSharedBlocks: 20,
+			maxFilteredRows: 5,
+		},
+		{
+			name:      "SysDomainEvents_LoadGlobalEvent",
+			roleScope: "role_app_tenant/WithinGlobalRead",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainGlobalRead(ctx, appPool, nil, sqlLoadStoredDomainEvent, fx.targetGlobalEventID, uuid.Nil())
+			},
+			checkNoSeqScan:  true,
+			maxSharedBlocks: 20,
+			maxFilteredRows: 5,
+		},
+		{
+			name:      "SysDomainEvents_ListTeamEvents",
+			roleScope: "role_app_tenant/WithinTeamRead",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainTeamRead(ctx, appPool, fx.targetTeamID, sqlListTeamDomainEvents, fx.targetTeamID, int32(50))
+			},
+			checkNoSeqScan:  true,
+			maxSharedBlocks: 40,
+			maxFilteredRows: 10,
+		},
+		{
+			name:      "SysDomainEvents_SystemRead",
+			roleScope: "role_worker/WithinSystemRead",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainSystemRead(ctx, workerPool, sqlLoadStoredDomainEvent, fx.targetTeamEventID, fx.targetTeamID)
+			},
+			checkNoSeqScan:  true,
+			maxSharedBlocks: 20,
+			maxFilteredRows: 5,
+		},
+	}
+}
+
+func seedOSSExplainFixture(ctx context.Context, conn *pgx.Conn) (explainSeedFixture, error) {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	users := make([]uuid.UUID, explainUserCount)
+	for i := range users {
+		users[i] = uuid.NewV7()
+	}
+	teams := make([]uuid.UUID, explainTenantCount)
+	for i := range teams {
+		teams[i] = uuid.NewV7()
+	}
+
+	fx := explainSeedFixture{
+		now:          now,
+		targetTeamID: teams[0],
+		targetUserID: users[0],
+	}
+
+	if err := seedIAMCoreTables(ctx, conn, now, users, teams); err != nil {
+		return explainSeedFixture{}, err
+	}
+	if err := seedIAMCredentialTables(ctx, conn, now, users, teams, &fx); err != nil {
+		return explainSeedFixture{}, err
+	}
+	if err := seedNotificationTables(ctx, conn, now, users, teams, &fx); err != nil {
+		return explainSeedFixture{}, err
+	}
+	if err := seedDomainEventRows(ctx, conn, now, teams, &fx); err != nil {
+		return explainSeedFixture{}, err
+	}
+	return fx, nil
+}
+
+func seedIAMCoreTables(ctx context.Context, conn *pgx.Conn, now time.Time, users, teams []uuid.UUID) error {
+	userRows := make([][]any, len(users))
+	for i, uid := range users {
+		email := fmt.Sprintf("user-%05d@example.test", i)
+		created := now.Add(-time.Duration(i+1) * time.Minute)
+		userRows[i] = []any{uid, email, email, fmt.Sprintf("User %d", i), "ACTIVE", "en-US", created, created}
+	}
+	if _, err := conn.CopyFrom(
+		ctx,
+		pgx.Identifier{"iam_users"},
+		[]string{"id", "email", "email_normalized", "display_name", "status", "locale", "created_at", "updated_at"},
+		pgx.CopyFromRows(userRows),
+	); err != nil {
+		return fmt.Errorf("copy iam_users: %w", err)
+	}
+
+	teamRows := make([][]any, len(teams))
+	for i, tid := range teams {
+		status := "ACTIVE"
+		var deleteAfter *time.Time
+		switch {
+		case i >= len(teams)-5:
+			status = "PENDING_DELETION"
+			dt := now.Add(-time.Duration(i-(len(teams)-5)+1) * time.Hour)
+			deleteAfter = &dt
+		case i >= len(teams)-10:
+			status = "SUSPENDED"
+		}
+		created := now.Add(-time.Duration(i+1) * time.Hour)
+		teamRows[i] = []any{
+			tid,
+			fmt.Sprintf("team-%04d", i),
+			fmt.Sprintf("Team %d", i),
+			status,
+			deleteAfter,
+			users[i%len(users)],
+			created,
+			created,
+		}
+	}
+	if _, err := conn.CopyFrom(
+		ctx,
+		pgx.Identifier{"iam_teams"},
+		[]string{"id", "slug", "display_name", "status", "delete_after", "created_by", "created_at", "updated_at"},
+		pgx.CopyFromRows(teamRows),
+	); err != nil {
+		return fmt.Errorf("copy iam_teams: %w", err)
+	}
+
+	memberRows := make([][]any, 0, len(users)*explainMembersPerUser)
+	for uIdx, uid := range users {
+		baseTeam := uIdx % len(teams)
+		for m := range explainMembersPerUser {
+			tIdx := (baseTeam + m*7) % len(teams)
+			role := "MEMBER"
+			if m == 0 {
+				role = "OWNER"
+			}
+			memberRows = append(memberRows, []any{teams[tIdx], uid, role, now.Add(-time.Duration(uIdx+m+1) * time.Minute)})
+		}
+	}
+	if _, err := conn.CopyFrom(
+		ctx,
+		pgx.Identifier{"iam_team_members"},
+		[]string{"team_id", "user_id", "role", "joined_at"},
+		pgx.CopyFromRows(memberRows),
+	); err != nil {
+		return fmt.Errorf("copy iam_team_members: %w", err)
+	}
+	return nil
+}
+
+func seedIAMCredentialTables(
+	ctx context.Context,
+	conn *pgx.Conn,
+	now time.Time,
+	users []uuid.UUID,
+	teams []uuid.UUID,
+	fx *explainSeedFixture,
+) error {
+	totalSessions := explainActiveSessionCount + explainTerminalSessionCount + explainDueSessionCount
+	sessionRows := make([][]any, totalSessions)
+	activeSessionIDs := make([]uuid.UUID, 0, explainOAuthStateCount)
+	for i := range totalSessions {
+		sid := uuid.NewV7()
+		digest := deterministicDigest("session", i)
+		if i == 0 {
+			fx.targetSessionDigest = digest
+		}
+		if i < explainOAuthStateCount {
+			activeSessionIDs = append(activeSessionIDs, sid)
+		}
+		expiresAt := now.Add(24 * time.Hour)
+		var revokedAt *time.Time
+		switch {
+		case i >= explainActiveSessionCount+explainTerminalSessionCount:
+			expiresAt = now.Add(-48 * time.Hour)
+		case i >= explainActiveSessionCount:
+			r := now.Add(-time.Hour)
+			revokedAt = &r
+		}
+		created := now.Add(-time.Duration(i+1) * time.Second)
+		sessionRows[i] = []any{
+			sid, users[i%len(users)], digest, "bench-agent", "127.0.0.0", "AAL1",
+			created, created, expiresAt, revokedAt,
+		}
+	}
+	if _, err := conn.CopyFrom(
+		ctx,
+		pgx.Identifier{"iam_sessions"},
+		[]string{"id", "user_id", "token_sha256", "user_agent_summary", "ip_masked", "aal", "created_at", "last_seen_at", "expires_at", "revoked_at"},
+		pgx.CopyFromRows(sessionRows),
+	); err != nil {
+		return fmt.Errorf("copy iam_sessions: %w", err)
+	}
+
+	oauthRows := make([][]any, explainOAuthStateCount)
+	for i := range explainOAuthStateCount {
+		uid := users[i%len(users)]
+		sid := activeSessionIDs[i]
+		oauthRows[i] = []any{
+			uuid.NewV7(), "CUSTOMER", "google", "LINK",
+			deterministicDigest("oauth-state", i), deterministicDigest("oauth-bind", i),
+			"verifier", "nonce", &uid, &sid, "", "/", "en-US", now.Add(10 * time.Minute), (*time.Time)(nil), now,
+		}
+	}
+	if _, err := conn.CopyFrom(
+		ctx,
+		pgx.Identifier{"iam_oauth_states"},
+		[]string{
+			"id", "plane", "provider", "intent", "state_sha256", "browser_binding_sha256",
+			"pkce_verifier", "nonce", "initiator_user_id", "initiator_session_id",
+			"invite_token", "return_to", "locale", "expires_at", "consumed_at", "created_at",
+		},
+		pgx.CopyFromRows(oauthRows),
+	); err != nil {
+		return fmt.Errorf("copy iam_oauth_states: %w", err)
+	}
+
+	patRows := make([][]any, explainPATCount)
+	scopes := []string{"iam:team:read"}
+	for i := range explainPATCount {
+		digest := deterministicDigest("pat", i)
+		if i == 0 {
+			fx.targetPATDigest = digest
+		}
+		expiresAt := now.Add(30 * 24 * time.Hour)
+		if i >= explainPATCount-2000 {
+			expiresAt = now.Add(-24 * time.Hour)
+		}
+		created := now.Add(-time.Duration(i+1) * time.Second)
+		patRows[i] = []any{
+			uuid.NewV7(), users[i%len(users)], fmt.Sprintf("pat-%d", i), "mc_pat_live", digest,
+			scopes, (*uuid.UUID)(nil), "live", expiresAt, (*time.Time)(nil), (*time.Time)(nil), created,
+		}
+	}
+	if _, err := conn.CopyFrom(
+		ctx,
+		pgx.Identifier{"iam_personal_access_tokens"},
+		[]string{"id", "user_id", "name", "token_prefix", "token_sha256", "scopes", "scoped_team_id", "environment", "expires_at", "last_used_at", "revoked_at", "created_at"},
+		pgx.CopyFromRows(patRows),
+	); err != nil {
+		return fmt.Errorf("copy iam_personal_access_tokens: %w", err)
+	}
+
+	keyRows := make([][]any, 0, len(teams)*explainAPIKeysPerTeam)
+	keyIdx := 0
+	for tIdx, tid := range teams {
+		owner := users[tIdx%len(users)]
+		for k := range explainAPIKeysPerTeam {
+			digest := deterministicDigest("apikey", keyIdx)
+			if keyIdx == 0 {
+				fx.targetAPIKeyDigest = digest
+			}
+			created := now.Add(-time.Duration(keyIdx+1) * time.Second)
+			keyRows = append(keyRows, []any{
+				uuid.NewV7(), tid, fmt.Sprintf("key-%d", k), "mc_tk_live", digest,
+				scopes, "live", owner, (*time.Time)(nil), (*time.Time)(nil), (*time.Time)(nil), created,
+			})
+			keyIdx++
+		}
+	}
+	if _, err := conn.CopyFrom(
+		ctx,
+		pgx.Identifier{"iam_team_api_keys"},
+		[]string{"id", "team_id", "name", "key_prefix", "token_sha256", "scopes", "environment", "created_by_user_id", "expires_at", "last_used_at", "revoked_at", "created_at"},
+		pgx.CopyFromRows(keyRows),
+	); err != nil {
+		return fmt.Errorf("copy iam_team_api_keys: %w", err)
+	}
+
+	return seedIAMChallengeAndInviteTables(ctx, conn, now, users, teams)
+}
+
+func seedIAMChallengeAndInviteTables(
+	ctx context.Context,
+	conn *pgx.Conn,
+	now time.Time,
+	users []uuid.UUID,
+	teams []uuid.UUID,
+) error {
+	totalOTP := explainActiveOTPCount + explainDueOTPCount
+	otpRows := make([][]any, totalOTP)
+	for i := range totalOTP {
+		expiresAt := now.Add(15 * time.Minute)
+		var consumedAt *time.Time
+		switch {
+		case i >= explainActiveOTPCount:
+			expiresAt = now.Add(-time.Duration(i-explainActiveOTPCount+1) * time.Minute)
+		case i >= 2000:
+			c := now.Add(-time.Minute)
+			consumedAt = &c
+		}
+		otpRows[i] = []any{
+			uuid.NewV7(), fmt.Sprintf("user-%05d@example.test", i%len(users)), "LOGIN",
+			deterministicDigest("otp", i), 0, 5, expiresAt, consumedAt, "127.0.0.0", "en-US", now.Add(-time.Hour),
+		}
+	}
+	if _, err := conn.CopyFrom(
+		ctx,
+		pgx.Identifier{"iam_otp_challenges"},
+		[]string{"id", "email_normalized", "purpose", "code_hmac", "attempts", "max_attempts", "expires_at", "consumed_at", "requester_ip_masked", "locale", "created_at"},
+		pgx.CopyFromRows(otpRows),
+	); err != nil {
+		return fmt.Errorf("copy iam_otp_challenges: %w", err)
+	}
+
+	inviteRows := make([][]any, 0, len(teams)*explainInvitationsPerTeam+explainDueInviteCount)
+	invIdx := 0
+	for tIdx, tid := range teams {
+		inviter := users[tIdx%len(users)]
+		for j := range explainInvitationsPerTeam {
+			status := "EXPIRED"
+			expiresAt := now.Add(-48 * time.Hour)
+			if j < 2 {
+				status = "PENDING"
+				expiresAt = now.Add(72 * time.Hour)
+			}
+			inviteRows = append(inviteRows, []any{
+				uuid.NewV7(), tid, fmt.Sprintf("invite-%d@example.test", invIdx), "MEMBER",
+				deterministicDigest("invite", invIdx), inviter, status, expiresAt, now.Add(-24 * time.Hour),
+			})
+			invIdx++
+		}
+	}
+	for d := range explainDueInviteCount {
+		tid := teams[d%len(teams)]
+		inviter := users[d%len(users)]
+		inviteRows = append(inviteRows, []any{
+			uuid.NewV7(), tid, fmt.Sprintf("due-invite-%d@example.test", d), "MEMBER",
+			deterministicDigest("due-invite", d), inviter, "PENDING", now.Add(-2 * time.Hour), now.Add(-24 * time.Hour),
+		})
+	}
+	if _, err := conn.CopyFrom(
+		ctx,
+		pgx.Identifier{"iam_team_invitations"},
+		[]string{"id", "team_id", "email_normalized", "role", "token_sha256", "invited_by_user_id", "status", "expires_at", "created_at"},
+		pgx.CopyFromRows(inviteRows),
+	); err != nil {
+		return fmt.Errorf("copy iam_team_invitations: %w", err)
+	}
+	return nil
+}
+
+func seedNotificationTables(
+	ctx context.Context,
+	conn *pgx.Conn,
+	now time.Time,
+	users []uuid.UUID,
+	teams []uuid.UUID,
+	fx *explainSeedFixture,
+) error {
+	wideBody := strings.Repeat("notification payload detail text for wide row check; ", 64)
+	inboxRows := make([][]any, 0, len(users)*explainInboxPerUser+explainTargetUserExtraInbox)
+	for uIdx, uid := range users {
+		tid := teams[uIdx%len(teams)]
+		for j := range explainInboxPerUser {
+			created := now.Add(-time.Duration(uIdx*10+j+1) * time.Minute)
+			var readAt *time.Time
+			if j%2 == 0 {
+				r := created.Add(time.Minute)
+				readAt = &r
+			}
+			inboxRows = append(inboxRows, []any{
+				created, uuid.NewV7(), uid, &tid, "TEAM", "INFO", "en-US",
+				fmt.Sprintf("Inbox notice %d", j), "Short summary body", "/team", readAt, (*string)(nil),
+			})
+		}
+	}
+	targetTeam := fx.targetTeamID
+	for j := range explainTargetUserExtraInbox {
+		created := now.Add(-time.Duration(j+1) * time.Second)
+		itemID := uuid.NewV7()
+		var readAt *time.Time
+		if j%2 == 1 {
+			r := created.Add(time.Second)
+			readAt = &r
+		}
+		if j == 24 {
+			fx.targetInboxCursorTS = created
+			fx.targetInboxCursorID = itemID
+		}
+		inboxRows = append(inboxRows, []any{
+			created, itemID, fx.targetUserID, &targetTeam, "TEAM", "INFO", "en-US",
+			fmt.Sprintf("Wide inbox notice %d", j), wideBody, "/team/inbox", readAt, (*string)(nil),
+		})
+	}
+	if _, err := conn.CopyFrom(
+		ctx,
+		pgx.Identifier{"notif_inbox_items"},
+		[]string{"created_at", "id", "recipient_user_id", "scope_team_id", "category", "severity", "locale", "title", "body", "action_path", "read_at", "dedup_key"},
+		pgx.CopyFromRows(inboxRows),
+	); err != nil {
+		return fmt.Errorf("copy notif_inbox_items: %w", err)
+	}
+
+	wideMeta := fmt.Sprintf(`{"detail":%q,"template_version":"v1","channel":"smtp"}`, strings.Repeat("meta-payload-", 256))
+	totalDeliveries := explainRecentDeliveryCount + explainFailedDeliveryCount + explainDueDeliveryCount
+	deliveryRows := make([][]any, totalDeliveries)
+	for i := range totalDeliveries {
+		created := now.Add(-time.Duration(i+1) * time.Minute)
+		status := "SENT"
+		meta := `{"template_version":"v1"}`
+		switch {
+		case i >= explainRecentDeliveryCount+explainFailedDeliveryCount:
+			created = now.Add(-120*24*time.Hour - time.Duration(i)*time.Second)
+			meta = wideMeta
+		case i >= explainRecentDeliveryCount:
+			status = "FAILED"
+			if i%5 == 0 {
+				meta = wideMeta
+			}
+		}
+		deliveryRows[i] = []any{
+			created, uuid.NewV7(), "transactional", deterministicDigest("recip", i), "u***@example.test",
+			"auth.otp.v1", meta, "", status, "",
+		}
+	}
+	if _, err := conn.CopyFrom(
+		ctx,
+		pgx.Identifier{"notif_deliveries"},
+		[]string{"created_at", "id", "stream", "recipient_hmac", "recipient_masked", "template_id", "template_meta", "provider_message_id", "status", "error_code"},
+		pgx.CopyFromRows(deliveryRows),
+	); err != nil {
+		return fmt.Errorf("copy notif_deliveries: %w", err)
+	}
+
+	totalCooldowns := explainActiveCooldownCount + explainDueCooldownCount
+	cooldownRows := make([][]any, totalCooldowns)
+	for i := range totalCooldowns {
+		expiresAt := now.Add(24 * time.Hour)
+		if i >= explainActiveCooldownCount {
+			expiresAt = now.Add(-time.Duration(i-explainActiveCooldownCount+1) * time.Minute)
+		}
+		cooldownRows[i] = []any{fmt.Sprintf("cooldown:%06d", i), expiresAt}
+	}
+	if _, err := conn.CopyFrom(
+		ctx,
+		pgx.Identifier{"notif_cooldowns"},
+		[]string{"cooldown_key", "expires_at"},
+		pgx.CopyFromRows(cooldownRows),
+	); err != nil {
+		return fmt.Errorf("copy notif_cooldowns: %w", err)
+	}
+
+	totalDedup := explainRecentDedupCount + explainDueDedupCount
+	dedupRows := make([][]any, totalDedup)
+	for i := range totalDedup {
+		created := now.Add(-time.Hour)
+		if i >= explainRecentDedupCount {
+			created = now.Add(-30*24*time.Hour - time.Duration(i)*time.Second)
+		}
+		dedupRows[i] = []any{fmt.Sprintf("dedup:%06d", i), uuid.NewV7(), "SENT", created, created}
+	}
+	if _, err := conn.CopyFrom(
+		ctx,
+		pgx.Identifier{"notif_delivery_dedup"},
+		[]string{"dedup_key", "delivery_id", "status", "created_at", "updated_at"},
+		pgx.CopyFromRows(dedupRows),
+	); err != nil {
+		return fmt.Errorf("copy notif_delivery_dedup: %w", err)
+	}
+	return nil
+}
+
+func seedDomainEventRows(ctx context.Context, conn *pgx.Conn, now time.Time, teams []uuid.UUID, fx *explainSeedFixture) error {
+	widePayload := fmt.Sprintf(`{"kind":"team.updated","blob":%q}`, strings.Repeat("event-data-", 320))
+	rows := make([][]any, 0, len(teams)*explainEventsPerTeam+explainGlobalEventCount)
+	for tIdx, tid := range teams {
+		for e := range explainEventsPerTeam {
+			eid := uuid.NewV7()
+			if tIdx == 0 && e == 0 {
+				fx.targetTeamEventID = eid
+			}
+			payload := `{"kind":"team.updated","seq":1}`
+			if e%4 == 0 {
+				payload = widePayload
+			}
+			rows = append(rows, []any{
+				eid, "memoh.iam", "iam.team.updated.v1", tid, tid.String(),
+				now.Add(-time.Duration(tIdx*explainEventsPerTeam+e+1) * time.Second), "", payload,
+			})
+		}
+	}
+	for g := range explainGlobalEventCount {
+		eid := uuid.NewV7()
+		if g == 0 {
+			fx.targetGlobalEventID = eid
+		}
+		rows = append(rows, []any{
+			eid, "memoh.iam", "iam.user.created.v1", uuid.Nil(), fmt.Sprintf("user-%d", g),
+			now.Add(-time.Duration(g+1) * time.Second), "", `{"kind":"user.created"}`,
+		})
+	}
+	if _, err := conn.CopyFrom(
+		ctx,
+		pgx.Identifier{"sys_domain_events"},
+		[]string{"id", "source", "event_type", "team_id", "subject", "occurred_at", "traceparent", "payload"},
+		pgx.CopyFromRows(rows),
+	); err != nil {
+		return fmt.Errorf("copy sys_domain_events: %w", err)
+	}
+	return nil
+}
+
+func deterministicDigest(prefix string, idx int) []byte {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s:%08d", prefix, idx))
+	return sum[:]
+}
