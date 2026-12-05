@@ -7,84 +7,12 @@ import (
 	"strings"
 	"testing"
 
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/reflect/protoregistry"
-	"google.golang.org/protobuf/types/descriptorpb"
 
 	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
 	sitev1 "github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1"
+	"github.com/felinics/memoh/v2/kernel/rpckit/rpckittest"
 )
-
-func buildSyntheticFileDescriptor(t *testing.T, filePath, pkgName string) protoreflect.FileDescriptor {
-	t.Helper()
-
-	fdp := &descriptorpb.FileDescriptorProto{
-		Name:   new(filePath),
-		Syntax: new("proto3"),
-	}
-	if pkgName != "" {
-		fdp.Package = new(pkgName)
-	}
-	fd, err := protodesc.NewFile(fdp, protoregistry.GlobalFiles)
-	if err != nil {
-		t.Fatalf("protodesc.NewFile(%s, %s): %v", filePath, pkgName, err)
-	}
-	return fd
-}
-
-func buildSyntheticServiceDescriptor(
-	t *testing.T,
-	svcName string,
-	svcRule *commonv1.ServiceAuthRule,
-	methods map[string]*commonv1.MethodAuthRule,
-) protoreflect.ServiceDescriptor {
-	t.Helper()
-
-	var svcOpts *descriptorpb.ServiceOptions
-	if svcRule != nil {
-		svcOpts = &descriptorpb.ServiceOptions{}
-		proto.SetExtension(svcOpts, commonv1.E_ServiceAuth, svcRule)
-	}
-
-	methodDescs := make([]*descriptorpb.MethodDescriptorProto, 0, len(methods))
-	for name, rule := range methods {
-		var mOpts *descriptorpb.MethodOptions
-		if rule != nil {
-			mOpts = &descriptorpb.MethodOptions{}
-			proto.SetExtension(mOpts, commonv1.E_MethodAuth, rule)
-		}
-		methodDescs = append(methodDescs, &descriptorpb.MethodDescriptorProto{
-			Name:       new(name),
-			InputType:  new(".memoh.demo.v1.Empty"),
-			OutputType: new(".memoh.demo.v1.Empty"),
-			Options:    mOpts,
-		})
-	}
-
-	fdp := &descriptorpb.FileDescriptorProto{
-		Name:    new("memoh/demo/v1/" + svcName + ".proto"),
-		Package: new("memoh.demo.v1"),
-		Syntax:  new("proto3"),
-		MessageType: []*descriptorpb.DescriptorProto{
-			{Name: new("Empty")},
-		},
-		Service: []*descriptorpb.ServiceDescriptorProto{
-			{
-				Name:    new(svcName),
-				Options: svcOpts,
-				Method:  methodDescs,
-			},
-		},
-	}
-
-	fd, err := protodesc.NewFile(fdp, protoregistry.GlobalFiles)
-	if err != nil {
-		t.Fatalf("protodesc.NewFile(%s): %v", svcName, err)
-	}
-	return fd.Services().Get(0)
-}
 
 func TestCheckProtoAuthDescriptorsSiteV1(t *testing.T) {
 	t.Parallel()
@@ -107,7 +35,7 @@ func TestCheckServiceDescriptorAuthMatrix(t *testing.T) {
 	cases := []struct {
 		name      string
 		svcRule   *commonv1.ServiceAuthRule
-		methods   map[string]*commonv1.MethodAuthRule
+		methods   []rpckittest.MethodSpec
 		wantValid bool
 	}{
 		{
@@ -115,23 +43,32 @@ func TestCheckServiceDescriptorAuthMatrix(t *testing.T) {
 			svcRule: &commonv1.ServiceAuthRule{
 				Plane: commonv1.Plane_PLANE_CUSTOMER,
 			},
-			methods: map[string]*commonv1.MethodAuthRule{
-				"PublicPing": {Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
-				"SessionAccount": {
-					Auth:  commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED,
-					Scope: commonv1.AuthScope_AUTH_SCOPE_ACCOUNT,
+			methods: []rpckittest.MethodSpec{
+				{Name: "PublicPing", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC}},
+				{
+					Name: "SessionAccount",
+					Auth: &commonv1.MethodAuthRule{
+						Auth:  commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED,
+						Scope: commonv1.AuthScope_AUTH_SCOPE_ACCOUNT,
+					},
 				},
-				"MachineAccount": {
-					Auth:         commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED,
-					Scope:        commonv1.AuthScope_AUTH_SCOPE_ACCOUNT,
-					AllowMachine: true,
-					Permission:   "iam:self:read",
+				{
+					Name: "MachineAccount",
+					Auth: &commonv1.MethodAuthRule{
+						Auth:         commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED,
+						Scope:        commonv1.AuthScope_AUTH_SCOPE_ACCOUNT,
+						AllowMachine: true,
+						Permission:   "iam:self:read",
+					},
 				},
-				"TeamOp": {
-					Auth:         commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED,
-					Scope:        commonv1.AuthScope_AUTH_SCOPE_TEAM,
-					AllowMachine: true,
-					Permission:   "iam:team:read",
+				{
+					Name: "TeamOp",
+					Auth: &commonv1.MethodAuthRule{
+						Auth:         commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED,
+						Scope:        commonv1.AuthScope_AUTH_SCOPE_TEAM,
+						AllowMachine: true,
+						Permission:   "iam:team:read",
+					},
 				},
 			},
 			wantValid: true,
@@ -141,14 +78,15 @@ func TestCheckServiceDescriptorAuthMatrix(t *testing.T) {
 			svcRule: &commonv1.ServiceAuthRule{
 				Plane: commonv1.Plane_PLANE_STAFF,
 			},
-			methods: map[string]*commonv1.MethodAuthRule{
-				"StaffLogin": {Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
-				"StaffSession": {
-					Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED,
-				},
-				"StaffWrite": {
-					Auth:       commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED,
-					Permission: "staff:iam:write",
+			methods: []rpckittest.MethodSpec{
+				{Name: "StaffLogin", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC}},
+				{Name: "StaffSession", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED}},
+				{
+					Name: "StaffWrite",
+					Auth: &commonv1.MethodAuthRule{
+						Auth:       commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED,
+						Permission: "staff:iam:write",
+					},
 				},
 			},
 			wantValid: true,
@@ -158,86 +96,92 @@ func TestCheckServiceDescriptorAuthMatrix(t *testing.T) {
 			svcRule: &commonv1.ServiceAuthRule{
 				Plane: commonv1.Plane_PLANE_INTERNAL,
 			},
-			methods: map[string]*commonv1.MethodAuthRule{
-				"Sync": {Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED},
+			methods: []rpckittest.MethodSpec{
+				{Name: "Sync", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED}},
 			},
 			wantValid: true,
 		},
 		{
 			name:    "rejects_missing_service_auth",
 			svcRule: nil,
-			methods: map[string]*commonv1.MethodAuthRule{
-				"Ping": {Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
+			methods: []rpckittest.MethodSpec{
+				{Name: "Ping", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC}},
 			},
 		},
 		{
 			name:    "rejects_unspecified_service_plane",
 			svcRule: &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_UNSPECIFIED},
-			methods: map[string]*commonv1.MethodAuthRule{
-				"Ping": {Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
+			methods: []rpckittest.MethodSpec{
+				{Name: "Ping", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC}},
 			},
 		},
 		{
 			name:    "rejects_missing_method_auth",
 			svcRule: &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
-			methods: map[string]*commonv1.MethodAuthRule{
-				"Ping": nil,
+			methods: []rpckittest.MethodSpec{
+				{Name: "Ping"},
 			},
 		},
 		{
 			name:    "rejects_public_on_internal_plane",
 			svcRule: &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_INTERNAL},
-			methods: map[string]*commonv1.MethodAuthRule{
-				"BadPublic": {Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
+			methods: []rpckittest.MethodSpec{
+				{Name: "BadPublic", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC}},
 			},
 		},
 		{
 			name:    "rejects_public_with_permission",
 			svcRule: &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
-			methods: map[string]*commonv1.MethodAuthRule{
-				"BadPublic": {Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC, Permission: "iam:team:read"},
+			methods: []rpckittest.MethodSpec{
+				{Name: "BadPublic", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC, Permission: "iam:team:read"}},
 			},
 		},
 		{
 			name:    "rejects_internal_with_permission",
 			svcRule: &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_INTERNAL},
-			methods: map[string]*commonv1.MethodAuthRule{
-				"BadInternal": {Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Permission: "staff:read"},
+			methods: []rpckittest.MethodSpec{
+				{Name: "BadInternal", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Permission: "staff:read"}},
 			},
 		},
 		{
 			name:    "rejects_staff_with_allow_machine_or_non_staff_perm",
 			svcRule: &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_STAFF},
-			methods: map[string]*commonv1.MethodAuthRule{
-				"BadStaff": {Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Permission: "iam:team:read"},
+			methods: []rpckittest.MethodSpec{
+				{Name: "BadStaff", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Permission: "iam:team:read"}},
 			},
 		},
 		{
 			name:    "rejects_customer_missing_scope",
 			svcRule: &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
-			methods: map[string]*commonv1.MethodAuthRule{
-				"BadCustomer": {Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED},
+			methods: []rpckittest.MethodSpec{
+				{Name: "BadCustomer", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED}},
 			},
 		},
 		{
 			name:    "rejects_customer_account_session_only_with_permission",
 			svcRule: &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
-			methods: map[string]*commonv1.MethodAuthRule{
-				"BadAccount": {
-					Auth:       commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED,
-					Scope:      commonv1.AuthScope_AUTH_SCOPE_ACCOUNT,
-					Permission: "iam:self:read",
+			methods: []rpckittest.MethodSpec{
+				{
+					Name: "BadAccount",
+					Auth: &commonv1.MethodAuthRule{
+						Auth:       commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED,
+						Scope:      commonv1.AuthScope_AUTH_SCOPE_ACCOUNT,
+						Permission: "iam:self:read",
+					},
 				},
 			},
 		},
 		{
 			name:    "rejects_customer_team_with_reserved_authenticated_permission",
 			svcRule: &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
-			methods: map[string]*commonv1.MethodAuthRule{
-				"BadTeam": {
-					Auth:       commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED,
-					Scope:      commonv1.AuthScope_AUTH_SCOPE_TEAM,
-					Permission: "authenticated",
+			methods: []rpckittest.MethodSpec{
+				{
+					Name: "BadTeam",
+					Auth: &commonv1.MethodAuthRule{
+						Auth:       commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED,
+						Scope:      commonv1.AuthScope_AUTH_SCOPE_TEAM,
+						Permission: "authenticated",
+					},
 				},
 			},
 		},
@@ -247,7 +191,12 @@ func TestCheckServiceDescriptorAuthMatrix(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			sd := buildSyntheticServiceDescriptor(t, "DemoService", tc.svcRule, tc.methods)
+			sd := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+				Package: "memoh.demo.v1",
+				Name:    "DemoService",
+				Auth:    tc.svcRule,
+				Methods: tc.methods,
+			})
 			violations := CheckServiceDescriptorAuth(sd)
 			if tc.wantValid && len(violations) != 0 {
 				t.Fatalf("expected 0 violations, got %v", violations)
@@ -281,9 +230,9 @@ func TestCheckProtoPackageNaming(t *testing.T) {
 
 		valid := []protoreflect.FileDescriptor{
 			sitev1.File_memoh_site_v1_site_proto,
-			buildSyntheticFileDescriptor(t, "memoh/iam/v1/auth.proto", "memoh.iam.v1"),
-			buildSyntheticFileDescriptor(t, "memoh/iam/authz/v1/authz.proto", "memoh.iam.authz.v1"),
-			buildSyntheticFileDescriptor(t, "memoh/template/render/v1/render.proto", "memoh.template.render.v1"),
+			rpckittest.BuildFileDescriptor(t, "memoh.iam.v1"),
+			rpckittest.BuildFileDescriptor(t, "memoh.iam.authz.v1"),
+			rpckittest.BuildFileDescriptor(t, "memoh.template.render.v1"),
 		}
 		if violations := CheckProtoPackageNaming(valid...); len(violations) != 0 {
 			t.Fatalf("expected 0 violations, got %v", violations)
@@ -294,7 +243,7 @@ func TestCheckProtoPackageNaming(t *testing.T) {
 		t.Parallel()
 
 		for _, pkg := range []string{"", "iam.v1", "site.v1", "memoh", "other.site.v1"} {
-			fd := buildSyntheticFileDescriptor(t, "bad/v1/bad.proto", pkg)
+			fd := rpckittest.BuildFileDescriptor(t, pkg)
 			violations := CheckProtoPackageNaming(fd)
 			if len(violations) == 0 {
 				t.Errorf("expected rule_proto_package_naming violation for package %q, got 0", pkg)
@@ -316,7 +265,7 @@ func TestCheckProtoPackageNaming(t *testing.T) {
 		}
 		for _, kw := range reserved {
 			pkg := "memoh.iam." + kw + ".v1"
-			fd := buildSyntheticFileDescriptor(t, "memoh/iam/"+kw+"/v1/bad.proto", pkg)
+			fd := rpckittest.BuildFileDescriptor(t, pkg)
 			violations := CheckProtoPackageNaming(fd)
 			if len(violations) == 0 {
 				t.Errorf("expected violation for reserved segment %q in %q, got 0", kw, pkg)
@@ -335,7 +284,7 @@ func TestCheckProtoPackageNaming(t *testing.T) {
 	t.Run("enforced_by_check_proto_auth_descriptors", func(t *testing.T) {
 		t.Parallel()
 
-		fd := buildSyntheticFileDescriptor(t, "memoh/iam/internal/v1/authz.proto", "memoh.iam.internal.v1")
+		fd := rpckittest.BuildFileDescriptor(t, "memoh.iam.internal.v1")
 		violations := CheckProtoAuthDescriptors(fd)
 		if !slices.ContainsFunc(violations, func(v Violation) bool { return v.Rule == ruleProtoPackageNaming }) {
 			t.Fatalf("expected CheckProtoAuthDescriptors to enforce %q, got %v", ruleProtoPackageNaming, violations)

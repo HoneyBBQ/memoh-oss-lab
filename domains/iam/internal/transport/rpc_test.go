@@ -24,9 +24,11 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
+	"github.com/felinics/memoh/v2/kernel/authctx/authctxtest"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
+	"github.com/felinics/memoh/v2/kernel/rpckit/rpckittest"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
@@ -420,56 +422,36 @@ func TestIAMConnectTransportRoundTrip(t *testing.T) {
 	}
 	h := transport.New(stub.services(), transport.Options{})
 
-	pubReg, pubRouter := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER), httpkit.NewRouter()
-	h.RegisterPublic(pubReg, pubRouter)
-	adminReg, adminRouter := rpckit.NewRegistrar(commonv1.Plane_PLANE_STAFF), httpkit.NewRouter()
-	h.RegisterAdmin(adminReg, adminRouter)
-
 	var activeTeamUUID uuid.UUID
 	activeActorUUID := ownerID.UUID()
 
-	pubSrv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(
-		pubRouter,
-		httpkit.DefaultEdgeConfig(),
-		httpkit.AuthenticatorFunc(func(r *http.Request) (authctx.AuthContext, error) {
+	pubSrv := rpckittest.NewEdgeServer(
+		t,
+		h.RegisterPublic,
+		rpckittest.WithPlane(commonv1.Plane_PLANE_CUSTOMER),
+		rpckittest.WithAuthenticator(httpkit.AuthenticatorFunc(func(r *http.Request) (authctx.AuthContext, error) {
 			if r.Header.Get("Authorization") == "Bearer owner-tok" {
-				return authctx.AuthContext{
-					Plane:          authctx.PlaneCustomer,
-					CredentialKind: authctx.CredentialSession,
-					ActorID:        activeActorUUID,
-					TeamID:         activeTeamUUID,
-					SessionID:      uuid.NewV7().String(),
-					Permissions:    append(public.PermissionsForRole(public.RoleOwner), authctx.SelfRead),
-				}, nil
+				ac := authctxtest.Customer(activeActorUUID, activeTeamUUID, append(public.PermissionsForRole(public.RoleOwner), authctx.SelfRead)...)
+				ac.SessionID = uuid.NewV7().String()
+				return ac, nil
 			}
 			return authctx.AuthContext{Plane: authctx.PlaneAnonymous}, nil
-		}),
-		nil,
-	))
-	pubSrv.Start()
+		})),
+	)
 
-	adminSrv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(
-		adminRouter,
-		httpkit.DefaultEdgeConfig(),
-		httpkit.AuthenticatorFunc(func(r *http.Request) (authctx.AuthContext, error) {
-			if r.Header.Get("Authorization") == "Bearer staff-ro" {
-				return authctx.AuthContext{
-					Plane:       authctx.PlaneStaff,
-					ActorID:     uuid.NewV7(),
-					StaffRole:   public.StaffReadOnly,
-					Permissions: []authctx.Permission{authctx.StaffReadOnly},
-				}, nil
-			}
-			return authctx.AuthContext{Plane: authctx.PlaneAnonymous}, nil
+	adminSrv := rpckittest.NewEdgeServer(
+		t,
+		h.RegisterAdmin,
+		rpckittest.WithPlane(commonv1.Plane_PLANE_STAFF),
+		rpckittest.WithHeaderAuth("Authorization", map[string]authctx.AuthContext{
+			"Bearer staff-ro": authctxtest.Staff(uuid.NewV7(), public.StaffReadOnly, authctx.StaffReadOnly),
 		}),
-		nil,
-	))
-	adminSrv.Start()
+	)
 
-	teamClient := iamv1connect.NewTeamServiceClient(pubSrv.Client(), pubSrv.URL)
-	credClient := iamv1connect.NewCredentialServiceClient(pubSrv.Client(), pubSrv.URL)
-	accountClient := iamv1connect.NewAccountServiceClient(pubSrv.Client(), pubSrv.URL)
-	adminAccountClient := iamadminv1connect.NewAccountServiceClient(adminSrv.Client(), adminSrv.URL)
+	teamClient := iamv1connect.NewTeamServiceClient(pubSrv.Client(), pubSrv.URL())
+	credClient := iamv1connect.NewCredentialServiceClient(pubSrv.Client(), pubSrv.URL())
+	accountClient := iamv1connect.NewAccountServiceClient(pubSrv.Client(), pubSrv.URL())
+	adminAccountClient := iamadminv1connect.NewAccountServiceClient(adminSrv.Client(), adminSrv.URL())
 
 	createReq := connect.NewRequest(&iamv1.CreateTeamRequest{Slug: "ada-labs", DisplayName: "Ada Labs"})
 	createReq.Header().Set("Authorization", "Bearer owner-tok")
@@ -635,8 +617,6 @@ func TestIAMAuthCookieFlagsAndTypedAdmissionOutcomes(t *testing.T) {
 				MFATicket: "mc_mfa_tok", MFAMethods: []string{"totp", "passkey"},
 			}}
 			h := transport.New(transport.Services{AuthIdentity: stub}, transport.Options{})
-			reg, router := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER), httpkit.NewRouter()
-			h.RegisterPublic(reg, router)
 
 			// Verify wide-event auth backfill directly on AuthHandler.VerifyEmailOTP for authenticated outcome.
 			if tc.outcome == public.LoginAuthenticated {
@@ -652,21 +632,23 @@ func TestIAMAuthCookieFlagsAndTypedAdmissionOutcomes(t *testing.T) {
 
 			edgeCfg := httpkit.DefaultEdgeConfig()
 			edgeCfg.AllowLocalPlainHTTP = !tc.tls
-			edge := httpkit.EdgeMiddleware(router, edgeCfg, httpkit.AuthenticatorFunc(func(r *http.Request) (authctx.AuthContext, error) {
-				if r.Header.Get("Cookie") != "" {
-					return authctx.AuthContext{
-						Plane: authctx.PlaneCustomer, ActorID: user.ID.UUID(), CredentialKind: authctx.CredentialSession, SessionID: stub.login.Session.ID.String(),
-					}, nil
-				}
-				return authctx.AuthContext{Plane: authctx.PlaneAnonymous}, nil
-			}), nil)
-			srv := httptest.NewTestServer(t, edge)
-			if tc.tls {
-				srv.StartTLS()
-			} else {
-				srv.Start()
+			srvOpts := []rpckittest.Option{
+				rpckittest.WithPlane(commonv1.Plane_PLANE_CUSTOMER),
+				rpckittest.WithEdgeConfig(edgeCfg),
+				rpckittest.WithAuthenticator(httpkit.AuthenticatorFunc(func(r *http.Request) (authctx.AuthContext, error) {
+					if r.Header.Get("Cookie") != "" {
+						ac := authctxtest.Customer(user.ID.UUID(), uuid.Nil())
+						ac.SessionID = stub.login.Session.ID.String()
+						return ac, nil
+					}
+					return authctx.AuthContext{Plane: authctx.PlaneAnonymous}, nil
+				})),
 			}
-			client := iamv1connect.NewAuthServiceClient(srv.Client(), srv.URL)
+			if tc.tls {
+				srvOpts = append(srvOpts, rpckittest.WithTLS())
+			}
+			srv := rpckittest.NewEdgeServer(t, h.RegisterPublic, srvOpts...)
+			client := iamv1connect.NewAuthServiceClient(srv.Client(), srv.URL())
 			resp, err := client.VerifyEmailOTP(t.Context(), connect.NewRequest(&iamv1.VerifyEmailOTPRequest{ChallengeId: uuid.NewV4().String()}))
 			if err != nil || resp.Msg.GetOutcome() != tc.want || resp.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("VerifyEmailOTP response=%v error=%v", resp, err)
@@ -757,46 +739,42 @@ func TestAdminAndInternalIAMTransportRoundTrip(t *testing.T) {
 		t.Fatalf("BreakGlassLogin did not backfill wide-event auth: %+v", bgAttrs)
 	}
 
-	adminReg, adminRouter := rpckit.NewRegistrar(commonv1.Plane_PLANE_STAFF), httpkit.NewRouter()
-	h.RegisterAdmin(adminReg, adminRouter)
 	internalSecret := config.NewSecret("test-internal-secret")
 	internalReg, internalRouter := rpckit.NewRegistrar(commonv1.Plane_PLANE_INTERNAL, rpckit.NewInternalServerInterceptor(internalSecret)), httpkit.NewRouter()
 	h.RegisterInternal(internalReg, internalRouter)
 
 	adminActorID := uuid.NewV7()
 	adminSessionID := uuid.NewV7()
-	adminSrv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(adminRouter, httpkit.DefaultEdgeConfig(), httpkit.AuthenticatorFunc(func(r *http.Request) (authctx.AuthContext, error) {
-		if r.Header.Get("X-Test-Role") == public.StaffOps {
-			return authctx.AuthContext{
-				Plane: authctx.PlaneStaff, CredentialKind: authctx.CredentialStaffSession,
-				ActorID: adminActorID, SessionID: adminSessionID.String(),
-				StaffRole: public.StaffOps, Permissions: public.StaffPermissions(public.StaffOps),
-			}, nil
-		}
-		return authctx.AuthContext{
-			Plane: authctx.PlaneStaff, CredentialKind: authctx.CredentialStaffSession,
-			ActorID: adminActorID, SessionID: adminSessionID.String(),
-			StaffRole: public.StaffSuperadmin, Permissions: public.StaffPermissions(public.StaffSuperadmin),
-		}, nil
-	}), nil))
-	adminSrv.Start()
+	staffOps := authctxtest.Staff(adminActorID, public.StaffOps, public.StaffPermissions(public.StaffOps)...)
+	staffOps.SessionID = adminSessionID.String()
+	staffSuper := authctxtest.Staff(adminActorID, public.StaffSuperadmin, public.StaffPermissions(public.StaffSuperadmin)...)
+	staffSuper.SessionID = adminSessionID.String()
+	adminSrv := rpckittest.NewEdgeServer(
+		t,
+		h.RegisterAdmin,
+		rpckittest.WithPlane(commonv1.Plane_PLANE_STAFF),
+		rpckittest.WithAuthenticator(httpkit.AuthenticatorFunc(func(r *http.Request) (authctx.AuthContext, error) {
+			if r.Header.Get("X-Test-Role") == public.StaffOps {
+				return staffOps, nil
+			}
+			return staffSuper, nil
+		})),
+	)
 
 	internalSrv := httptest.NewTestServer(t, httpkit.InternalEdgeMiddleware(internalRouter, nil))
 	internalSrv.Start()
 
-	adminAccountClient := iamadminv1connect.NewAccountServiceClient(adminSrv.Client(), adminSrv.URL)
-	adminAuthClient := iamadminv1connect.NewAuthServiceClient(adminSrv.Client(), adminSrv.URL)
-	adminStaffClient := iamadminv1connect.NewStaffServiceClient(adminSrv.Client(), adminSrv.URL)
-	adminTeamClient := iamadminv1connect.NewTeamServiceClient(adminSrv.Client(), adminSrv.URL)
+	adminAccountClient := iamadminv1connect.NewAccountServiceClient(adminSrv.Client(), adminSrv.URL())
+	adminAuthClient := iamadminv1connect.NewAuthServiceClient(adminSrv.Client(), adminSrv.URL())
+	adminStaffClient := iamadminv1connect.NewStaffServiceClient(adminSrv.Client(), adminSrv.URL())
+	adminTeamClient := iamadminv1connect.NewTeamServiceClient(adminSrv.Client(), adminSrv.URL())
 	internalClient := iamauthzv1connect.NewAuthzServiceClient(internalSrv.Client(), internalSrv.URL)
 
 	// GetUser rejects neither/both and accepts TypeID, raw UUID, or email.
-	if _, getErr := adminAccountClient.GetUser(t.Context(), connect.NewRequest(&iamadminv1.GetUserRequest{Reason: "lookup"})); connect.CodeOf(getErr) != connect.CodeInvalidArgument {
-		t.Fatalf("expected InvalidArgument when neither user_id nor email set, got %v", getErr)
-	}
-	if _, getErr := adminAccountClient.GetUser(t.Context(), connect.NewRequest(&iamadminv1.GetUserRequest{UserId: userID.String(), Email: "alice@example.com", Reason: "lookup"})); connect.CodeOf(getErr) != connect.CodeInvalidArgument {
-		t.Fatalf("expected InvalidArgument when both user_id and email set, got %v", getErr)
-	}
+	_, getErr := adminAccountClient.GetUser(t.Context(), connect.NewRequest(&iamadminv1.GetUserRequest{Reason: "lookup"}))
+	rpckittest.RequireCode(t, getErr, connect.CodeInvalidArgument, "")
+	_, getErr = adminAccountClient.GetUser(t.Context(), connect.NewRequest(&iamadminv1.GetUserRequest{UserId: userID.String(), Email: "alice@example.com", Reason: "lookup"}))
+	rpckittest.RequireCode(t, getErr, connect.CodeInvalidArgument, "")
 	gotUserByTypeID, err := adminAccountClient.GetUser(t.Context(), connect.NewRequest(&iamadminv1.GetUserRequest{UserId: userID.String(), Reason: "ticket #1"}))
 	if err != nil || gotUserByTypeID.Msg.GetUser().GetId() != userID.String() || stub.lastGetUserIn.UserID == nil || *stub.lastGetUserIn.UserID != userID {
 		t.Fatalf("GetUser by TypeID failed: resp=%+v err=%v", gotUserByTypeID, err)
@@ -879,14 +857,12 @@ func TestAdminAndInternalIAMTransportRoundTrip(t *testing.T) {
 	// OPS denied 403 on UpdateStaffUserStatus.
 	opsUpdReq := connect.NewRequest(&iamadminv1.UpdateStaffUserStatusRequest{StaffUserId: public.FormatStaffID(staffID), Status: "DISABLED", Reason: "escalate"})
 	opsUpdReq.Header().Set("X-Test-Role", public.StaffOps)
-	if _, opsErr := adminStaffClient.UpdateStaffUserStatus(t.Context(), opsUpdReq); connect.CodeOf(opsErr) != connect.CodePermissionDenied {
-		t.Fatalf("expected OPS UpdateStaffUserStatus to fail with PermissionDenied, got %v", opsErr)
-	}
+	_, opsErr := adminStaffClient.UpdateStaffUserStatus(t.Context(), opsUpdReq)
+	rpckittest.RequireCode(t, opsErr, connect.CodePermissionDenied, "")
 	// Malformed or mismatched prefix staff_user_id rejected with InvalidArgument.
 	for _, badID := range []string{"not-a-uuid", userID.String(), teamID.String()} {
-		if _, badErr := adminStaffClient.UpdateStaffUserStatus(t.Context(), connect.NewRequest(&iamadminv1.UpdateStaffUserStatusRequest{StaffUserId: badID, Status: "DISABLED", Reason: "offboard"})); connect.CodeOf(badErr) != connect.CodeInvalidArgument {
-			t.Fatalf("expected InvalidArgument on bad staff_user_id %q, got %v", badID, badErr)
-		}
+		_, badErr := adminStaffClient.UpdateStaffUserStatus(t.Context(), connect.NewRequest(&iamadminv1.UpdateStaffUserStatusRequest{StaffUserId: badID, Status: "DISABLED", Reason: "offboard"}))
+		rpckittest.RequireCode(t, badErr, connect.CodeInvalidArgument, "")
 	}
 	// Tolerant bare UUID AND canonical stf_... both accepted; wire output emits canonical stf_...
 	staffUpdResp, err := adminStaffClient.UpdateStaffUserStatus(t.Context(), connect.NewRequest(&iamadminv1.UpdateStaffUserStatusRequest{

@@ -12,15 +12,12 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"uuid"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/propagation"
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"github.com/felinics/memoh/v2/kernel/apperr"
@@ -28,6 +25,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/i18n"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
 type requestLog struct {
@@ -43,28 +41,8 @@ type requestLog struct {
 	ErrorKind      string `json:"error_kind"`
 }
 
-type spanCollector struct {
-	mu    sync.Mutex
-	spans []sdktrace.ReadOnlySpan
-}
-
 type stubAuthenticator struct {
 	byToken map[string]authctx.AuthContext
-}
-
-func (c *spanCollector) ExportSpans(_ context.Context, spans []sdktrace.ReadOnlySpan) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.spans = append(c.spans, spans...)
-	return nil
-}
-
-func (c *spanCollector) Shutdown(context.Context) error { return nil }
-
-func (c *spanCollector) Snapshot() []sdktrace.ReadOnlySpan {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.spans)
 }
 
 func (s *stubAuthenticator) Authenticate(r *http.Request) (authctx.AuthContext, error) {
@@ -181,9 +159,7 @@ func TestRegisterRawHTTPMountConnectAndEdgeMiddlewareTelemetry(t *testing.T) {
 		t.Fatalf("Routes len = %d, want 2", len(gotRoutes))
 	}
 
-	collector := &spanCollector{}
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(collector))
-	t.Cleanup(func() { _ = tp.Shutdown(context.WithoutCancel(t.Context())) })
+	prov := telemetrytest.NewProviders(t)
 
 	var logBuf bytes.Buffer
 	logger := telemetry.NewLogger(&logBuf, slog.LevelInfo)
@@ -197,7 +173,7 @@ func TestRegisterRawHTTPMountConnectAndEdgeMiddlewareTelemetry(t *testing.T) {
 		edgeCfg,
 		authn,
 		logger,
-		otelhttp.WithTracerProvider(tp),
+		otelhttp.WithTracerProvider(prov.TracerProvider),
 		otelhttp.WithPropagators(propagation.TraceContext{}),
 	)
 
@@ -250,9 +226,9 @@ func TestRegisterRawHTTPMountConnectAndEdgeMiddlewareTelemetry(t *testing.T) {
 	}
 
 	var linkedExternalTrace bool
-	for _, sp := range collector.Snapshot() {
-		if sp.SpanContext().TraceID().String() == gotTraceHeader {
-			for _, lnk := range sp.Links() {
+	for _, sp := range prov.Spans() {
+		if sp.SpanContext.TraceID().String() == gotTraceHeader {
+			for _, lnk := range sp.Links {
 				if lnk.SpanContext.TraceID().String() == spoofedTraceID {
 					linkedExternalTrace = true
 				}
@@ -305,17 +281,12 @@ func TestRegisterRawHTTPMountConnectAndEdgeMiddlewareTelemetry(t *testing.T) {
 func TestEdgeMiddlewareSuppressesProbesAndWebSocketsWhileLoggingFailingReadyz(t *testing.T) {
 	t.Parallel()
 
-	collector := &spanCollector{}
+	prov := telemetrytest.NewProviders(t)
 	tp := sdktrace.NewTracerProvider(
-		sdktrace.WithSyncer(collector),
+		sdktrace.WithSyncer(prov.SpanExporter),
 		sdktrace.WithSampler(telemetry.NewSuppressionSampler(sdktrace.AlwaysSample())),
 	)
-	metricReader := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metricReader))
-	t.Cleanup(func() {
-		_ = tp.Shutdown(context.WithoutCancel(t.Context()))
-		_ = mp.Shutdown(context.WithoutCancel(t.Context()))
-	})
+	t.Cleanup(func() { _ = tp.Shutdown(context.WithoutCancel(t.Context())) })
 
 	var readyHealthy bool
 	readyHealthy = true
@@ -364,7 +335,7 @@ func TestEdgeMiddlewareSuppressesProbesAndWebSocketsWhileLoggingFailingReadyz(t 
 		nil,
 		logger,
 		otelhttp.WithTracerProvider(tp),
-		otelhttp.WithMeterProvider(mp),
+		otelhttp.WithMeterProvider(prov.MeterProvider),
 	)
 
 	// Probe suppression includes spans started by downstream dependencies on probe paths only.
@@ -385,7 +356,7 @@ func TestEdgeMiddlewareSuppressesProbesAndWebSocketsWhileLoggingFailingReadyz(t 
 		}
 	}
 
-	if gotSpans := len(collector.Snapshot()); gotSpans != 0 {
+	if gotSpans := len(prov.Spans()); gotSpans != 0 {
 		t.Fatalf("expected 0 spans for healthy probes (including child DB tracer in /readyz), got %d", gotSpans)
 	}
 	if strings.TrimSpace(logBuf.String()) != "" {
@@ -401,22 +372,12 @@ func TestEdgeMiddlewareSuppressesProbesAndWebSocketsWhileLoggingFailingReadyz(t 
 	if wsRec.Code != http.StatusSwitchingProtocols {
 		t.Fatalf("websocket upgrade status = %d, want 101", wsRec.Code)
 	}
-	if gotSpans := len(collector.Snapshot()); gotSpans != 0 {
+	if gotSpans := len(prov.Spans()); gotSpans != 0 {
 		t.Fatalf("expected 0 HTTP spans on WebSocket upgrade, got %d", gotSpans)
 	}
 
-	var rm metricdata.ResourceMetrics
-	if err := metricReader.Collect(t.Context(), &rm); err != nil {
-		t.Fatalf("collect metrics: %v", err)
-	}
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			if m.Name == "http.server.request.duration" {
-				if hist, ok := m.Data.(metricdata.Histogram[float64]); ok && len(hist.DataPoints) > 0 {
-					t.Fatalf("expected 0 http.server.request.duration data points for probes/WS, got %d", len(hist.DataPoints))
-				}
-			}
-		}
+	if got := prov.HistogramCount(t, "http.server.request.duration"); got != 0 {
+		t.Fatalf("expected 0 http.server.request.duration data points for probes/WS, got %d", got)
 	}
 
 	// A spoofed kube-probe/ User-Agent on a non-probe API route MUST NOT suppress spans or access logs.
@@ -428,7 +389,7 @@ func TestEdgeMiddlewareSuppressesProbesAndWebSocketsWhileLoggingFailingReadyz(t 
 	if spoofRec.Code != http.StatusOK {
 		t.Fatalf("spoofed kube-probe API route status = %d, want 200", spoofRec.Code)
 	}
-	if gotSpans := len(collector.Snapshot()); gotSpans != 1 {
+	if gotSpans := len(prov.Spans()); gotSpans != 1 {
 		t.Fatalf("expected 1 span for non-probe API route with kube-probe UA, got %d", gotSpans)
 	}
 	spoofLogs := readRequestLogs(t, logBuf.String())
@@ -445,7 +406,7 @@ func TestEdgeMiddlewareSuppressesProbesAndWebSocketsWhileLoggingFailingReadyz(t 
 	if failRec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("failing /readyz status = %d, want 503", failRec.Code)
 	}
-	if gotSpans := len(collector.Snapshot()); gotSpans != 1 {
+	if gotSpans := len(prov.Spans()); gotSpans != 1 {
 		t.Fatalf("expected no additional spans on failing /readyz, got %d total", gotSpans)
 	}
 	if !slices.ContainsFunc(readRequestLogs(t, logBuf.String()), func(record requestLog) bool {
@@ -632,9 +593,7 @@ func TestEdgeConfigValidateEnvAndRedirectCookieGuard(t *testing.T) {
 func TestEdgeMiddlewareStampsSpanCorrelationAndInternalEdgeLogsWideEvent(t *testing.T) {
 	t.Parallel()
 
-	spanExp := &spanCollector{}
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(spanExp))
-	t.Cleanup(func() { _ = tp.Shutdown(context.WithoutCancel(t.Context())) })
+	prov := telemetrytest.NewProviders(t)
 
 	teamID := uuid.NewV7()
 	actorID := uuid.NewV7()
@@ -660,7 +619,7 @@ func TestEdgeMiddlewareStampsSpanCorrelationAndInternalEdgeLogsWideEvent(t *test
 
 	var logBuf bytes.Buffer
 	logger := telemetry.NewLogger(&logBuf, slog.LevelInfo)
-	edge := httpkit.EdgeMiddleware(rt, httpkit.DefaultEdgeConfig(), authn, logger, otelhttp.WithTracerProvider(tp))
+	edge := httpkit.EdgeMiddleware(rt, httpkit.DefaultEdgeConfig(), authn, logger, otelhttp.WithTracerProvider(prov.TracerProvider))
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://localhost:18080/ping", nil)
 	req.Header.Set("Authorization", "Bearer tok_cust")
@@ -671,12 +630,12 @@ func TestEdgeMiddlewareStampsSpanCorrelationAndInternalEdgeLogsWideEvent(t *test
 		t.Fatalf("GET /ping status = %d, want 200", rec.Code)
 	}
 
-	spans := spanExp.Snapshot()
+	spans := prov.Spans()
 	if len(spans) != 1 {
 		t.Fatalf("expected 1 edge span, got %d", len(spans))
 	}
-	attrs := make(map[string]string, len(spans[0].Attributes()))
-	for _, kv := range spans[0].Attributes() {
+	attrs := make(map[string]string, len(spans[0].Attributes))
+	for _, kv := range spans[0].Attributes {
 		if kv.Value.Type() == attribute.STRING {
 			attrs[string(kv.Key)] = kv.Value.AsString()
 		}
@@ -703,8 +662,8 @@ func TestEdgeMiddlewareStampsSpanCorrelationAndInternalEdgeLogsWideEvent(t *test
 	if intRec.Code != http.StatusOK || intRec.Header().Get("X-Request-ID") != "int-req-456" {
 		t.Fatalf("unexpected internal edge response: code=%d req_id=%q", intRec.Code, intRec.Header().Get("X-Request-ID"))
 	}
-	if len(spanExp.Snapshot()) != 1 {
-		t.Fatalf("InternalEdgeMiddleware must not create extra spans, got %d", len(spanExp.Snapshot()))
+	if len(prov.Spans()) != 1 {
+		t.Fatalf("InternalEdgeMiddleware must not create extra spans, got %d", len(prov.Spans()))
 	}
 	logs := readRequestLogs(t, intBuf.String())
 	if len(logs) != 1 || logs[0].Route != "/iam.v1.InternalIAMService/ResolveAccess" || logs[0].Status != http.StatusOK {

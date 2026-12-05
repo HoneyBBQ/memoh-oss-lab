@@ -19,14 +19,13 @@ import (
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
+	"github.com/felinics/memoh/v2/kernel/authctx/authctxtest"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/i18n"
 	"github.com/felinics/memoh/v2/kernel/pagination"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
-
-type fakeGlobalTx struct{}
 
 type fakeInboxStore struct {
 	items             []public.InboxItem
@@ -46,14 +45,6 @@ type fakeUsers struct {
 
 type fakeTeams struct {
 	summaries map[iampub.TeamID]iampub.TeamSummary
-}
-
-func (fakeGlobalTx) WithinGlobalTx(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalTx) error) error {
-	return fn(ctx, dbtest.FakeGlobalTx())
-}
-
-func (fakeGlobalTx) WithinGlobalRead(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalReader) error) error {
-	return fn(ctx, dbtest.FakeGlobalReader())
 }
 
 func newFakeInboxStore() *fakeInboxStore {
@@ -284,8 +275,8 @@ func TestInAppPreferenceEnforcementAndDedupKeyIdempotency(t *testing.T) {
 		t.Fatalf("NewRenderer: %v", err)
 	}
 	svc := inbox.New(inbox.Options{}, inbox.Dependencies{
-		GlobalTx:   fakeGlobalTx{},
-		GlobalRead: db.GlobalTx{},
+		GlobalTx:   &dbtest.FakeGlobalTransactor{},
+		GlobalRead: dbtest.FakeGlobalReader(),
 		Store:      st,
 		Templates:  rend,
 		Now:        func() time.Time { return now },
@@ -376,8 +367,8 @@ func TestPreferencesTeamMembershipInheritanceAndUnsubscribeClear(t *testing.T) {
 	}}
 
 	svc := inbox.New(inbox.Options{SuppressionPepper: pepper}, inbox.Dependencies{
-		GlobalTx:   fakeGlobalTx{},
-		GlobalRead: db.GlobalTx{},
+		GlobalTx:   &dbtest.FakeGlobalTransactor{},
+		GlobalRead: dbtest.FakeGlobalReader(),
 		Store:      st,
 		Users:      users,
 		Teams:      teams,
@@ -462,8 +453,8 @@ func TestUpdatePreferencesRejectsFabricatedKeysAndSupportsPerCategoryReset(t *te
 	userID := uuid.NewV7()
 	teamID := uuid.NewV7()
 	svc := inbox.New(inbox.Options{}, inbox.Dependencies{
-		GlobalTx:   fakeGlobalTx{},
-		GlobalRead: db.GlobalTx{},
+		GlobalTx:   &dbtest.FakeGlobalTransactor{},
+		GlobalRead: dbtest.FakeGlobalReader(),
 		Store:      st,
 		Now:        func() time.Time { return now },
 	})
@@ -539,8 +530,8 @@ func TestDismissAnnouncementIdempotencyAndCachedActiveFiltering(t *testing.T) {
 
 	// Enable banner cache (5s TTL) to verify per-user dismissal filtering never leaks across users or gets stale!
 	svc := inbox.New(inbox.Options{AnnouncementCacheTTL: 5 * time.Second}, inbox.Dependencies{
-		GlobalTx:      fakeGlobalTx{},
-		GlobalRead:    db.GlobalTx{},
+		GlobalTx:      &dbtest.FakeGlobalTransactor{},
+		GlobalRead:    dbtest.FakeGlobalReader(),
 		Store:         st,
 		LocaleMatcher: i18n.DefaultMatcher(),
 		Now:           func() time.Time { return now },
@@ -548,8 +539,8 @@ func TestDismissAnnouncementIdempotencyAndCachedActiveFiltering(t *testing.T) {
 
 	userA := uuid.NewV7()
 	userB := uuid.NewV7()
-	ctxA := authctx.WithContext(t.Context(), authctx.AuthContext{Plane: authctx.PlaneCustomer, ActorID: userA})
-	ctxB := authctx.WithContext(t.Context(), authctx.AuthContext{Plane: authctx.PlaneCustomer, ActorID: userB})
+	ctxA := authctxtest.WithCustomer(t.Context(), userA, uuid.Nil())
+	ctxB := authctxtest.WithCustomer(t.Context(), userB, uuid.Nil())
 
 	// Dismissing unknown announcement returns KindNotFound.
 	err := svc.DismissAnnouncement(ctxA, userA, public.NewAnnouncementID())
@@ -604,8 +595,8 @@ func TestAnnouncementCacheDisabledAtZeroAndPagination(t *testing.T) {
 
 	// AnnouncementCacheTTL == 0 MUST disable caching (never silently overwritten to 5s).
 	svc := inbox.New(inbox.Options{AnnouncementCacheTTL: 0}, inbox.Dependencies{
-		GlobalTx:      fakeGlobalTx{},
-		GlobalRead:    db.GlobalTx{},
+		GlobalTx:      &dbtest.FakeGlobalTransactor{},
+		GlobalRead:    dbtest.FakeGlobalReader(),
 		Store:         st,
 		LocaleMatcher: i18n.DefaultMatcher(),
 		Now:           func() time.Time { return now },

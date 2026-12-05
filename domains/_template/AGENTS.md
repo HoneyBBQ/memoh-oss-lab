@@ -51,7 +51,7 @@ domains/_template/
 ## Keyset Pagination & Filtering (`kernel/pagination`)
 
 - All unbounded list RPCs (such as `memoh.template.admin.v1.TemplateService.ListItems`) use opaque keyset cursors (`limit`, `page_token` -> `next_page_token`) and zero `OFFSET`.
-- Normalize limits with `pagination.ClampLimit`, escape search queries with `pagination.EscapeLike` alongside SQL `ESCAPE '\'`, decode/encode cursors with `pagination.DecodeTimeUUID` / `pagination.EncodeTimeUUID`, query `limit + 1` rows, and slice with `pagination.TrimPage`.
+- Validate limits with `pagination.ValidateLimit` (rejecting negative values with `pagination.invalid_limit`), escape search queries with `pagination.EscapeLike` alongside SQL `ESCAPE '\'`, decode/encode cursors with `pagination.DecodeTimeUUID` / `pagination.EncodeTimeUUID`, query `limit + 1` rows, and slice with `pagination.TrimPage`.
 
 ## Guarded Background Jobs (`kernel/jobs`) & Event Subscribers
 
@@ -61,7 +61,7 @@ domains/_template/
 
 ## Standard Lifecycle, Logging & Seeding
 
-- Construct every module with `New(cfg Config, deps Dependencies) *Module` using canonical `Dependencies` field names (`Pool`, `AdminReader`, `AdminWriter`, `Events`, `Jobs`, `Flags`, `StaffAuditor`, `MeterProvider`, `TracerProvider`, `Logger`, `Now`) and implement the relevant `kernel/app` interfaces (`RegisterPublic`, `RegisterAdmin`, `RegisterWorkers`, `RegisterEventSubscribers`, `RunMetrics`, `Close`, `SiteFeatures`, `RolePermissions`).
+- Construct every module with `New(cfg Config, deps Dependencies) *Module` using canonical `Dependencies` field names (`Pool`, `AdminReader`, `AdminWriter`, `SystemReader`, `Events`, `Jobs`, `Flags`, `StaffAuditor`, `MeterProvider`, `TracerProvider`, `Logger`, `Now`) and implement the relevant `kernel/app` interfaces (`RegisterPublic`, `RegisterAdmin`, `RegisterWorkers`, `RegisterEventSubscribers`, `RunMetrics`, `Close`, `SiteFeatures`, `RolePermissions`).
 - Use typed `slog` attributes (`slog.String`, `slog.Int64`) with static `snake_case` messages; default nil loggers to `slog.New(slog.DiscardHandler)` and never call `slog.Default()`.
 - Keep deterministic local development fixtures in the standalone zero-tag `cmd/seed` binary rather than build-tagged domain seed files.
 - Document every `Config` field with `json:"..."` and `doc:"..."` tags.

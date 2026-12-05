@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -24,10 +25,11 @@ import (
 	"github.com/felinics/memoh/v2/domains/notifications/internal/transport"
 	"github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
-	"github.com/felinics/memoh/v2/kernel/authctx"
+	"github.com/felinics/memoh/v2/kernel/authctx/authctxtest"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/i18n"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
+	"github.com/felinics/memoh/v2/kernel/rpckit/rpckittest"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
@@ -327,10 +329,7 @@ func TestPublicAndAdminPaginatedRPCsAndOpenChannels(t *testing.T) {
 	adminStub := &fakeAdmin{}
 	h := transport.NewHandler(inboxStub, adminStub, &fakeUnsub{}, i18n.DefaultMatcher())
 
-	custCtx := authctx.WithContext(t.Context(), authctx.AuthContext{
-		Plane:   authctx.PlaneCustomer,
-		ActorID: uuid.NewV7(),
-	})
+	custCtx := authctxtest.WithCustomer(t.Context(), uuid.NewV7(), uuid.Nil())
 
 	isRead := false
 	inboxResp, err := h.ListInboxItems(custCtx, connect.NewRequest(&notificationsv1.ListInboxItemsRequest{
@@ -419,10 +418,7 @@ func TestPublicAndAdminPaginatedRPCsAndOpenChannels(t *testing.T) {
 	}
 
 	// Admin paginated list RPCs.
-	staffCtx := authctx.WithContext(t.Context(), authctx.AuthContext{
-		Plane:   authctx.PlaneStaff,
-		ActorID: uuid.NewV7(),
-	})
+	staffCtx := authctxtest.WithStaff(t.Context(), uuid.NewV7(), "")
 	enabled := true
 	now := time.Now().UTC()
 	adminH := h.Admin()
@@ -585,23 +581,31 @@ func TestOneClickUnsubscribeWideEventScrubbingAndMaxInFlight(t *testing.T) {
 		},
 	}
 	h := transport.NewHandler(&fakeInbox{}, &fakeAdmin{}, unsubStub, i18n.DefaultMatcher())
-	router := httpkit.NewRouter()
-	h.RegisterPublic(nil, router)
 
 	var logBuf bytes.Buffer
 	logger := telemetry.NewLogger(&logBuf, slog.LevelInfo)
-	edge := httpkit.EdgeMiddleware(router, httpkit.DefaultEdgeConfig(), nil, logger)
+	srv := rpckittest.NewEdgeServer(
+		t,
+		h.RegisterPublic,
+		rpckittest.WithPlane(commonv1.Plane_PLANE_CUSTOMER),
+		rpckittest.WithLogger(logger),
+	)
 
 	// 1. WideEvent must scrub raw token from "path" and never leak token or email PII.
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/v1/unsubscribe/"+secretToken, strings.NewReader("List-Unsubscribe=One-Click"))
-	req.RemoteAddr = "203.0.113.42:54321"
-	rec := httptest.NewRecorder()
-	edge.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("edge unsubscribe status = %d, want 200; body=%s", rec.Code, rec.Body.String())
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL()+"/webhooks/v1/unsubscribe/"+secretToken, strings.NewReader("List-Unsubscribe=One-Click"))
+	if err != nil {
+		t.Fatalf("new unsubscribe request: %v", err)
 	}
-	if unsubStub.lastIP != "203.0.113.42" {
-		t.Fatalf("expected ClientIP from EdgeMiddleware RequestMeta, got %q", unsubStub.lastIP)
+	res, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("edge unsubscribe request: %v", err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("edge unsubscribe status = %d, want 200", res.StatusCode)
+	}
+	if addr, parseErr := netip.ParseAddr(unsubStub.lastIP); parseErr != nil || !addr.IsLoopback() {
+		t.Fatalf("expected loopback ClientIP from EdgeMiddleware RequestMeta, got %q (err=%v)", unsubStub.lastIP, parseErr)
 	}
 
 	logs := logBuf.String()
@@ -650,7 +654,7 @@ func TestOneClickUnsubscribeWideEventScrubbingAndMaxInFlight(t *testing.T) {
 		wg.Go(func() {
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/v1/unsubscribe/tok_inflight", strings.NewReader("List-Unsubscribe=One-Click"))
 			w := httptest.NewRecorder()
-			router.ServeHTTP(w, r)
+			srv.Router.ServeHTTP(w, r)
 			inFlightCodes[i] = w.Code
 		})
 	}
@@ -660,7 +664,7 @@ func TestOneClickUnsubscribeWideEventScrubbingAndMaxInFlight(t *testing.T) {
 
 	overflowReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/v1/unsubscribe/tok_overflow", strings.NewReader("List-Unsubscribe=One-Click"))
 	overflowRec := httptest.NewRecorder()
-	router.ServeHTTP(overflowRec, overflowReq)
+	srv.Router.ServeHTTP(overflowRec, overflowReq)
 	if overflowRec.Code != http.StatusTooManyRequests || overflowRec.Header().Get(httpkit.HeaderRetryAfter) == "" {
 		close(release)
 		wg.Wait()

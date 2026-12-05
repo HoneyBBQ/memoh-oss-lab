@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/felinics/memoh/v2/domains/_template/public"
-	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 )
 
 func TestTranslateError(t *testing.T) {
@@ -22,17 +22,7 @@ func TestTranslateError(t *testing.T) {
 		t.Fatalf("expected nil for nil error, got %v", err)
 	}
 
-	if ae, ok := errors.AsType[*apperr.Error](translateError(pgx.ErrNoRows)); !ok || ae.Code != public.CodeNotFound {
-		t.Fatalf("expected %s for ErrNoRows, got %v", public.CodeNotFound, ae)
-	}
-
-	uniqueErr := &pgconn.PgError{Code: pgerrcode.UniqueViolation}
-	if ae, ok := errors.AsType[*apperr.Error](translateError(uniqueErr)); !ok || ae.Code != public.CodeConflict {
-		t.Fatalf("expected %s for UniqueViolation, got %v", public.CodeConflict, ae)
-	}
-
-	genericErr := errors.New("connection reset")
-	if ae, ok := errors.AsType[*apperr.Error](translateError(genericErr)); !ok || ae.Code != public.CodeStoreFailed {
-		t.Fatalf("expected %s for generic error, got %v", public.CodeStoreFailed, ae)
-	}
+	_ = apperrtest.RequireCode(t, translateError(pgx.ErrNoRows), public.CodeNotFound)
+	_ = apperrtest.RequireCode(t, translateError(&pgconn.PgError{Code: pgerrcode.UniqueViolation}), public.CodeConflict)
+	_ = apperrtest.RequireCode(t, translateError(errors.New("connection reset")), public.CodeStoreFailed)
 }

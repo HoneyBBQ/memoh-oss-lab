@@ -17,6 +17,7 @@ import (
 	"uuid"
 
 	"connectrpc.com/connect"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1/iamadminv1connect"
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
@@ -31,25 +32,38 @@ var otpPattern = regexp.MustCompile(`Your verification code is: ([0-9]{6})`)
 
 // PublicClients bundles the four customer-plane IAM ConnectRPC clients over one HTTP client.
 type PublicClients struct {
+	// AuthServiceClient invokes customer authentication procedures.
 	iamv1connect.AuthServiceClient
+	// AccountServiceClient invokes customer account management procedures.
 	iamv1connect.AccountServiceClient
+	// TeamServiceClient invokes team membership and lifecycle procedures.
 	iamv1connect.TeamServiceClient
+	// CredentialServiceClient invokes customer credential and API key procedures.
 	iamv1connect.CredentialServiceClient
 }
 
 // StaffClients bundles the four staff-plane IAM admin ConnectRPC clients over one HTTP client.
 type StaffClients struct {
+	// AccountServiceClient invokes staff account inspection and moderation procedures.
 	iamadminv1connect.AccountServiceClient
+	// AuthServiceClient invokes staff waitlist and security event procedures.
 	iamadminv1connect.AuthServiceClient
+	// StaffServiceClient invokes staff profile and governance procedures.
 	iamadminv1connect.StaffServiceClient
+	// TeamServiceClient invokes staff team inspection and suspension procedures.
 	iamadminv1connect.TeamServiceClient
 }
 
 // Browser drives the production HTTP handler with a real TLS session and cookie jar.
 type Browser struct {
+	// PublicClients provides customer-plane IAM ConnectRPC clients bound to this browser session.
 	PublicClients
+	// Client is the underlying HTTP client configured with Cookies and test TLS trust.
+	Client *http.Client
+	// Cookies stores the browser session cookies for Origin.
 	Cookies http.CookieJar
-	Origin  *url.URL
+	// Origin is the parsed base URL of the target test server.
+	Origin *url.URL
 }
 
 // NewPublicClients constructs all customer-plane IAM ConnectRPC clients bound to client and baseURL.
@@ -86,7 +100,7 @@ func NewBrowser(t *testing.T, srv *httptest.Server) Browser {
 	client := *srv.Client()
 	client.Jar = jar
 	client.Timeout = 15 * time.Second
-	return Browser{PublicClients: NewPublicClients(&client, srv.URL), Cookies: jar, Origin: origin}
+	return Browser{PublicClients: NewPublicClients(&client, srv.URL), Client: &client, Cookies: jar, Origin: origin}
 }
 
 // IssueStaffSession provisions a real database-backed staff identity and session via adminRW and returns "Bearer <token>".
@@ -159,9 +173,7 @@ func IssueCustomerSessionCookie(t *testing.T, appPool *db.Pool, userID iampub.Us
 func Challenge(t *testing.T, b Browser, snapshot func() []string, email, invite string) *iamv1.VerifyEmailOTPRequest {
 	t.Helper()
 	before := len(snapshot())
-	req := connect.NewRequest(&iamv1.SendEmailOTPRequest{Email: email, InviteToken: invite, Locale: "en-US"})
-	req.Header().Set("Origin", b.Origin.String())
-	resp, err := b.SendEmailOTP(t.Context(), req)
+	resp, err := b.SendEmailOTP(t.Context(), BrowserRequest(b, &iamv1.SendEmailOTPRequest{Email: email, InviteToken: invite, Locale: "en-US"}))
 	sent := Must(t, resp, err)
 	if sent.GetChallengeId() == "" || !sent.GetExpiresAt().AsTime().After(time.Now()) {
 		t.Fatal("SendEmailOTP did not return a live challenge")
@@ -178,9 +190,7 @@ func Login(t *testing.T, b Browser, snapshot func() []string, email, invite stri
 // Complete verifies a challenge and checks the secure cookie was accepted by the browser.
 func Complete(t *testing.T, b Browser, challenge *iamv1.VerifyEmailOTPRequest) *iamv1.VerifyEmailOTPResponse {
 	t.Helper()
-	req := connect.NewRequest(challenge)
-	req.Header().Set("Origin", b.Origin.String())
-	resp, err := b.VerifyEmailOTP(t.Context(), req)
+	resp, err := b.VerifyEmailOTP(t.Context(), BrowserRequest(b, challenge))
 	login := Must(t, resp, err)
 	if login.GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED || login.GetUser().GetId() == "" || login.GetActiveTeamId() == "" {
 		t.Fatalf("unexpected authenticated OTP result: %v", login.GetOutcome())
@@ -284,6 +294,53 @@ func TeamRequest[T any](team string, msg *T) *connect.Request[T] {
 		req.Header().Set("X-Memoh-Team-Id", team)
 	}
 	return req
+}
+
+// BrowserRequest wraps msg with the browser's Origin header for CSRF-protected browser RPC calls.
+func BrowserRequest[T any](b Browser, msg *T) *connect.Request[T] {
+	req := connect.NewRequest(msg)
+	req.Header().Set("Origin", b.Origin.String())
+	return req
+}
+
+// BrowserTeamRequest wraps msg with both X-Memoh-Team-Id (when non-empty) and the browser's Origin header.
+func BrowserTeamRequest[T any](b Browser, team string, msg *T) *connect.Request[T] {
+	req := TeamRequest(team, msg)
+	req.Header().Set("Origin", b.Origin.String())
+	return req
+}
+
+// MachineRequest wraps msg with a Bearer machine credential and optional X-Memoh-Team-Id header.
+func MachineRequest[T any](token, team string, msg *T) *connect.Request[T] {
+	req := TeamRequest(team, msg)
+	req.Header().Set("Authorization", "Bearer "+token)
+	return req
+}
+
+// StaffRequest wraps msg with the given Authorization header value for staff-plane RPC calls.
+func StaffRequest[T any](authHeader string, msg *T) *connect.Request[T] {
+	req := connect.NewRequest(msg)
+	req.Header().Set("Authorization", authHeader)
+	return req
+}
+
+// CookieRequest wraps msg with a single HTTP Cookie header derived from cookie.
+func CookieRequest[T any](cookie *http.Cookie, msg *T) *connect.Request[T] {
+	req := connect.NewRequest(msg)
+	req.Header().Set("Cookie", cookie.Name+"="+cookie.Value)
+	return req
+}
+
+// AssertCount scans a single integer count or scalar value from row and fails t when it differs from want.
+func AssertCount(t *testing.T, row pgx.Row, want int) {
+	t.Helper()
+	var count int
+	if err := row.Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != want {
+		t.Fatalf("row count/value = %d, want %d", count, want)
+	}
 }
 
 // Must fails the test on a Connect error and otherwise unwraps the response.

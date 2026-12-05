@@ -3,62 +3,27 @@ package jobs
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
-type jobsErrorSink struct {
-	mu     sync.Mutex
-	events []telemetry.ErrorEventSummary
-}
-
-func (s *jobsErrorSink) SendErrorEvent(ev telemetry.ErrorEventSummary) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.events = append(s.events, ev)
-}
-
-func (s *jobsErrorSink) snapshot() []telemetry.ErrorEventSummary {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]telemetry.ErrorEventSummary, len(s.events))
-	copy(out, s.events)
-	return out
-}
-
 func TestWorkerMiddlewareSnoozePanicErrorFilteringAndPreMiddlewareHandler(t *testing.T) {
-	sink := &jobsErrorSink{}
-	rtTel, err := telemetry.SetupWithWriter(t.Context(), t.Output(), telemetry.DefaultConfig("worker-test"), telemetry.WithErrorSink(sink))
-	if err != nil {
-		t.Fatalf("SetupWithWriter failed: %v", err)
-	}
-	t.Cleanup(func() { _ = rtTel.Shutdown(context.WithoutCancel(t.Context())) })
-
-	memExp := tracetest.NewInMemoryExporter()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(memExp))
-	mr := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(mr))
-	t.Cleanup(func() {
-		_ = tp.Shutdown(context.WithoutCancel(t.Context()))
-		_ = mp.Shutdown(context.WithoutCancel(t.Context()))
-	})
+	sink := telemetrytest.SetupErrorSink(t)
+	prov := telemetrytest.NewProviders(t)
 
 	reg := NewRegistry()
 	reg.DefineQueue("critical", 2)
 	cfg := DefaultWorkerConfig()
-	cfg.MeterProvider = mp
-	cfg.TracerProvider = tp
+	cfg.MeterProvider = prov.MeterProvider
+	cfg.TracerProvider = prov.TracerProvider
 
 	riverCfg, err := buildRiverConfig(reg, cfg)
 	if err != nil {
@@ -127,7 +92,7 @@ func TestWorkerMiddlewareSnoozePanicErrorFilteringAndPreMiddlewareHandler(t *tes
 	_ = riverCfg.ErrorHandler.HandleError(t.Context(), &rivertype.JobRow{ID: 10, Kind: "k.normal", Queue: "critical", Attempt: 5, MaxAttempts: 5}, errors.New("already handled by middleware"))
 	_ = riverCfg.ErrorHandler.HandlePanic(t.Context(), &rivertype.JobRow{ID: 11, Kind: "k.panic", Queue: "critical", Attempt: 1, MaxAttempts: 5}, "worker panic", "trace")
 
-	events := sink.snapshot()
+	events := sink.Events()
 	if len(events) != 5 {
 		t.Fatalf("captured Sentry events = %d, want 5 (internal attempt 1, discarded, panic, unknown kind, decode err); got %+v", len(events), events)
 	}
@@ -144,48 +109,17 @@ func TestWorkerMiddlewareSnoozePanicErrorFilteringAndPreMiddlewareHandler(t *tes
 		t.Fatalf("unexpected pre-middleware ErrorHandler events: [3]=%+v [4]=%+v", events[3], events[4])
 	}
 
-	assertSnoozeOutcomeAndNoErrorMetric(t, mr)
-	spans := memExp.GetSpans()
+	if got := prov.CounterInt64(t, metricRiverJobOutcomes, attribute.String("outcome", "snoozed")); got != 1 {
+		t.Fatalf("messaging.river.job.outcomes{outcome=snoozed} = %d, want 1", got)
+	}
+	if got := prov.CounterInt64(t, metricMessagingProcessErrors, attribute.String(attrRiverJobKind, "k.snooze")); got != 0 {
+		t.Fatalf("snoozed job must not increment messaging.process.errors, got %d", got)
+	}
+	spans := prov.Spans()
 	if len(spans) != 7 {
 		t.Fatalf("spans = %d, want 7", len(spans))
 	}
 	if len(spans[0].Events) != 0 {
 		t.Fatalf("expected snoozed span to have 0 exception events, got %+v", spans[0].Events)
-	}
-}
-
-func assertSnoozeOutcomeAndNoErrorMetric(t *testing.T, mr *sdkmetric.ManualReader) {
-	t.Helper()
-	var rm metricdata.ResourceMetrics
-	if err := mr.Collect(t.Context(), &rm); err != nil {
-		t.Fatalf("collect metrics: %v", err)
-	}
-	var sawSnoozeOutcome bool
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			if m.Name == metricRiverJobOutcomes {
-				if sum, ok := m.Data.(metricdata.Sum[int64]); ok {
-					for _, dp := range sum.DataPoints {
-						out, _ := dp.Attributes.Value("outcome")
-						if out.AsString() == "snoozed" && dp.Value == 1 {
-							sawSnoozeOutcome = true
-						}
-					}
-				}
-			}
-			if m.Name == metricMessagingProcessErrors {
-				if sum, ok := m.Data.(metricdata.Sum[int64]); ok {
-					for _, dp := range sum.DataPoints {
-						kind, _ := dp.Attributes.Value(attrRiverJobKind)
-						if kind.AsString() == "k.snooze" {
-							t.Fatalf("snoozed job must not increment messaging.process.errors: %+v", dp)
-						}
-					}
-				}
-			}
-		}
-	}
-	if !sawSnoozeOutcome {
-		t.Fatal("expected messaging.river.job.outcomes to record outcome=snoozed")
 	}
 }

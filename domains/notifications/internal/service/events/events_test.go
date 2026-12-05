@@ -17,11 +17,6 @@ import (
 	"github.com/felinics/memoh/v2/kernel/i18n"
 )
 
-type fakeGlobalTx struct {
-	inTx  bool
-	calls int
-}
-
 type fakeEventsStore struct {
 	erased []uuid.UUID
 }
@@ -38,30 +33,13 @@ type fakeInboxCreator struct {
 
 type fakeUsers struct {
 	iampub.DirectoryReader
-	tx    *fakeGlobalTx
-	users map[iampub.UserID]iampub.User
+	sysReader *dbtest.FakeSystemReadRunner
+	users     map[iampub.UserID]iampub.User
 }
 
 type fakeWaitlist struct {
-	tx      *fakeGlobalTx
-	entries map[uuid.UUID]iampub.WaitlistEntry
-}
-
-func (f *fakeGlobalTx) WithinGlobalTx(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalTx) error) error {
-	if f.inTx {
-		return db.ErrNestedTx
-	}
-	f.inTx = true
-	f.calls++
-	defer func() { f.inTx = false }()
-	return fn(ctx, dbtest.FakeGlobalTx())
-}
-
-func (f *fakeGlobalTx) WithinGlobalRead(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalReader) error) error {
-	if f.inTx {
-		return db.ErrNestedTx
-	}
-	return fn(ctx, dbtest.FakeGlobalReader())
+	sysReader *dbtest.FakeSystemReadRunner
+	entries   map[uuid.UUID]iampub.WaitlistEntry
 }
 
 func (f *fakeEventsStore) EraseUserNotifications(_ context.Context, _ db.GlobalTx, userID uuid.UUID) error {
@@ -89,9 +67,11 @@ func (f *fakeInboxCreator) CreateTemplatedInboxItemInTx(_ context.Context, _ db.
 	return public.InboxItem{ID: public.NewInboxItemID()}, nil
 }
 
-func (f *fakeUsers) GetUserByIDGlobal(_ context.Context, id iampub.UserID) (iampub.User, error) {
-	if f.tx != nil && f.tx.inTx {
-		return iampub.User{}, db.ErrNestedTx
+func (f *fakeUsers) GetUserByIDGlobal(ctx context.Context, id iampub.UserID) (iampub.User, error) {
+	if f.sysReader != nil {
+		if err := f.sysReader.WithinSystemRead(ctx, func(context.Context, db.GlobalReader) error { return nil }); err != nil {
+			return iampub.User{}, err
+		}
 	}
 	if u, ok := f.users[id]; ok {
 		return u, nil
@@ -99,9 +79,11 @@ func (f *fakeUsers) GetUserByIDGlobal(_ context.Context, id iampub.UserID) (iamp
 	return iampub.User{}, apperr.New(apperr.KindNotFound, "iam.not_found", "not found")
 }
 
-func (f *fakeWaitlist) GetWaitlistEntryByIDGlobal(_ context.Context, id uuid.UUID) (iampub.WaitlistEntry, error) {
-	if f.tx != nil && f.tx.inTx {
-		return iampub.WaitlistEntry{}, db.ErrNestedTx
+func (f *fakeWaitlist) GetWaitlistEntryByIDGlobal(ctx context.Context, id uuid.UUID) (iampub.WaitlistEntry, error) {
+	if f.sysReader != nil {
+		if err := f.sysReader.WithinSystemRead(ctx, func(context.Context, db.GlobalReader) error { return nil }); err != nil {
+			return iampub.WaitlistEntry{}, err
+		}
 	}
 	if e, ok := f.entries[id]; ok {
 		return e, nil
@@ -117,12 +99,13 @@ func TestEventHandlersZeroPIIAndExplicitSetActorID(t *testing.T) {
 	entryID := uuid.NewV7()
 	alertID := uuid.NewV7()
 
-	globalTx := &fakeGlobalTx{}
+	globalTx := &dbtest.FakeGlobalTransactor{}
+	sysReader := &dbtest.FakeSystemReadRunner{}
 	st := &fakeEventsStore{}
 	emailStub := &fakeEmailSender{}
 	inboxStub := &fakeInboxCreator{}
 	usersStub := &fakeUsers{
-		tx: globalTx,
+		sysReader: sysReader,
 		users: map[iampub.UserID]iampub.User{
 			iampub.UserIDFromUUID(userID): {
 				ID:              iampub.UserIDFromUUID(userID),
@@ -132,7 +115,7 @@ func TestEventHandlersZeroPIIAndExplicitSetActorID(t *testing.T) {
 		},
 	}
 	waitlistStub := &fakeWaitlist{
-		tx: globalTx,
+		sysReader: sysReader,
 		entries: map[uuid.UUID]iampub.WaitlistEntry{
 			entryID: {
 				ID:              entryID,
@@ -186,8 +169,8 @@ func TestEventHandlersZeroPIIAndExplicitSetActorID(t *testing.T) {
 	if len(inboxStub.created) != 1 || !inboxStub.created[0].Mandatory || inboxStub.created[0].DedupKey != "iam.security.alert:"+alertID.String() {
 		t.Fatalf("unexpected security alert inbox item: %+v", inboxStub.created)
 	}
-	if globalTx.calls != 3 {
-		t.Fatalf("expected 3 isolated WithinGlobalTx write commits, got %d", globalTx.calls)
+	if globalTx.GlobalCalls != 3 {
+		t.Fatalf("expected 3 isolated WithinGlobalTx write commits, got %d", globalTx.GlobalCalls)
 	}
 
 	// 4. UserDeletedV1 sets actor scope via db.WithActorScope before EraseUserNotifications inside HandleGlobalTx.

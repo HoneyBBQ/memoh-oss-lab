@@ -20,12 +20,12 @@ import (
 	"uuid"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
 type hmacVerifier struct {
@@ -167,9 +167,7 @@ func TestRegisterWebhookMandatoryVerifierBodyLimitAndAttribution(t *testing.T) {
 		},
 	)
 
-	collector := &spanCollector{}
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(collector))
-	t.Cleanup(func() { _ = tp.Shutdown(context.WithoutCancel(t.Context())) })
+	prov := telemetrytest.NewProviders(t)
 
 	var logBuf bytes.Buffer
 	logger := telemetry.NewLogger(&logBuf, slog.LevelInfo)
@@ -178,7 +176,7 @@ func TestRegisterWebhookMandatoryVerifierBodyLimitAndAttribution(t *testing.T) {
 		httpkit.DefaultEdgeConfig(),
 		nil,
 		logger,
-		otelhttp.WithTracerProvider(tp),
+		otelhttp.WithTracerProvider(prov.TracerProvider),
 	)
 
 	largePayload := []byte(strings.Repeat("x", 128))
@@ -218,10 +216,10 @@ func TestRegisterWebhookMandatoryVerifierBodyLimitAndAttribution(t *testing.T) {
 		t.Fatalf("expected webhook_provider in WideEvent logs, got: %s", logBuf.String())
 	}
 
-	spans := collector.Snapshot()
+	spans := prov.Spans()
 	var sawProviderAttr bool
 	for _, sp := range spans {
-		for _, attr := range sp.Attributes() {
+		for _, attr := range sp.Attributes {
 			if string(attr.Key) == "webhook.provider" && attr.Value.AsString() == "stripe" {
 				sawProviderAttr = true
 			}

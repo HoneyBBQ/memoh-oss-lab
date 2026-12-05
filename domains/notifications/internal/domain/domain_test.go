@@ -1,7 +1,6 @@
 package domain_test
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -12,17 +11,10 @@ import (
 	"github.com/felinics/memoh/v2/domains/notifications/public"
 	notifspi "github.com/felinics/memoh/v2/domains/notifications/spi"
 	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/i18n"
 )
-
-func assertCode(t *testing.T, err error, wantKind apperr.Kind, wantCode string) {
-	t.Helper()
-	ae, ok := errors.AsType[*apperr.Error](err)
-	if !ok || ae.Kind != wantKind || ae.Code != wantCode {
-		t.Fatalf("err = %v; want kind=%v code=%q", err, wantKind, wantCode)
-	}
-}
 
 func TestUserPreferencesOpenChannelsInheritanceAndCustomCategories(t *testing.T) {
 	t.Parallel()
@@ -98,20 +90,20 @@ func TestUserPreferencesOpenChannelsInheritanceAndCustomCategories(t *testing.T)
 		_, patchErr := prefs.ApplyPatches([]public.PreferencePatch{
 			{Category: mandatory, Channels: map[string]bool{public.ChannelEmail: false}},
 		}, now)
-		assertCode(t, patchErr, apperr.KindInvalidInput, public.CodeMandatoryCategory)
+		_ = apperrtest.RequireError(t, patchErr, apperr.KindInvalidInput, public.CodeMandatoryCategory)
 	}
 
 	// Reject unknown category and non-allowlisted / fabricated channel keys.
 	_, err = prefs.ApplyPatches([]public.PreferencePatch{
 		{Category: "UNREGISTERED_CAT", Channels: map[string]bool{public.ChannelEmail: false}},
 	}, now)
-	assertCode(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
 
 	for _, badChannel := range []string{"BAD-CHANNEL", "webhook", "slack", "sms", "evil_key_1"} {
 		_, err = prefs.ApplyPatches([]public.PreferencePatch{
 			{Category: public.CategoryTeam, Channels: map[string]bool{badChannel: true}},
 		}, now)
-		assertCode(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
+		_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
 	}
 
 	// Reject oversized DoS map with 150 fabricated channel keys ("evil_key_1".."evil_key_150").
@@ -122,13 +114,13 @@ func TestUserPreferencesOpenChannelsInheritanceAndCustomCategories(t *testing.T)
 	_, err = prefs.ApplyPatches([]public.PreferencePatch{
 		{Category: public.CategoryTeam, Channels: evilMap},
 	}, now)
-	assertCode(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
 
 	// Reject duplicate normalized channel keys in a single patch.
 	_, err = prefs.ApplyPatches([]public.PreferencePatch{
 		{Category: public.CategoryTeam, Channels: map[string]bool{"email": true, "EMAIL": false}},
 	}, now)
-	assertCode(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
 
 	// Reject oversized patches slice.
 	tooManyPatches := make([]public.PreferencePatch, domain.MaxPreferencePatches+1)
@@ -136,18 +128,18 @@ func TestUserPreferencesOpenChannelsInheritanceAndCustomCategories(t *testing.T)
 		tooManyPatches[i] = public.PreferencePatch{Category: public.CategoryTeam, Channels: map[string]bool{public.ChannelEmail: true}}
 	}
 	_, err = prefs.ApplyPatches(tooManyPatches, now)
-	assertCode(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
 
 	// Reject combining reset_to_default with non-empty channels, or resetting mandatory category.
 	_, err = prefs.ApplyPatches([]public.PreferencePatch{
 		{Category: public.CategoryTeam, Channels: map[string]bool{public.ChannelEmail: true}, ResetToDefault: true},
 	}, now)
-	assertCode(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
 
 	_, err = prefs.ApplyPatches([]public.PreferencePatch{
 		{Category: public.CategorySecurity, ResetToDefault: true},
 	}, now)
-	assertCode(t, err, apperr.KindInvalidInput, public.CodeMandatoryCategory)
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, public.CodeMandatoryCategory)
 
 	// Canonical channel patch preserves existing canonical channels.
 	plan, err := prefs.ApplyPatches([]public.PreferencePatch{
@@ -200,7 +192,7 @@ func TestUnsubscribeTokenMintAndVerify(t *testing.T) {
 
 	// Mandatory category cannot mint unsubscribe token.
 	_, err := domain.MintUnsubscribeToken(secret, catReg, time.Hour, now, &uid, &teamID, public.CategorySecurity, "alice@example.com")
-	assertCode(t, err, apperr.KindInvalidInput, public.CodeMandatoryCategory)
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, public.CodeMandatoryCategory)
 
 	tok, err := domain.MintUnsubscribeToken(secret, catReg, time.Hour, now, &uid, &teamID, public.CategoryOperational, "  Alice@Example.COM ")
 	if err != nil {
@@ -217,11 +209,11 @@ func TestUnsubscribeTokenMintAndVerify(t *testing.T) {
 
 	// Tampered signature rejected.
 	_, err = domain.VerifyUnsubscribeToken(secret, catReg, now, tok+"x")
-	assertCode(t, err, apperr.KindUnauthenticated, public.CodeInvalidUnsubscribeToken)
+	_ = apperrtest.RequireError(t, err, apperr.KindUnauthenticated, public.CodeInvalidUnsubscribeToken)
 
 	// Expired token rejected.
 	_, err = domain.VerifyUnsubscribeToken(secret, catReg, now.Add(2*time.Hour), tok)
-	assertCode(t, err, apperr.KindUnauthenticated, public.CodeInvalidUnsubscribeToken)
+	_ = apperrtest.RequireError(t, err, apperr.KindUnauthenticated, public.CodeInvalidUnsubscribeToken)
 }
 
 func TestAnnouncementInvariantsAndLocaleResolution(t *testing.T) {
@@ -249,23 +241,23 @@ func TestAnnouncementInvariantsAndLocaleResolution(t *testing.T) {
 		"zh-CN": {Title: "系统维护", Body: "计划维护窗口"},
 	}
 	_, err := domain.NewAnnouncement(noDefault, matcher.ValidateSupported, matcher.DefaultLocale(), now)
-	assertCode(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
 
 	badWindow := base
 	badWindow.EndsAt = badWindow.StartsAt
 	_, err = domain.NewAnnouncement(badWindow, matcher.ValidateSupported, matcher.DefaultLocale(), now)
-	assertCode(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
 
 	badPath := base
 	badPath.ActionPath = "https://evil.example/phish"
 	_, err = domain.NewAnnouncement(badPath, matcher.ValidateSupported, matcher.DefaultLocale(), now)
-	assertCode(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
 
 	for _, badReason := range []string{"", " ", "abc", "bad\x00reason"} {
 		badReasonIn := base
 		badReasonIn.AuditReason = badReason
 		_, err = domain.NewAnnouncement(badReasonIn, matcher.ValidateSupported, matcher.DefaultLocale(), now)
-		assertCode(t, err, apperr.KindInvalidInput, authctx.CodeInvalidAuditReason)
+		_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, authctx.CodeInvalidAuditReason)
 	}
 
 	ann, err := domain.NewAnnouncement(base, matcher.ValidateSupported, matcher.DefaultLocale(), now)
@@ -342,7 +334,7 @@ func TestInboxItemSuppressionAndFilterValidators(t *testing.T) {
 		Body:            "You were invited",
 		ActionPath:      "//evil.example",
 	}, "en-US", now)
-	assertCode(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
 
 	item, err := domain.NewInboxItem(public.CreateInboxItemInput{
 		RecipientUserID: uid,
@@ -357,7 +349,7 @@ func TestInboxItemSuppressionAndFilterValidators(t *testing.T) {
 
 	var pol domain.SuppressionPolicy
 	_, err = pol.NewSuppressionRecord("Alice@Example.COM", "UNKNOWN", func(s string) []byte { return []byte(s) }, now)
-	assertCode(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
 
 	rec, err := pol.NewSuppressionRecord("  Alice@Example.COM ", public.SuppressionHardBounce, func(s string) []byte { return []byte("hmac:" + s) }, now)
 	if err != nil || string(rec.RecipientHMAC) != "hmac:alice@example.com" {

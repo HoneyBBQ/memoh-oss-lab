@@ -31,6 +31,7 @@ const (
 	defaultMaxItemsPerTeam = 100
 	telemetryScope         = "memoh.domain.template"
 	auditActionListItems   = "template.items.list"
+	auditActionCreateItem  = "template.items.create"
 	auditTargetTypeItems   = "template_items"
 )
 
@@ -45,6 +46,7 @@ type Options struct {
 type Dependencies struct {
 	TeamTx         db.TeamTransactor
 	AdminReader    db.GlobalReader
+	AdminWriter    db.Transactor
 	Repo           ports.ItemRepo
 	Events         events.Publisher
 	Jobs           jobs.Enqueuer
@@ -61,6 +63,7 @@ type Service struct {
 	opts         Options
 	tx           db.TeamTransactor
 	adminReader  db.GlobalReader
+	adminWriter  db.Transactor
 	repo         ports.ItemRepo
 	events       events.Publisher
 	jobs         jobs.Enqueuer
@@ -93,6 +96,7 @@ func New(opts Options, deps Dependencies) *Service {
 		opts:         opts,
 		tx:           deps.TeamTx,
 		adminReader:  deps.AdminReader,
+		adminWriter:  deps.AdminWriter,
 		repo:         deps.Repo,
 		events:       deps.Events,
 		jobs:         deps.Jobs,
@@ -139,13 +143,16 @@ func (s *Service) ListItems(ctx context.Context, teamID uuid.UUID, limit int32) 
 	if teamID == uuid.Nil() {
 		return nil, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "team_id is required")
 	}
+	clamped, err := pagination.ValidateLimit(limit, pagination.DefaultLimit, pagination.MaxLimit)
+	if err != nil {
+		return nil, err
+	}
 	if s.tx == nil || s.repo == nil {
 		return []public.Item{}, nil
 	}
-	clamped := pagination.ClampLimit(limit, pagination.DefaultLimit, pagination.MaxLimit)
 
 	var out []public.Item
-	err := s.tx.WithinTeamRead(ctx, teamID, func(txCtx context.Context, r db.Reader) error {
+	err = s.tx.WithinTeamRead(ctx, teamID, func(txCtx context.Context, r db.Reader) error {
 		items, listErr := s.repo.ListItems(txCtx, r, teamID, clamped)
 		if listErr != nil {
 			return listErr
@@ -157,6 +164,35 @@ func (s *Service) ListItems(ctx context.Context, teamID uuid.UUID, limit int32) 
 		return nil, err
 	}
 	return out, nil
+}
+
+// CreateAdminItem creates a team-scoped item on the staff plane inside an audited transaction on AdminWriter.
+func (s *Service) CreateAdminItem(ctx context.Context, in public.CreateItemInput, reason string) (public.Item, error) {
+	candidate, err := domain.NewItem(in.TeamID, in.ActorID, in.Name, s.now())
+	if err != nil {
+		return public.Item{}, err
+	}
+	if s.repo == nil {
+		return public.Item{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "item repository is not configured")
+	}
+	teamID := in.TeamID
+	auditIn := authctx.AdminAuditInput{
+		TargetTeamID: &teamID,
+		Action:       auditActionCreateItem,
+		TargetType:   auditTargetTypeItems,
+		TargetID:     candidate.ID.String(),
+		Reason:       strings.TrimSpace(reason),
+	}
+	var created public.Item
+	if txErr := authctx.WithinAuditedTeamTx(ctx, s.staffAuditor, s.adminWriter, teamID, auditIn, func(txCtx context.Context, tx db.Tx) error {
+		return s.createItemTx(txCtx, tx, candidate, &created)
+	}); txErr != nil {
+		return public.Item{}, txErr
+	}
+	if s.metrics != nil {
+		s.metrics.RecordItemCreated(ctx)
+	}
+	return created, nil
 }
 
 // ListAdminItems reads items across teams with keyset cursor pagination under fail-closed staff auditing.
@@ -286,7 +322,10 @@ func buildAdminListParams(in ports.AdminListItemsInput) (ports.ListAdminItemsPar
 	if err != nil {
 		return ports.ListAdminItemsParams{}, 0, err
 	}
-	limit := pagination.ClampLimit(in.Limit, pagination.DefaultLimit, pagination.MaxLimit)
+	limit, err := pagination.ValidateLimit(in.Limit, pagination.DefaultLimit, pagination.MaxLimit)
+	if err != nil {
+		return ports.ListAdminItemsParams{}, 0, err
+	}
 	return ports.ListAdminItemsParams{
 		TeamID:    teamIDPtr,
 		QueryLike: pagination.EscapeLike(strings.TrimSpace(in.Query)),

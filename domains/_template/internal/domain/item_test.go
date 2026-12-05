@@ -1,7 +1,6 @@
 package domain_test
 
 import (
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -9,7 +8,7 @@ import (
 
 	"github.com/felinics/memoh/v2/domains/_template/internal/domain"
 	"github.com/felinics/memoh/v2/domains/_template/public"
-	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 )
 
 func TestNewItemAndInvariants(t *testing.T) {
@@ -47,9 +46,7 @@ func TestNewItemAndInvariants(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			_, err := domain.NewItem(tc.teamID, tc.actorID, tc.rawName, now)
-			if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Code != public.CodeInvalidInput {
-				t.Fatalf("expected %s, got %v", public.CodeInvalidInput, err)
-			}
+			_ = apperrtest.RequireCode(t, err, public.CodeInvalidInput)
 		})
 	}
 }
@@ -60,8 +57,5 @@ func TestCheckTeamQuota(t *testing.T) {
 	if err := domain.CheckTeamQuota(9, 10); err != nil {
 		t.Fatalf("CheckTeamQuota(9, 10) unexpected error: %v", err)
 	}
-	err := domain.CheckTeamQuota(10, 10)
-	if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Code != public.CodeQuotaExceeded {
-		t.Fatalf("CheckTeamQuota(10, 10) expected %s, got %v", public.CodeQuotaExceeded, err)
-	}
+	_ = apperrtest.RequireCode(t, domain.CheckTeamQuota(10, 10), public.CodeQuotaExceeded)
 }

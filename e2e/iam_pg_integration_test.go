@@ -30,47 +30,32 @@ import (
 var inviteTokenPattern = regexp.MustCompile(`/teams/invites/([[:alnum:]_]+)`)
 
 func TestIAMPostgres18RedisRiverSMTPIntegration(t *testing.T) {
-	stack := harness.Start(t)
-	stack.API.IAM.OTPMaxAttempts = 3
-	stack.API.IAM.MaxTeamsPerUser = 4
-	stack.API.IAM.CredentialEnvironment = iampub.EnvTest
-	host, port, smtp := harness.StartSMTP(t)
-	stack.API.Notifications.SMTP.Host, stack.API.Notifications.SMTP.Port = host, port
-	if !stack.PreMigrated {
-		if err := bootstrap.RunMigrations(t.Context(), stack.Migrator); err != nil {
-			t.Fatal(err)
-		}
-	}
-	deps := harness.OpenAPI(t, stack.API)
-	modes := flags.NewStore(nil)
-	deps.Flags = modes
-	migrator := harness.OpenMigrator(t, stack.Migrator)
-	asm, err := bootstrap.Assemble(stack.API, deps)
-	if err != nil {
-		t.Fatal(err)
-	}
-	servers := bootstrap.NewHTTPServers(stack.API, asm, nil)
-	public := httptest.NewTestServer(t, servers.Public.Handler)
-	public.StartTLS()
-	admin := httptest.NewTestServer(t, servers.Admin.Handler)
-	admin.StartTLS()
-	staffClient := harness.NewStaffClients(admin.Client(), admin.URL)
-	harness.StartWorker(t, stack, bootstrap.AssembleWorkers)
+	app := harness.StartOSSApp(
+		t,
+		harness.WithSMTP(),
+		harness.WithWorker(),
+		harness.WithConfigMutator(func(cfg *bootstrap.APIConfig) {
+			cfg.IAM.OTPMaxAttempts = 3
+			cfg.IAM.MaxTeamsPerUser = 4
+			cfg.IAM.CredentialEnvironment = iampub.EnvTest
+		}),
+	)
+	migrator := app.OpenMigrator(t)
 
 	t.Run("admission_waitlist_approval_and_invite_bypass", func(t *testing.T) {
-		assertIAMAdmissions(t, public, staffClient, smtp, deps.AdminROPool, deps.AdminRWPool, modes)
+		assertIAMAdmissions(t, app.Public, app.Staff, app.Mail, app.Deps.AdminROPool, app.Deps.AdminRWPool, app.Flags)
 	})
 	t.Run("otp_expiry_attempts_and_replay", func(t *testing.T) {
-		assertOTPFailures(t, public, smtp, migrator, int(stack.API.IAM.OTPMaxAttempts))
+		assertOTPFailures(t, app.Public, app.Mail, migrator, int(app.Stack.API.IAM.OTPMaxAttempts))
 	})
 	t.Run("session_RLS_and_unrestricted_OSS_teams", func(t *testing.T) {
-		assertIAMSessionAndRLS(t, public, smtp, deps.Pool, migrator)
+		assertIAMSessionAndRLS(t, app.Public, app.Mail, app.Deps.Pool, migrator)
 	})
 	t.Run("concurrent_team_limit_advisory_lock", func(t *testing.T) {
-		assertConcurrentTeamCreationLimit(t, public, smtp, stack.API.IAM.MaxTeamsPerUser)
+		assertConcurrentTeamCreationLimit(t, app.Public, app.Mail, app.Stack.API.IAM.MaxTeamsPerUser)
 	})
 	t.Run("team_key_and_PAT_authority", func(t *testing.T) {
-		assertIAMMachineCredentials(t, public, smtp)
+		assertIAMMachineCredentials(t, app.Public, app.Mail)
 	})
 }
 
@@ -87,23 +72,19 @@ func assertIAMAdmissions(t *testing.T, srv *httptest.Server, staff harness.Staff
 	first := harness.Challenge(t, owner, smtp, email, "")
 	resp, err := owner.VerifyEmailOTP(ctx, connect.NewRequest(first))
 	assertGatedOTP(t, owner, harness.Must(t, resp, err), iamv1.OtpOutcome_OTP_OUTCOME_WAITLIST_REQUIRED)
-	assertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_users`), 0)
-	assertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_teams`), 0)
-	assertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM sys_domain_events WHERE event_type = $1`, iampub.EventUserCreatedV1), 0)
+	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_users`), 0)
+	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_teams`), 0)
+	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM sys_domain_events WHERE event_type = $1`, iampub.EventUserCreatedV1), 0)
 	_, err = owner.GetMe(ctx, connect.NewRequest(&iamv1.GetMeRequest{}))
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
 
 	auth := harness.IssueStaffSession(t, adminRW, "ops-admissions@memoh.test", "OPS")
-	waiting := connect.NewRequest(&iamadminv1.ListWaitlistEntriesRequest{Statuses: []string{string(iampub.WaitlistWaiting)}, Reason: "integration test waitlist inspection"})
-	waiting.Header().Set("Authorization", auth)
-	listed, err := staff.ListWaitlistEntries(ctx, waiting)
+	listed, err := staff.ListWaitlistEntries(ctx, harness.StaffRequest(auth, &iamadminv1.ListWaitlistEntriesRequest{Statuses: []string{string(iampub.WaitlistWaiting)}, Reason: "integration test waitlist inspection"}))
 	entries := harness.Must(t, listed, err).GetItems()
 	if len(entries) != 1 || entries[0].GetEmail() != email {
 		t.Fatal("verified signup did not create the expected WAITING entry")
 	}
-	approval := connect.NewRequest(&iamadminv1.ApproveWaitlistEntryRequest{EntryId: entries[0].GetId(), Reason: "Integration test approval"})
-	approval.Header().Set("Authorization", auth)
-	approved, err := staff.ApproveWaitlistEntry(ctx, approval)
+	approved, err := staff.ApproveWaitlistEntry(ctx, harness.StaffRequest(auth, &iamadminv1.ApproveWaitlistEntryRequest{EntryId: entries[0].GetId(), Reason: "Integration test approval"}))
 	if harness.Must(t, approved, err).GetEntry().GetStatus() != string(iampub.WaitlistApproved) {
 		t.Fatal("waitlist entry was not approved")
 	}
@@ -111,7 +92,7 @@ func assertIAMAdmissions(t *testing.T, srv *httptest.Server, staff harness.Staff
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeOTPInvalid)
 	enrolled := harness.Login(t, owner, smtp, email, "")
 	ownerTeam := enrolled.GetActiveTeamId()
-	assertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_waitlist_entries WHERE email_normalized = $1 AND status = 'CONVERTED'`, email), 1)
+	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_waitlist_entries WHERE email_normalized = $1 AND status = 'CONVERTED'`, email), 1)
 
 	// A challenge issued while open must still obey the policy at verification time.
 	const blocked = "not-invited@example.com"
@@ -128,8 +109,8 @@ func assertIAMAdmissions(t *testing.T, srv *httptest.Server, staff harness.Staff
 	suppressed := harness.Must(t, sent, err)
 	_, err = outsider.VerifyEmailOTP(ctx, connect.NewRequest(&iamv1.VerifyEmailOTPRequest{Email: blocked, ChallengeId: suppressed.GetChallengeId(), Code: pending.GetCode()}))
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeOTPInvalid)
-	assertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_users`), 1)
-	assertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_waitlist_entries`), 1)
+	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_users`), 1)
+	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_waitlist_entries`), 1)
 
 	const invitedEmail = "invited@example.com"
 	before := len(smtp())
@@ -140,9 +121,9 @@ func assertIAMAdmissions(t *testing.T, srv *httptest.Server, staff harness.Staff
 	if len(joined.GetTeams()) != 1 || joined.GetActiveTeamId() != ownerTeam || joined.GetTeams()[0].GetMember().GetRole() != string(iampub.RoleMember) {
 		t.Fatal("invite bypass did not place the new user in only the invited team as MEMBER")
 	}
-	assertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_users`), 2)
-	assertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_teams`), 1)
-	assertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_team_invitations WHERE id = $1 AND status = 'ACCEPTED'`, invitationID), 1)
+	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_users`), 2)
+	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_teams`), 1)
+	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_team_invitations WHERE id = $1 AND status = 'ACCEPTED'`, invitationID), 1)
 	// Tightening admission is not a lock-out for existing users.
 	existing := harness.Login(t, harness.NewBrowser(t, srv), smtp, email, "")
 	if existing.GetUser().GetId() != enrolled.GetUser().GetId() || existing.GetActiveTeamId() != ownerTeam {
@@ -183,8 +164,8 @@ func assertOTPFailures(t *testing.T, srv *httptest.Server, smtp func() []string,
 	}
 	_, err = browser.VerifyEmailOTP(ctx, connect.NewRequest(locked))
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeOTPInvalid)
-	assertCount(t, owner.QueryRow(ctx, `SELECT attempts FROM iam_otp_challenges WHERE id = $1`, locked.GetChallengeId()), maxAttempts)
-	assertCount(t, owner.QueryRow(ctx, `SELECT count(*) FROM iam_users WHERE email IN ($1, $2)`, expired.GetEmail(), locked.GetEmail()), 0)
+	harness.AssertCount(t, owner.QueryRow(ctx, `SELECT attempts FROM iam_otp_challenges WHERE id = $1`, locked.GetChallengeId()), maxAttempts)
+	harness.AssertCount(t, owner.QueryRow(ctx, `SELECT count(*) FROM iam_users WHERE email IN ($1, $2)`, expired.GetEmail(), locked.GetEmail()), 0)
 
 	used := harness.Challenge(t, browser, smtp, "replay@example.com", "")
 	_ = harness.Complete(t, browser, used)
@@ -247,8 +228,8 @@ func assertIAMSessionAndRLS(t *testing.T, srv *httptest.Server, smtp func() []st
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertCount(t, pool.RawPool().QueryRow(ctx, scopedCount, id.UUID()), 0)
-	assertCount(t, owner.QueryRow(ctx, scopedCount, id.UUID()), 0) // Even the schema owner is subject to FORCE RLS.
+	harness.AssertCount(t, pool.RawPool().QueryRow(ctx, scopedCount, id.UUID()), 0)
+	harness.AssertCount(t, owner.QueryRow(ctx, scopedCount, id.UUID()), 0) // Even the schema owner is subject to FORCE RLS.
 	for _, scope := range []uuid.UUID{id.UUID(), other.UUID()} {
 		tx, txErr := pool.RawPool().Begin(ctx)
 		if txErr != nil {
@@ -262,7 +243,7 @@ func assertIAMSessionAndRLS(t *testing.T, srv *httptest.Server, smtp func() []st
 		if scope == id.UUID() {
 			want = 1
 		}
-		assertCount(t, tx.QueryRow(ctx, scopedCount, id.UUID()), want)
+		harness.AssertCount(t, tx.QueryRow(ctx, scopedCount, id.UUID()), want)
 		if rbErr := tx.Rollback(ctx); rbErr != nil {
 			t.Fatal(rbErr)
 		}
@@ -356,7 +337,7 @@ func assertIAMMachineCredentials(t *testing.T, srv *httptest.Server, smtp func()
 	pat := harness.Must(t, rawPAT, err)
 	machine := harness.NewPublicClients(srv.Client(), srv.URL)
 	read := func(token, team string) error {
-		got, callErr := machine.GetCurrentTeam(ctx, machineRequest(token, team, &iamv1.GetCurrentTeamRequest{}))
+		got, callErr := machine.GetCurrentTeam(ctx, harness.MachineRequest(token, team, &iamv1.GetCurrentTeamRequest{}))
 		if callErr == nil && got.Msg.GetTeam().GetId() != team {
 			t.Fatal("authenticated credential returned the wrong team")
 		}
@@ -381,15 +362,15 @@ func assertIAMMachineCredentials(t *testing.T, srv *httptest.Server, smtp func()
 	// The manager can list members with a session, but the PAT was not given that scope.
 	memberList, err := manager.ListTeamMembers(ctx, harness.TeamRequest(team, &iamv1.ListTeamMembersRequest{}))
 	_ = harness.Must(t, memberList, err)
-	_, err = machine.ListTeamMembers(ctx, machineRequest(pat.GetRawToken(), team, &iamv1.ListTeamMembersRequest{}))
+	_, err = machine.ListTeamMembers(ctx, harness.MachineRequest(pat.GetRawToken(), team, &iamv1.ListTeamMembersRequest{}))
 	harness.AssertCode(t, err, connect.CodePermissionDenied, "")
 	inviteReq := &iamv1.CreateTeamInvitationRequest{Email: "pat-invited@example.com", Role: string(iampub.RoleMember)}
-	_, err = machine.CreateTeamInvitation(ctx, machineRequest(key.GetRawKey(), team, inviteReq))
+	_, err = machine.CreateTeamInvitation(ctx, harness.MachineRequest(key.GetRawKey(), team, inviteReq))
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeTeamForbidden)
 	ownerInvite := &iamv1.CreateTeamInvitationRequest{Email: "pat-invited-owner@example.com", Role: string(iampub.RoleOwner)}
-	_, err = machine.CreateTeamInvitation(ctx, machineRequest(pat.GetRawToken(), team, ownerInvite))
+	_, err = machine.CreateTeamInvitation(ctx, harness.MachineRequest(pat.GetRawToken(), team, ownerInvite))
 	harness.AssertCode(t, err, connect.CodeInvalidArgument, iampub.CodeInvalidInput)
-	invited, err := machine.CreateTeamInvitation(ctx, machineRequest(pat.GetRawToken(), team, inviteReq))
+	invited, err := machine.CreateTeamInvitation(ctx, harness.MachineRequest(pat.GetRawToken(), team, inviteReq))
 	if harness.Must(t, invited, err).GetInvitation().GetEmail() != "pat-invited@example.com" {
 		t.Fatal("PAT with both invitation manage scope and ADMIN role did not create invitation")
 	}
@@ -410,7 +391,7 @@ func assertIAMMachineCredentials(t *testing.T, srv *httptest.Server, smtp func()
 		t.Fatal("manager was not demoted to MEMBER")
 	}
 	for _, token := range []string{pat.GetRawToken(), patNext.GetRawToken()} {
-		_, err = machine.CreateTeamInvitation(ctx, machineRequest(token, team, &iamv1.CreateTeamInvitationRequest{Email: "demoted-invite@example.com", Role: string(iampub.RoleMember)}))
+		_, err = machine.CreateTeamInvitation(ctx, harness.MachineRequest(token, team, &iamv1.CreateTeamInvitationRequest{Email: "demoted-invite@example.com", Role: string(iampub.RoleMember)}))
 		harness.AssertCode(t, err, connect.CodePermissionDenied, "auth.forbidden")
 		if readErr := read(token, team); readErr != nil {
 			t.Fatalf("demotion should retain PAT team read: %v", readErr)
@@ -419,7 +400,7 @@ func assertIAMMachineCredentials(t *testing.T, srv *httptest.Server, smtp func()
 	memberPAT, err := manager.CreatePersonalAccessToken(ctx, connect.NewRequest(&iamv1.CreatePersonalAccessTokenRequest{
 		Name: "member PAT", ScopedTeamId: team, Scopes: []string{string(iampub.PermTeamRead)}, Environment: "test",
 	}))
-	_, err = machine.CreateTeamInvitation(ctx, machineRequest(harness.Must(t, memberPAT, err).GetRawToken(), team, &iamv1.CreateTeamInvitationRequest{Email: "member-pat-invite@example.com", Role: string(iampub.RoleMember)}))
+	_, err = machine.CreateTeamInvitation(ctx, harness.MachineRequest(harness.Must(t, memberPAT, err).GetRawToken(), team, &iamv1.CreateTeamInvitationRequest{Email: "member-pat-invite@example.com", Role: string(iampub.RoleMember)}))
 	harness.AssertCode(t, err, connect.CodePermissionDenied, "auth.forbidden")
 
 	harness.Eventually(t, "both credential rotation deadlines", func() bool { return !time.Now().Before(expires) })
@@ -442,32 +423,11 @@ func inviteAndAccept(t *testing.T, inviter, invitee harness.Browser, teamID, inv
 	t.Helper()
 	ctx := t.Context()
 	before := len(smtp())
-	invReq := harness.TeamRequest(teamID, &iamv1.CreateTeamInvitationRequest{Email: inviteeEmail, Role: role})
-	invReq.Header().Set("Origin", inviter.Origin.String())
-	invResp, err := inviter.CreateTeamInvitation(ctx, invReq)
+	invResp, err := inviter.CreateTeamInvitation(ctx, harness.BrowserTeamRequest(inviter, teamID, &iamv1.CreateTeamInvitationRequest{Email: inviteeEmail, Role: role}))
 	_ = harness.Must(t, invResp, err)
 	token := harness.WaitMail(t, smtp, before, inviteeEmail, inviteTokenPattern)
-	accReq := connect.NewRequest(&iamv1.AcceptInvitationRequest{InviteToken: token})
-	accReq.Header().Set("Origin", invitee.Origin.String())
-	accResp, err := invitee.AcceptInvitation(ctx, accReq)
+	accResp, err := invitee.AcceptInvitation(ctx, harness.BrowserRequest(invitee, &iamv1.AcceptInvitationRequest{InviteToken: token}))
 	_ = harness.Must(t, accResp, err)
-}
-
-func machineRequest[T any](token, team string, msg *T) *connect.Request[T] {
-	req := harness.TeamRequest(team, msg)
-	req.Header().Set("Authorization", "Bearer "+token)
-	return req
-}
-
-func assertCount(t *testing.T, row pgx.Row, want int) {
-	t.Helper()
-	var count int
-	if err := row.Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != want {
-		t.Fatalf("row count/value = %d, want %d", count, want)
-	}
 }
 
 func corruptCredentialCRC(token string) string {

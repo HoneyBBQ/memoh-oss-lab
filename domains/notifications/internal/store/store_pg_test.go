@@ -20,18 +20,10 @@ func TestUpdateDeliveryStatusByProviderMessageIDMonotonicOnPostgres(t *testing.T
 	ctx := t.Context()
 	dbtest.RequirePostgres(t)
 
-	cluster, err := dbtest.StartTemplatePostgres(ctx, dbtest.ClusterSpec{
+	cluster := dbtest.StartCluster(t, dbtest.ClusterSpec{
 		Migrate: func(mCtx context.Context, cfg db.MigrateConfig) error {
 			return db.MigrateUp(mCtx, cfg, migrations.FS, ".")
 		},
-	})
-	if err != nil {
-		t.Fatalf("StartTemplatePostgres: %v", err)
-	}
-	t.Cleanup(func() {
-		if closeErr := cluster.Close(context.WithoutCancel(ctx)); closeErr != nil {
-			t.Errorf("cluster.Close: %v", closeErr)
-		}
 	})
 
 	pools := cluster.NewDatabase(t).OpenRolePools(t)

@@ -14,18 +14,14 @@ import (
 
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
 type sampleJobArgs struct {
@@ -142,21 +138,8 @@ func TestWorkerConfigValidateAndRiverWiring(t *testing.T) {
 }
 
 func TestOTelWorkerMiddlewareLinksMetadataTraceAndRecordsMetricsAndErrors(t *testing.T) {
-	memExp := tracetest.NewInMemoryExporter()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(memExp))
-	metricReader := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metricReader))
-
-	prevTP := otel.GetTracerProvider()
-	prevMP := otel.GetMeterProvider()
-	otel.SetTracerProvider(tp)
-	otel.SetMeterProvider(mp)
-	t.Cleanup(func() {
-		otel.SetTracerProvider(prevTP)
-		otel.SetMeterProvider(prevMP)
-		_ = tp.Shutdown(context.WithoutCancel(t.Context()))
-		_ = mp.Shutdown(context.WithoutCancel(t.Context()))
-	})
+	prov := telemetrytest.NewProviders(t)
+	prov.InstallGlobal(t)
 
 	reg := NewRegistry()
 	reg.DefineQueue(QueueDomainEvents, 4)
@@ -177,7 +160,7 @@ func TestOTelWorkerMiddlewareLinksMetadataTraceAndRecordsMetricsAndErrors(t *tes
 
 	// Capture an upstream producer traceparent + tracestate automatically into River Metadata (never EncodedArgs)
 	// and apply InsertPolicy() automatically with ZERO registry attached to Client.
-	prodCtx, prodSpan := tp.Tracer("producer").Start(t.Context(), "publish_event")
+	prodCtx, prodSpan := prov.TracerProvider.Tracer("producer").Start(t.Context(), "publish_event")
 	tsState, err := trace.ParseTraceState("vendor=val1")
 	if err != nil {
 		t.Fatalf("ParseTraceState: %v", err)
@@ -186,7 +169,7 @@ func TestOTelWorkerMiddlewareLinksMetadataTraceAndRecordsMetricsAndErrors(t *tes
 	client := &Client{}
 	rOpts := client.buildRiverInsertOpts(prodCtx, sampleJobArgs{}, nil)
 	prodSpan.End()
-	memExp.Reset()
+	prov.ResetSpans()
 
 	if rOpts == nil || len(rOpts.Metadata) == 0 {
 		t.Fatalf("expected automatic trace Metadata on River InsertOpts, got %+v", rOpts)
@@ -208,7 +191,7 @@ func TestOTelWorkerMiddlewareLinksMetadataTraceAndRecordsMetricsAndErrors(t *tes
 	}
 
 	// The worker starts a separate trace linked to both the producer (via Metadata) and the ambient span.
-	ambientCtx, ambientSpan := tp.Tracer("worker_runner").Start(t.Context(), "ambient_poll")
+	ambientCtx, ambientSpan := prov.TracerProvider.Tracer("worker_runner").Start(t.Context(), "ambient_poll")
 	ambientTraceID := ambientSpan.SpanContext().TraceID()
 
 	var innerSawValidSpan bool
@@ -230,7 +213,7 @@ func TestOTelWorkerMiddlewareLinksMetadataTraceAndRecordsMetricsAndErrors(t *tes
 		t.Fatalf("mw.Work(failure) err = %v, want %v", err, boom)
 	}
 
-	spans := memExp.GetSpans()
+	spans := prov.Spans()
 	if len(spans) != 3 {
 		t.Fatalf("exported spans = %d, want 3 (ok consumer + ambient + failed consumer)", len(spans))
 	}
@@ -281,22 +264,8 @@ func TestOTelWorkerMiddlewareLinksMetadataTraceAndRecordsMetricsAndErrors(t *tes
 		t.Fatal("expected span.RecordError exception event on failed job span")
 	}
 
-	var rm metricdata.ResourceMetrics
-	if err := metricReader.Collect(t.Context(), &rm); err != nil {
-		t.Fatalf("collect metrics: %v", err)
-	}
-	foundDuration := false
-	foundErrors := false
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			switch m.Name {
-			case "messaging.process.duration":
-				foundDuration = true
-			case "messaging.process.errors":
-				foundErrors = true
-			}
-		}
-	}
+	foundDuration := prov.HasMetric(t, "messaging.process.duration")
+	foundErrors := prov.HasMetric(t, "messaging.process.errors")
 	if !foundDuration || !foundErrors {
 		t.Fatalf("expected both messaging.process.duration (%v) and messaging.process.errors (%v) metrics", foundDuration, foundErrors)
 	}
@@ -305,21 +274,14 @@ func TestOTelWorkerMiddlewareLinksMetadataTraceAndRecordsMetricsAndErrors(t *tes
 func TestOTelWorkerMiddlewareOutcomesAndPanicRecovery(t *testing.T) {
 	t.Parallel()
 
-	memExp := tracetest.NewInMemoryExporter()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(memExp))
-	metricReader := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metricReader))
-	t.Cleanup(func() {
-		_ = tp.Shutdown(context.WithoutCancel(t.Context()))
-		_ = mp.Shutdown(context.WithoutCancel(t.Context()))
-	})
+	prov := telemetrytest.NewProviders(t)
 
 	var logBuf bytes.Buffer
 	reg := NewRegistry()
 	reg.DefineQueue("critical", 2)
 	cfg := DefaultWorkerConfig()
-	cfg.MeterProvider = mp
-	cfg.TracerProvider = tp
+	cfg.MeterProvider = prov.MeterProvider
+	cfg.TracerProvider = prov.TracerProvider
 	cfg.Logger = telemetry.NewLogger(&logBuf, slog.LevelInfo)
 
 	riverCfg, err := buildRiverConfig(reg, cfg)
@@ -365,7 +327,7 @@ func TestOTelWorkerMiddlewareOutcomesAndPanicRecovery(t *testing.T) {
 		t.Fatalf("expected panic to be re-panicked, got %v", recovered)
 	}
 
-	spans := memExp.GetSpans()
+	spans := prov.Spans()
 	if len(spans) != 5 {
 		t.Fatalf("exported spans = %d, want 5", len(spans))
 	}
@@ -374,49 +336,29 @@ func TestOTelWorkerMiddlewareOutcomesAndPanicRecovery(t *testing.T) {
 		t.Fatalf("expected panicked span to record error status and exception event, got status=%v events=%+v", panicSpan.Status, panicSpan.Events)
 	}
 
-	var rm metricdata.ResourceMetrics
-	if err := metricReader.Collect(t.Context(), &rm); err != nil {
-		t.Fatalf("Collect metrics: %v", err)
+	if outcomesMetric, ok := prov.FindMetric(t, "messaging.river.job.outcomes"); !ok || outcomesMetric.Unit != "{job}" {
+		t.Fatalf("messaging.river.job.outcomes = (present=%v, unit=%q), want present with unit {job}", ok, outcomesMetric.Unit)
 	}
-	outcomes := make(map[string]int64)
-	var durationCount uint64
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			switch m.Name {
-			case "messaging.river.job.outcomes":
-				if m.Unit != "{job}" {
-					t.Fatalf("messaging.river.job.outcomes Unit = %q, want {job}", m.Unit)
-				}
-				sum, ok := m.Data.(metricdata.Sum[int64])
-				if !ok {
-					t.Fatalf("unexpected outcomes metric type %T", m.Data)
-				}
-				for _, dp := range sum.DataPoints {
-					out, _ := dp.Attributes.Value("outcome")
-					kind, _ := dp.Attributes.Value("messaging.river.job.kind")
-					outcomes[kind.AsString()+"/"+out.AsString()] = dp.Value
-				}
-			case "messaging.process.duration":
-				if h, ok := m.Data.(metricdata.Histogram[float64]); ok {
-					for _, dp := range h.DataPoints {
-						durationCount += dp.Count
-					}
-				}
-			}
-		}
-	}
-	if durationCount != 5 {
+	if durationCount := prov.HistogramCount(t, "messaging.process.duration"); durationCount != 5 {
 		t.Fatalf("expected 5 duration observations (including panic), got %d", durationCount)
 	}
-	for _, wantKey := range []string{
-		"k.ok/completed",
-		"k.retry/retried",
-		"k.discard/discarded",
-		"k.cancel/cancelled",
-		"k.panic/panicked",
+	for _, tc := range []struct {
+		kind    string
+		outcome string
+	}{
+		{"k.ok", "completed"},
+		{"k.retry", "retried"},
+		{"k.discard", "discarded"},
+		{"k.cancel", "cancelled"},
+		{"k.panic", "panicked"},
 	} {
-		if outcomes[wantKey] != 1 {
-			t.Fatalf("expected outcome[%s]=1, got outcomes=%+v", wantKey, outcomes)
+		if got := prov.CounterInt64(
+			t,
+			"messaging.river.job.outcomes",
+			attribute.String("messaging.river.job.kind", tc.kind),
+			attribute.String("outcome", tc.outcome),
+		); got != 1 {
+			t.Fatalf("expected outcome[%s/%s]=1, got %d", tc.kind, tc.outcome, got)
 		}
 	}
 

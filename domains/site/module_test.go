@@ -2,21 +2,19 @@ package site_test
 
 import (
 	"context"
-	"net/http/httptest"
 	"slices"
 	"testing"
 
 	"connectrpc.com/connect"
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
 	sitev1 "github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1/sitev1connect"
 	"github.com/felinics/memoh/v2/domains/site"
 	sitepub "github.com/felinics/memoh/v2/domains/site/public"
-	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
+	"github.com/felinics/memoh/v2/kernel/rpckit/rpckittest"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
 func TestSiteModuleAnnotationsCapabilitiesFeaturesAndNoBillingEnabledField(t *testing.T) {
@@ -31,9 +29,7 @@ func TestSiteModuleAnnotationsCapabilitiesFeaturesAndNoBillingEnabledField(t *te
 		t.Fatal("memoh.site.v1.SiteCapabilities must not define legacy billing_enabled field")
 	}
 
-	reader := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	t.Cleanup(func() { _ = mp.Shutdown(context.WithoutCancel(t.Context())) })
+	prov := telemetrytest.NewProviders(t)
 
 	dynamicWaitlist := true
 	cfg := site.DefaultConfig()
@@ -49,19 +45,13 @@ func TestSiteModuleAnnotationsCapabilitiesFeaturesAndNoBillingEnabledField(t *te
 	mod := site.New(cfg, site.Dependencies{
 		Features:        []string{"support", "audit"},
 		WaitlistEnabled: func(context.Context) bool { return dynamicWaitlist },
-		MeterProvider:   mp,
+		MeterProvider:   prov.MeterProvider,
 	})
 	t.Cleanup(func() { _ = mod.Close() })
 
 	// Mounting onto PLANE_CUSTOMER registrar passes ValidateAllAnnotated with exact 4-axis policy.
-	pubReg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
-	pubRouter := httpkit.NewRouter()
-	mod.RegisterPublic(pubReg, pubRouter)
-
-	if err := pubReg.ValidateAllAnnotated(); err != nil {
-		t.Fatalf("ValidateAllAnnotated failed: %v", err)
-	}
-	procs := pubReg.Procedures()
+	srv := rpckittest.NewEdgeServer(t, mod.RegisterPublic, rpckittest.WithPlane(commonv1.Plane_PLANE_CUSTOMER))
+	procs := srv.Registrar.Procedures()
 	if len(procs) != 1 {
 		t.Fatalf("mounted procedures = %d, want 1", len(procs))
 	}
@@ -87,16 +77,9 @@ func TestSiteModuleAnnotationsCapabilitiesFeaturesAndNoBillingEnabledField(t *te
 	}
 
 	// Anonymous ConnectRPC call succeeds and returns normalized capabilities and features.
-	srv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(pubRouter, httpkit.DefaultEdgeConfig(), nil, nil))
-	srv.Start()
-
-	cli := sitev1connect.NewSiteServiceClient(srv.Client(), srv.URL)
+	cli := sitev1connect.NewSiteServiceClient(srv.Client(), srv.URL())
 	resp, err := cli.GetSiteMeta(t.Context(), connect.NewRequest(&sitev1.GetSiteMetaRequest{}))
-	if err != nil {
-		t.Fatalf("GetSiteMeta RPC failed: %v", err)
-	}
-
-	msg := resp.Msg
+	msg := rpckittest.Must(t, resp, err)
 	if msg.GetEdition() != site.DefaultEdition {
 		t.Fatalf("Edition = %q, want %q", msg.GetEdition(), site.DefaultEdition)
 	}
@@ -129,21 +112,7 @@ func TestSiteModuleAnnotationsCapabilitiesFeaturesAndNoBillingEnabledField(t *te
 	}
 
 	// Verify site.meta.requests counter recorded 2 calls.
-	var rm metricdata.ResourceMetrics
-	if err := reader.Collect(t.Context(), &rm); err != nil {
-		t.Fatalf("Collect metrics: %v", err)
-	}
-	var gotRequests int64
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			if m.Name == "site.meta.requests" {
-				if sum, ok := m.Data.(metricdata.Sum[int64]); ok && len(sum.DataPoints) > 0 {
-					gotRequests = sum.DataPoints[0].Value
-				}
-			}
-		}
-	}
-	if gotRequests != 2 {
-		t.Fatalf("site.meta.requests = %d, want 2", gotRequests)
+	if got := prov.CounterInt64(t, "site.meta.requests"); got != 2 {
+		t.Fatalf("site.meta.requests = %d, want 2", got)
 	}
 }

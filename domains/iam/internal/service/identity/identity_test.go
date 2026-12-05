@@ -2,7 +2,6 @@ package identity_test
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 	"uuid"
@@ -13,11 +12,12 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/team"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/events/eventstest"
 	"github.com/felinics/memoh/v2/kernel/flags"
-	"github.com/felinics/memoh/v2/kernel/redis"
+	"github.com/felinics/memoh/v2/kernel/redis/redistest"
 )
 
 type fakeIDUsers struct {
@@ -49,10 +49,6 @@ type fakeIDCeremonies struct {
 	purgedLimit int32
 	abortedIDs  []uuid.UUID
 	abortCalls  int
-}
-
-type switchLimiter struct {
-	allow bool
 }
 
 func (f *fakeIDUsers) GetUserByID(context.Context, db.GlobalReader, public.UserID) (public.User, error) {
@@ -165,18 +161,12 @@ func (f *fakeIDCeremonies) AbortPendingEmailChanges(_ context.Context, _ db.Glob
 	return f.abortedIDs, nil
 }
 
-func (l *switchLimiter) Allow(context.Context, string, int64, time.Duration) (redis.RateLimitResult, error) {
-	return redis.RateLimitResult{Allowed: l.allow, RetryAfter: time.Second}, nil
-}
-
 func TestIdentityWaitlistOpenRejectionGDPRErasureNoDeadlockAndCancelRateLimit(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	userID := public.NewUserID()
 	sessID := uuid.NewV4()
-	pendingTeamID := public.NewTeamID()
-	suspendedTeamID := public.NewTeamID()
 	wlID := uuid.NewV7()
 
 	users := &fakeIDUsers{user: public.User{
@@ -186,14 +176,12 @@ func TestIdentityWaitlistOpenRejectionGDPRErasureNoDeadlockAndCancelRateLimit(t 
 		teams:   map[public.TeamID]public.Team{},
 		members: map[public.TeamID][]public.TeamMember{},
 	}
-	_ = pendingTeamID
-	_ = suspendedTeamID
 	creds := &fakeIDCreds{session: public.Session{ID: sessID, UserID: userID, ExpiresAt: now.Add(time.Hour), StepUpVerifiedAt: &now}}
 	wl := &fakeIDWaitlist{byID: map[uuid.UUID]public.WaitlistEntry{
 		wlID: {ID: wlID, EmailNormalized: "applicant@example.com", Status: public.WaitlistApproved},
 	}}
 	ceremonies := &fakeIDCeremonies{}
-	limiter := &switchLimiter{allow: true}
+	limiter := redistest.NewFakeRateLimiter(true)
 	tx := &dbtest.FakeTeamTransactor{}
 	globalTx := &dbtest.FakeGlobalTransactor{}
 	sysReader := &dbtest.FakeSystemReadRunner{}
@@ -236,9 +224,7 @@ func TestIdentityWaitlistOpenRejectionGDPRErasureNoDeadlockAndCancelRateLimit(t 
 		Email:    "new@example.com",
 		ClientIP: "198.51.100.1",
 	}, "en-US")
-	if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Kind != apperr.KindPrecondition || ae.Code != public.CodeAdmissionDenied {
-		t.Fatalf("P1-13: expected SubmitWaitlist under OPEN to return Precondition/CodeAdmissionDenied, got %v", err)
-	}
+	_ = apperrtest.RequireError(t, err, apperr.KindPrecondition, public.CodeAdmissionDenied)
 
 	// 1b. GetMe populates step_up_expires_at when active, omits when PAT (nil session) or expired.
 	meUser, stepUpExp, err := svc.GetMe(t.Context(), userID, sessID)
@@ -285,9 +271,7 @@ func TestIdentityWaitlistOpenRejectionGDPRErasureNoDeadlockAndCancelRateLimit(t 
 	}
 
 	// 5. P1-12: CancelEmailChange enforces IP rate limiting.
-	limiter.allow = false
+	limiter.SetAllow(false)
 	err = svc.CancelEmailChange(t.Context(), "any-token", "198.51.100.9")
-	if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Kind != apperr.KindRateLimited {
-		t.Fatalf("P1-12: expected CancelEmailChange rate limit, got %v", err)
-	}
+	_ = apperrtest.RequireKind(t, err, apperr.KindRateLimited)
 }

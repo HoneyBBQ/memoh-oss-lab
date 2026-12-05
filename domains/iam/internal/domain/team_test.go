@@ -7,6 +7,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 )
 
 func TestTeamAggregateLifecycleAndInvariants(t *testing.T) {
@@ -30,9 +31,9 @@ func TestTeamAggregateLifecycleAndInvariants(t *testing.T) {
 
 	// UpdateProfile validates display_name and slug and updates visible teams.
 	blankName := "   "
-	assertAppCode(t, team.UpdateProfile(&blankName, nil, now.Add(10*time.Second)), apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireError(t, team.UpdateProfile(&blankName, nil, now.Add(10*time.Second)), apperr.KindInvalidInput, public.CodeInvalidInput)
 	badSlug := "-bad-slug-"
-	assertAppCode(t, team.UpdateProfile(nil, &badSlug, now.Add(10*time.Second)), apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireError(t, team.UpdateProfile(nil, &badSlug, now.Add(10*time.Second)), apperr.KindInvalidInput, public.CodeInvalidInput)
 	newName := "  Acme Platform  "
 	newSlug := "Acme-Platform"
 	if updErr := team.UpdateProfile(&newName, &newSlug, now.Add(20*time.Second)); updErr != nil {
@@ -44,7 +45,7 @@ func TestTeamAggregateLifecycleAndInvariants(t *testing.T) {
 
 	// Forbids direct OWNER assignment in AddMember.
 	_, _, err = team.AddMember(memberID, public.RoleOwner, now)
-	assertAppCode(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
 
 	// Add ordinary member succeeds.
 	added, addedEvt, err := team.AddMember(memberID, public.RoleMember, now.Add(time.Minute))
@@ -57,15 +58,15 @@ func TestTeamAggregateLifecycleAndInvariants(t *testing.T) {
 
 	// Duplicate member rejected.
 	_, _, err = team.AddMember(memberID, public.RoleAdmin, now.Add(2*time.Minute))
-	assertAppCode(t, err, apperr.KindConflict, public.CodeMemberAlreadyExists)
+	_ = apperrtest.RequireError(t, err, apperr.KindConflict, public.CodeMemberAlreadyExists)
 
 	// Sole-owner invariant: founder cannot leave or be demoted via ChangeMemberRole or RemoveMember.
 	_, err = team.Leave(founder)
-	assertAppCode(t, err, apperr.KindPrecondition, public.CodeLastOwner)
+	_ = apperrtest.RequireError(t, err, apperr.KindPrecondition, public.CodeLastOwner)
 	_, err = team.ChangeMemberRole(founder, public.RoleAdmin)
-	assertAppCode(t, err, apperr.KindPrecondition, public.CodeLastOwner)
+	_ = apperrtest.RequireError(t, err, apperr.KindPrecondition, public.CodeLastOwner)
 	_, err = team.RemoveMember(founder)
-	assertAppCode(t, err, apperr.KindPrecondition, public.CodeLastOwner)
+	_ = apperrtest.RequireError(t, err, apperr.KindPrecondition, public.CodeLastOwner)
 
 	// Promote member to ADMIN, then transfer ownership.
 	changed, err := team.ChangeMemberRole(memberID, public.RoleAdmin)
@@ -77,7 +78,7 @@ func TestTeamAggregateLifecycleAndInvariants(t *testing.T) {
 	if badDemoted, badPromoted, badEvt, transferErr := team.TransferOwnership(memberID, founder, now.Add(3*time.Minute)); badDemoted != (public.TeamMember{}) || badPromoted != (public.TeamMember{}) || badEvt != (public.TeamOwnershipTransferredV1{}) {
 		t.Fatalf("expected zero values on failed TransferOwnership, got %+v %+v %+v", badDemoted, badPromoted, badEvt)
 	} else {
-		assertAppCode(t, transferErr, apperr.KindPermissionDenied, public.CodeTeamForbidden)
+		_ = apperrtest.RequireError(t, transferErr, apperr.KindPermissionDenied, public.CodeTeamForbidden)
 	}
 
 	demoted, promoted, txEvt, err := team.TransferOwnership(founder, memberID, now.Add(3*time.Minute))
@@ -111,9 +112,9 @@ func TestTeamAggregateLifecycleAndInvariants(t *testing.T) {
 	}
 	// Cannot add member or Leave while PENDING_DELETION.
 	_, _, err = team.AddMember(founder, public.RoleMember, now.Add(5*time.Minute))
-	assertAppCode(t, err, apperr.KindNotFound, public.CodeTeamNotFound)
+	_ = apperrtest.RequireError(t, err, apperr.KindNotFound, public.CodeTeamNotFound)
 	_, err = team.Leave(memberID)
-	assertAppCode(t, err, apperr.KindNotFound, public.CodeTeamNotFound)
+	_ = apperrtest.RequireError(t, err, apperr.KindNotFound, public.CodeTeamNotFound)
 	// P0-13: Sole owner erasing account on a PENDING_DELETION team expedites deletion instead of deadlocking.
 	pendingCopy := domain.RehydrateTeam(team.Record, []public.TeamMember{
 		{TeamID: teamID, UserID: memberID, Role: public.RoleOwner},
@@ -140,7 +141,7 @@ func TestTeamAggregateLifecycleAndInvariants(t *testing.T) {
 	}
 	// Restore fails once deadline passed.
 	_, err = team.Restore(now.Add(50 * time.Hour))
-	assertAppCode(t, err, apperr.KindPrecondition, public.CodeTeamRestoreUnavailable)
+	_ = apperrtest.RequireError(t, err, apperr.KindPrecondition, public.CodeTeamRestoreUnavailable)
 	if !team.IsPurgeDue(now.Add(50 * time.Hour)) {
 		t.Fatal("expected IsPurgeDue=true after deadline")
 	}
@@ -154,11 +155,11 @@ func TestTeamAggregateLifecycleAndInvariants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewTeam failed: %v", err)
 	}
-	assertAppCode(t, suspTeam.Unsuspend(now), apperr.KindPrecondition, public.CodeTeamInvalidState)
+	_ = apperrtest.RequireError(t, suspTeam.Unsuspend(now), apperr.KindPrecondition, public.CodeTeamInvalidState)
 	if err := suspTeam.Suspend(now.Add(time.Minute)); err != nil || suspTeam.Record.Status != public.TeamSuspended || suspTeam.IsVisible() {
 		t.Fatalf("Suspend failed: status=%s visible=%v err=%v", suspTeam.Record.Status, suspTeam.IsVisible(), err)
 	}
-	assertAppCode(t, suspTeam.Suspend(now.Add(2*time.Minute)), apperr.KindPrecondition, public.CodeTeamInvalidState)
+	_ = apperrtest.RequireError(t, suspTeam.Suspend(now.Add(2*time.Minute)), apperr.KindPrecondition, public.CodeTeamInvalidState)
 	// P0-13: Sole owner on a SUSPENDED team can detach cleanly during GDPR account erasure (no deadlock).
 	suspCopy := domain.RehydrateTeam(suspTeam.Record, []public.TeamMember{{TeamID: suspTeam.Record.ID, UserID: founder, Role: public.RoleOwner}})
 	if _, expedite, detachErr := suspCopy.DetachOnAccountErasure(founder); detachErr != nil || expedite {
@@ -167,5 +168,5 @@ func TestTeamAggregateLifecycleAndInvariants(t *testing.T) {
 	if err := suspTeam.Unsuspend(now.Add(3 * time.Minute)); err != nil || suspTeam.Record.Status != public.TeamActive || !suspTeam.IsVisible() {
 		t.Fatalf("Unsuspend failed: status=%s visible=%v err=%v", suspTeam.Record.Status, suspTeam.IsVisible(), err)
 	}
-	assertAppCode(t, team.Suspend(now), apperr.KindNotFound, public.CodeTeamNotFound)
+	_ = apperrtest.RequireError(t, team.Suspend(now), apperr.KindNotFound, public.CodeTeamNotFound)
 }

@@ -1,13 +1,13 @@
 package public_test
 
 import (
-	"errors"
 	"strings"
 	"testing"
 	"uuid"
 
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 )
 
 func TestStaffIDLifecycleAndFormatting(t *testing.T) {
@@ -157,13 +157,7 @@ func TestParseTypedOrBareUUIDHelpers(t *testing.T) {
 			}
 			for _, b := range tc.bad {
 				got, err := tc.parse(b)
-				if err == nil {
-					t.Fatalf("%s(%q) = %s, want error", tc.name, b, got)
-				}
-				ae, ok := errors.AsType[*apperr.Error](err)
-				if !ok || ae.Kind != apperr.KindInvalidInput || ae.Code != iampub.CodeInvalidInput {
-					t.Fatalf("%s(%q) err = %v, want KindInvalidInput/%s", tc.name, b, err, iampub.CodeInvalidInput)
-				}
+				_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, iampub.CodeInvalidInput)
 				if got != uuid.Nil() {
 					t.Fatalf("%s(%q) returned non-nil uuid %s on error", tc.name, b, got)
 				}

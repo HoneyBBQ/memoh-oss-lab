@@ -8,11 +8,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"go.opentelemetry.io/otel/attribute"
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/felinics/memoh/v2/kernel/db/raw"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
 type queueLagSuppressedStub struct {
@@ -37,11 +36,9 @@ func TestQueueLagCollectorObservableGaugesAndZeroBackfill(t *testing.T) {
 	reg.DefineQueue("notifications_critical", 4)
 	reg.DefineQueue("iam_lifecycle", 2)
 
-	reader := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	t.Cleanup(func() { _ = mp.Shutdown(context.WithoutCancel(t.Context())) })
+	prov := telemetrytest.NewProviders(t)
 
-	collector := NewQueueLagCollector(nil, reg, 15*time.Second, nil, WithQueueLagMeterProvider(mp))
+	collector := NewQueueLagCollector(nil, reg, 15*time.Second, nil, WithQueueLagMeterProvider(prov.MeterProvider))
 
 	if err := collector.RegisterMetrics(nil); err != nil {
 		t.Fatalf("RegisterMetrics failed: %v", err)
@@ -63,62 +60,33 @@ func TestQueueLagCollectorObservableGaugesAndZeroBackfill(t *testing.T) {
 	})
 	collector.snapshot.Store(&merged)
 
-	var rm metricdata.ResourceMetrics
-	if err := reader.Collect(t.Context(), &rm); err != nil {
-		t.Fatalf("Collect failed: %v", err)
+	dest := func(q string) attribute.KeyValue { return attribute.String("messaging.destination.name", q) }
+	if prov.GaugeInt64(t, "messaging.river.queue.available_jobs", dest("notifications_critical")) != 12 ||
+		prov.GaugeInt64(t, "messaging.river.queue.available_jobs", dest("iam_lifecycle")) != 0 ||
+		prov.GaugeInt64(t, "messaging.river.queue.available_jobs", dest("default")) != 0 ||
+		prov.GaugeInt64(t, "messaging.river.queue.available_jobs", dest("ad_hoc")) != 1 {
+		t.Fatal("unexpected available_jobs gauge points")
 	}
-
-	avail := make(map[string]int64)
-	age := make(map[string]float64)
-	stateJobs := make(map[string]int64)
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			switch m.Name {
-			case "messaging.river.queue.available_jobs":
-				g, ok := m.Data.(metricdata.Gauge[int64])
-				if !ok {
-					t.Fatalf("unexpected available_jobs metric data type %T", m.Data)
-				}
-				for _, dp := range g.DataPoints {
-					q, _ := dp.Attributes.Value(attribute.Key("messaging.destination.name"))
-					avail[q.AsString()] = dp.Value
-				}
-			case "messaging.river.queue.oldest_age_seconds":
-				g, ok := m.Data.(metricdata.Gauge[float64])
-				if !ok {
-					t.Fatalf("unexpected oldest_age_seconds metric data type %T", m.Data)
-				}
-				for _, dp := range g.DataPoints {
-					q, _ := dp.Attributes.Value(attribute.Key("messaging.destination.name"))
-					age[q.AsString()] = dp.Value
-				}
-			case "messaging.river.queue.jobs":
-				g, ok := m.Data.(metricdata.Gauge[int64])
-				if !ok {
-					t.Fatalf("unexpected queue.jobs metric data type %T", m.Data)
-				}
-				for _, dp := range g.DataPoints {
-					q, _ := dp.Attributes.Value(attribute.Key("messaging.destination.name"))
-					st, _ := dp.Attributes.Value(attribute.Key("state"))
-					stateJobs[q.AsString()+"/"+st.AsString()] = dp.Value
-				}
-			}
+	if prov.GaugeFloat64(t, "messaging.river.queue.oldest_age_seconds", dest("notifications_critical")) != 4.5 ||
+		prov.GaugeFloat64(t, "messaging.river.queue.oldest_age_seconds", dest("iam_lifecycle")) != 0 ||
+		prov.GaugeFloat64(t, "messaging.river.queue.oldest_age_seconds", dest("ad_hoc")) != 0 {
+		t.Fatal("unexpected oldest_age_seconds gauge points")
+	}
+	for _, tc := range []struct {
+		queue string
+		state string
+		want  int64
+	}{
+		{"notifications_critical", "available", 12},
+		{"notifications_critical", "running", 3},
+		{"notifications_critical", "retryable", 2},
+		{"notifications_critical", "scheduled", 5},
+		{"notifications_critical", "discarded", 1},
+		{"iam_lifecycle", "retryable", 0},
+	} {
+		if got := prov.GaugeInt64(t, "messaging.river.queue.jobs", dest(tc.queue), attribute.String("state", tc.state)); got != tc.want {
+			t.Fatalf("queue.jobs[%s/%s] = %d, want %d", tc.queue, tc.state, got, tc.want)
 		}
-	}
-
-	if avail["notifications_critical"] != 12 || avail["iam_lifecycle"] != 0 || avail["default"] != 0 || avail["ad_hoc"] != 1 {
-		t.Fatalf("unexpected available_jobs gauge points: %+v", avail)
-	}
-	if age["notifications_critical"] != 4.5 || age["iam_lifecycle"] != 0 || age["ad_hoc"] != 0 {
-		t.Fatalf("unexpected oldest_age_seconds gauge points: %+v", age)
-	}
-	if stateJobs["notifications_critical/available"] != 12 ||
-		stateJobs["notifications_critical/running"] != 3 ||
-		stateJobs["notifications_critical/retryable"] != 2 ||
-		stateJobs["notifications_critical/scheduled"] != 5 ||
-		stateJobs["notifications_critical/discarded"] != 1 ||
-		stateJobs["iam_lifecycle/retryable"] != 0 {
-		t.Fatalf("unexpected queue.jobs state gauge points: %+v", stateJobs)
 	}
 }
 

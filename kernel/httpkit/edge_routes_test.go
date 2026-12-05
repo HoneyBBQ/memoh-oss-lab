@@ -12,12 +12,11 @@ import (
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/attribute"
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
 func TestLowCardinalityRouteNamingLabelerAndQueryScrubbing(t *testing.T) {
@@ -46,14 +45,7 @@ func TestLowCardinalityRouteNamingLabelerAndQueryScrubbing(t *testing.T) {
 		}),
 	)
 
-	collector := &spanCollector{}
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(collector))
-	metricReader := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metricReader))
-	t.Cleanup(func() {
-		_ = tp.Shutdown(context.WithoutCancel(t.Context()))
-		_ = mp.Shutdown(context.WithoutCancel(t.Context()))
-	})
+	prov := telemetrytest.NewProviders(t)
 
 	var logBuf bytes.Buffer
 	logger := telemetry.NewLogger(&logBuf, slog.LevelInfo)
@@ -62,8 +54,8 @@ func TestLowCardinalityRouteNamingLabelerAndQueryScrubbing(t *testing.T) {
 		httpkit.DefaultEdgeConfig(),
 		nil,
 		logger,
-		otelhttp.WithTracerProvider(tp),
-		otelhttp.WithMeterProvider(mp),
+		otelhttp.WithTracerProvider(prov.TracerProvider),
+		otelhttp.WithMeterProvider(prov.MeterProvider),
 	)
 
 	req404Get := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/wp-admin/random-12345?secret_token=query_leak_1", nil)
@@ -110,7 +102,7 @@ func TestLowCardinalityRouteNamingLabelerAndQueryScrubbing(t *testing.T) {
 		}
 	}
 
-	spans := collector.Snapshot()
+	spans := prov.Spans()
 	if len(spans) != 4 {
 		t.Fatalf("exported spans = %d, want 4", len(spans))
 	}
@@ -118,12 +110,12 @@ func TestLowCardinalityRouteNamingLabelerAndQueryScrubbing(t *testing.T) {
 	spanRouteByName := make(map[string]string, len(spans))
 	for _, sp := range spans {
 		var routeVal string
-		for _, kv := range sp.Attributes() {
+		for _, kv := range sp.Attributes {
 			if string(kv.Key) == "http.route" {
 				routeVal = kv.Value.AsString()
 			}
 		}
-		spanRouteByName[sp.Name()] = routeVal
+		spanRouteByName[sp.Name] = routeVal
 	}
 
 	if route, ok := spanRouteByName["HTTP GET"]; !ok || route != "" {
@@ -140,20 +132,9 @@ func TestLowCardinalityRouteNamingLabelerAndQueryScrubbing(t *testing.T) {
 	}
 
 	// Verify http.server.request.duration metric attributes carry http.route ONLY for matched routes, never scanner paths.
-	var rm metricdata.ResourceMetrics
-	if err := metricReader.Collect(t.Context(), &rm); err != nil {
-		t.Fatalf("collect metrics: %v", err)
-	}
 	var metricRoutes []string
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			if m.Name != "http.server.request.duration" {
-				continue
-			}
-			hist, ok := m.Data.(metricdata.Histogram[float64])
-			if !ok {
-				continue
-			}
+	if m, ok := prov.FindMetric(t, "http.server.request.duration"); ok {
+		if hist, ok := m.Data.(metricdata.Histogram[float64]); ok {
 			for _, dp := range hist.DataPoints {
 				if val, exists := dp.Attributes.Value(attribute.Key("http.route")); exists {
 					metricRoutes = append(metricRoutes, val.AsString())

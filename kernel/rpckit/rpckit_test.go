@@ -9,9 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 	"uuid"
@@ -22,15 +20,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protodesc"
-	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/reflect/protoregistry"
-	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
@@ -39,103 +29,10 @@ import (
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
+	"github.com/felinics/memoh/v2/kernel/rpckit/rpckittest"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
-
-type (
-	spanRecorder struct {
-		mu    sync.Mutex
-		spans []sdktrace.ReadOnlySpan
-	}
-
-	methodSpec struct {
-		name            string
-		rule            *commonv1.MethodAuthRule
-		serverStreaming bool
-	}
-)
-
-func (r *spanRecorder) ExportSpans(_ context.Context, spans []sdktrace.ReadOnlySpan) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.spans = append(r.spans, spans...)
-	return nil
-}
-
-func (r *spanRecorder) Shutdown(context.Context) error { return nil }
-
-func (r *spanRecorder) Snapshot() []sdktrace.ReadOnlySpan {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.spans)
-}
-
-func buildTestServiceDescriptor(
-	t *testing.T,
-	pkg, serviceName string,
-	svcRule *commonv1.ServiceAuthRule,
-	methods []methodSpec,
-) protoreflect.ServiceDescriptor {
-	t.Helper()
-
-	methodProtos := make([]*descriptorpb.MethodDescriptorProto, 0, len(methods))
-	for _, m := range methods {
-		var opts *descriptorpb.MethodOptions
-		if m.rule != nil {
-			opts = &descriptorpb.MethodOptions{}
-			proto.SetExtension(opts, commonv1.E_MethodAuth, m.rule)
-		}
-		mp := &descriptorpb.MethodDescriptorProto{
-			Name:       new(m.name),
-			InputType:  new(".google.protobuf.StringValue"),
-			OutputType: new(".google.protobuf.StringValue"),
-			Options:    opts,
-		}
-		if m.serverStreaming {
-			mp.ServerStreaming = new(true)
-		}
-		methodProtos = append(methodProtos, mp)
-	}
-
-	var svcOpts *descriptorpb.ServiceOptions
-	if svcRule != nil {
-		svcOpts = &descriptorpb.ServiceOptions{}
-		proto.SetExtension(svcOpts, commonv1.E_ServiceAuth, svcRule)
-	}
-
-	optionsFile := commonv1.E_MethodAuth.TypeDescriptor().ParentFile()
-
-	fdp := &descriptorpb.FileDescriptorProto{
-		Syntax:  new("proto3"),
-		Name:    new(pkg + "/" + strings.ToLower(serviceName) + ".proto"),
-		Package: new(pkg),
-		Dependency: []string{
-			"google/protobuf/wrappers.proto",
-			optionsFile.Path(),
-		},
-		Service: []*descriptorpb.ServiceDescriptorProto{
-			{
-				Name:    new(serviceName),
-				Method:  methodProtos,
-				Options: svcOpts,
-			},
-		},
-	}
-
-	var files protoregistry.Files
-	if err := files.RegisterFile(wrapperspb.File_google_protobuf_wrappers_proto); err != nil {
-		t.Fatalf("register wrapperspb file: %v", err)
-	}
-	if err := files.RegisterFile(optionsFile); err != nil {
-		t.Fatalf("register options.proto file: %v", err)
-	}
-
-	fd, err := protodesc.NewFile(fdp, &files)
-	if err != nil {
-		t.Fatalf("protodesc.NewFile: %v", err)
-	}
-	return fd.Services().ByName(protoreflect.Name(serviceName))
-}
 
 func TestNewRegistrarPanicsOnUnspecifiedPlane(t *testing.T) {
 	t.Parallel()
@@ -157,31 +54,30 @@ func TestCompleteMediationUnaryAndStreamingErrorDetailAndOTel(t *testing.T) {
 		permAccountRead    authctx.Permission = "iam:self:read"
 	)
 
-	custSD := buildTestServiceDescriptor(
-		t,
-		"testrpc.v1",
-		"EchoService",
-		&commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
-		[]methodSpec{
+	custSD := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+		Package: "testrpc.v1",
+		Name:    "EchoService",
+		Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
+		Methods: []rpckittest.MethodSpec{
 			{
-				name: "PublicPing",
-				rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
+				Name: "PublicPing",
+				Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
 			},
 			{
-				name:            "PublicStream",
-				rule:            &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
-				serverStreaming: true,
+				Name:            "PublicStream",
+				Auth:            &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
+				ServerStreaming: true,
 			},
 			{
-				name: "AccountSessionOnly",
-				rule: &commonv1.MethodAuthRule{
+				Name: "AccountSessionOnly",
+				Auth: &commonv1.MethodAuthRule{
 					Auth:  commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED,
 					Scope: commonv1.AuthScope_AUTH_SCOPE_ACCOUNT,
 				},
 			},
 			{
-				name: "AccountMachineRead",
-				rule: &commonv1.MethodAuthRule{
+				Name: "AccountMachineRead",
+				Auth: &commonv1.MethodAuthRule{
 					Auth:         commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED,
 					Scope:        commonv1.AuthScope_AUTH_SCOPE_ACCOUNT,
 					AllowMachine: true,
@@ -189,8 +85,8 @@ func TestCompleteMediationUnaryAndStreamingErrorDetailAndOTel(t *testing.T) {
 				},
 			},
 			{
-				name: "CustomerEcho",
-				rule: &commonv1.MethodAuthRule{
+				Name: "CustomerEcho",
+				Auth: &commonv1.MethodAuthRule{
 					Auth:         commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED,
 					Scope:        commonv1.AuthScope_AUTH_SCOPE_TEAM,
 					AllowMachine: true,
@@ -198,58 +94,55 @@ func TestCompleteMediationUnaryAndStreamingErrorDetailAndOTel(t *testing.T) {
 				},
 			},
 			{
-				name: "CustomerHumanTeamDelete",
-				rule: &commonv1.MethodAuthRule{
+				Name: "CustomerHumanTeamDelete",
+				Auth: &commonv1.MethodAuthRule{
 					Auth:       commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED,
 					Scope:      commonv1.AuthScope_AUTH_SCOPE_TEAM,
 					Permission: string(permCustomerDelete),
 				},
 			},
 			{
-				name:            "CustomerStream",
-				rule:            &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_TEAM, AllowMachine: true, Permission: string(permCustomerRead)},
-				serverStreaming: true,
+				Name:            "CustomerStream",
+				Auth:            &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_TEAM, AllowMachine: true, Permission: string(permCustomerRead)},
+				ServerStreaming: true,
 			},
 		},
-	)
+	})
 
-	staffSD := buildTestServiceDescriptor(
-		t,
-		"testrpc.v1",
-		"AdminEchoService",
-		&commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_STAFF},
-		[]methodSpec{
+	staffSD := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+		Package: "testrpc.v1",
+		Name:    "AdminEchoService",
+		Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_STAFF},
+		Methods: []rpckittest.MethodSpec{
 			{
-				name: "StaffPublicLogin",
-				rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
+				Name: "StaffPublicLogin",
+				Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
 			},
 			{
-				name: "StaffSessionOnly",
-				rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED},
+				Name: "StaffSessionOnly",
+				Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED},
 			},
 			{
-				name: "StaffInspect",
-				rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Permission: string(authctx.StaffReadOnly)},
+				Name: "StaffInspect",
+				Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Permission: string(authctx.StaffReadOnly)},
 			},
 			{
-				name: "StaffMutate",
-				rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Permission: string(authctx.StaffWrite)},
+				Name: "StaffMutate",
+				Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Permission: string(authctx.StaffWrite)},
 			},
 			{
-				name:            "StaffStream",
-				rule:            &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Permission: string(authctx.StaffReadOnly)},
-				serverStreaming: true,
+				Name:            "StaffStream",
+				Auth:            &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Permission: string(authctx.StaffReadOnly)},
+				ServerStreaming: true,
 			},
 		},
-	)
+	})
 
-	recorder := &spanRecorder{}
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(recorder))
-	t.Cleanup(func() { _ = tp.Shutdown(context.WithoutCancel(t.Context())) })
+	prov := telemetrytest.NewProviders(t)
 
 	otelInt, err := rpckit.NewOTelInterceptor(
 		false,
-		otelconnect.WithTracerProvider(tp),
+		otelconnect.WithTracerProvider(prov.TracerProvider),
 		otelconnect.WithPropagator(propagation.TraceContext{}),
 	)
 	if err != nil {
@@ -576,16 +469,16 @@ func TestCompleteMediationUnaryAndStreamingErrorDetailAndOTel(t *testing.T) {
 	}
 
 	// ⑥ Verify otelconnect spans recorded for both Unary and Streaming RPCs.
-	spans := recorder.Snapshot()
+	spans := prov.Spans()
 	if len(spans) == 0 {
 		t.Fatal("expected otelconnect to record RPC server spans")
 	}
 	var sawUnarySpan, sawStreamSpan bool
 	for _, sp := range spans {
-		if strings.HasSuffix(sp.Name(), "CustomerEcho") {
+		if strings.HasSuffix(sp.Name, "CustomerEcho") {
 			sawUnarySpan = true
 		}
-		if strings.HasSuffix(sp.Name(), "CustomerStream") {
+		if strings.HasSuffix(sp.Name, "CustomerStream") {
 			sawStreamSpan = true
 		}
 	}
@@ -597,42 +490,38 @@ func TestCompleteMediationUnaryAndStreamingErrorDetailAndOTel(t *testing.T) {
 func TestServiceAuthMismatchAndMissingFailClosed(t *testing.T) {
 	t.Parallel()
 
-	staffSD := buildTestServiceDescriptor(
-		t,
-		"testrpc.v1",
-		"WrongPlaneService",
-		&commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_STAFF},
-		[]methodSpec{
+	staffSD := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+		Package: "testrpc.v1",
+		Name:    "WrongPlaneService",
+		Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_STAFF},
+		Methods: []rpckittest.MethodSpec{
 			{
-				name: "Ping",
-				rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
+				Name: "Ping",
+				Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
 			},
 		},
-	)
-	noSvcAuthSD := buildTestServiceDescriptor(
-		t,
-		"testrpc.v1",
-		"MissingSvcAuthService",
-		nil,
-		[]methodSpec{
+	})
+	noSvcAuthSD := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+		Package: "testrpc.v1",
+		Name:    "MissingSvcAuthService",
+		Methods: []rpckittest.MethodSpec{
 			{
-				name: "Ping",
-				rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
+				Name: "Ping",
+				Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
 			},
 		},
-	)
-	unspecifiedSvcSD := buildTestServiceDescriptor(
-		t,
-		"testrpc.v1",
-		"UnspecifiedSvcAuthService",
-		&commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_UNSPECIFIED},
-		[]methodSpec{
+	})
+	unspecifiedSvcSD := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+		Package: "testrpc.v1",
+		Name:    "UnspecifiedSvcAuthService",
+		Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_UNSPECIFIED},
+		Methods: []rpckittest.MethodSpec{
 			{
-				name: "Ping",
-				rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
+				Name: "Ping",
+				Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
 			},
 		},
-	)
+	})
 
 	reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
 	mux := http.NewServeMux()
@@ -679,30 +568,29 @@ func TestMethodAuthValidationMatrixRejectsAllInvalidCombinations(t *testing.T) {
 
 	t.Run("customer_plane_invalid_rules", func(t *testing.T) {
 		t.Parallel()
-		badSD := buildTestServiceDescriptor(
-			t,
-			"testrpc.v1",
-			"BadCustomerService",
-			&commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
-			[]methodSpec{
-				{name: "MissingAuth", rule: nil},
-				{name: "MissingStreamAuth", rule: nil, serverStreaming: true},
-				{name: "UnspecifiedAuth", rule: &commonv1.MethodAuthRule{}},
-				{name: "PublicWithScope", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC, Scope: commonv1.AuthScope_AUTH_SCOPE_ACCOUNT}},
-				{name: "PublicWithMachine", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC, AllowMachine: true}},
-				{name: "PublicWithPerm", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC, Permission: "public"}},
-				{name: "CustomerNoScope", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Permission: "resource:read"}},
-				{name: "AccountHumanWithPerm", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_ACCOUNT, Permission: "iam:self:read"}},
-				{name: "AccountMachineNoPerm", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_ACCOUNT, AllowMachine: true}},
-				{name: "AccountMachineStaffPerm", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_ACCOUNT, AllowMachine: true, Permission: "staff:read"}},
-				{name: "AccountMachineReservedAuth", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_ACCOUNT, AllowMachine: true, Permission: "authenticated"}},
-				{name: "TeamNoPerm", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_TEAM}},
-				{name: "TeamPublicPerm", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_TEAM, Permission: "public"}},
-				{name: "TeamAuthPerm", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_TEAM, Permission: "authenticated"}},
-				{name: "TeamStaffPerm", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_TEAM, Permission: "staff:read"}},
-				{name: "WhitespacePerm", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_TEAM, Permission: " resource:read "}},
+		badSD := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+			Package: "testrpc.v1",
+			Name:    "BadCustomerService",
+			Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
+			Methods: []rpckittest.MethodSpec{
+				{Name: "MissingAuth"},
+				{Name: "MissingStreamAuth", ServerStreaming: true},
+				{Name: "UnspecifiedAuth", Auth: &commonv1.MethodAuthRule{}},
+				{Name: "PublicWithScope", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC, Scope: commonv1.AuthScope_AUTH_SCOPE_ACCOUNT}},
+				{Name: "PublicWithMachine", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC, AllowMachine: true}},
+				{Name: "PublicWithPerm", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC, Permission: "public"}},
+				{Name: "CustomerNoScope", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Permission: "resource:read"}},
+				{Name: "AccountHumanWithPerm", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_ACCOUNT, Permission: "iam:self:read"}},
+				{Name: "AccountMachineNoPerm", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_ACCOUNT, AllowMachine: true}},
+				{Name: "AccountMachineStaffPerm", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_ACCOUNT, AllowMachine: true, Permission: "staff:read"}},
+				{Name: "AccountMachineReservedAuth", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_ACCOUNT, AllowMachine: true, Permission: "authenticated"}},
+				{Name: "TeamNoPerm", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_TEAM}},
+				{Name: "TeamPublicPerm", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_TEAM, Permission: "public"}},
+				{Name: "TeamAuthPerm", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_TEAM, Permission: "authenticated"}},
+				{Name: "TeamStaffPerm", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_TEAM, Permission: "staff:read"}},
+				{Name: "WhitespacePerm", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_TEAM, Permission: " resource:read "}},
 			},
-		)
+		})
 
 		reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
 		mux := http.NewServeMux()
@@ -771,18 +659,17 @@ func TestMethodAuthValidationMatrixRejectsAllInvalidCombinations(t *testing.T) {
 
 	t.Run("staff_plane_invalid_rules", func(t *testing.T) {
 		t.Parallel()
-		badSD := buildTestServiceDescriptor(
-			t,
-			"testrpc.v1",
-			"BadStaffService",
-			&commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_STAFF},
-			[]methodSpec{
-				{name: "StaffWithScope", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_ACCOUNT}},
-				{name: "StaffWithMachine", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, AllowMachine: true}},
-				{name: "StaffNonStaffPerm", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Permission: "iam:team:read"}},
-				{name: "StaffBarePrefix", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Permission: "staff:"}},
+		badSD := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+			Package: "testrpc.v1",
+			Name:    "BadStaffService",
+			Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_STAFF},
+			Methods: []rpckittest.MethodSpec{
+				{Name: "StaffWithScope", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_ACCOUNT}},
+				{Name: "StaffWithMachine", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, AllowMachine: true}},
+				{Name: "StaffNonStaffPerm", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Permission: "iam:team:read"}},
+				{Name: "StaffBarePrefix", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Permission: "staff:"}},
 			},
-		)
+		})
 		reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_STAFF)
 		reg.Mount(nil, badSD, nil)
 		joined, ok := errors.AsType[interface {
@@ -796,18 +683,17 @@ func TestMethodAuthValidationMatrixRejectsAllInvalidCombinations(t *testing.T) {
 
 	t.Run("internal_plane_invalid_rules", func(t *testing.T) {
 		t.Parallel()
-		badSD := buildTestServiceDescriptor(
-			t,
-			"testrpc.v1",
-			"BadInternalService",
-			&commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_INTERNAL},
-			[]methodSpec{
-				{name: "InternalPublic", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC}},
-				{name: "InternalWithScope", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_TEAM}},
-				{name: "InternalWithMachine", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, AllowMachine: true}},
-				{name: "InternalWithPerm", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Permission: "internal:run"}},
+		badSD := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+			Package: "testrpc.v1",
+			Name:    "BadInternalService",
+			Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_INTERNAL},
+			Methods: []rpckittest.MethodSpec{
+				{Name: "InternalPublic", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC}},
+				{Name: "InternalWithScope", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_TEAM}},
+				{Name: "InternalWithMachine", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, AllowMachine: true}},
+				{Name: "InternalWithPerm", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Permission: "internal:run"}},
 			},
-		)
+		})
 		reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_INTERNAL)
 		reg.Mount(nil, badSD, nil)
 		joined, ok := errors.AsType[interface {
@@ -831,31 +717,28 @@ func TestInternalServerAndClientInterceptorsUnaryStreamingAndTrustedTracePropaga
 		t.Fatalf("srvCfg.Validate: %v", err)
 	}
 
-	sd := buildTestServiceDescriptor(
-		t,
-		"internalrpc.v1",
-		"ControlService",
-		&commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_INTERNAL},
-		[]methodSpec{
+	sd := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+		Package: "internalrpc.v1",
+		Name:    "ControlService",
+		Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_INTERNAL},
+		Methods: []rpckittest.MethodSpec{
 			{
-				name: "VerifyGrant",
-				rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED},
+				Name: "VerifyGrant",
+				Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED},
 			},
 			{
-				name:            "WatchSignals",
-				rule:            &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED},
-				serverStreaming: true,
+				Name:            "WatchSignals",
+				Auth:            &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED},
+				ServerStreaming: true,
 			},
 		},
-	)
+	})
 
-	recorder := &spanRecorder{}
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(recorder))
-	t.Cleanup(func() { _ = tp.Shutdown(context.WithoutCancel(t.Context())) })
+	prov := telemetrytest.NewProviders(t)
 
 	serverOTel, err := rpckit.NewOTelInterceptor(
 		true,
-		otelconnect.WithTracerProvider(tp),
+		otelconnect.WithTracerProvider(prov.TracerProvider),
 		otelconnect.WithPropagator(propagation.TraceContext{}),
 	)
 	if err != nil {
@@ -916,11 +799,11 @@ func TestInternalServerAndClientInterceptorsUnaryStreamingAndTrustedTracePropaga
 
 	cliInt := rpckit.NewClientInterceptor(
 		cliCfg,
-		otelconnect.WithTracerProvider(tp),
+		otelconnect.WithTracerProvider(prov.TracerProvider),
 		otelconnect.WithPropagator(propagation.TraceContext{}),
 	)
 
-	parentCtx, parentSpan := tp.Tracer("test").Start(t.Context(), "caller_root")
+	parentCtx, parentSpan := prov.TracerProvider.Tracer("test").Start(t.Context(), "caller_root")
 	wantTraceID := parentSpan.SpanContext().TraceID().String()
 
 	unaryCli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](
@@ -957,8 +840,8 @@ func TestInternalServerAndClientInterceptorsUnaryStreamingAndTrustedTracePropaga
 	}
 
 	var matchedServerTrace bool
-	for _, sp := range recorder.Snapshot() {
-		if strings.HasSuffix(sp.Name(), "VerifyGrant") && sp.SpanContext().TraceID().String() == wantTraceID {
+	for _, sp := range prov.Spans() {
+		if strings.HasSuffix(sp.Name, "VerifyGrant") && sp.SpanContext.TraceID().String() == wantTraceID {
 			matchedServerTrace = true
 		}
 	}
@@ -993,23 +876,22 @@ func TestInternalServerAndClientInterceptorsUnaryStreamingAndTrustedTracePropaga
 func TestInternalPlaneFailsClosedOnEmptySecretAndRejectsPlaneMachineShortcut(t *testing.T) {
 	t.Parallel()
 
-	sd := buildTestServiceDescriptor(
-		t,
-		"internalrpc.v1",
-		"GuardService",
-		&commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_INTERNAL},
-		[]methodSpec{
+	sd := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+		Package: "internalrpc.v1",
+		Name:    "GuardService",
+		Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_INTERNAL},
+		Methods: []rpckittest.MethodSpec{
 			{
-				name: "InternalUnary",
-				rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED},
+				Name: "InternalUnary",
+				Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED},
 			},
 			{
-				name:            "InternalStream",
-				rule:            &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED},
-				serverStreaming: true,
+				Name:            "InternalStream",
+				Auth:            &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED},
+				ServerStreaming: true,
 			},
 		},
-	)
+	})
 	const prefix = "/internalrpc.v1.GuardService/"
 
 	emptySecretReg := rpckit.NewRegistrar(commonv1.Plane_PLANE_INTERNAL, rpckit.NewInternalServerInterceptor(config.Secret{}))
@@ -1112,15 +994,14 @@ func TestInternalPlaneFailsClosedOnEmptySecretAndRejectsPlaneMachineShortcut(t *
 func TestPreInterceptorAndCanonicalErrorDetailParity(t *testing.T) {
 	t.Parallel()
 
-	sd := buildTestServiceDescriptor(
-		t,
-		"testrpc.v1",
-		"ParityService",
-		&commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
-		[]methodSpec{
-			{name: "Echo", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC}},
+	sd := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+		Package: "testrpc.v1",
+		Name:    "ParityService",
+		Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
+		Methods: []rpckittest.MethodSpec{
+			{Name: "Echo", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC}},
 		},
-	)
+	})
 	const prefix = "/testrpc.v1.ParityService/"
 
 	reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
@@ -1153,9 +1034,8 @@ func TestPreInterceptorAndCanonicalErrorDetailParity(t *testing.T) {
 		return prefix, sub
 	})
 
-	tp := sdktrace.NewTracerProvider()
-	t.Cleanup(func() { _ = tp.Shutdown(context.WithoutCancel(t.Context())) })
-	srv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(rt, httpkit.DefaultEdgeConfig(), nil, nil, otelhttp.WithTracerProvider(tp)))
+	prov := telemetrytest.NewProviders(t)
+	srv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(rt, httpkit.DefaultEdgeConfig(), nil, nil, otelhttp.WithTracerProvider(prov.TracerProvider)))
 	srv.Start()
 
 	cli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](srv.Client(), srv.URL+prefix+"Echo", connect.WithProtoJSON())
@@ -1254,36 +1134,27 @@ func TestPreInterceptorAndCanonicalErrorDetailParity(t *testing.T) {
 func TestMetricsOnlyOTelInterceptorPreservesRecordingSpanAndRecordsMetrics(t *testing.T) {
 	t.Parallel()
 
-	sd := buildTestServiceDescriptor(
-		t,
-		"testrpc.v1",
-		"EdgeSpanService",
-		&commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
-		[]methodSpec{
-			{name: "UnaryFail", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC}},
-			{name: "StreamFail", rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC}, serverStreaming: true},
+	sd := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+		Package: "testrpc.v1",
+		Name:    "EdgeSpanService",
+		Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
+		Methods: []rpckittest.MethodSpec{
+			{Name: "UnaryFail", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC}},
+			{Name: "StreamFail", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC}, ServerStreaming: true},
 		},
-	)
+	})
 	const prefix = "/testrpc.v1.EdgeSpanService/"
 
-	recorder := &spanRecorder{}
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(recorder))
-	metricReader := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metricReader))
-	t.Cleanup(func() {
-		_ = tp.Shutdown(context.WithoutCancel(t.Context()))
-		_ = mp.Shutdown(context.WithoutCancel(t.Context()))
-	})
+	prov := telemetrytest.NewProviders(t)
 
-	otelInt, err := rpckit.NewMetricsOnlyOTelInterceptor(otelconnect.WithMeterProvider(mp))
+	otelInt, err := rpckit.NewMetricsOnlyOTelInterceptor(otelconnect.WithMeterProvider(prov.MeterProvider))
 	if err != nil {
 		t.Fatalf("NewMetricsOnlyOTelInterceptor failed: %v", err)
 	}
 
-	reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
+	reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER, otelInt)
 	rt := httpkit.NewRouter()
 	reg.MountRouter(rt, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
-		opts = append(opts, connect.WithInterceptors(otelInt, rpckit.NewAuthInterceptor(reg)))
 		sub := http.NewServeMux()
 		sub.Handle(prefix+"UnaryFail", connect.NewUnaryHandler(
 			prefix+"UnaryFail",
@@ -1326,8 +1197,8 @@ func TestMetricsOnlyOTelInterceptorPreservesRecordingSpanAndRecordsMetrics(t *te
 		httpkit.DefaultEdgeConfig(),
 		nil,
 		nil,
-		otelhttp.WithTracerProvider(tp),
-		otelhttp.WithMeterProvider(mp),
+		otelhttp.WithTracerProvider(prov.TracerProvider),
+		otelhttp.WithMeterProvider(prov.MeterProvider),
 	))
 	srv.Start()
 
@@ -1348,7 +1219,7 @@ func TestMetricsOnlyOTelInterceptorPreservesRecordingSpanAndRecordsMetrics(t *te
 		t.Fatalf("StreamFail code = %v, want internal", connect.CodeOf(sErr))
 	}
 
-	spans := recorder.Snapshot()
+	spans := prov.Spans()
 	if len(spans) != 2 {
 		t.Fatalf("expected exactly 2 server spans (1 unary + 1 stream), got %d", len(spans))
 	}
@@ -1357,18 +1228,18 @@ func TestMetricsOnlyOTelInterceptorPreservesRecordingSpanAndRecordsMetrics(t *te
 	wantKinds := []string{"invalid_input", "internal"}
 	wantFlags := []string{"exp.unary", "exp.stream"}
 	for i, sp := range spans {
-		if sp.Status().Code != codes.Error {
-			t.Fatalf("span[%d] Status.Code = %v, want codes.Error", i, sp.Status().Code)
+		if sp.Status.Code != codes.Error {
+			t.Fatalf("span[%d] Status.Code = %v, want codes.Error", i, sp.Status.Code)
 		}
-		attrs := make(map[string]string, len(sp.Attributes()))
-		for _, kv := range sp.Attributes() {
+		attrs := make(map[string]string, len(sp.Attributes))
+		for _, kv := range sp.Attributes {
 			attrs[string(kv.Key)] = kv.Value.String()
 		}
 		if attrs["apperr.code"] != wantCodes[i] || attrs["apperr.kind"] != wantKinds[i] {
 			t.Fatalf("span[%d] apperr = (%q, %q), want (%q, %q) (attrs=%v)", i, attrs["apperr.code"], attrs["apperr.kind"], wantCodes[i], wantKinds[i], attrs)
 		}
 		var sawException, sawFlag bool
-		for _, ev := range sp.Events() {
+		for _, ev := range sp.Events {
 			switch ev.Name {
 			case "exception":
 				sawException = true
@@ -1381,26 +1252,14 @@ func TestMetricsOnlyOTelInterceptorPreservesRecordingSpanAndRecordsMetrics(t *te
 			}
 		}
 		if !sawFlag {
-			t.Fatalf("span[%d] missing feature_flag.evaluation event (events=%+v)", i, sp.Events())
+			t.Fatalf("span[%d] missing feature_flag.evaluation event (events=%+v)", i, sp.Events)
 		}
 		if i == 1 && !sawException {
-			t.Fatalf("stream span missing exception event from span.RecordError (events=%+v)", sp.Events())
+			t.Fatalf("stream span missing exception event from span.RecordError (events=%+v)", sp.Events)
 		}
 	}
 
-	var rm metricdata.ResourceMetrics
-	if err := metricReader.Collect(t.Context(), &rm); err != nil {
-		t.Fatalf("Collect metrics: %v", err)
-	}
-	var sawRPCCallDuration bool
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			if m.Name == "rpc.server.call.duration" {
-				sawRPCCallDuration = true
-			}
-		}
-	}
-	if !sawRPCCallDuration {
+	if !prov.HasMetric(t, "rpc.server.call.duration") {
 		t.Fatal("expected otelconnect to record rpc.server.call.duration metric")
 	}
 }

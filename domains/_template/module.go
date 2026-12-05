@@ -50,6 +50,8 @@ type Dependencies struct {
 	AdminReader db.GlobalReader
 	// AdminWriter provides the isolated read-write PostgreSQL transactor for audited staff mutations.
 	AdminWriter db.Transactor
+	// SystemReader provides least-privilege cross-tenant read access (role_system_ro) for periodic state gauges.
+	SystemReader db.SystemReadRunner
 	// Events publishes transactional CloudEvents domain events inside team transactions.
 	Events events.Publisher
 	// Jobs enqueues durable background jobs via kernel/jobs inside team transactions.
@@ -85,6 +87,7 @@ func New(cfg Config, deps Dependencies) *Module {
 	st := store.New()
 	rec := metrics.New(metrics.Options{
 		Pool:          deps.Pool,
+		SystemReader:  deps.SystemReader,
 		AdminReader:   deps.AdminReader,
 		StateReader:   st,
 		MeterProvider: deps.MeterProvider,
@@ -95,6 +98,7 @@ func New(cfg Config, deps Dependencies) *Module {
 		item.Dependencies{
 			TeamTx:         teamTx,
 			AdminReader:    deps.AdminReader,
+			AdminWriter:    deps.AdminWriter,
 			Repo:           st,
 			Events:         deps.Events,
 			Jobs:           deps.Jobs,

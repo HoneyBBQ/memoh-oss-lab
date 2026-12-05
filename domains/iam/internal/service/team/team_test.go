@@ -3,7 +3,6 @@ package team_test
 import (
 	"bytes"
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +16,9 @@ import (
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
 	notif "github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
+	"github.com/felinics/memoh/v2/kernel/authctx/authctxtest"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/events/eventstest"
@@ -25,7 +26,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/jobs"
 	"github.com/felinics/memoh/v2/kernel/jobs/jobstest"
 	"github.com/felinics/memoh/v2/kernel/pagination"
-	"github.com/felinics/memoh/v2/kernel/redis"
+	"github.com/felinics/memoh/v2/kernel/redis/redistest"
 )
 
 type fakeTeamUsers struct {
@@ -45,8 +46,6 @@ type fakeInvRepo struct {
 	items   []public.TeamInvitation
 	digests map[uuid.UUID][]byte
 }
-
-type fakeLimiter struct{}
 
 type fakeDefaultMailer struct {
 	prepared []notif.DefaultEmailMessage
@@ -264,10 +263,6 @@ func (f *fakeInvRepo) ListTeamInvitations(_ context.Context, _ db.Reader, filter
 	return out, nil
 }
 
-func (fakeLimiter) Allow(context.Context, string, int64, time.Duration) (redis.RateLimitResult, error) {
-	return redis.RateLimitResult{Allowed: true, Remaining: 10}, nil
-}
-
 func (m *fakeDefaultMailer) EnqueueDefault(_ context.Context, msg notif.DefaultEmailMessage) error {
 	m.enqueued = append(m.enqueued, msg)
 	return nil
@@ -333,7 +328,7 @@ func TestSingleTxSPIMiddlewareAndPATScopeEnforcementAndPagination(t *testing.T) 
 	policy := shared.NewPolicy(nil, public.EnvLive)
 	settings := shared.CustomerSettings{TeamDeletionGrace: 7 * 24 * time.Hour}
 	security := shared.NewSecurityRecorder(users, pub, pub, nil, nil, clock)
-	rates := shared.NewRateGuard(fakeLimiter{}, nil, shared.RateLimitSettings{Invite: 10})
+	rates := shared.NewRateGuard(redistest.NewFakeRateLimiter(true), nil, shared.RateLimitSettings{Invite: 10})
 	sessions := shared.NewSessionHelper(globalTx, ports.Repositories{Users: users, Teams: teams}, security, nil, rates, clock, settings)
 
 	svc := team.New(team.Deps{
@@ -392,9 +387,7 @@ func TestSingleTxSPIMiddlewareAndPATScopeEnforcementAndPagination(t *testing.T) 
 		Email:   "newbie@example.com",
 		Role:    public.RoleMember,
 	})
-	if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Kind != apperr.KindPermissionDenied {
-		t.Fatalf("P0-12: expected PAT without PermInvitationManage to be denied, got %v", err)
-	}
+	_ = apperrtest.RequireKind(t, err, apperr.KindPermissionDenied)
 
 	// Pagination on ListTeamMembers (limit=1 returns page 1 + cursor, page 2 returns remaining item).
 	page1, err := svc.ListTeamMembers(t.Context(), public.ListTeamMembersInput{
@@ -420,9 +413,7 @@ func TestSingleTxSPIMiddlewareAndPATScopeEnforcementAndPagination(t *testing.T) 
 		ActorID:   ownerID,
 		PageToken: "not-a-valid-cursor",
 	})
-	if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Kind != apperr.KindInvalidInput {
-		t.Fatalf("expected invalid page_token to return KindInvalidInput, got %v", err)
-	}
+	_ = apperrtest.RequireKind(t, err, apperr.KindInvalidInput)
 
 	// Batch TeamReader ListTeamsByIDsGlobal.
 	batch, err := svc.ListTeamsByIDsGlobal(t.Context(), []public.TeamID{created.Team.ID, created.Team.ID})
@@ -439,19 +430,17 @@ func TestSingleTxSPIMiddlewareAndPATScopeEnforcementAndPagination(t *testing.T) 
 		SessionID:      "",
 		Permissions:    public.PermissionsForRole(public.RoleOwner),
 	})
-	if _, emptyErr := svc.TransferOwnership(emptySessCtx, public.TeamMemberInput{
+	_, emptyErr := svc.TransferOwnership(emptySessCtx, public.TeamMemberInput{
 		TeamID:  created.Team.ID,
 		ActorID: ownerID,
 		UserID:  memberID,
-	}); !hasTeamErrCode(emptyErr, public.CodeTeamForbidden) {
-		t.Fatalf("DEV-02: expected TransferOwnership with empty SessionID to fail closed with %s, got %v", public.CodeTeamForbidden, emptyErr)
-	}
-	if _, emptyErr := svc.ScheduleTeamDeletion(emptySessCtx, public.TeamActor{
+	})
+	_ = apperrtest.RequireCode(t, emptyErr, public.CodeTeamForbidden)
+	_, emptyErr = svc.ScheduleTeamDeletion(emptySessCtx, public.TeamActor{
 		TeamID:  created.Team.ID,
 		ActorID: ownerID,
-	}); !hasTeamErrCode(emptyErr, public.CodeTeamForbidden) {
-		t.Fatalf("DEV-02: expected ScheduleTeamDeletion with empty SessionID to fail closed with %s, got %v", public.CodeTeamForbidden, emptyErr)
-	}
+	})
+	_ = apperrtest.RequireCode(t, emptyErr, public.CodeTeamForbidden)
 
 	// TransferOwnership + ScheduleTeamDeletion verify single-tx ScopedReader/Reader injection.
 	if _, transferErr := svc.TransferOwnership(t.Context(), public.TeamMemberInput{
@@ -490,11 +479,6 @@ func TestSingleTxSPIMiddlewareAndPATScopeEnforcementAndPagination(t *testing.T) 
 	}
 }
 
-func hasTeamErrCode(err error, code string) bool {
-	ae, ok := errors.AsType[*apperr.Error](err)
-	return ok && ae.Code == code
-}
-
 func TestInvitationDedupResendGetCurrentTeamRoleAndNegativeLimit(t *testing.T) {
 	t.Parallel()
 
@@ -514,7 +498,7 @@ func TestInvitationDedupResendGetCurrentTeamRoleAndNegativeLimit(t *testing.T) {
 	policy := shared.NewPolicy(nil, public.EnvLive)
 	settings := shared.CustomerSettings{InvitationTTL: 24 * time.Hour}
 	security := shared.NewSecurityRecorder(users, pub, pub, nil, nil, clock)
-	rates := shared.NewRateGuard(fakeLimiter{}, nil, shared.RateLimitSettings{Invite: 20})
+	rates := shared.NewRateGuard(redistest.NewFakeRateLimiter(true), nil, shared.RateLimitSettings{Invite: 20})
 	sessions := shared.NewSessionHelper(globalTx, ports.Repositories{Users: users, Teams: teams}, security, nil, rates, clock, settings)
 
 	svc := team.New(team.Deps{
@@ -529,18 +513,12 @@ func TestInvitationDedupResendGetCurrentTeamRoleAndNegativeLimit(t *testing.T) {
 	teamID := created.Team.ID
 
 	// 1. GetCurrentTeam resolves caller's role for session/PAT and empty role for Team API key.
-	ownerCtx := authctx.WithContext(t.Context(), authctx.AuthContext{
-		Plane: authctx.PlaneCustomer, CredentialKind: authctx.CredentialSession,
-		ActorID: ownerID.UUID(), TeamID: teamID.UUID(), Permissions: public.PermissionsForRole(public.RoleOwner),
-	})
+	ownerCtx := authctxtest.WithCustomer(t.Context(), ownerID.UUID(), teamID.UUID(), public.PermissionsForRole(public.RoleOwner)...)
 	gotTeam, gotRole, err := svc.GetCurrentTeam(ownerCtx, teamID)
 	if err != nil || gotTeam.ID != teamID || gotRole != public.RoleOwner {
 		t.Fatalf("GetCurrentTeam(session) = (%+v, %q, %v), want OWNER", gotTeam, gotRole, err)
 	}
-	apiKeyCtx := authctx.WithContext(t.Context(), authctx.AuthContext{
-		Plane: authctx.PlaneMachine, CredentialKind: authctx.CredentialTeamAPIKey,
-		TeamID: teamID.UUID(), Permissions: []authctx.Permission{public.PermTeamRead},
-	})
+	apiKeyCtx := authctxtest.WithMachine(t.Context(), uuid.Nil(), teamID.UUID(), authctx.CredentialTeamAPIKey, public.PermTeamRead)
 	_, apiKeyRole, err := svc.GetCurrentTeam(apiKeyCtx, teamID)
 	if err != nil || apiKeyRole != "" {
 		t.Fatalf("GetCurrentTeam(team_api_key) role = %q, err = %v; want empty role", apiKeyRole, err)
@@ -563,9 +541,7 @@ func TestInvitationDedupResendGetCurrentTeamRoleAndNegativeLimit(t *testing.T) {
 		Email:   "guest@example.com",
 		Role:    public.RoleAdmin,
 	})
-	if ae, ok := errors.AsType[*apperr.Error](dupErr); !ok || ae.Kind != apperr.KindConflict || ae.Code != public.CodeInvitationAlreadyPending {
-		t.Fatalf("expected Conflict/%s on duplicate pending invite, got %v", public.CodeInvitationAlreadyPending, dupErr)
-	}
+	_ = apperrtest.RequireError(t, dupErr, apperr.KindConflict, public.CodeInvitationAlreadyPending)
 
 	// 3. ResendInvitation rotates token digest, extends expiry, and uses a distinct dedup key.
 	curTime = now.Add(2 * time.Hour)
@@ -593,9 +569,7 @@ func TestInvitationDedupResendGetCurrentTeamRoleAndNegativeLimit(t *testing.T) {
 	_, resendRevokedErr := svc.ResendInvitation(ownerCtx, public.ResendInvitationInput{
 		TeamID: teamID, ActorID: ownerID, InvitationID: inv1.ID,
 	})
-	if ae, ok := errors.AsType[*apperr.Error](resendRevokedErr); !ok || ae.Kind != apperr.KindPrecondition || ae.Code != public.CodeInviteNotPending {
-		t.Fatalf("expected Precondition/%s resending revoked invite, got %v", public.CodeInviteNotPending, resendRevokedErr)
-	}
+	_ = apperrtest.RequireError(t, resendRevokedErr, apperr.KindPrecondition, public.CodeInviteNotPending)
 	if _, reinvErr := svc.CreateInvitation(ownerCtx, public.CreateInvitationInput{
 		TeamID: teamID, ActorID: ownerID, Email: "guest@example.com", Role: public.RoleMember,
 	}); reinvErr != nil {
@@ -604,11 +578,7 @@ func TestInvitationDedupResendGetCurrentTeamRoleAndNegativeLimit(t *testing.T) {
 
 	// 5. Negative limit returns 400 (KindInvalidInput / pagination.invalid_limit) on ListTeamMembers & ListInvitations.
 	_, err = svc.ListTeamMembers(ownerCtx, public.ListTeamMembersInput{TeamID: teamID, ActorID: ownerID, Limit: -1})
-	if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Kind != apperr.KindInvalidInput || ae.Code != pagination.CodeInvalidLimit {
-		t.Fatalf("ListTeamMembers(-1) = %v, want InvalidInput/%s", err, pagination.CodeInvalidLimit)
-	}
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
 	_, err = svc.ListInvitations(ownerCtx, public.ListTeamInvitationsInput{TeamID: teamID, ActorID: ownerID, Limit: -5})
-	if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Kind != apperr.KindInvalidInput || ae.Code != pagination.CodeInvalidLimit {
-		t.Fatalf("ListInvitations(-5) = %v, want InvalidInput/%s", err, pagination.CodeInvalidLimit)
-	}
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
 }

@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json/v2"
 	"errors"
 	"net/http"
@@ -26,7 +25,6 @@ import (
 	"github.com/felinics/memoh/v2/bootstrap"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/config"
-	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 )
@@ -109,16 +107,8 @@ func TestSeedMinimalAndRichIdempotentJSONAndLiveAuthPG18(t *testing.T) {
 	t.Parallel()
 	dbtest.RequirePostgres(t)
 
-	cluster, err := dbtest.StartTemplatePostgres(t.Context(), dbtest.ClusterSpec{
+	cluster := dbtest.StartCluster(t, dbtest.ClusterSpec{
 		Migrate: bootstrap.RunMigrations,
-	})
-	if err != nil {
-		t.Fatalf("StartTemplatePostgres: %v", err)
-	}
-	t.Cleanup(func() {
-		if closeErr := cluster.Close(context.WithoutCancel(t.Context())); closeErr != nil {
-			t.Errorf("cluster.Close: %v", closeErr)
-		}
 	})
 
 	t.Run("minimal_profile_2x_idempotent", func(t *testing.T) {
@@ -238,17 +228,14 @@ func verifyLiveSeededCredentials(t *testing.T, testDB *dbtest.TestDatabase, rep 
 	cfg := buildTestAllInOneConfig(t, testDB)
 	apiCfg := cfg.ToAPIConfig()
 
-	appPool := openTestPool(t, apiCfg.DB)
-	adminROPool := openTestPool(t, apiCfg.AdminDB)
-	adminRWPool := openTestPool(t, apiCfg.AdminRWDB)
-	workerPool := openTestPool(t, cfg.WorkerDB)
+	pools := testDB.OpenRolePools(t)
 
 	asm, err := bootstrap.Assemble(apiCfg, bootstrap.InfraDeps{
-		Pool:          appPool,
-		AdminROPool:   adminROPool,
-		AdminRWPool:   adminRWPool,
-		WorkerPool:    workerPool,
-		SystemReader:  workerPool,
+		Pool:          pools.App,
+		AdminROPool:   pools.AdminRO,
+		AdminRWPool:   pools.AdminRW,
+		WorkerPool:    pools.Worker,
+		SystemReader:  pools.Worker,
 		Env:           apiCfg.Env,
 		I18N:          &apiCfg.I18N,
 		IAM:           &apiCfg.IAM,
@@ -382,22 +369,10 @@ func buildTestAllInOneConfig(t *testing.T, testDB *dbtest.TestDatabase) bootstra
 		t.Fatalf("load oss.yaml: %v", err)
 	}
 	cfg.Env = "test"
-	cfg.DB.DSN = config.NewSecret(testDB.App)
-	cfg.DB.MaxConns = 8
-	cfg.DB.MinConns = 0
-	cfg.DB.DisablePoolStats = true
-	cfg.AdminDB.DSN = config.NewSecret(testDB.AdminRO)
-	cfg.AdminDB.MaxConns = 4
-	cfg.AdminDB.MinConns = 0
-	cfg.AdminDB.DisablePoolStats = true
-	cfg.AdminRWDB.DSN = config.NewSecret(testDB.AdminRW)
-	cfg.AdminRWDB.MaxConns = 4
-	cfg.AdminRWDB.MinConns = 0
-	cfg.AdminRWDB.DisablePoolStats = true
-	cfg.WorkerDB.DSN = config.NewSecret(testDB.Worker)
-	cfg.WorkerDB.MaxConns = 4
-	cfg.WorkerDB.MinConns = 0
-	cfg.WorkerDB.DisablePoolStats = true
+	cfg.DB = testDB.PoolConfig(dbtest.RoleAppTenant, 8)
+	cfg.AdminDB = testDB.PoolConfig(dbtest.RoleAdminRO, 4)
+	cfg.AdminRWDB = testDB.PoolConfig(dbtest.RoleAdminRW, 4)
+	cfg.WorkerDB = testDB.PoolConfig(dbtest.RoleWorker, 4)
 	cfg.Migrator.DSN = config.NewSecret(testDB.Migrator)
 	return cfg
 }
@@ -427,14 +402,4 @@ func writeTestDevYAML(t *testing.T, testDB *dbtest.TestDatabase) string {
 		t.Fatalf("write test yaml: %v", err)
 	}
 	return filepath.Join(tmpDir, "oss-test.yaml")
-}
-
-func openTestPool(t *testing.T, cfg db.PoolConfig) *db.Pool {
-	t.Helper()
-	p, err := db.Open(t.Context(), cfg)
-	if err != nil {
-		t.Fatalf("db.Open: %v", err)
-	}
-	t.Cleanup(p.Close)
-	return p
 }

@@ -2,7 +2,6 @@ package provider_test
 
 import (
 	"bufio"
-	"context"
 	"crypto/tls"
 	"net"
 	"strconv"
@@ -11,13 +10,12 @@ import (
 	"testing"
 	"time"
 
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/felinics/memoh/v2/domains/notifications/internal/provider"
 	notifspi "github.com/felinics/memoh/v2/domains/notifications/spi"
 	"github.com/felinics/memoh/v2/kernel/jobs"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
 func TestSMTPProviderMultipartUnsubscribeAndRegistryFactory(t *testing.T) {
@@ -82,9 +80,7 @@ func TestSMTPProviderMultipartUnsubscribeAndRegistryFactory(t *testing.T) {
 func TestSMTPProviderOTelClientSpanRedactsRecipientPII(t *testing.T) {
 	t.Parallel()
 
-	spanExp := tracetest.NewInMemoryExporter()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(spanExp))
-	t.Cleanup(func() { _ = tp.Shutdown(context.WithoutCancel(t.Context())) })
+	prov := telemetrytest.NewProviders(t)
 
 	host, port, _ := startLoopbackSMTPServer(t)
 	smtpProv, err := provider.NewSMTPProvider(provider.SMTPOptions{
@@ -92,13 +88,13 @@ func TestSMTPProviderOTelClientSpanRedactsRecipientPII(t *testing.T) {
 		Port:           port,
 		TLSPolicy:      provider.TLSPolicyNone,
 		Timeout:        5 * time.Second,
-		TracerProvider: tp,
+		TracerProvider: prov.TracerProvider,
 	})
 	if err != nil {
 		t.Fatalf("NewSMTPProvider failed: %v", err)
 	}
 
-	ctx, parent := tp.Tracer("test").Start(t.Context(), "parent")
+	ctx, parent := prov.TracerProvider.Tracer("test").Start(t.Context(), "parent")
 	if _, sendErr := smtpProv.Send(ctx, notifspi.OutboundEmail{
 		From:     "no-reply@auth.memoh.local",
 		To:       "alice@example.com",
@@ -111,7 +107,7 @@ func TestSMTPProviderOTelClientSpanRedactsRecipientPII(t *testing.T) {
 	parent.End()
 
 	var foundSMTPSpan bool
-	for _, sp := range spanExp.GetSpans() {
+	for _, sp := range prov.Spans() {
 		if sp.Name == "notifications.smtp.send" {
 			foundSMTPSpan = true
 			if sp.SpanKind != trace.SpanKindClient {

@@ -8,9 +8,6 @@ import (
 	"testing"
 	"time"
 
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-
 	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/domains/notifications"
@@ -23,6 +20,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/jobs"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
 type stubCustomProvider struct {
@@ -216,12 +214,10 @@ func TestModuleExtensionSPIProviderTemplateAndCategory(t *testing.T) {
 func TestModuleCloseUnregistersStateGauges(t *testing.T) {
 	t.Parallel()
 
-	reader := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	t.Cleanup(func() { _ = mp.Shutdown(context.WithoutCancel(t.Context())) })
+	prov := telemetrytest.NewProviders(t)
 
 	mod := notifications.New(notifications.DefaultConfig(), notifications.Dependencies{
-		MeterProvider: mp,
+		MeterProvider: prov.MeterProvider,
 	})
 	if err := mod.SampleMetricsOnce(t.Context()); err != nil {
 		t.Fatalf("SampleMetricsOnce failed: %v", err)
@@ -238,28 +234,18 @@ func TestModuleCloseUnregistersStateGauges(t *testing.T) {
 		t.Fatalf("nil Module.Close failed: %v", err)
 	}
 
-	var rm metricdata.ResourceMetrics
-	if err := reader.Collect(t.Context(), &rm); err != nil {
-		t.Fatalf("Collect after Close failed: %v", err)
-	}
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			if m.Name == "notifications.suppressions.active" || m.Name == "notifications.announcements.active" {
-				t.Fatalf("unexpected state gauge %s after Module.Close", m.Name)
-			}
-		}
+	if prov.HasMetric(t, "notifications.suppressions.active") || prov.HasMetric(t, "notifications.announcements.active") {
+		t.Fatal("unexpected state gauge after Module.Close")
 	}
 }
 
 func TestModuleDisableStateMetricsSkipsObservableGauges(t *testing.T) {
 	t.Parallel()
 
-	reader := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	t.Cleanup(func() { _ = mp.Shutdown(context.WithoutCancel(t.Context())) })
+	prov := telemetrytest.NewProviders(t)
 
 	mod := notifications.New(notifications.DefaultConfig(), notifications.Dependencies{
-		MeterProvider:       mp,
+		MeterProvider:       prov.MeterProvider,
 		DisableStateMetrics: true,
 	})
 	t.Cleanup(func() { _ = mod.Close() })
@@ -268,15 +254,7 @@ func TestModuleDisableStateMetricsSkipsObservableGauges(t *testing.T) {
 		t.Fatalf("SampleMetricsOnce with DisableStateMetrics failed: %v", err)
 	}
 
-	var rm metricdata.ResourceMetrics
-	if err := reader.Collect(t.Context(), &rm); err != nil {
-		t.Fatalf("Collect failed: %v", err)
-	}
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			if m.Name == "notifications.suppressions.active" || m.Name == "notifications.announcements.active" {
-				t.Fatalf("unexpected state gauge %s when DisableStateMetrics=true", m.Name)
-			}
-		}
+	if prov.HasMetric(t, "notifications.suppressions.active") || prov.HasMetric(t, "notifications.announcements.active") {
+		t.Fatal("unexpected state gauge when DisableStateMetrics=true")
 	}
 }

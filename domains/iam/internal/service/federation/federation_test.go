@@ -19,13 +19,13 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
-	"github.com/felinics/memoh/v2/kernel/app"
 	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
-	"github.com/felinics/memoh/v2/kernel/redis"
+	"github.com/felinics/memoh/v2/kernel/redis/redistest"
 )
 
 type stubIdentityProvider struct {
@@ -53,15 +53,6 @@ type fakeFedCeremonies struct {
 
 type memPendingOAuthLinks struct {
 	items map[[32]byte]ports.PendingOAuthLink
-}
-
-type countingAdminTransactor struct {
-	*dbtest.FakeTransactor
-	calls int
-}
-
-type fedLimiter struct {
-	allow bool
 }
 
 type supportRoleContributor struct{}
@@ -180,15 +171,6 @@ func (f *fakeFedCeremonies) CreateStaffSession(context.Context, db.GlobalTx, por
 	return nil
 }
 
-func (c *countingAdminTransactor) WithinGlobalTx(ctx context.Context, opts *db.TxOptions, fn func(context.Context, db.GlobalTx) error) error {
-	c.calls++
-	return c.FakeTransactor.WithinGlobalTx(ctx, opts, fn)
-}
-
-func (l *fedLimiter) Allow(context.Context, string, int64, time.Duration) (redis.RateLimitResult, error) {
-	return redis.RateLimitResult{Allowed: l.allow, RetryAfter: time.Second}, nil
-}
-
 func (supportRoleContributor) ExtraTeamPermissions(public.Role) []authctx.Permission { return nil }
 
 func (supportRoleContributor) ExtraStaffPermissions(public.StaffRole) []authctx.Permission {
@@ -213,9 +195,9 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 		ID: userID, Email: "alice@example.com", EmailNormalized: "alice@example.com", Status: public.UserActive,
 	}}
 	ceremonies := &fakeFedCeremonies{}
-	adminWriter := &countingAdminTransactor{FakeTransactor: dbtest.NewFakeTransactor()}
+	adminWriter := dbtest.NewFakeTransactor()
 	customerTx := &dbtest.FakeGlobalTransactor{}
-	limiter := &fedLimiter{allow: true}
+	limiter := redistest.NewFakeRateLimiter(true)
 	clock := shared.NewClock(func() time.Time { return now })
 
 	// Custom customer provider "corp_sso" + neutral staff "oidc" provider registered via SPI!
@@ -262,7 +244,6 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 	}
 
 	// Register custom SUPPORT staff role via SPI PermissionContributor (P0-06).
-	_ = app.RolePermissionSet{}
 	policy := shared.NewPolicy([]iamspi.PermissionContributor{supportRoleContributor{}}, public.EnvLive)
 	security := shared.NewSecurityRecorder(users, nil, nil, nil, nil, clock)
 	rates := shared.NewRateGuard(limiter, nil, shared.RateLimitSettings{PublicPerIP: 10})
@@ -350,8 +331,8 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 	if err != nil || !staffConsumed || staffLogin.Staff.Role != "SUPPORT" {
 		t.Fatalf("P0-06: expected highest-priority SPI role SUPPORT, got login=%+v consumed=%v err=%v", staffLogin, staffConsumed, err)
 	}
-	if adminWriter.calls < 3 {
-		t.Fatalf("P0-10: expected staff OIDC writes to execute on AdminWriter, got %d calls", adminWriter.calls)
+	if adminWriter.GlobalCalls < 3 {
+		t.Fatalf("P0-10: expected staff OIDC writes to execute on AdminWriter, got %d calls", adminWriter.GlobalCalls)
 	}
 
 	// 2b. Custom staff SPI provider executes StartStaffAuth + FinishStaffOIDC polymorphically.
@@ -392,64 +373,50 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 		t.Fatalf("StartStaffOIDC(badNonce): %v", err)
 	}
 	_, badState, _ := strings.Cut(badStart.AuthorizeURL, "state=")
-	if _, _, exchErr := svc.FinishStaffOIDC(t.Context(), public.OAuthCallbackInput{
+	_, _, exchErr := svc.FinishStaffOIDC(t.Context(), public.OAuthCallbackInput{
 		State:          badState,
 		Code:           "bad-code",
 		BrowserBinding: badStart.BrowserBinding,
 		ClientIP:       "198.51.100.2",
-	}); exchErr == nil {
-		t.Fatal("expected FinishStaffOIDC raw exchange error to fail")
-	} else if ae, ok := errors.AsType[*apperr.Error](exchErr); !ok || ae.Kind != apperr.KindPermissionDenied || ae.Code != public.CodeOAuthInvalidIdentity {
-		t.Fatalf("FinishStaffOIDC raw exchange error = %v, want KindPermissionDenied / %s", exchErr, public.CodeOAuthInvalidIdentity)
-	}
+	})
+	_ = apperrtest.RequireError(t, exchErr, apperr.KindPermissionDenied, public.CodeOAuthInvalidIdentity)
 	staffProvider.exchangeErr = apperr.New(apperr.KindDependency, public.CodeOAuthUnavailable, "upstream unavailable")
 	unavailStart, err := svc.StartStaffOIDC(t.Context(), "198.51.100.3")
 	if err != nil {
 		t.Fatalf("StartStaffOIDC(unavail): %v", err)
 	}
 	_, unavailState, _ := strings.Cut(unavailStart.AuthorizeURL, "state=")
-	if _, _, exchErr := svc.FinishStaffOIDC(t.Context(), public.OAuthCallbackInput{
+	_, _, exchErr = svc.FinishStaffOIDC(t.Context(), public.OAuthCallbackInput{
 		State:          unavailState,
 		Code:           "unavail-code",
 		BrowserBinding: unavailStart.BrowserBinding,
 		ClientIP:       "198.51.100.3",
-	}); exchErr == nil {
-		t.Fatal("expected FinishStaffOIDC apperr error to fail")
-	} else if ae, ok := errors.AsType[*apperr.Error](exchErr); !ok || ae.Kind != apperr.KindDependency || ae.Code != public.CodeOAuthUnavailable {
-		t.Fatalf("FinishStaffOIDC apperr error = %v, want KindDependency / %s", exchErr, public.CodeOAuthUnavailable)
-	}
+	})
+	_ = apperrtest.RequireError(t, exchErr, apperr.KindDependency, public.CodeOAuthUnavailable)
 	staffProvider.exchangeErr = nil
 
 	// 3c. Unknown/forged OAuth state normalizes store KindNotFound to KindPermissionDenied (no existence oracle).
-	if _, _, stateErr := svc.FinishOAuth(t.Context(), public.OAuthCallbackInput{
+	_, _, stateErr := svc.FinishOAuth(t.Context(), public.OAuthCallbackInput{
 		Provider:       "corp_sso",
 		State:          "forged-unknown-state",
 		Code:           "auth-code",
 		BrowserBinding: "some-binding",
 		ClientIP:       "198.51.100.4",
-	}); stateErr == nil {
-		t.Fatal("expected FinishOAuth unknown state to fail")
-	} else if ae, ok := errors.AsType[*apperr.Error](stateErr); !ok || ae.Kind != apperr.KindPermissionDenied || ae.Code != public.CodeOAuthInvalidState {
-		t.Fatalf("FinishOAuth unknown state = %v, want KindPermissionDenied / %s", stateErr, public.CodeOAuthInvalidState)
-	}
-	if _, _, stateErr := svc.FinishStaffOIDC(t.Context(), public.OAuthCallbackInput{
+	})
+	_ = apperrtest.RequireError(t, stateErr, apperr.KindPermissionDenied, public.CodeOAuthInvalidState)
+	_, _, stateErr = svc.FinishStaffOIDC(t.Context(), public.OAuthCallbackInput{
 		State:          "forged-unknown-staff-state",
 		Code:           "staff-code",
 		BrowserBinding: "some-binding",
 		ClientIP:       "198.51.100.4",
-	}); stateErr == nil {
-		t.Fatal("expected FinishStaffOIDC unknown state to fail")
-	} else if ae, ok := errors.AsType[*apperr.Error](stateErr); !ok || ae.Kind != apperr.KindPermissionDenied || ae.Code != public.CodeOAuthInvalidState {
-		t.Fatalf("FinishStaffOIDC unknown state = %v, want KindPermissionDenied / %s", stateErr, public.CodeOAuthInvalidState)
-	}
+	})
+	_ = apperrtest.RequireError(t, stateErr, apperr.KindPermissionDenied, public.CodeOAuthInvalidState)
 
 	// 4. P1-12: StartStaffOIDC and PollDeviceToken enforce rate limits before DB tx.
-	limiter.allow = false
+	limiter.SetAllow(false)
 	if _, limErr := svc.StartStaffOIDC(t.Context(), "198.51.100.7"); limErr == nil {
 		t.Fatal("P1-12: expected StartStaffOIDC rate limit error")
 	}
 	_, err = svc.PollDeviceToken(t.Context(), "mc_dev_abc", "198.51.100.7")
-	if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Kind != apperr.KindRateLimited {
-		t.Fatalf("P1-12: expected PollDeviceToken rate limit error, got %v", err)
-	}
+	_ = apperrtest.RequireKind(t, err, apperr.KindRateLimited)
 }

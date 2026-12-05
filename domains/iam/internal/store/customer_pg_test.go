@@ -31,17 +31,7 @@ func migrateStoreOSSSchema(ctx context.Context, cfg db.MigrateConfig) error {
 	if err := db.MigrateUp(ctx, cfg, migrations.FS, "."); err != nil {
 		return err
 	}
-	poolCfg := db.DefaultPoolConfig()
-	poolCfg.DSN = cfg.DSN
-	poolCfg.MinConns, poolCfg.MaxConns = 0, 2
-	poolCfg.PoolName = "migrator"
-	poolCfg.DisablePoolStats = true
-	migPool, err := db.Open(ctx, poolCfg)
-	if err != nil {
-		return err
-	}
-	defer migPool.Close()
-	return jobs.MigrateSchema(ctx, migPool.RawPool())
+	return jobs.MigrateWithConfig(ctx, cfg)
 }
 
 func openRolePool(t *testing.T, dsn string) *db.Pool {
@@ -65,14 +55,8 @@ func TestCustomerPostgresStore(t *testing.T) {
 	var pool, adminWriter, adminReader, workerPool *db.Pool
 	if dsn == "" {
 		dbtest.RequirePostgres(t)
-		cluster, err := dbtest.StartTemplatePostgres(ctx, dbtest.ClusterSpec{
+		cluster := dbtest.StartCluster(t, dbtest.ClusterSpec{
 			Migrate: migrateStoreOSSSchema,
-		})
-		mustSucceed(t, err)
-		t.Cleanup(func() {
-			if closeErr := cluster.Close(context.WithoutCancel(t.Context())); closeErr != nil {
-				t.Errorf("cluster.Close: %v", closeErr)
-			}
 		})
 		pools := cluster.NewDatabase(t).OpenRolePools(t)
 		pool = pools.App
@@ -220,9 +204,8 @@ SELECT NOT rolsuper AND NOT rolbypassrls AND rolname = 'role_app_tenant' FROM pg
 			if _, err := s.GetTeamInvitationForUpdate(ctx, tx, team, invDigest[:]); err != nil {
 				return err
 			}
-			if _, err := s.RespondTeamInvitation(ctx, tx, team, inv.ID, owner, at, true); !hasCode(err, public.CodeInviteNotFound) {
-				return fmt.Errorf("non-recipient could respond: %w", err)
-			}
+			_, respErr := s.RespondTeamInvitation(ctx, tx, team, inv.ID, owner, at, true)
+			_ = apperrtest.RequireCode(t, respErr, public.CodeInviteNotFound)
 			res, err := s.RespondTeamInvitation(ctx, tx, team, inv.ID, recipient, at, true)
 			if err != nil || res.AcceptedByUserID == nil || *res.AcceptedByUserID != recipient || res.Status != public.InvitationAccepted {
 				return fmt.Errorf("targeted recipient could not accept: %+v (err %w)", res, err)
@@ -586,14 +569,10 @@ func assertSingleRotation(t *testing.T, rotate func(context.Context, ports.Crede
 	if second == nil {
 		first, second = second, first
 	}
-	if first != nil || !hasCode(second, public.CodeKeyNotRotatable) {
-		t.Fatalf("expected one successful rotation and one rejected fork, got %v and %v", first, second)
+	if first != nil {
+		t.Fatalf("expected one successful rotation, got %v and %v", first, second)
 	}
-}
-
-func hasCode(err error, code string) bool {
-	typed, ok := errors.AsType[*apperr.Error](err)
-	return ok && typed.Code == code
+	_ = apperrtest.RequireCode(t, second, public.CodeKeyNotRotatable)
 }
 
 func mustSucceed(t *testing.T, err error) {

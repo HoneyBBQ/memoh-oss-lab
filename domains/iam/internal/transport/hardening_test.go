@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -25,9 +24,10 @@ import (
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
+	"github.com/felinics/memoh/v2/kernel/authctx/authctxtest"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
-	"github.com/felinics/memoh/v2/kernel/rpckit"
+	"github.com/felinics/memoh/v2/kernel/rpckit/rpckittest"
 )
 
 type stubIdentityProvider struct {
@@ -169,14 +169,14 @@ func TestListAuthSecurityEventsTypeIDAndUUIDParsingAndWaitlistFilters(t *testing
 
 	stub := &hardeningStubService{}
 	h := transport.New(stub.services(nil), transport.Options{})
-	adminReg, adminRouter := rpckit.NewRegistrar(commonv1.Plane_PLANE_STAFF), httpkit.NewRouter()
-	h.RegisterAdmin(adminReg, adminRouter)
-	srv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(adminRouter, httpkit.DefaultEdgeConfig(), httpkit.AuthenticatorFunc(func(*http.Request) (authctx.AuthContext, error) {
-		return authctx.AuthContext{Plane: authctx.PlaneStaff, ActorID: uuid.NewV7(), Permissions: []authctx.Permission{authctx.StaffReadOnly}}, nil
-	}), nil))
-	srv.Start()
+	srv := rpckittest.NewEdgeServer(
+		t,
+		h.RegisterAdmin,
+		rpckittest.WithPlane(commonv1.Plane_PLANE_STAFF),
+		rpckittest.WithStaticAuth(authctxtest.Staff(uuid.NewV7(), "", authctx.StaffReadOnly)),
+	)
 
-	client := iamadminv1connect.NewAuthServiceClient(srv.Client(), srv.URL)
+	client := iamadminv1connect.NewAuthServiceClient(srv.Client(), srv.URL())
 	userID := public.NewUserID()
 	teamID := public.NewTeamID()
 
@@ -219,9 +219,7 @@ func TestListAuthSecurityEventsTypeIDAndUUIDParsingAndWaitlistFilters(t *testing
 			_, err := client.ListAuthSecurityEvents(t.Context(), connect.NewRequest(&iamadminv1.ListAuthSecurityEventsRequest{
 				ActorId: tc.actorID, ContextTeamId: tc.teamID, Reason: "audit ticket #202",
 			}))
-			if connect.CodeOf(err) != connect.CodeInvalidArgument {
-				t.Fatalf("expected CodeInvalidArgument for %s, got %v", tc.name, err)
-			}
+			rpckittest.RequireCode(t, err, connect.CodeInvalidArgument, "")
 		})
 	}
 
@@ -244,40 +242,28 @@ func TestTransferTeamOwnershipForbidsPATAndAllowsBrowserSession(t *testing.T) {
 
 	stub := &hardeningStubService{}
 	h := transport.New(stub.services(nil), transport.Options{})
-	pubReg, pubRouter := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER), httpkit.NewRouter()
-	h.RegisterPublic(pubReg, pubRouter)
 
 	teamID := public.NewTeamID()
 	ownerID := public.NewUserID()
 	targetID := public.NewUserID()
-	srv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(pubRouter, httpkit.DefaultEdgeConfig(), httpkit.AuthenticatorFunc(func(r *http.Request) (authctx.AuthContext, error) {
-		switch r.Header.Get("Authorization") {
-		case "Bearer pat":
-			return authctx.AuthContext{
-				Plane: authctx.PlaneMachine, CredentialKind: authctx.CredentialPAT,
-				ActorID: ownerID.UUID(), TeamID: teamID.UUID(),
-				Permissions: public.PermissionsForRole(public.RoleOwner),
-			}, nil
-		case "Bearer browser":
-			return authctx.AuthContext{
-				Plane: authctx.PlaneCustomer, CredentialKind: authctx.CredentialSession,
-				ActorID: ownerID.UUID(), TeamID: teamID.UUID(), SessionID: uuid.NewV7().String(),
-				Permissions: public.PermissionsForRole(public.RoleOwner),
-			}, nil
-		default:
-			return authctx.AuthContext{Plane: authctx.PlaneAnonymous}, nil
-		}
-	}), nil))
-	srv.Start()
+	browserAC := authctxtest.Customer(ownerID.UUID(), teamID.UUID(), public.PermissionsForRole(public.RoleOwner)...)
+	browserAC.SessionID = uuid.NewV7().String()
+	srv := rpckittest.NewEdgeServer(
+		t,
+		h.RegisterPublic,
+		rpckittest.WithPlane(commonv1.Plane_PLANE_CUSTOMER),
+		rpckittest.WithHeaderAuth("Authorization", map[string]authctx.AuthContext{
+			"Bearer pat":     authctxtest.Machine(ownerID.UUID(), teamID.UUID(), authctx.CredentialPAT, public.PermissionsForRole(public.RoleOwner)...),
+			"Bearer browser": browserAC,
+		}),
+	)
 
-	client := iamv1connect.NewTeamServiceClient(srv.Client(), srv.URL)
+	client := iamv1connect.NewTeamServiceClient(srv.Client(), srv.URL())
 
 	patReq := connect.NewRequest(&iamv1.TransferTeamOwnershipRequest{UserId: targetID.String()})
 	patReq.Header().Set("Authorization", "Bearer pat")
 	_, err := client.TransferTeamOwnership(t.Context(), patReq)
-	if connect.CodeOf(err) != connect.CodePermissionDenied {
-		t.Fatalf("PAT TransferTeamOwnership code = %v, want PermissionDenied", connect.CodeOf(err))
-	}
+	rpckittest.RequireCode(t, err, connect.CodePermissionDenied, "")
 	if stub.transferCalls != 0 {
 		t.Fatalf("expected 0 service calls for PAT, got %d", stub.transferCalls)
 	}
@@ -301,18 +287,14 @@ func TestEmailChangeCancelGetIsNonMutatingAndPostCancels(t *testing.T) {
 	h := transport.New(stub.services(nil), transport.Options{
 		FrontendBaseURL: "https://app.example.com",
 	})
-	pubReg, pubRouter := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER), httpkit.NewRouter()
-	h.RegisterPublic(pubReg, pubRouter)
-
-	srv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(pubRouter, httpkit.DefaultEdgeConfig(), nil, nil))
-	srv.Start()
+	srv := rpckittest.NewEdgeServer(t, h.RegisterPublic, rpckittest.WithPlane(commonv1.Plane_PLANE_CUSTOMER))
 	noRedirect := &http.Client{
 		Transport:     srv.Client().Transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 
 	// 1. GET without token redirects to frontend confirmation page without mutating DB.
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+public.EmailChangeCancelPath, nil)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL()+public.EmailChangeCancelPath, nil)
 	res, err := noRedirect.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -326,7 +308,7 @@ func TestEmailChangeCancelGetIsNonMutatingAndPostCancels(t *testing.T) {
 	}
 
 	// 2. GET with malformed token returns 400 without mutating DB.
-	req, _ = http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+public.EmailChangeCancelPath+"?token=bad-token", nil)
+	req, _ = http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL()+public.EmailChangeCancelPath+"?token=bad-token", nil)
 	res, err = noRedirect.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -337,7 +319,7 @@ func TestEmailChangeCancelGetIsNonMutatingAndPostCancels(t *testing.T) {
 	}
 
 	// 3. GET with valid token renders HTML POST confirmation form WITHOUT mutating DB.
-	req, _ = http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+public.EmailChangeCancelPath+"?token="+url.QueryEscape(validToken), nil)
+	req, _ = http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL()+public.EmailChangeCancelPath+"?token="+url.QueryEscape(validToken), nil)
 	res, err = noRedirect.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -355,7 +337,7 @@ func TestEmailChangeCancelGetIsNonMutatingAndPostCancels(t *testing.T) {
 
 	// 4. POST form-urlencoded executes CancelEmailChange and redirects 303 to canceled result page.
 	form := url.Values{"token": {validToken}}.Encode()
-	req, _ = http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+public.EmailChangeCancelPath, strings.NewReader(form))
+	req, _ = http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL()+public.EmailChangeCancelPath, strings.NewReader(form))
 	req.Header.Set("Content-Type", httpkit.MediaTypeFormURLEncoded)
 	res, err = noRedirect.Do(req)
 	if err != nil {
@@ -370,7 +352,7 @@ func TestEmailChangeCancelGetIsNonMutatingAndPostCancels(t *testing.T) {
 	}
 
 	// 5. POST JSON executes CancelEmailChange and returns 200 JSON.
-	req, _ = http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+public.EmailChangeCancelPath, strings.NewReader(`{"token":"`+validToken+`"}`))
+	req, _ = http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL()+public.EmailChangeCancelPath, strings.NewReader(`{"token":"`+validToken+`"}`))
 	req.Header.Set("Content-Type", httpkit.MediaTypeJSON)
 	res, err = noRedirect.Do(req)
 	if err != nil {
@@ -387,7 +369,7 @@ func TestEmailChangeCancelGetIsNonMutatingAndPostCancels(t *testing.T) {
 
 	// 6. POST form with invalid/failing service redirects to ?status=invalid; POST JSON returns error status.
 	stub.cancelErr = apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "invalid email change cancel token")
-	req, _ = http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+public.EmailChangeCancelPath, strings.NewReader(url.Values{"token": {"bad"}}.Encode()))
+	req, _ = http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL()+public.EmailChangeCancelPath, strings.NewReader(url.Values{"token": {"bad"}}.Encode()))
 	req.Header.Set("Content-Type", httpkit.MediaTypeFormURLEncoded)
 	res, err = noRedirect.Do(req)
 	if err != nil {
@@ -398,7 +380,7 @@ func TestEmailChangeCancelGetIsNonMutatingAndPostCancels(t *testing.T) {
 		t.Fatalf("POST invalid form unexpected response: status=%d location=%q", res.StatusCode, res.Header.Get("Location"))
 	}
 
-	req, _ = http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+public.EmailChangeCancelPath, strings.NewReader(`{"token":"bad"}`))
+	req, _ = http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL()+public.EmailChangeCancelPath, strings.NewReader(`{"token":"bad"}`))
 	req.Header.Set("Content-Type", httpkit.MediaTypeJSON)
 	res, err = noRedirect.Do(req)
 	if err != nil {
@@ -471,18 +453,17 @@ func TestDynamicSPIOAuthRoutesAndMFATicketCookieFallback(t *testing.T) {
 				FrontendBaseURL: "https://app.example.com",
 				MFATicketTTL:    5 * time.Minute,
 			})
-			pubReg, pubRouter := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER), httpkit.NewRouter()
-			h.RegisterPublic(pubReg, pubRouter)
 
 			edgeCfg := httpkit.DefaultEdgeConfig()
 			edgeCfg.AllowLocalPlainHTTP = !tc.tls
-			edge := httpkit.EdgeMiddleware(pubRouter, edgeCfg, nil, nil)
-			srv := httptest.NewTestServer(t, edge)
-			if tc.tls {
-				srv.StartTLS()
-			} else {
-				srv.Start()
+			srvOpts := []rpckittest.Option{
+				rpckittest.WithPlane(commonv1.Plane_PLANE_CUSTOMER),
+				rpckittest.WithEdgeConfig(edgeCfg),
 			}
+			if tc.tls {
+				srvOpts = append(srvOpts, rpckittest.WithTLS())
+			}
+			srv := rpckittest.NewEdgeServer(t, h.RegisterPublic, srvOpts...)
 
 			noRedirect := &http.Client{
 				Transport:     srv.Client().Transport,
@@ -490,7 +471,7 @@ func TestDynamicSPIOAuthRoutesAndMFATicketCookieFallback(t *testing.T) {
 			}
 
 			// 1. GET SPI provider redirects to /login/mfa?methods=totp%2Cpasskey (P1-13) with HttpOnly MFA ticket cookie.
-			cbReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+transport.CustomerOAuthPath+"/custom_oidc/callback?state=st&code=cd", nil)
+			cbReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL()+transport.CustomerOAuthPath+"/custom_oidc/callback?state=st&code=cd", nil)
 			cbRes, cbErr := noRedirect.Do(cbReq)
 			if cbErr != nil {
 				t.Fatal(cbErr)
@@ -520,7 +501,7 @@ func TestDynamicSPIOAuthRoutesAndMFATicketCookieFallback(t *testing.T) {
 
 			// 2. Cross-site form_post SPI provider extracts DisplayName hint polymorphically without vendor branching.
 			formBody := url.Values{"state": {"st2"}, "code": {"cd2"}, "profile_name": {"Grace Hopper"}}.Encode()
-			postReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+transport.CustomerOAuthPath+"/form_post_idp/callback", strings.NewReader(formBody))
+			postReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL()+transport.CustomerOAuthPath+"/form_post_idp/callback", strings.NewReader(formBody))
 			postReq.Header.Set("Content-Type", httpkit.MediaTypeFormURLEncoded)
 			postReq.Header.Set("Origin", "https://form.example.test")
 			postRes, postErr := noRedirect.Do(postReq)
@@ -646,15 +627,8 @@ func TestDynamicSPIStaffRoutesAndFormPostMaxBodyBytes(t *testing.T) {
 		FrontendBaseURL:      "https://app.example.com",
 		AdminFrontendBaseURL: "https://admin.example.com",
 	})
-	pubReg, pubRouter := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER), httpkit.NewRouter()
-	h.RegisterPublic(pubReg, pubRouter)
-	adminReg, adminRouter := rpckit.NewRegistrar(commonv1.Plane_PLANE_STAFF), httpkit.NewRouter()
-	h.RegisterAdmin(adminReg, adminRouter)
-
-	pubSrv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(pubRouter, httpkit.DefaultEdgeConfig(), nil, nil))
-	pubSrv.StartTLS()
-	adminSrv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(adminRouter, httpkit.DefaultEdgeConfig(), nil, nil))
-	adminSrv.StartTLS()
+	pubSrv := rpckittest.NewEdgeServer(t, h.RegisterPublic, rpckittest.WithPlane(commonv1.Plane_PLANE_CUSTOMER), rpckittest.WithTLS())
+	adminSrv := rpckittest.NewEdgeServer(t, h.RegisterAdmin, rpckittest.WithPlane(commonv1.Plane_PLANE_STAFF), rpckittest.WithTLS())
 
 	noRedirectPub := &http.Client{
 		Transport:     pubSrv.Client().Transport,
@@ -666,7 +640,7 @@ func TestDynamicSPIStaffRoutesAndFormPostMaxBodyBytes(t *testing.T) {
 	}
 
 	// 1. Built-in "oidc" staff provider preserves /admin/auth/v1/oidc/{start,callback} and GET method.
-	startOIDCReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, adminSrv.URL+transport.StaffOIDCPath+"/start", nil)
+	startOIDCReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, adminSrv.URL()+transport.StaffOIDCPath+"/start", nil)
 	startOIDCRes, err := noRedirectAdmin.Do(startOIDCReq)
 	if err != nil {
 		t.Fatal(err)
@@ -675,7 +649,7 @@ func TestDynamicSPIStaffRoutesAndFormPostMaxBodyBytes(t *testing.T) {
 	if startOIDCRes.StatusCode != http.StatusFound || stub.lastStaffProvider != "oidc" {
 		t.Fatalf("GET /admin/auth/v1/oidc/start status=%d provider=%q, want 302 oidc", startOIDCRes.StatusCode, stub.lastStaffProvider)
 	}
-	cbOIDCReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, adminSrv.URL+transport.StaffOIDCPath+"/callback?state=st1&code=cd1", nil)
+	cbOIDCReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, adminSrv.URL()+transport.StaffOIDCPath+"/callback?state=st1&code=cd1", nil)
 	cbOIDCRes, err := noRedirectAdmin.Do(cbOIDCReq)
 	if err != nil {
 		t.Fatal(err)
@@ -686,7 +660,7 @@ func TestDynamicSPIStaffRoutesAndFormPostMaxBodyBytes(t *testing.T) {
 	}
 
 	// 2. Custom SPI staff provider with POST + AllowsCrossSitePost mounts /admin/auth/v1/corp_staff_post/{start,callback}.
-	startCustomReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, adminSrv.URL+transport.StaffAuthPathPrefix+"/corp_staff_post/start", nil)
+	startCustomReq, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, adminSrv.URL()+transport.StaffAuthPathPrefix+"/corp_staff_post/start", nil)
 	startCustomRes, err := noRedirectAdmin.Do(startCustomReq)
 	if err != nil {
 		t.Fatal(err)
@@ -696,7 +670,7 @@ func TestDynamicSPIStaffRoutesAndFormPostMaxBodyBytes(t *testing.T) {
 		t.Fatalf("GET custom staff start status=%d provider=%q, want 302 corp_staff_post", startCustomRes.StatusCode, stub.lastStaffProvider)
 	}
 	staffForm := url.Values{"state": {"st2"}, "code": {"cd2"}, "staff_name": {"Ada Operator"}}.Encode()
-	cbCustomReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, adminSrv.URL+transport.StaffAuthPathPrefix+"/corp_staff_post/callback", strings.NewReader(staffForm))
+	cbCustomReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, adminSrv.URL()+transport.StaffAuthPathPrefix+"/corp_staff_post/callback", strings.NewReader(staffForm))
 	cbCustomReq.Header.Set("Content-Type", httpkit.MediaTypeFormURLEncoded)
 	cbCustomReq.Header.Set("Origin", "https://corp-staff.example.test")
 	cbCustomRes, err := noRedirectAdmin.Do(cbCustomReq)
@@ -710,7 +684,7 @@ func TestDynamicSPIStaffRoutesAndFormPostMaxBodyBytes(t *testing.T) {
 
 	// 3. RedirectSpec.MaxBodyBytes natively enforces the 32 KiB cap and returns HTTP 413 on both customer and staff POST callbacks.
 	oversized := "state=st&code=" + strings.Repeat("A", 33<<10)
-	custBigReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, pubSrv.URL+transport.CustomerOAuthPath+"/form_post_customer/callback", strings.NewReader(oversized))
+	custBigReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, pubSrv.URL()+transport.CustomerOAuthPath+"/form_post_customer/callback", strings.NewReader(oversized))
 	custBigReq.Header.Set("Content-Type", httpkit.MediaTypeFormURLEncoded)
 	custBigReq.Header.Set("Origin", "https://cust-form.example.test")
 	custBigRes, err := noRedirectPub.Do(custBigReq)
@@ -722,7 +696,7 @@ func TestDynamicSPIStaffRoutesAndFormPostMaxBodyBytes(t *testing.T) {
 		t.Fatalf("oversized customer POST callback status = %d, want 413", custBigRes.StatusCode)
 	}
 
-	staffBigReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, adminSrv.URL+transport.StaffAuthPathPrefix+"/corp_staff_post/callback", strings.NewReader(oversized))
+	staffBigReq, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, adminSrv.URL()+transport.StaffAuthPathPrefix+"/corp_staff_post/callback", strings.NewReader(oversized))
 	staffBigReq.Header.Set("Content-Type", httpkit.MediaTypeFormURLEncoded)
 	staffBigReq.Header.Set("Origin", "https://corp-staff.example.test")
 	staffBigRes, err := noRedirectAdmin.Do(staffBigReq)

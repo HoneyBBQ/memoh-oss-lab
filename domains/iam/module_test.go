@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -22,12 +21,15 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
 	"github.com/felinics/memoh/v2/kernel/authctx"
+	"github.com/felinics/memoh/v2/kernel/authctx/authctxtest"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/flags"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/jobs"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
+	"github.com/felinics/memoh/v2/kernel/rpckit/rpckittest"
 )
 
 type expectedRule struct {
@@ -37,23 +39,9 @@ type expectedRule struct {
 
 type extraSupportContributor struct{}
 
-type stubSystemReadRunner struct {
-	calls int
-	err   error
-}
-
-type stubAdminGlobalReader struct {
-	db.GlobalReader
-}
-
 type stubModuleProvider struct {
 	name  string
 	plane iamspi.IdentityPlane
-}
-
-func (s *stubSystemReadRunner) WithinSystemRead(_ context.Context, _ func(context.Context, db.GlobalReader) error) error {
-	s.calls++
-	return s.err
 }
 
 func (p stubModuleProvider) Name() string                { return p.name }
@@ -114,23 +102,29 @@ func TestModuleRegistersConnectProceduresFlagsWorkersGUCsAndExtractsErrors(t *te
 	}
 
 	// Mount all 9 symmetric ConnectRPC services across the 3 physical planes.
-	pubReg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
-	adminReg := rpckit.NewRegistrar(commonv1.Plane_PLANE_STAFF)
+	pubSrv := rpckittest.NewEdgeServer(
+		t,
+		mod.RegisterPublic,
+		rpckittest.WithPlane(commonv1.Plane_PLANE_CUSTOMER),
+		rpckittest.WithHeaderAuth("Authorization", map[string]authctx.AuthContext{
+			"Bearer member-only": authctxtest.Customer(uuid.NewV7(), uuid.NewV7(), public.PermissionsForRole(public.RoleMember)...),
+		}),
+	)
+	staffOps := authctxtest.Staff(uuid.NewV7(), public.StaffOps, public.StaffPermissions(public.StaffOps)...)
+	staffOps.SessionID = uuid.NewV7().String()
+	adminSrv := rpckittest.NewEdgeServer(
+		t,
+		mod.RegisterAdmin,
+		rpckittest.WithPlane(commonv1.Plane_PLANE_STAFF),
+		rpckittest.WithHeaderAuth("Authorization", map[string]authctx.AuthContext{
+			"Bearer customer-on-admin": authctxtest.Customer(uuid.NewV7(), uuid.NewV7(), public.PermissionsForRole(public.RoleOwner)...),
+			"Bearer staff-ops":         staffOps,
+		}),
+	)
+	pubReg := pubSrv.Registrar
+	adminReg := adminSrv.Registrar
 	internalReg := rpckit.NewRegistrar(commonv1.Plane_PLANE_INTERNAL)
-	pubRouter := httpkit.NewRouter()
-	adminRouter := httpkit.NewRouter()
-	internalRouter := httpkit.NewRouter()
-
-	mod.RegisterPublic(pubReg, pubRouter)
-	mod.RegisterAdmin(adminReg, adminRouter)
-	mod.RegisterInternal(internalReg, internalRouter)
-
-	if err := pubReg.ValidateAllAnnotated(); err != nil {
-		t.Fatalf("pubReg.ValidateAllAnnotated() failed: %v", err)
-	}
-	if err := adminReg.ValidateAllAnnotated(); err != nil {
-		t.Fatalf("adminReg.ValidateAllAnnotated() failed: %v", err)
-	}
+	mod.RegisterInternal(internalReg, httpkit.NewRouter())
 	if err := internalReg.ValidateAllAnnotated(); err != nil {
 		t.Fatalf("internalReg.ValidateAllAnnotated() failed: %v", err)
 	}
@@ -257,95 +251,32 @@ func TestModuleRegistersConnectProceduresFlagsWorkersGUCsAndExtractsErrors(t *te
 		}
 	}
 
-	pubSrv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(
-		pubRouter,
-		httpkit.DefaultEdgeConfig(),
-		httpkit.AuthenticatorFunc(func(r *http.Request) (authctx.AuthContext, error) {
-			if r.Header.Get("Authorization") == "Bearer member-only" {
-				return authctx.AuthContext{
-					Plane:          authctx.PlaneCustomer,
-					CredentialKind: authctx.CredentialSession,
-					ActorID:        uuid.NewV7(),
-					TeamID:         uuid.NewV7(),
-					Permissions:    public.PermissionsForRole(public.RoleMember),
-				}, nil
-			}
-			return authctx.AuthContext{Plane: authctx.PlaneAnonymous}, nil
-		}),
-		nil,
-	))
-	pubSrv.Start()
-
-	adminSrv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(
-		adminRouter,
-		httpkit.DefaultEdgeConfig(),
-		httpkit.AuthenticatorFunc(func(r *http.Request) (authctx.AuthContext, error) {
-			switch r.Header.Get("Authorization") {
-			case "Bearer customer-on-admin":
-				return authctx.AuthContext{
-					Plane:          authctx.PlaneCustomer,
-					CredentialKind: authctx.CredentialSession,
-					ActorID:        uuid.NewV7(),
-					TeamID:         uuid.NewV7(),
-					Permissions:    public.PermissionsForRole(public.RoleOwner),
-				}, nil
-			case "Bearer staff-ops":
-				return authctx.AuthContext{
-					Plane:          authctx.PlaneStaff,
-					CredentialKind: authctx.CredentialStaffSession,
-					ActorID:        uuid.NewV7(),
-					SessionID:      uuid.NewV7().String(),
-					StaffRole:      public.StaffOps,
-					Permissions:    public.StaffPermissions(public.StaffOps),
-				}, nil
-			default:
-				return authctx.AuthContext{Plane: authctx.PlaneAnonymous}, nil
-			}
-		}),
-		nil,
-	))
-	adminSrv.Start()
-
-	authClient := iamv1connect.NewAuthServiceClient(pubSrv.Client(), pubSrv.URL)
-	teamClient := iamv1connect.NewTeamServiceClient(pubSrv.Client(), pubSrv.URL)
-	adminAccountClient := iamadminv1connect.NewAccountServiceClient(adminSrv.Client(), adminSrv.URL)
+	authClient := iamv1connect.NewAuthServiceClient(pubSrv.Client(), pubSrv.URL())
+	teamClient := iamv1connect.NewTeamServiceClient(pubSrv.Client(), pubSrv.URL())
+	adminAccountClient := iamadminv1connect.NewAccountServiceClient(adminSrv.Client(), adminSrv.URL())
 
 	// Invalid email on public SubmitWaitlist -> CodeInvalidArgument + ErrorDetail iam.invalid_input.
 	_, err := authClient.SubmitWaitlist(t.Context(), connect.NewRequest(&iamv1.SubmitWaitlistRequest{
 		Email:       "not-an-email",
 		DisplayName: "Ada",
 	}))
-	if connect.CodeOf(err) != connect.CodeInvalidArgument {
-		t.Fatalf("invalid email SubmitWaitlist code = %v, want %v", connect.CodeOf(err), connect.CodeInvalidArgument)
-	}
-	if ed, ok := rpckit.ExtractErrorDetail(err); !ok || ed.GetCode() != public.CodeInvalidInput {
-		t.Fatalf("expected ErrorDetail %q, got %+v (ok=%v)", public.CodeInvalidInput, ed, ok)
-	}
+	rpckittest.RequireCode(t, err, connect.CodeInvalidArgument, public.CodeInvalidInput)
 
 	// Valid CreateTeam when kill-switch flag is active -> CodePermissionDenied + ErrorDetail iam.registration_disabled.
 	createReq := connect.NewRequest(&iamv1.CreateTeamRequest{Slug: "ada-team", DisplayName: "Ada Team"})
 	createReq.Header().Set("Authorization", "Bearer member-only")
 	_, err = teamClient.CreateTeam(t.Context(), createReq)
-	if connect.CodeOf(err) != connect.CodePermissionDenied {
-		t.Fatalf("disabled CreateTeam code = %v, want %v", connect.CodeOf(err), connect.CodePermissionDenied)
-	}
-	if ed, ok := rpckit.ExtractErrorDetail(err); !ok || ed.GetCode() != public.CodeRegistrationDisabled {
-		t.Fatalf("expected ErrorDetail %q, got %+v (ok=%v)", public.CodeRegistrationDisabled, ed, ok)
-	}
+	rpckittest.RequireCode(t, err, connect.CodePermissionDenied, public.CodeRegistrationDisabled)
 
 	// Unauthenticated GetCurrentTeam -> CodeUnauthenticated.
 	_, err = teamClient.GetCurrentTeam(t.Context(), connect.NewRequest(&iamv1.GetCurrentTeamRequest{}))
-	if connect.CodeOf(err) != connect.CodeUnauthenticated {
-		t.Fatalf("unauthenticated GetCurrentTeam code = %v, want %v", connect.CodeOf(err), connect.CodeUnauthenticated)
-	}
+	rpckittest.RequireCode(t, err, connect.CodeUnauthenticated, "")
 
 	// MEMBER role calling CreateTeamInvitation -> CodePermissionDenied + required_permission=iam:invitation:manage (P0-12).
 	inviteReq := connect.NewRequest(&iamv1.CreateTeamInvitationRequest{Email: "colleague@example.com", Role: "MEMBER"})
 	inviteReq.Header().Set("Authorization", "Bearer member-only")
 	_, err = teamClient.CreateTeamInvitation(t.Context(), inviteReq)
-	if connect.CodeOf(err) != connect.CodePermissionDenied {
-		t.Fatalf("MEMBER CreateTeamInvitation code = %v, want %v", connect.CodeOf(err), connect.CodePermissionDenied)
-	}
+	rpckittest.RequireCode(t, err, connect.CodePermissionDenied, "")
 	if ed, ok := rpckit.ExtractErrorDetail(err); !ok || ed.GetMetadata()["required_permission"] != string(public.PermInvitationManage) {
 		t.Fatalf("expected required_permission=%s in ErrorDetail, got %+v", public.PermInvitationManage, ed)
 	}
@@ -355,9 +286,7 @@ func TestModuleRegistersConnectProceduresFlagsWorkersGUCsAndExtractsErrors(t *te
 	updateReq := connect.NewRequest(&iamv1.UpdateTeamRequest{DisplayName: &newName})
 	updateReq.Header().Set("Authorization", "Bearer member-only")
 	_, err = teamClient.UpdateTeam(t.Context(), updateReq)
-	if connect.CodeOf(err) != connect.CodePermissionDenied {
-		t.Fatalf("MEMBER UpdateTeam code = %v, want %v", connect.CodeOf(err), connect.CodePermissionDenied)
-	}
+	rpckittest.RequireCode(t, err, connect.CodePermissionDenied, "")
 	if ed, ok := rpckit.ExtractErrorDetail(err); !ok || ed.GetMetadata()["required_permission"] != string(public.PermTeamWrite) {
 		t.Fatalf("expected required_permission=%s in ErrorDetail, got %+v", public.PermTeamWrite, ed)
 	}
@@ -366,15 +295,10 @@ func TestModuleRegistersConnectProceduresFlagsWorkersGUCsAndExtractsErrors(t *te
 	adminReq := connect.NewRequest(&iamadminv1.ListUsersRequest{Limit: 10})
 	adminReq.Header().Set("Authorization", "Bearer customer-on-admin")
 	_, err = adminAccountClient.ListUsers(t.Context(), adminReq)
-	if connect.CodeOf(err) != connect.CodePermissionDenied {
-		t.Fatalf("customer on admin AccountService code = %v, want %v", connect.CodeOf(err), connect.CodePermissionDenied)
-	}
-	if ed, ok := rpckit.ExtractErrorDetail(err); !ok || ed.GetCode() != "auth.staff_only" {
-		t.Fatalf("expected ErrorDetail auth.staff_only, got %+v (ok=%v)", ed, ok)
-	}
+	rpckittest.RequireCode(t, err, connect.CodePermissionDenied, "auth.staff_only")
 
 	// C2: OPS staff MUST be denied 403 (required_permission=staff:governance:write) on all staff governance RPCs.
-	adminStaffClient := iamadminv1connect.NewStaffServiceClient(adminSrv.Client(), adminSrv.URL)
+	adminStaffClient := iamadminv1connect.NewStaffServiceClient(adminSrv.Client(), adminSrv.URL())
 	targetStaffID := public.NewStaffID().String()
 	opsGovCalls := []struct {
 		name string
@@ -407,9 +331,7 @@ func TestModuleRegistersConnectProceduresFlagsWorkersGUCsAndExtractsErrors(t *te
 	}
 	for _, tc := range opsGovCalls {
 		opsErr := tc.call()
-		if connect.CodeOf(opsErr) != connect.CodePermissionDenied {
-			t.Fatalf("C2: OPS %s code = %v, want %v", tc.name, connect.CodeOf(opsErr), connect.CodePermissionDenied)
-		}
+		rpckittest.RequireCode(t, opsErr, connect.CodePermissionDenied, "")
 		if ed, ok := rpckit.ExtractErrorDetail(opsErr); !ok || ed.GetMetadata()["required_permission"] != string(public.PermStaffGovernanceWrite) {
 			t.Fatalf("C2: OPS %s ErrorDetail = %+v, want required_permission=%s", tc.name, ed, public.PermStaffGovernanceWrite)
 		}
@@ -532,15 +454,15 @@ func TestModuleStateMetricsPrefersSystemReaderAndExposesRegisteredAuthMethods(t 
 
 	// 1. State metrics sampler prefers SystemReader over AdminReader.
 	sentinel := errors.New("system-read-invoked")
-	sysReader := &stubSystemReadRunner{err: sentinel}
+	sysReader := &dbtest.FakeSystemReadRunner{InjectError: sentinel}
 	mod := iam.New(iam.DefaultConfig(), iam.Dependencies{
 		SystemReader: sysReader,
-		AdminReader:  stubAdminGlobalReader{},
+		AdminReader:  dbtest.FakeGlobalReader(),
 	})
 	t.Cleanup(func() { _ = mod.Close() })
 
-	if err := mod.SampleMetricsOnce(t.Context()); !errors.Is(err, sentinel) || sysReader.calls != 1 {
-		t.Fatalf("SampleMetricsOnce = %v (sysReader.calls=%d), want sentinel %v and 1 call", err, sysReader.calls, sentinel)
+	if err := mod.SampleMetricsOnce(t.Context()); !errors.Is(err, sentinel) || sysReader.ReadCalls != 1 {
+		t.Fatalf("SampleMetricsOnce = %v (sysReader.ReadCalls=%d), want sentinel %v and 1 call", err, sysReader.ReadCalls, sentinel)
 	}
 
 	// 2. RegisteredOAuthProviders and CustomerAuthMethods reflect open-set SPI customer providers only.

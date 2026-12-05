@@ -6,13 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/cookiejar"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 	"uuid"
@@ -35,6 +33,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
+	"github.com/felinics/memoh/v2/kernel/authctx/authctxtest"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
@@ -44,7 +43,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/jobs"
 	"github.com/felinics/memoh/v2/kernel/jobs/jobstest"
 	"github.com/felinics/memoh/v2/kernel/redis"
-	"github.com/felinics/memoh/v2/kernel/rpckit"
+	"github.com/felinics/memoh/v2/kernel/rpckit/rpckittest"
 )
 
 const staffAuthHeader = "Bearer lifecycle-staff-ops"
@@ -71,10 +70,6 @@ type lifecycleMailRecorder struct {
 	inviteToken   string
 }
 
-type lifecycleAdminAuditor struct {
-	calls atomic.Int32
-}
-
 type spiStats struct {
 	createTeamQueries int
 	transferChecks    int
@@ -90,18 +85,18 @@ type spiProbe struct {
 	deleteChecks      int
 }
 
-func newLifecycleBrowser(t *testing.T, srv *httptest.Server) lifecycleBrowser {
+func newLifecycleBrowser(t *testing.T, srv *rpckittest.EdgeServer) lifecycleBrowser {
 	t.Helper()
-	origin, err := url.Parse(srv.URL)
+	origin, err := url.Parse(srv.URL())
 	okResult(t, err)
 	jar, err := cookiejar.New(nil)
 	okResult(t, err)
 	client := *srv.Client()
 	client.Jar = jar
 	return lifecycleBrowser{
-		auth:    iamv1connect.NewAuthServiceClient(&client, srv.URL),
-		account: iamv1connect.NewAccountServiceClient(&client, srv.URL),
-		team:    iamv1connect.NewTeamServiceClient(&client, srv.URL),
+		auth:    iamv1connect.NewAuthServiceClient(&client, srv.URL()),
+		account: iamv1connect.NewAccountServiceClient(&client, srv.URL()),
+		team:    iamv1connect.NewTeamServiceClient(&client, srv.URL()),
 		origin:  origin,
 	}
 }
@@ -199,11 +194,6 @@ func (m *lifecycleMailRecorder) lastInviteToken() string {
 	return m.inviteToken
 }
 
-func (a *lifecycleAdminAuditor) WithAdminAuditScope(ctx context.Context, _ authctx.AdminAuditInput, fn func(context.Context) error) error {
-	a.calls.Add(1)
-	return fn(ctx)
-}
-
 func (p *spiProbe) middlewares() iamspi.TeamAdmissionMiddlewares {
 	return iamspi.TeamAdmissionMiddlewares{
 		CreateTeam: []iamspi.CreateTeamMiddleware{
@@ -283,7 +273,7 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	mail := &lifecycleMailRecorder{}
 	jobEnq := &jobstest.FakeEnqueuer{}
 	pub := &waitlistEventRecorder{inner: events.NewTxPublisher(jobEnq, events.NewSubscriberRegistry())}
-	auditor := &lifecycleAdminAuditor{}
+	auditor := &authctxtest.FakeAdminAuditor{}
 
 	mod := iam.New(cfg, iam.Dependencies{
 		Pool:         pool,
@@ -304,8 +294,8 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	sessionCookieName := public.SessionCookieName(cfg.SessionCookieName, false)
 	staffID := uuid.NewV4()
 	pubSrv, adminSrv := mountIAMTestServers(t, mod, sessionCookieName, staffID)
-	adminAuth := iamadminv1connect.NewAuthServiceClient(adminSrv.Client(), adminSrv.URL)
-	adminTeam := iamadminv1connect.NewTeamServiceClient(adminSrv.Client(), adminSrv.URL)
+	adminAuth := iamadminv1connect.NewAuthServiceClient(adminSrv.Client(), adminSrv.URL())
+	adminTeam := iamadminv1connect.NewTeamServiceClient(adminSrv.Client(), adminSrv.URL())
 
 	ctx := t.Context()
 	ownerBrowser := newLifecycleBrowser(t, pubSrv)
@@ -327,7 +317,7 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	entry, err := store.New().GetWaitlistEntryByEmail(ctx, pool, email)
 	okResult(t, err)
 	_, decideErr := adminAuth.ApproveWaitlistEntry(ctx, staffReq(&iamadminv1.ApproveWaitlistEntryRequest{EntryId: entry.ID.String()}))
-	assertConnectError(t, decideErr, connect.CodeInvalidArgument, authctx.CodeInvalidAuditReason)
+	rpckittest.RequireCode(t, decideErr, connect.CodeInvalidArgument, authctx.CodeInvalidAuditReason)
 	rejectedResp, err := adminAuth.RejectWaitlistEntry(ctx, staffReq(&iamadminv1.RejectWaitlistEntryRequest{
 		EntryId: entry.ID.String(),
 		Reason:  "Capacity unavailable",
@@ -353,7 +343,7 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	_, openWlErr := ownerBrowser.auth.SubmitWaitlist(ctx, connect.NewRequest(&iamv1.SubmitWaitlistRequest{
 		Email: uuid.NewV4().String() + "@example.test",
 	}))
-	assertConnectError(t, openWlErr, connect.CodeFailedPrecondition, public.CodeAdmissionDenied)
+	rpckittest.RequireCode(t, openWlErr, connect.CodeFailedPrecondition, public.CodeAdmissionDenied)
 	login, firstSessionToken := sendAndVerify(t, ownerBrowser, mail, email, "", sessionCookieName)
 	if login.GetUser().GetEmail() != email || len(login.GetTeams()) != 1 || login.GetTeams()[0].GetMember().GetRole() != string(public.RoleOwner) {
 		t.Fatalf("approved signup did not create an owner and personal team: %+v", login)
@@ -374,7 +364,7 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	}
 	ownerTeamIDStr := mine[0].GetTeam().GetId()
 	_, leaveErr := ownerBrowser.team.LeaveTeam(ctx, teamReq(ownerTeamIDStr, &iamv1.LeaveTeamRequest{}))
-	assertConnectError(t, leaveErr, connect.CodeFailedPrecondition, public.CodeLastOwner)
+	rpckittest.RequireCode(t, leaveErr, connect.CodeFailedPrecondition, public.CodeLastOwner)
 
 	// Switch back to WAITLIST to submit an applicant, then approve via role_admin_rw and verify zero-PII event emission.
 	gate.Replace([]flags.Rule{{Key: public.FlagRegistrationMode, StringValue: new(string(public.AdmissionWaitlist))}})
@@ -391,7 +381,7 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 		EntryId: approvedEntry.ID.String(),
 		Reason:  "Admitted",
 	}))
-	assertConnectError(t, decideErr, connect.CodeInternal, "")
+	rpckittest.RequireCode(t, decideErr, connect.CodeInternal, "")
 	if pub.failedCount() != 1 {
 		t.Fatalf("expected waitlist outbox failure hook to trigger once, got %d", pub.failedCount())
 	}
@@ -436,9 +426,9 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 		t.Fatalf("verified email bypassed closed admission: %+v", inviteRequiredResp.Msg)
 	}
 	_, verifyErr := modeSwitchBrowser.auth.VerifyEmailOTP(ctx, connect.NewRequest(modeSwitchIn))
-	assertConnectError(t, verifyErr, connect.CodeUnauthenticated, public.CodeOTPInvalid)
+	rpckittest.RequireCode(t, verifyErr, connect.CodeUnauthenticated, public.CodeOTPInvalid)
 	_, closedWlErr := modeSwitchBrowser.auth.SubmitWaitlist(ctx, connect.NewRequest(&iamv1.SubmitWaitlistRequest{Email: modeSwitchEmail}))
-	assertConnectError(t, closedWlErr, connect.CodePermissionDenied, public.CodeAdmissionDenied)
+	rpckittest.RequireCode(t, closedWlErr, connect.CodePermissionDenied, public.CodeAdmissionDenied)
 
 	approvedBrowser := newLifecycleBrowser(t, pubSrv)
 	approvedLogin, _ := sendAndVerify(t, approvedBrowser, mail, approvedEmail, "", sessionCookieName)
@@ -472,7 +462,7 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 		t.Fatalf("invited signup did not join exactly the target team: %+v", invitedTeams)
 	}
 	_, delErr := invitedBrowser.team.ScheduleTeamDeletion(ctx, teamReq(ownerTeamIDStr, &iamv1.ScheduleTeamDeletionRequest{}))
-	assertConnectError(t, delErr, connect.CodePermissionDenied, authctx.CodeForbidden)
+	rpckittest.RequireCode(t, delErr, connect.CodePermissionDenied, authctx.CodeForbidden)
 	completeStepUp(t, ownerBrowser, mail)
 	_, transferErr := ownerBrowser.team.TransferTeamOwnership(ctx, teamReq(ownerTeamIDStr, &iamv1.TransferTeamOwnershipRequest{
 		UserId: invitedLogin.GetUser().GetId(),
@@ -482,7 +472,7 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 		t.Fatalf("expected single-tx SPI TransferOwnership middleware to run, got %d", stats.transferChecks)
 	}
 	_, delErr = ownerBrowser.team.ScheduleTeamDeletion(ctx, teamReq(ownerTeamIDStr, &iamv1.ScheduleTeamDeletionRequest{}))
-	assertConnectError(t, delErr, connect.CodePermissionDenied, authctx.CodeForbidden)
+	rpckittest.RequireCode(t, delErr, connect.CodePermissionDenied, authctx.CodeForbidden)
 	completeStepUp(t, invitedBrowser, mail)
 	scheduledResp, err := invitedBrowser.team.ScheduleTeamDeletion(ctx, teamReq(ownerTeamIDStr, &iamv1.ScheduleTeamDeletionRequest{}))
 	okResult(t, err)
@@ -494,7 +484,7 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 		t.Fatalf("unexpected scheduled team deletion state: %+v", scheduled)
 	}
 	_, teamErr := invitedBrowser.team.GetCurrentTeam(ctx, teamReq(ownerTeamIDStr, &iamv1.GetCurrentTeamRequest{}))
-	assertConnectError(t, teamErr, connect.CodePermissionDenied, authctx.CodeTeamRequired)
+	rpckittest.RequireCode(t, teamErr, connect.CodePermissionDenied, authctx.CodeTeamRequired)
 
 	// Admin SuspendTeam on role_admin_rw + GDPR account erasure under FORCE RLS and WithTeamScope:
 	// approvedLogin owns 1 ACTIVE team (approvedTeamID). Create a second team (suspendedTeamID),
@@ -543,7 +533,7 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 
 		// While approvedTeamID is still ACTIVE, DeleteMyAccount must fail with CodeSoleOwnerMustTransferOrDeleteTeam.
 		_, activeDelErr := approvedBrowser.account.DeleteMyAccount(ctx, connect.NewRequest(&iamv1.DeleteMyAccountRequest{}))
-		assertConnectError(t, activeDelErr, connect.CodeFailedPrecondition, public.CodeSoleOwnerMustTransferOrDeleteTeam)
+		rpckittest.RequireCode(t, activeDelErr, connect.CodeFailedPrecondition, public.CodeSoleOwnerMustTransferOrDeleteTeam)
 
 		// Schedule approvedTeamID for deletion; now the user owns only PENDING_DELETION + SUSPENDED teams.
 		schedTeamResp, schedErr := approvedBrowser.team.ScheduleTeamDeletion(ctx, teamReq(approvedTeamIDStr, &iamv1.ScheduleTeamDeletionRequest{}))
@@ -632,7 +622,7 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	})
 	_ = apperrtest.RequireError(t, resolveErr, apperr.KindUnauthenticated, "auth.invalid_token")
 
-	if auditor.calls.Load() == 0 {
+	if auditor.ScopeCalls() == 0 {
 		t.Fatal("expected StaffAuditor to record admin audit scopes")
 	}
 }
@@ -642,25 +632,15 @@ func mountIAMTestServers(
 	mod *iam.Module,
 	sessionCookieName string,
 	staffID uuid.UUID,
-) (*httptest.Server, *httptest.Server) {
+) (*rpckittest.EdgeServer, *rpckittest.EdgeServer) {
 	t.Helper()
 
-	pubReg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
-	pubReg.Use(rpckit.NewAuthInterceptor(pubReg))
-	adminReg := rpckit.NewRegistrar(commonv1.Plane_PLANE_STAFF)
-	adminReg.Use(rpckit.NewAuthInterceptor(adminReg))
-
-	pubRouter := httpkit.NewRouter()
-	adminRouter := httpkit.NewRouter()
-	mod.RegisterPublic(pubReg, pubRouter)
-	mod.RegisterAdmin(adminReg, adminRouter)
-	okResult(t, pubReg.ValidateAllAnnotated())
-	okResult(t, adminReg.ValidateAllAnnotated())
-
-	pubSrv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(
-		pubRouter,
-		httpkit.DefaultEdgeConfig(),
-		httpkit.AuthenticatorFunc(func(r *http.Request) (authctx.AuthContext, error) {
+	pubSrv := rpckittest.NewEdgeServer(
+		t,
+		mod.RegisterPublic,
+		rpckittest.WithPlane(commonv1.Plane_PLANE_CUSTOMER),
+		rpckittest.WithTLS(),
+		rpckittest.WithAuthenticator(httpkit.AuthenticatorFunc(func(r *http.Request) (authctx.AuthContext, error) {
 			cookie, err := r.Cookie(sessionCookieName)
 			if errors.Is(err, http.ErrNoCookie) || strings.TrimSpace(cookie.Value) == "" {
 				return authctx.AuthContext{Plane: authctx.PlaneAnonymous}, nil
@@ -682,31 +662,20 @@ func mountIAMTestServers(
 				TeamID:       teamID,
 				TeamSupplied: teamSupplied,
 			})
-		}),
-		nil,
-	))
-	pubSrv.StartTLS()
+		})),
+	)
 
-	staffSessionID := uuid.NewV7().String()
-	adminSrv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(
-		adminRouter,
-		httpkit.DefaultEdgeConfig(),
-		httpkit.AuthenticatorFunc(func(r *http.Request) (authctx.AuthContext, error) {
-			if r.Header.Get(httpkit.HeaderAuthorization) == staffAuthHeader {
-				return authctx.AuthContext{
-					Plane:          authctx.PlaneStaff,
-					CredentialKind: authctx.CredentialStaffSession,
-					ActorID:        staffID,
-					SessionID:      staffSessionID,
-					StaffRole:      public.StaffOps,
-					Permissions:    []authctx.Permission{authctx.StaffReadOnly, public.PermStaffWrite},
-				}, nil
-			}
-			return authctx.AuthContext{Plane: authctx.PlaneAnonymous}, nil
+	staffAC := authctxtest.Staff(staffID, public.StaffOps, authctx.StaffReadOnly, public.PermStaffWrite)
+	staffAC.SessionID = uuid.NewV7().String()
+	adminSrv := rpckittest.NewEdgeServer(
+		t,
+		mod.RegisterAdmin,
+		rpckittest.WithPlane(commonv1.Plane_PLANE_STAFF),
+		rpckittest.WithTLS(),
+		rpckittest.WithHeaderAuth(httpkit.HeaderAuthorization, map[string]authctx.AuthContext{
+			staffAuthHeader: staffAC,
 		}),
-		nil,
-	))
-	adminSrv.StartTLS()
+	)
 
 	return pubSrv, adminSrv
 }
@@ -716,19 +685,15 @@ func openLifecycleRolePools(t *testing.T) (*db.Pool, *db.Pool, *db.Pool, *db.Poo
 	dsn := os.Getenv("MEMOH_IAM_STORE_TEST_DSN")
 	if dsn == "" {
 		dbtest.RequirePostgres(t)
-		cluster, err := dbtest.StartTemplatePostgres(t.Context(), dbtest.ClusterSpec{
+		cluster := dbtest.StartCluster(t, dbtest.ClusterSpec{
 			Migrate: migrateIAMOSSSchema,
 		})
-		okResult(t, err)
-		t.Cleanup(func() {
-			if closeErr := cluster.Close(context.WithoutCancel(t.Context())); closeErr != nil {
-				t.Errorf("cluster.Close: %v", closeErr)
-			}
-		})
 		testDB := cluster.NewDatabase(t)
-		pools := testDB.OpenRolePools(t)
 		// Single-connection pool on tenant role proves SPI middlewares run on the same tx without pool deadlock.
-		return openLifecyclePool(t, testDB.App, 1), pools.AdminRW, pools.AdminRO, pools.Worker
+		return testDB.OpenRolePool(t, dbtest.RoleAppTenant, 1),
+			testDB.OpenRolePool(t, dbtest.RoleAdminRW, 2),
+			testDB.OpenRolePool(t, dbtest.RoleAdminRO, 2),
+			testDB.OpenRolePool(t, dbtest.RoleWorker, 2)
 	}
 
 	pool := openLifecyclePool(t, dsn, 1)
@@ -749,17 +714,7 @@ func migrateIAMOSSSchema(ctx context.Context, cfg db.MigrateConfig) error {
 	if err := db.MigrateUp(ctx, cfg, migrations.FS, "."); err != nil {
 		return err
 	}
-	poolCfg := db.DefaultPoolConfig()
-	poolCfg.DSN = cfg.DSN
-	poolCfg.MinConns, poolCfg.MaxConns = 0, 2
-	poolCfg.PoolName = "migrator"
-	poolCfg.DisablePoolStats = true
-	migPool, err := db.Open(ctx, poolCfg)
-	if err != nil {
-		return err
-	}
-	defer migPool.Close()
-	return jobs.MigrateSchema(ctx, migPool.RawPool())
+	return jobs.MigrateWithConfig(ctx, cfg)
 }
 
 func openLifecyclePool(t *testing.T, dsn string, maxConns int32) *db.Pool {
@@ -833,20 +788,6 @@ func staffReq[T any](msg *T) *connect.Request[T] {
 	req := connect.NewRequest(msg)
 	req.Header().Set(httpkit.HeaderAuthorization, staffAuthHeader)
 	return req
-}
-
-func assertConnectError(t *testing.T, err error, wantCode connect.Code, wantDetail string) {
-	t.Helper()
-	if connect.CodeOf(err) != wantCode {
-		t.Fatalf("Connect code = %v, want %v: %v", connect.CodeOf(err), wantCode, err)
-	}
-	if wantDetail == "" {
-		return
-	}
-	ed, ok := rpckit.ExtractErrorDetail(err)
-	if !ok || ed.GetCode() != wantDetail {
-		t.Fatalf("RPC error detail = %q (ok=%v), want %q: %v", ed.GetCode(), ok, wantDetail, err)
-	}
 }
 
 func okResult(t *testing.T, err error) {

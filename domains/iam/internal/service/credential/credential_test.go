@@ -2,7 +2,6 @@ package credential_test
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -15,6 +14,7 @@ import (
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
 	"github.com/felinics/memoh/v2/kernel/app"
 	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db"
@@ -235,9 +235,7 @@ func TestCredentialResolutionEnvironmentScopingNegativeCacheAndPagination(t *tes
 		Token: testPAT,
 		Kind:  authctx.CredentialPAT,
 	})
-	if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Kind != apperr.KindUnauthenticated {
-		t.Fatalf("P1-03: expected test PAT to be rejected on live deployment, got %v", err)
-	}
+	_ = apperrtest.RequireKind(t, err, apperr.KindUnauthenticated)
 	if credRepo.resolveHits != hitsBefore {
 		t.Fatal("P1-03: test PAT should fail fast before DB lookup")
 	}
@@ -249,9 +247,7 @@ func TestCredentialResolutionEnvironmentScopingNegativeCacheAndPagination(t *tes
 		Environment: "test",
 		Scopes:      []string{string(authctx.SelfRead)},
 	})
-	if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Kind != apperr.KindInvalidInput {
-		t.Fatalf("P1-03: expected test PAT creation on live deployment to fail, got %v", err)
-	}
+	_ = apperrtest.RequireKind(t, err, apperr.KindInvalidInput)
 
 	// 6. NegativeCache sheds repeat invalid PAT DB lookups.
 	hitsBefore = credRepo.resolveHits
@@ -273,11 +269,7 @@ func TestCredentialResolutionEnvironmentScopingNegativeCacheAndPagination(t *tes
 
 	// 8. Negative limit returns 400 (KindInvalidInput / pagination.invalid_limit) on credential list APIs.
 	_, err = svc.ListPersonalAccessTokens(t.Context(), public.ListPersonalAccessTokensInput{UserID: userID, Limit: -1})
-	if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Kind != apperr.KindInvalidInput || ae.Code != pagination.CodeInvalidLimit {
-		t.Fatalf("ListPersonalAccessTokens(-1) = %v, want InvalidInput/%s", err, pagination.CodeInvalidLimit)
-	}
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
 	_, err = svc.ListTeamAPIKeys(t.Context(), public.ListTeamAPIKeysInput{TeamID: teamID, ActorID: userID, Limit: -1})
-	if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Kind != apperr.KindInvalidInput || ae.Code != pagination.CodeInvalidLimit {
-		t.Fatalf("ListTeamAPIKeys(-1) = %v, want InvalidInput/%s", err, pagination.CodeInvalidLimit)
-	}
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
 }

@@ -3,7 +3,6 @@ package item_test
 import (
 	"context"
 	"encoding/json/v2"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -14,7 +13,9 @@ import (
 	"github.com/felinics/memoh/v2/domains/_template/internal/service/item"
 	"github.com/felinics/memoh/v2/domains/_template/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
+	"github.com/felinics/memoh/v2/kernel/authctx/authctxtest"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/events"
@@ -31,10 +32,6 @@ type fakeItemRepo struct {
 
 type fakeMetricsRecorder struct {
 	createdCount int
-}
-
-type fakeAdminAuditor struct {
-	inputs []authctx.AdminAuditInput
 }
 
 func (f *fakeItemRepo) InsertItem(_ context.Context, _ db.Tx, it public.Item) (public.Item, error) {
@@ -103,15 +100,6 @@ func (f *fakeMetricsRecorder) RecordItemCreated(_ context.Context) {
 	f.createdCount++
 }
 
-func (f *fakeAdminAuditor) WithAdminAuditScope(
-	ctx context.Context,
-	in authctx.AdminAuditInput,
-	fn func(context.Context) error,
-) error {
-	f.inputs = append(f.inputs, in)
-	return fn(ctx)
-}
-
 func unescapeLike(escaped string) string {
 	return strings.NewReplacer(`\\`, `\`, `\%`, `%`, `\_`, `_`).Replace(escaped)
 }
@@ -169,15 +157,15 @@ func TestCreateAndListItems(t *testing.T) {
 		t.Fatalf("expected 1 enqueued job on %s, got %+v", ports.QueueName, enq.Items)
 	}
 
-	if _, dupErr := svc.CreateItem(t.Context(), public.CreateItemInput{
+	_, dupErr := svc.CreateItem(t.Context(), public.CreateItemInput{
 		TeamID:  teamID,
 		ActorID: actorID,
 		Name:    "Second Agent",
-	}); dupErr == nil {
-		t.Fatal("expected MaxItemsPerTeam limit rejection on second CreateItem")
-	} else if ae, ok := errors.AsType[*apperr.Error](dupErr); !ok || ae.Code != public.CodeQuotaExceeded {
-		t.Fatalf("expected %s, got %v", public.CodeQuotaExceeded, dupErr)
-	}
+	})
+	_ = apperrtest.RequireCode(t, dupErr, public.CodeQuotaExceeded)
+
+	_, negLimitErr := svc.ListItems(t.Context(), teamID, -1)
+	_ = apperrtest.RequireError(t, negLimitErr, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
 
 	listed, err := svc.ListItems(t.Context(), teamID, 20)
 	if err != nil {
@@ -204,33 +192,27 @@ func TestHandleItemCreatedTx(t *testing.T) {
 		t.Fatalf("marshal payload: %v", err)
 	}
 
-	if err := svc.HandleItemCreatedTx(t.Context(), dbtest.FakeTx(), events.StoredEvent{
+	if handleErr := svc.HandleItemCreatedTx(t.Context(), dbtest.FakeTx(), events.StoredEvent{
 		ID:      uuid.NewV7(),
 		Type:    public.EventItemCreatedV1,
 		TeamID:  teamID,
 		Payload: payload,
-	}); err != nil {
-		t.Fatalf("HandleItemCreatedTx valid event failed: %v", err)
+	}); handleErr != nil {
+		t.Fatalf("HandleItemCreatedTx valid event failed: %v", handleErr)
 	}
 
-	if err := svc.HandleItemCreatedTx(t.Context(), dbtest.FakeTx(), events.StoredEvent{
+	err = svc.HandleItemCreatedTx(t.Context(), dbtest.FakeTx(), events.StoredEvent{
 		ID:      uuid.NewV7(),
 		Type:    public.EventItemCreatedV1,
 		Payload: []byte("{invalid"),
-	}); err == nil {
-		t.Fatal("expected invalid JSON payload error")
-	} else if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Code != public.CodeInvalidInput {
-		t.Fatalf("expected %s, got %v", public.CodeInvalidInput, err)
-	}
+	})
+	_ = apperrtest.RequireCode(t, err, public.CodeInvalidInput)
 
-	if err := svc.HandleItemCreatedTx(t.Context(), dbtest.FakeTx(), events.StoredEvent{
+	err = svc.HandleItemCreatedTx(t.Context(), dbtest.FakeTx(), events.StoredEvent{
 		ID:   uuid.NewV7(),
 		Type: public.EventItemCreatedV1,
-	}); err == nil {
-		t.Fatal("expected missing team_id error")
-	} else if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Code != public.CodeInvalidInput {
-		t.Fatalf("expected %s, got %v", public.CodeInvalidInput, err)
-	}
+	})
+	_ = apperrtest.RequireCode(t, err, public.CodeInvalidInput)
 }
 
 func TestListAdminItemsPaginationFilteringAndFailClosedAudit(t *testing.T) {
@@ -249,37 +231,31 @@ func TestListAdminItemsPaginationFilteringAndFailClosedAudit(t *testing.T) {
 	}
 
 	unconfigured := item.New(item.Options{}, item.Dependencies{
-		AdminReader: dbtest.FakeSystemReadTx(),
+		AdminReader: dbtest.FakeGlobalReader(),
 		Repo:        repo,
 	})
-	if _, err := unconfigured.ListAdminItems(t.Context(), ports.AdminListItemsInput{
+	_, err := unconfigured.ListAdminItems(t.Context(), ports.AdminListItemsInput{
 		Limit:  10,
 		Reason: "support review",
-	}); err == nil {
-		t.Fatal("expected fail-closed error when StaffAuditor is nil")
-	} else if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Code != public.CodeStoreFailed {
-		t.Fatalf("expected %s, got %v", public.CodeStoreFailed, err)
-	}
+	})
+	_ = apperrtest.RequireCode(t, err, public.CodeStoreFailed)
 
-	auditor := &fakeAdminAuditor{}
+	auditor := &authctxtest.FakeAdminAuditor{}
 	svc := item.New(item.Options{}, item.Dependencies{
-		AdminReader:  dbtest.FakeSystemReadTx(),
+		AdminReader:  dbtest.FakeGlobalReader(),
 		Repo:         repo,
 		StaffAuditor: auditor,
 	})
 
-	// Reject malformed team_id and page_token.
-	if _, err := svc.ListAdminItems(t.Context(), ports.AdminListItemsInput{TeamID: "not-a-uuid", Reason: "audit review"}); err == nil {
-		t.Fatal("expected invalid team_id error")
-	} else if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Code != public.CodeInvalidInput {
-		t.Fatalf("expected %s, got %v", public.CodeInvalidInput, err)
-	}
+	// Reject malformed team_id, page_token, and negative limit.
+	_, err = svc.ListAdminItems(t.Context(), ports.AdminListItemsInput{TeamID: "not-a-uuid", Reason: "audit review"})
+	_ = apperrtest.RequireCode(t, err, public.CodeInvalidInput)
 
-	if _, err := svc.ListAdminItems(t.Context(), ports.AdminListItemsInput{PageToken: "corrupt-token", Reason: "audit review"}); err == nil {
-		t.Fatal("expected invalid page_token error")
-	} else if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Code != pagination.CodeInvalidPageToken {
-		t.Fatalf("expected %s, got %v", pagination.CodeInvalidPageToken, err)
-	}
+	_, err = svc.ListAdminItems(t.Context(), ports.AdminListItemsInput{PageToken: "corrupt-token", Reason: "audit review"})
+	_ = apperrtest.RequireCode(t, err, pagination.CodeInvalidPageToken)
+
+	_, err = svc.ListAdminItems(t.Context(), ports.AdminListItemsInput{Limit: -5, Reason: "audit review"})
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
 
 	// Page 1: filter by teamA + escaped LIKE query + limit=2 (requests limit+1 = 3).
 	page1, err := svc.ListAdminItems(t.Context(), ports.AdminListItemsInput{
@@ -318,7 +294,40 @@ func TestListAdminItemsPaginationFilteringAndFailClosedAudit(t *testing.T) {
 	if len(page2.Items) != 1 || page2.Items[0].Name != "100%_Match Gamma" || page2.NextPageToken != "" {
 		t.Fatalf("unexpected page 2: items=%+v next=%q", page2.Items, page2.NextPageToken)
 	}
-	if len(auditor.inputs) != 2 || auditor.inputs[0].TargetID != teamA.String() || auditor.inputs[0].Reason != "support review" {
-		t.Fatalf("unexpected audit inputs: %+v", auditor.inputs)
+	inputs := auditor.Inputs()
+	if len(inputs) != 2 || inputs[0].TargetID != teamA.String() || inputs[0].Reason != "support review" {
+		t.Fatalf("unexpected audit inputs: %+v", inputs)
+	}
+}
+
+func TestCreateAdminItemUsesAuditedAdminWriter(t *testing.T) {
+	t.Parallel()
+
+	repo := &fakeItemRepo{}
+	adminWriter := dbtest.NewFakeTransactor()
+	auditor := &authctxtest.FakeTxAdminAuditor{RequireReason: true}
+	svc := item.New(item.Options{}, item.Dependencies{
+		AdminWriter:  adminWriter,
+		Repo:         repo,
+		StaffAuditor: auditor,
+	})
+
+	staffCtx := authctxtest.WithStaff(t.Context(), uuid.NewV7(), string(authctx.StaffReadOnly), authctx.StaffReadOnly)
+	teamID := uuid.NewV7()
+	actorID := uuid.NewV7()
+
+	created, err := svc.CreateAdminItem(staffCtx, public.CreateItemInput{
+		TeamID:  teamID,
+		ActorID: actorID,
+		Name:    "Staff Seeded Item",
+	}, "support provisioning")
+	if err != nil {
+		t.Fatalf("CreateAdminItem failed: %v", err)
+	}
+	if created.TeamID != teamID || created.Name != "Staff Seeded Item" {
+		t.Fatalf("unexpected created admin item: %+v", created)
+	}
+	if adminWriter.GlobalCalls != 1 || auditor.TxCalls() != 1 || auditor.CommitCalls() != 1 {
+		t.Fatalf("expected 1 atomic audited write, got global=%d tx=%d commits=%d", adminWriter.GlobalCalls, auditor.TxCalls(), auditor.CommitCalls())
 	}
 }

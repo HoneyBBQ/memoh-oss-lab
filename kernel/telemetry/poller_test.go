@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/felinics/memoh/v2/kernel/telemetry"
@@ -142,7 +141,4 @@ func TestPolledSnapshotSampleOnceErrorDoesNotOverwritePreviousSnapshot(t *testin
 	if err := nilPoller.Run(t.Context(), "nil"); err != nil {
 		t.Fatalf("expected nil poller Run nil error, got %v", err)
 	}
-
-	// Silence unused import if sdktrace isn't directly referenced otherwise.
-	_ = sdktrace.AlwaysSample()
 }

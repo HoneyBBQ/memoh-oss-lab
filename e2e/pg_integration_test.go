@@ -18,7 +18,6 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -39,12 +38,10 @@ import (
 	"github.com/felinics/memoh/v2/kernel/events"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/jobs"
-	"github.com/felinics/memoh/v2/kernel/redis"
-	"github.com/felinics/memoh/v2/kernel/rpckit"
+	"github.com/felinics/memoh/v2/kernel/redis/redistest"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
-
-type allowAllRateLimiter struct{}
 
 type bootstrappedTeam struct {
 	User          iampub.User
@@ -52,28 +49,21 @@ type bootstrappedTeam struct {
 	SessionCookie string
 }
 
-func (allowAllRateLimiter) Allow(_ context.Context, _ string, limit int64, _ time.Duration) (redis.RateLimitResult, error) {
-	return redis.RateLimitResult{Allowed: true, Remaining: limit}, nil
-}
-
 func TestPostgres18ForceRLSOSSCoreAndOTelIntegration(t *testing.T) {
 	ctx := t.Context()
 
 	// Install the tracer provider before wiring the pools, RPC handlers, and workers.
-	memExporter := tracetest.NewInMemoryExporter()
-	tp := sdktrace.NewTracerProvider(
-		sdktrace.WithSyncer(telemetry.NewAllowlistExporter(memExporter)),
+	prov := telemetrytest.NewProviders(t)
+	allowlistTP := sdktrace.NewTracerProvider(
+		sdktrace.WithSyncer(telemetry.NewAllowlistExporter(prov.SpanExporter)),
 		sdktrace.WithSampler(sdktrace.AlwaysSample()),
 	)
-	prevTP := otel.GetTracerProvider()
+	t.Cleanup(func() { _ = allowlistTP.Shutdown(context.WithoutCancel(ctx)) })
+	prov.TracerProvider = allowlistTP
+	prov.InstallGlobal(t)
 	prevProp := otel.GetTextMapPropagator()
-	otel.SetTracerProvider(tp)
 	otel.SetTextMapPropagator(propagation.TraceContext{})
-	t.Cleanup(func() {
-		_ = tp.Shutdown(context.WithoutCancel(ctx))
-		otel.SetTracerProvider(prevTP)
-		otel.SetTextMapPropagator(prevProp)
-	})
+	t.Cleanup(func() { otel.SetTextMapPropagator(prevProp) })
 
 	stack := harness.StartEmpty(t)
 	mainMig := stack.Migrator
@@ -133,7 +123,7 @@ func TestPostgres18ForceRLSOSSCoreAndOTelIntegration(t *testing.T) {
 		AdminRWPool:  adminRWPool,
 		WorkerPool:   workerPool,
 		SystemReader: workerPool,
-		Limiter:      allowAllRateLimiter{},
+		Limiter:      redistest.NewFakeRateLimiter(true),
 		Enqueuer:     enqueuer,
 	}, bootstrap.Extension{
 		RegisterEventSubscribers: func(reg *events.SubscriberRegistry) {
@@ -185,12 +175,7 @@ func TestPostgres18ForceRLSOSSCoreAndOTelIntegration(t *testing.T) {
 		DisplayName: "Duplicate Team",
 	})
 	_, dupErr := pubIAMClient.CreateTeam(ctx, dupReq)
-	if connect.CodeOf(dupErr) != connect.CodeAlreadyExists {
-		t.Fatalf("duplicate slug code = %v, want %v (err=%v)", connect.CodeOf(dupErr), connect.CodeAlreadyExists, dupErr)
-	}
-	if ed, ok := rpckit.ExtractErrorDetail(dupErr); !ok || ed.GetCode() != iampub.CodeTeamSlugTaken {
-		t.Fatalf("expected ErrorDetail %q on duplicate slug, got %+v (ok=%v)", iampub.CodeTeamSlugTaken, ed, ok)
-	}
+	harness.AssertCode(t, dupErr, connect.CodeAlreadyExists, iampub.CodeTeamSlugTaken)
 
 	teamBRes := provisionTeamViaConnectRPC(t, pool, pubSrv.URL, pubIAMClient, "bob@bravo.example.com", "Bob Bravo", "team-bravo", "Bravo Team")
 
@@ -245,7 +230,7 @@ func TestPostgres18ForceRLSOSSCoreAndOTelIntegration(t *testing.T) {
 		teamARes, teamBRes, keyRespA.Msg.GetRawKey(), keyRespB.Msg.GetRawKey(),
 	)
 
-	assertEndToEndOTelSpansAndRiverLinks(t, adminROPool, memExporter, auditTraceIDA, auditTraceIDB)
+	assertEndToEndOTelSpansAndRiverLinks(t, adminROPool, prov, auditTraceIDA, auditTraceIDB)
 
 	// Reapply migrations against existing data to confirm full idempotency.
 	if err := bootstrap.RunMigrations(ctx, mainMig); err != nil {
@@ -610,9 +595,7 @@ func assertAdminROCrossTeamReadAndWriteDenial(
 	staffToken := harness.IssueStaffSession(t, adminRWPool, "readonly-pg@memoh.test", "READONLY")
 
 	// AccountService.ListUsers sees both User A and User B via role_admin_ro.
-	usersReq := connect.NewRequest(&iamadminv1.ListUsersRequest{Limit: 20, Reason: "verify cross-team admin read"})
-	usersReq.Header().Set("Authorization", staffToken)
-	usersResp, err := adminIAMClient.ListUsers(ctx, usersReq)
+	usersResp, err := adminIAMClient.ListUsers(ctx, harness.StaffRequest(staffToken, &iamadminv1.ListUsersRequest{Limit: 20, Reason: "verify cross-team admin read"}))
 	if err != nil {
 		t.Fatalf("AccountService.ListUsers failed: %v", err)
 	}
@@ -653,8 +636,7 @@ func assertRiverDomainEventsDrainCleanly(
 	}
 	defer func() { _ = workerClient.Stop(ctx) }()
 
-	deadline := time.Now().Add(15 * time.Second)
-	for {
+	harness.Eventually(t, "direct domain event deliver drain", func() bool {
 		var fanoutTotal, deliverDone, deliverPending int
 		qErr := workerPool.RawPool().QueryRow(
 			ctx,
@@ -672,26 +654,14 @@ func assertRiverDomainEventsDrainCleanly(
 		if fanoutTotal != 0 {
 			t.Fatalf("expected 0 obsolete kernel.domain_event_fanout jobs, got %d", fanoutTotal)
 		}
-		if deliverDone >= 2 && deliverPending == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for direct domain event deliver drain (deliverDone=%d, deliverPending=%d)", deliverDone, deliverPending)
-		}
-		timer := time.NewTimer(100 * time.Millisecond)
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			timer.Stop()
-			t.Fatalf("context canceled waiting for river_job drain: %v", ctx.Err())
-		}
-	}
+		return deliverDone >= 2 && deliverPending == 0
+	})
 }
 
 func assertEndToEndOTelSpansAndRiverLinks(
 	t *testing.T,
 	adminROPool *db.Pool,
-	memExporter *tracetest.InMemoryExporter,
+	prov *telemetrytest.Providers,
 	traceIDA string,
 	traceIDB string,
 ) {
@@ -721,7 +691,7 @@ func assertEndToEndOTelSpansAndRiverLinks(
 	}
 
 	// Verify exported OTel spans include HTTP edge, ConnectRPC, DB WithinTeamTx, and linked River consumer spans.
-	spans := memExporter.GetSpans()
+	spans := prov.Spans()
 	if len(spans) == 0 {
 		t.Fatal("expected non-empty exported OpenTelemetry spans")
 	}
@@ -932,16 +902,12 @@ func assertStaffOpsLifelineAndInternalAccess(
 	}
 
 	// --- Track C: Staff IAM & Notifications Admin + SUSPENDED Team Lifeline ---
-	getTeamReq := connect.NewRequest(&iamadminv1.GetTeamRequest{TeamId: teamB.Team.ID.String(), Reason: "inspect bravo team"})
-	getTeamReq.Header().Set("Authorization", staffToken)
-	getTeamResp, err := adminIAMClient.GetTeam(ctx, getTeamReq)
+	getTeamResp, err := adminIAMClient.GetTeam(ctx, harness.StaffRequest(staffToken, &iamadminv1.GetTeamRequest{TeamId: teamB.Team.ID.String(), Reason: "inspect bravo team"}))
 	if err != nil || getTeamResp.Msg.GetTeam().GetId() != teamB.Team.ID.String() || len(getTeamResp.Msg.GetMembers()) != 1 {
 		t.Fatalf("TeamService.GetTeam failed: resp=%+v err=%v", getTeamResp, err)
 	}
 
-	suspTeamReq := connect.NewRequest(&iamadminv1.SuspendTeamRequest{TeamId: teamB.Team.ID.String(), Reason: "chargeback hold"})
-	suspTeamReq.Header().Set("Authorization", staffToken)
-	suspTeamResp, err := adminIAMClient.SuspendTeam(ctx, suspTeamReq)
+	suspTeamResp, err := adminIAMClient.SuspendTeam(ctx, harness.StaffRequest(staffToken, &iamadminv1.SuspendTeamRequest{TeamId: teamB.Team.ID.String(), Reason: "chargeback hold"}))
 	if err != nil || suspTeamResp.Msg.GetTeam().GetStatus() != string(iampub.TeamSuspended) {
 		t.Fatalf("TeamService.SuspendTeam failed: resp=%+v err=%v", suspTeamResp, err)
 	}
@@ -958,33 +924,23 @@ func assertStaffOpsLifelineAndInternalAccess(
 		t.Fatalf("expected suspended team API key B to fail ResolveAccess, got %+v err=%v", suspKeyResp, err)
 	}
 
-	unsuspTeamReq := connect.NewRequest(&iamadminv1.UnsuspendTeamRequest{TeamId: teamB.Team.ID.String(), Reason: "chargeback cleared"})
-	unsuspTeamReq.Header().Set("Authorization", staffToken)
-	unsuspTeamResp, err := adminIAMClient.UnsuspendTeam(ctx, unsuspTeamReq)
+	unsuspTeamResp, err := adminIAMClient.UnsuspendTeam(ctx, harness.StaffRequest(staffToken, &iamadminv1.UnsuspendTeamRequest{TeamId: teamB.Team.ID.String(), Reason: "chargeback cleared"}))
 	if err != nil || unsuspTeamResp.Msg.GetTeam().GetStatus() != string(iampub.TeamActive) {
 		t.Fatalf("TeamService.UnsuspendTeam failed: resp=%+v err=%v", unsuspTeamResp, err)
 	}
 
 	// Staff AccountService: SuspendUser, UnsuspendUser, RevokeUserSessions, ListAuthSecurityEvents
-	suspUserReq := connect.NewRequest(&iamadminv1.SuspendUserRequest{UserId: teamB.User.ID.String(), Reason: "phishing lock"})
-	suspUserReq.Header().Set("Authorization", staffToken)
-	suspUserResp, err := adminIAMClient.SuspendUser(ctx, suspUserReq)
+	suspUserResp, err := adminIAMClient.SuspendUser(ctx, harness.StaffRequest(staffToken, &iamadminv1.SuspendUserRequest{UserId: teamB.User.ID.String(), Reason: "phishing lock"}))
 	if err != nil || suspUserResp.Msg.GetUser().GetStatus() != string(iampub.UserSuspended) {
 		t.Fatalf("AccountService.SuspendUser failed: resp=%+v err=%v", suspUserResp, err)
 	}
-	unsuspUserReq := connect.NewRequest(&iamadminv1.UnsuspendUserRequest{UserId: teamB.User.ID.String(), Reason: "phishing cleared"})
-	unsuspUserReq.Header().Set("Authorization", staffToken)
-	if _, unsuspErr := adminIAMClient.UnsuspendUser(ctx, unsuspUserReq); unsuspErr != nil {
+	if _, unsuspErr := adminIAMClient.UnsuspendUser(ctx, harness.StaffRequest(staffToken, &iamadminv1.UnsuspendUserRequest{UserId: teamB.User.ID.String(), Reason: "phishing cleared"})); unsuspErr != nil {
 		t.Fatalf("AccountService.UnsuspendUser failed: %v", unsuspErr)
 	}
-	revSessReq := connect.NewRequest(&iamadminv1.RevokeUserSessionsRequest{UserId: teamB.User.ID.String(), Reason: "routine session wipe"})
-	revSessReq.Header().Set("Authorization", staffToken)
-	if _, revErr := adminIAMClient.RevokeUserSessions(ctx, revSessReq); revErr != nil {
+	if _, revErr := adminIAMClient.RevokeUserSessions(ctx, harness.StaffRequest(staffToken, &iamadminv1.RevokeUserSessionsRequest{UserId: teamB.User.ID.String(), Reason: "routine session wipe"})); revErr != nil {
 		t.Fatalf("AccountService.RevokeUserSessions failed: %v", revErr)
 	}
-	listSecReq := connect.NewRequest(&iamadminv1.ListAuthSecurityEventsRequest{Limit: 20, Reason: "audit security events"})
-	listSecReq.Header().Set("Authorization", staffToken)
-	secResp, err := adminIAMClient.ListAuthSecurityEvents(ctx, listSecReq)
+	secResp, err := adminIAMClient.ListAuthSecurityEvents(ctx, harness.StaffRequest(staffToken, &iamadminv1.ListAuthSecurityEventsRequest{Limit: 20, Reason: "audit security events"}))
 	if err != nil || len(secResp.Msg.GetItems()) < 4 {
 		t.Fatalf("AuthService.ListAuthSecurityEvents failed: resp=%+v err=%v", secResp, err)
 	}
@@ -996,7 +952,7 @@ func assertStaffOpsLifelineAndInternalAccess(
 	}
 
 	// Staff NotificationService: CreateAnnouncement, ListAnnouncements, DisableAnnouncement, ListDeliveries
-	createAnnReq := connect.NewRequest(&notifadminv1.CreateAnnouncementRequest{
+	annResp, err := adminNotifClient.CreateAnnouncement(ctx, harness.StaffRequest(staffToken, &notifadminv1.CreateAnnouncementRequest{
 		Severity: "INFO",
 		Locales: map[string]*notifv1.LocalizedAnnouncementText{
 			"en-US": {Title: "Maintenance", Body: "Scheduled window"},
@@ -1004,29 +960,21 @@ func assertStaffOpsLifelineAndInternalAccess(
 		StartsAt: timestamppb.New(time.Now().UTC().Add(-time.Minute)),
 		EndsAt:   timestamppb.New(time.Now().UTC().Add(time.Hour)),
 		Reason:   "announce maintenance window",
-	})
-	createAnnReq.Header().Set("Authorization", staffToken)
-	annResp, err := adminNotifClient.CreateAnnouncement(ctx, createAnnReq)
+	}))
 	if err != nil {
 		t.Fatalf("CreateAnnouncement failed: %v", err)
 	}
-	disableAnnReq := connect.NewRequest(&notifadminv1.DisableAnnouncementRequest{
+	disableResp, err := adminNotifClient.DisableAnnouncement(ctx, harness.StaffRequest(staffToken, &notifadminv1.DisableAnnouncementRequest{
 		AnnouncementId: annResp.Msg.GetAnnouncement().GetId(),
 		Reason:         "maintenance finished early",
-	})
-	disableAnnReq.Header().Set("Authorization", staffToken)
-	disableResp, err := adminNotifClient.DisableAnnouncement(ctx, disableAnnReq)
+	}))
 	if err != nil || disableResp.Msg.GetAnnouncement().GetEnabled() {
 		t.Fatalf("DisableAnnouncement failed: resp=%+v err=%v", disableResp, err)
 	}
-	listAnnReq := connect.NewRequest(&notifadminv1.ListAnnouncementsRequest{Limit: 10, Reason: "audit announcements"})
-	listAnnReq.Header().Set("Authorization", staffToken)
-	if resp, err := adminNotifClient.ListAnnouncements(ctx, listAnnReq); err != nil || len(resp.Msg.GetItems()) == 0 {
+	if resp, err := adminNotifClient.ListAnnouncements(ctx, harness.StaffRequest(staffToken, &notifadminv1.ListAnnouncementsRequest{Limit: 10, Reason: "audit announcements"})); err != nil || len(resp.Msg.GetItems()) == 0 {
 		t.Fatalf("ListAnnouncements failed: resp=%+v err=%v", resp, err)
 	}
-	listDelivReq := connect.NewRequest(&notifadminv1.ListDeliveriesRequest{Limit: 10, Reason: "audit delivery log"})
-	listDelivReq.Header().Set("Authorization", staffToken)
-	if _, err := adminNotifClient.ListDeliveries(ctx, listDelivReq); err != nil {
+	if _, err := adminNotifClient.ListDeliveries(ctx, harness.StaffRequest(staffToken, &notifadminv1.ListDeliveriesRequest{Limit: 10, Reason: "audit delivery log"})); err != nil {
 		t.Fatalf("ListDeliveries failed: %v", err)
 	}
 }

@@ -2,8 +2,6 @@ package template_test
 
 import (
 	"context"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -18,13 +16,15 @@ import (
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/template/v1/templatev1connect"
 	template "github.com/felinics/memoh/v2/domains/_template"
 	"github.com/felinics/memoh/v2/domains/_template/public"
-	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
+	"github.com/felinics/memoh/v2/kernel/authctx/authctxtest"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/events"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/jobs"
+	"github.com/felinics/memoh/v2/kernel/pagination"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
+	"github.com/felinics/memoh/v2/kernel/rpckit/rpckittest"
 )
 
 func TestModuleContractPlanesAuthPaginationAndLifecycle(t *testing.T) {
@@ -40,22 +40,33 @@ func TestModuleContractPlanesAuthPaginationAndLifecycle(t *testing.T) {
 		t.Fatal("expected non-nil API")
 	}
 
-	pubReg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
-	adminReg := rpckit.NewRegistrar(commonv1.Plane_PLANE_STAFF)
-	pubRouter := httpkit.NewRouter()
-	adminRouter := httpkit.NewRouter()
+	teamID := uuid.NewV7()
+	actorID := uuid.NewV7()
+	staffID := uuid.NewV7()
+	principals := map[string]authctx.AuthContext{
+		"Bearer valid-owner": authctxtest.Customer(actorID, teamID, public.DefaultOwnerPermissions()...),
+		"Bearer valid-staff": authctxtest.Staff(staffID, string(authctx.StaffReadOnly), authctx.StaffReadOnly),
+	}
+
+	pubSrv := rpckittest.NewEdgeServer(
+		t,
+		mod.RegisterPublic,
+		rpckittest.WithPlane(commonv1.Plane_PLANE_CUSTOMER),
+		rpckittest.WithHeaderAuth(httpkit.HeaderAuthorization, principals),
+	)
+	adminSrv := rpckittest.NewEdgeServer(
+		t,
+		mod.RegisterAdmin,
+		rpckittest.WithPlane(commonv1.Plane_PLANE_STAFF),
+		rpckittest.WithHeaderAuth(httpkit.HeaderAuthorization, principals),
+	)
+
 	workerReg := jobs.NewRegistry()
 	subReg := events.NewSubscriberRegistry()
-
-	mod.RegisterPublic(pubReg, pubRouter)
-	mod.RegisterAdmin(adminReg, adminRouter)
 	mod.RegisterWorkers(workerReg)
 	mod.RegisterEventSubscribers(subReg)
 
-	if err := pubReg.ValidateAllAnnotated(); err != nil {
-		t.Fatalf("pubReg.ValidateAllAnnotated() failed: %v", err)
-	}
-	procs := pubReg.Procedures()
+	procs := pubSrv.Registrar.Procedures()
 	if len(procs) != 1 {
 		t.Fatalf("got %d public procedures, want 1", len(procs))
 	}
@@ -67,10 +78,7 @@ func TestModuleContractPlanesAuthPaginationAndLifecycle(t *testing.T) {
 		t.Fatalf("unexpected public procedure metadata: %+v", procs[0])
 	}
 
-	if err := adminReg.ValidateAllAnnotated(); err != nil {
-		t.Fatalf("adminReg.ValidateAllAnnotated() failed: %v", err)
-	}
-	adminProcs := adminReg.Procedures()
+	adminProcs := adminSrv.Registrar.Procedures()
 	if len(adminProcs) != 1 {
 		t.Fatalf("got %d admin procedures, want 1", len(adminProcs))
 	}
@@ -105,117 +113,82 @@ func TestModuleContractPlanesAuthPaginationAndLifecycle(t *testing.T) {
 		t.Fatalf("unexpected RolePermissions: %+v", rolePerms)
 	}
 
-	teamID := uuid.NewV7()
-	actorID := uuid.NewV7()
-	staffID := uuid.NewV7()
-	authn := httpkit.AuthenticatorFunc(func(r *http.Request) (authctx.AuthContext, error) {
-		switch r.Header.Get("Authorization") {
-		case "Bearer valid-owner":
-			return authctx.AuthContext{
-				Plane:       authctx.PlaneCustomer,
-				ActorID:     actorID,
-				TeamID:      teamID,
-				Permissions: public.DefaultOwnerPermissions(),
-			}, nil
-		case "Bearer valid-staff":
-			return authctx.AuthContext{
-				Plane:       authctx.PlaneStaff,
-				ActorID:     staffID,
-				Permissions: []authctx.Permission{authctx.StaffReadOnly},
-			}, nil
-		case "":
-			return authctx.AuthContext{Plane: authctx.PlaneAnonymous}, nil
-		default:
-			return authctx.AuthContext{}, apperr.New(apperr.KindUnauthenticated, "auth.invalid", "invalid token")
-		}
-	})
-
-	srv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(pubRouter, httpkit.DefaultEdgeConfig(), authn, nil))
-	srv.Start()
-	client := templatev1connect.NewTemplateServiceClient(srv.Client(), srv.URL)
+	client := templatev1connect.NewTemplateServiceClient(pubSrv.Client(), pubSrv.URL())
 
 	// Unauthenticated call fails closed with CodeUnauthenticated.
 	_, err := client.GetStatus(t.Context(), connect.NewRequest(&templatev1.GetStatusRequest{}))
-	if connect.CodeOf(err) != connect.CodeUnauthenticated {
-		t.Fatalf("unauthenticated GetStatus code = %v, want %v", connect.CodeOf(err), connect.CodeUnauthenticated)
-	}
+	rpckittest.RequireCode(t, err, connect.CodeUnauthenticated, "")
 
 	// Staff principal is rejected on customer plane with CodePermissionDenied.
 	staffOnPubReq := connect.NewRequest(&templatev1.GetStatusRequest{})
-	staffOnPubReq.Header().Set("Authorization", "Bearer valid-staff")
+	staffOnPubReq.Header().Set(httpkit.HeaderAuthorization, "Bearer valid-staff")
 	_, err = client.GetStatus(t.Context(), staffOnPubReq)
-	if connect.CodeOf(err) != connect.CodePermissionDenied {
-		t.Fatalf("staff GetStatus code = %v, want %v", connect.CodeOf(err), connect.CodePermissionDenied)
-	}
+	rpckittest.RequireCode(t, err, connect.CodePermissionDenied, "")
 
 	// Authorized customer call succeeds and returns active team scope.
 	req := connect.NewRequest(&templatev1.GetStatusRequest{})
-	req.Header().Set("Authorization", "Bearer valid-owner")
-	resp, err := client.GetStatus(t.Context(), req)
-	if err != nil {
-		t.Fatalf("authorized GetStatus failed: %v", err)
-	}
-	if resp.Msg.GetStatus() != "ok" || resp.Msg.GetTeamId() != teamID.String() {
-		t.Fatalf("unexpected GetStatus response: %+v", resp.Msg)
+	req.Header().Set(httpkit.HeaderAuthorization, "Bearer valid-owner")
+	rawResp, err := client.GetStatus(t.Context(), req)
+	resp := rpckittest.Must(t, rawResp, err)
+	if resp.GetStatus() != "ok" || resp.GetTeamId() != teamID.String() {
+		t.Fatalf("unexpected GetStatus response: %+v", resp)
 	}
 
-	adminSrv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(adminRouter, httpkit.DefaultEdgeConfig(), authn, nil))
-	adminSrv.Start()
-	adminClient := templateadminv1connect.NewTemplateServiceClient(adminSrv.Client(), adminSrv.URL)
+	adminClient := templateadminv1connect.NewTemplateServiceClient(adminSrv.Client(), adminSrv.URL())
 
 	// Unauthenticated admin call fails closed with CodeUnauthenticated.
 	_, err = adminClient.ListItems(t.Context(), connect.NewRequest(&templateadminv1.ListItemsRequest{
 		Limit:  10,
 		Reason: "audit check",
 	}))
-	if connect.CodeOf(err) != connect.CodeUnauthenticated {
-		t.Fatalf("unauthenticated ListItems code = %v, want %v", connect.CodeOf(err), connect.CodeUnauthenticated)
-	}
+	rpckittest.RequireCode(t, err, connect.CodeUnauthenticated, "")
 
 	// Customer principal is rejected across planes with CodePermissionDenied.
 	customerAdminReq := connect.NewRequest(&templateadminv1.ListItemsRequest{
 		Limit:  10,
 		Reason: "audit check",
 	})
-	customerAdminReq.Header().Set("Authorization", "Bearer valid-owner")
+	customerAdminReq.Header().Set(httpkit.HeaderAuthorization, "Bearer valid-owner")
 	_, err = adminClient.ListItems(t.Context(), customerAdminReq)
-	if connect.CodeOf(err) != connect.CodePermissionDenied {
-		t.Fatalf("customer ListItems code = %v, want %v", connect.CodeOf(err), connect.CodePermissionDenied)
-	}
+	rpckittest.RequireCode(t, err, connect.CodePermissionDenied, "")
 
-	// Malformed pagination cursor fails closed with CodeInvalidArgument.
+	// Malformed pagination cursor and negative limit fail closed with CodeInvalidArgument.
 	badTokenReq := connect.NewRequest(&templateadminv1.ListItemsRequest{
 		PageToken: "not-valid-base64-cursor",
 		Reason:    "audit check",
 	})
-	badTokenReq.Header().Set("Authorization", "Bearer valid-staff")
+	badTokenReq.Header().Set(httpkit.HeaderAuthorization, "Bearer valid-staff")
 	_, err = adminClient.ListItems(t.Context(), badTokenReq)
-	if connect.CodeOf(err) != connect.CodeInvalidArgument {
-		t.Fatalf("bad page_token ListItems code = %v, want %v", connect.CodeOf(err), connect.CodeInvalidArgument)
-	}
+	rpckittest.RequireCode(t, err, connect.CodeInvalidArgument, pagination.CodeInvalidPageToken)
+
+	negLimitReq := connect.NewRequest(&templateadminv1.ListItemsRequest{
+		Limit:  -1,
+		Reason: "audit check",
+	})
+	negLimitReq.Header().Set(httpkit.HeaderAuthorization, "Bearer valid-staff")
+	_, err = adminClient.ListItems(t.Context(), negLimitReq)
+	rpckittest.RequireCode(t, err, connect.CodeInvalidArgument, pagination.CodeInvalidLimit)
 
 	// Missing audit reason fails closed via StaffAuditor when AdminReader is configured.
 	auditedMod := template.New(cfg, template.Dependencies{
-		AdminReader:  dbtest.FakeSystemReadTx(),
+		AdminReader:  dbtest.FakeGlobalReader(),
 		AdminWriter:  dbtest.NewFakeTransactor(),
+		SystemReader: &dbtest.FakeSystemReadRunner{},
 		StaffAuditor: authctx.NewDefaultAdminAuditor(),
 	})
-	auditedAdminReg := rpckit.NewRegistrar(commonv1.Plane_PLANE_STAFF)
-	auditedAdminRouter := httpkit.NewRouter()
-	auditedMod.RegisterAdmin(auditedAdminReg, auditedAdminRouter)
-	auditedAdminSrv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(auditedAdminRouter, httpkit.DefaultEdgeConfig(), authn, nil))
-	auditedAdminSrv.Start()
 	t.Cleanup(func() { _ = auditedMod.Close() })
-	auditedAdminClient := templateadminv1connect.NewTemplateServiceClient(auditedAdminSrv.Client(), auditedAdminSrv.URL)
+	auditedAdminSrv := rpckittest.NewEdgeServer(
+		t,
+		auditedMod.RegisterAdmin,
+		rpckittest.WithPlane(commonv1.Plane_PLANE_STAFF),
+		rpckittest.WithHeaderAuth(httpkit.HeaderAuthorization, principals),
+	)
+	auditedAdminClient := templateadminv1connect.NewTemplateServiceClient(auditedAdminSrv.Client(), auditedAdminSrv.URL())
 
-	noReasonReq := connect.NewRequest(&templateadminv1.ListItemsRequest{
-		Limit: 10,
-	})
-	noReasonReq.Header().Set("Authorization", "Bearer valid-staff")
+	noReasonReq := connect.NewRequest(&templateadminv1.ListItemsRequest{Limit: 10})
+	noReasonReq.Header().Set(httpkit.HeaderAuthorization, "Bearer valid-staff")
 	_, err = auditedAdminClient.ListItems(t.Context(), noReasonReq)
-	if connect.CodeOf(err) != connect.CodeInvalidArgument {
-		t.Fatalf("missing reason ListItems code = %v, want %v", connect.CodeOf(err), connect.CodeInvalidArgument)
-	}
+	rpckittest.RequireCode(t, err, connect.CodeInvalidArgument, authctx.CodeInvalidAuditReason)
 
 	// Staff principal succeeds on memoh.template.admin.v1.TemplateService.ListItems with filter & pagination fields.
 	staffReq := connect.NewRequest(&templateadminv1.ListItemsRequest{
@@ -224,13 +197,11 @@ func TestModuleContractPlanesAuthPaginationAndLifecycle(t *testing.T) {
 		Limit:  10,
 		Reason: "audit check",
 	})
-	staffReq.Header().Set("Authorization", "Bearer valid-staff")
-	adminResp, err := adminClient.ListItems(t.Context(), staffReq)
-	if err != nil {
-		t.Fatalf("authorized staff ListItems failed: %v", err)
-	}
-	if len(adminResp.Msg.GetItems()) != 0 || adminResp.Msg.GetNextPageToken() != "" {
-		t.Fatalf("unexpected admin ListItems response: %+v", adminResp.Msg)
+	staffReq.Header().Set(httpkit.HeaderAuthorization, "Bearer valid-staff")
+	rawAdminResp, err := adminClient.ListItems(t.Context(), staffReq)
+	adminResp := rpckittest.Must(t, rawAdminResp, err)
+	if len(adminResp.GetItems()) != 0 || adminResp.GetNextPageToken() != "" {
+		t.Fatalf("unexpected admin ListItems response: %+v", adminResp)
 	}
 
 	// Lifecycle hooks: RunMetrics exits cleanly on canceled ctx and Close is idempotent.

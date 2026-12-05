@@ -18,6 +18,7 @@ import (
 	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
+	"github.com/felinics/memoh/v2/kernel/rpckit/rpckittest"
 )
 
 func TestServiceRegistrarRegisteredServicesSortedAndDeduplicated(t *testing.T) {
@@ -31,26 +32,24 @@ func TestServiceRegistrarRegisteredServicesSortedAndDeduplicated(t *testing.T) {
 	router := httpkit.NewRouter()
 	reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
 
-	zebraSD := buildTestServiceDescriptor(
-		t,
-		"reflectdemo.v1",
-		"ZebraService",
-		&commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
-		[]methodSpec{{
-			name: "Ping",
-			rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
+	zebraSD := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+		Package: "reflectdemo.v1",
+		Name:    "ZebraService",
+		Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
+		Methods: []rpckittest.MethodSpec{{
+			Name: "Ping",
+			Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
 		}},
-	)
-	alphaSD := buildTestServiceDescriptor(
-		t,
-		"reflectdemo.v1",
-		"AlphaService",
-		&commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
-		[]methodSpec{{
-			name: "Ping",
-			rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
+	})
+	alphaSD := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+		Package: "reflectdemo.v1",
+		Name:    "AlphaService",
+		Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
+		Methods: []rpckittest.MethodSpec{{
+			Name: "Ping",
+			Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
 		}},
-	)
+	})
 
 	mountDummyUnary := func(sd protoreflect.ServiceDescriptor) {
 		proc := "/" + string(sd.FullName()) + "/Ping"
@@ -96,16 +95,15 @@ func TestMountReflectionDisabledReturns404(t *testing.T) {
 
 	router := httpkit.NewRouter()
 	reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
-	sd := buildTestServiceDescriptor(
-		t,
-		"reflectdemo.v1",
-		"DefaultOffService",
-		&commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
-		[]methodSpec{{
-			name: "Ping",
-			rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
+	sd := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+		Package: "reflectdemo.v1",
+		Name:    "DefaultOffService",
+		Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
+		Methods: []rpckittest.MethodSpec{{
+			Name: "Ping",
+			Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
 		}},
-	)
+	})
 	reg.MountRouter(router, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
 		return "/reflectdemo.v1.DefaultOffService/", connect.NewUnaryHandler(
 			"/reflectdemo.v1.DefaultOffService/Ping",
@@ -147,16 +145,15 @@ func TestServiceRegistrarMountReflectionServesV1AndV1Alpha(t *testing.T) {
 	reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
 
 	for _, svcName := range []string{"ZebraService", "AlphaService"} {
-		sd := buildTestServiceDescriptor(
-			t,
-			"reflectdemo.v1",
-			svcName,
-			&commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
-			[]methodSpec{{
-				name: "Ping",
-				rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
+		sd := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+			Package: "reflectdemo.v1",
+			Name:    svcName,
+			Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
+			Methods: []rpckittest.MethodSpec{{
+				Name: "Ping",
+				Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
 			}},
-		)
+		})
 		prefix := "/" + string(sd.FullName()) + "/"
 		proc := prefix + "Ping"
 		reg.MountRouter(router, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {

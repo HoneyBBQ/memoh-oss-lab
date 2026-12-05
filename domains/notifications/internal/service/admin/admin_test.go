@@ -19,21 +19,13 @@ import (
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
+	"github.com/felinics/memoh/v2/kernel/authctx/authctxtest"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/i18n"
 	"github.com/felinics/memoh/v2/kernel/jobs"
 	"github.com/felinics/memoh/v2/kernel/pagination"
 )
-
-var (
-	_ authctx.TxAdminAuditor = (*fakeTxAdminAuditor)(nil)
-	_ authctx.TxAdminAuditor = (*failingAtomicAuditor)(nil)
-)
-
-type recordingTx struct {
-	calls int
-}
 
 type fakeBannerInvalidator struct {
 	count int
@@ -60,48 +52,14 @@ type fakeAdminUsers struct {
 	byID map[iampub.UserID]iampub.User
 }
 
-type recordingAuditor struct {
-	inputs []authctx.AdminAuditInput
-}
-
-type fakeTxAdminAuditor struct {
-	withScopeCalls int
-	txRecords      []authctx.AdminAuditInput
-	failRecords    []authctx.AdminAuditInput
-	failCauses     []error
-	failTxErr      error
-}
-
-type rollbackRecordingTx struct {
-	store     *fakeAdminStore
-	calls     int
-	commits   int
-	rollbacks int
-}
-
 type recordingMetrics struct {
 	ports.NopMetricsRecorder
 	suppressionEvents int
 }
 
-type failingAtomicAuditor struct {
-	err          error
-	calls        int
-	failureCalls int
-}
-
 type fakeTxBatchDispatcher struct {
 	fakeBatchDispatcher
 	txBatches [][]jobs.BatchItem
-}
-
-func (r *recordingTx) WithinGlobalTx(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalTx) error) error {
-	r.calls++
-	return fn(ctx, dbtest.FakeGlobalTx())
-}
-
-func (r *recordingTx) WithinGlobalRead(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalReader) error) error {
-	return fn(ctx, dbtest.FakeGlobalReader())
 }
 
 func (f *fakeBannerInvalidator) InvalidateBannerCache() { f.count++ }
@@ -189,10 +147,7 @@ func (f *fakeAdminStore) DeleteSuppression(_ context.Context, _ db.GlobalExec, h
 
 func staffCtx(t *testing.T) context.Context {
 	t.Helper()
-	return authctx.WithContext(t.Context(), authctx.AuthContext{
-		Plane:   authctx.PlaneStaff,
-		ActorID: uuid.NewV7(),
-	})
+	return authctxtest.WithStaff(t.Context(), uuid.Nil(), "")
 }
 
 func TestAdminWriteUsesAdminWriterAndInvalidatesBannerCache(t *testing.T) {
@@ -200,13 +155,13 @@ func TestAdminWriteUsesAdminWriterAndInvalidatesBannerCache(t *testing.T) {
 
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	st := &fakeAdminStore{}
-	adminTx := &recordingTx{}
+	adminTx := &dbtest.FakeGlobalTransactor{}
 	invalidator := &fakeBannerInvalidator{}
 
 	svc := admin.New(admin.Options{
 		SuppressionPepper: []byte("0123456789abcdef0123456789abcdef"),
 	}, admin.Dependencies{
-		AdminRead:         db.GlobalTx{},
+		AdminRead:         dbtest.FakeGlobalReader(),
 		AdminWrite:        adminTx,
 		Store:             st,
 		StaffAuditor:      authctx.NewDefaultAdminAuditor(),
@@ -228,8 +183,8 @@ func TestAdminWriteUsesAdminWriterAndInvalidatesBannerCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAnnouncement: %v", err)
 	}
-	if adminTx.calls != 1 {
-		t.Fatalf("expected AdminWrite tx (calls=%d)", adminTx.calls)
+	if adminTx.GlobalCalls != 1 {
+		t.Fatalf("expected AdminWrite tx (calls=%d)", adminTx.GlobalCalls)
 	}
 	if invalidator.count != 1 {
 		t.Fatalf("expected banner cache invalidation, got %d", invalidator.count)
@@ -238,8 +193,8 @@ func TestAdminWriteUsesAdminWriterAndInvalidatesBannerCache(t *testing.T) {
 	if _, err := svc.DisableAnnouncement(staffCtx(t), created.ID, "maintenance finished early"); err != nil {
 		t.Fatalf("DisableAnnouncement: %v", err)
 	}
-	if adminTx.calls != 2 || invalidator.count != 2 {
-		t.Fatalf("expected AdminWrite+invalidation on DisableAnnouncement: tx=%d inv=%d", adminTx.calls, invalidator.count)
+	if adminTx.GlobalCalls != 2 || invalidator.count != 2 {
+		t.Fatalf("expected AdminWrite+invalidation on DisableAnnouncement: tx=%d inv=%d", adminTx.GlobalCalls, invalidator.count)
 	}
 }
 
@@ -264,7 +219,7 @@ func TestAdminPaginatedListsAndTimeKeySuppressionCursor(t *testing.T) {
 	}
 
 	svc := admin.New(admin.Options{SuppressionPepper: pepper}, admin.Dependencies{
-		AdminRead:     db.GlobalTx{},
+		AdminRead:     dbtest.FakeGlobalReader(),
 		Store:         st,
 		StaffAuditor:  authctx.NewDefaultAdminAuditor(),
 		LocaleMatcher: i18n.DefaultMatcher(),
@@ -368,7 +323,7 @@ func TestListAnnouncementsLifecycleFiltersExcludeDisabledFromActiveAndSupportDis
 		announcements: []public.Announcement{activeEnabled, activeDisabled, scheduledEnabled, scheduledDisabled, expiredEnabled},
 	}
 	svc := admin.New(admin.Options{}, admin.Dependencies{
-		AdminRead:     db.GlobalTx{},
+		AdminRead:     dbtest.FakeGlobalReader(),
 		Store:         st,
 		StaffAuditor:  authctx.NewDefaultAdminAuditor(),
 		LocaleMatcher: i18n.DefaultMatcher(),
@@ -424,14 +379,6 @@ func (u *fakeAdminUsers) ListUsersByIDsGlobal(_ context.Context, ids []iampub.Us
 	return out, nil
 }
 
-func (a *recordingAuditor) WithAdminAuditScope(ctx context.Context, in authctx.AdminAuditInput, fn func(context.Context) error) error {
-	if strings.TrimSpace(in.Reason) == "" {
-		return apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "audit reason required")
-	}
-	a.inputs = append(a.inputs, in)
-	return fn(ctx)
-}
-
 func TestSendOperationalNoticeValidationResolutionBatchAndAudit(t *testing.T) {
 	t.Parallel()
 
@@ -444,7 +391,7 @@ func TestSendOperationalNoticeValidationResolutionBatchAndAudit(t *testing.T) {
 	}
 	pepper := []byte("0123456789abcdef0123456789abcdef")
 	disp := &fakeBatchDispatcher{}
-	auditor := &recordingAuditor{}
+	auditor := &authctxtest.FakeAdminAuditor{RequireReason: true}
 	activeUserID := uuid.NewV7()
 	deletedUserID := uuid.NewV7()
 	missingUserID := uuid.NewV7()
@@ -505,8 +452,9 @@ func TestSendOperationalNoticeValidationResolutionBatchAndAudit(t *testing.T) {
 	if !ok || payload.TemplateID() != public.TemplateOperationalNoticeV1 || payload.Title != "Scheduled Upgrade" || payload.ActionPath != "/status" {
 		t.Fatalf("unexpected operational notice payload: %+v", msgAlice.Payload)
 	}
-	if len(auditor.inputs) != 1 || auditor.inputs[0].Action != "notifications.operational_notice.send" || auditor.inputs[0].TargetID != "chg-2026-1204-upgrade" {
-		t.Fatalf("unexpected audit scope: %+v", auditor.inputs)
+	auditInputs := auditor.Inputs()
+	if len(auditInputs) != 1 || auditInputs[0].Action != "notifications.operational_notice.send" || auditInputs[0].TargetID != "chg-2026-1204-upgrade" {
+		t.Fatalf("unexpected audit scope: %+v", auditInputs)
 	}
 
 	// Reject > 100 recipients.
@@ -574,65 +522,8 @@ func TestSendOperationalNoticeValidationResolutionBatchAndAudit(t *testing.T) {
 	_ = apperrtest.RequireError(t, err, apperr.KindPrecondition, public.CodePreconditionFailed)
 }
 
-func (f *fakeTxAdminAuditor) WithAdminAuditScope(ctx context.Context, _ authctx.AdminAuditInput, fn func(context.Context) error) error {
-	f.withScopeCalls++
-	return fn(ctx)
-}
-
-func (f *fakeTxAdminAuditor) RecordStaffAuditGlobalTx(_ context.Context, _ db.GlobalTx, in authctx.AdminAuditInput) (authctx.AdminAuditReceipt, error) {
-	f.txRecords = append(f.txRecords, in)
-	if f.failTxErr != nil {
-		return authctx.AdminAuditReceipt{}, f.failTxErr
-	}
-	return authctx.AdminAuditReceipt{
-		EventID:    uuid.NewV7(),
-		Action:     in.Action,
-		OccurredAt: time.Now().UTC(),
-		Durable:    true,
-	}, nil
-}
-
-func (f *fakeTxAdminAuditor) RecordStaffAuditFailureBestEffort(_ context.Context, in authctx.AdminAuditInput, cause error) {
-	f.failRecords = append(f.failRecords, in)
-	f.failCauses = append(f.failCauses, cause)
-}
-
-func (r *rollbackRecordingTx) WithinGlobalRead(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalReader) error) error {
-	return fn(ctx, dbtest.FakeGlobalReader())
-}
-
-func (r *rollbackRecordingTx) WithinGlobalTx(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalTx) error) error {
-	r.calls++
-	annSnap := slices.Clone(r.store.announcements)
-	supSnap := slices.Clone(r.store.suppressions)
-	if err := fn(ctx, dbtest.FakeGlobalTx()); err != nil {
-		r.rollbacks++
-		r.store.announcements = annSnap
-		r.store.suppressions = supSnap
-		return err
-	}
-	r.commits++
-	return nil
-}
-
 func (m *recordingMetrics) RecordSuppression(_ context.Context, _, _ string) {
 	m.suppressionEvents++
-}
-
-func (a *failingAtomicAuditor) WithAdminAuditScope(ctx context.Context, _ authctx.AdminAuditInput, fn func(context.Context) error) error {
-	return fn(ctx)
-}
-
-func (a *failingAtomicAuditor) RecordStaffAuditGlobalTx(_ context.Context, _ db.GlobalTx, _ authctx.AdminAuditInput) (authctx.AdminAuditReceipt, error) {
-	a.calls++
-	if a.err != nil {
-		return authctx.AdminAuditReceipt{}, a.err
-	}
-	return authctx.AdminAuditReceipt{EventID: uuid.NewV7(), Durable: true}, nil
-}
-
-func (a *failingAtomicAuditor) RecordStaffAuditFailureBestEffort(_ context.Context, _ authctx.AdminAuditInput, _ error) {
-	a.failureCalls++
 }
 
 func (f *fakeTxBatchDispatcher) EnqueuePreparedDefaultBatchTx(_ context.Context, _ db.WriteTx, items []jobs.BatchItem) error {
@@ -651,8 +542,20 @@ func TestAdminMutationsUseAtomicWithinAuditedGlobalTxAndRollbackOnAuditFailure(t
 			{RecipientHMAC: supHMAC, Reason: public.SuppressionHardBounce, CreatedAt: now},
 		},
 	}
-	tx := &rollbackRecordingTx{store: st}
-	txAud := &fakeTxAdminAuditor{}
+	var annSnap []public.Announcement
+	var supSnap []public.SuppressionRecord
+	tx := &dbtest.FakeGlobalTransactor{
+		OnBeforeGlobalTx: func(context.Context, *db.TxOptions) error {
+			annSnap = slices.Clone(st.announcements)
+			supSnap = slices.Clone(st.suppressions)
+			return nil
+		},
+		OnGlobalRollback: func(context.Context, error) {
+			st.announcements = annSnap
+			st.suppressions = supSnap
+		},
+	}
+	txAud := &authctxtest.FakeTxAdminAuditor{}
 	invalidator := &fakeBannerInvalidator{}
 	metricsRec := &recordingMetrics{}
 	disp := &fakeBatchDispatcher{}
@@ -710,8 +613,8 @@ func TestAdminMutationsUseAtomicWithinAuditedGlobalTxAndRollbackOnAuditFailure(t
 		t.Fatalf("DeleteSuppression = (%v, %v), want (true, nil)", deleted, err)
 	}
 
-	if txAud.withScopeCalls != 0 {
-		t.Fatalf("DB mutations must not call WithAdminAuditScope, got %d", txAud.withScopeCalls)
+	if txAud.ScopeCalls() != 0 {
+		t.Fatalf("DB mutations must not call WithAdminAuditScope, got %d", txAud.ScopeCalls())
 	}
 	wantActions := []string{
 		"notifications.announcement.create",
@@ -719,17 +622,18 @@ func TestAdminMutationsUseAtomicWithinAuditedGlobalTxAndRollbackOnAuditFailure(t
 		"notifications.announcement.disable",
 		"notifications.suppression.delete",
 	}
-	if len(txAud.txRecords) != len(wantActions) {
-		t.Fatalf("txRecords len = %d, want %d (%+v)", len(txAud.txRecords), len(wantActions), txAud.txRecords)
+	txRecords := txAud.TxInputs()
+	if len(txRecords) != len(wantActions) {
+		t.Fatalf("txRecords len = %d, want %d (%+v)", len(txRecords), len(wantActions), txRecords)
 	}
 	for i, wantAction := range wantActions {
-		if txAud.txRecords[i].Action != wantAction {
-			t.Fatalf("txRecords[%d].Action = %q, want %q", i, txAud.txRecords[i].Action, wantAction)
+		if txRecords[i].Action != wantAction {
+			t.Fatalf("txRecords[%d].Action = %q, want %q", i, txRecords[i].Action, wantAction)
 		}
 	}
-	if tx.commits != 4 || tx.rollbacks != 0 || invalidator.count != 3 || metricsRec.suppressionEvents != 1 {
+	if tx.Committed != 4 || tx.RolledBack != 0 || invalidator.count != 3 || metricsRec.suppressionEvents != 1 {
 		t.Fatalf("unexpected commit/side-effect counts: commits=%d rollbacks=%d inv=%d supMetrics=%d",
-			tx.commits, tx.rollbacks, invalidator.count, metricsRec.suppressionEvents)
+			tx.Committed, tx.RolledBack, invalidator.count, metricsRec.suppressionEvents)
 	}
 
 	// 2. When same-tx audit persistence fails, every mutation rolls back cleanly and skips post-commit side effects.
@@ -737,7 +641,7 @@ func TestAdminMutationsUseAtomicWithinAuditedGlobalTxAndRollbackOnAuditFailure(t
 		{RecipientHMAC: supHMAC, Reason: public.SuppressionHardBounce, CreatedAt: now},
 	}
 	auditFailErr := errors.New("audit insert failed")
-	txAud.failTxErr = auditFailErr
+	txAud.TxErr = auditFailErr
 
 	if _, err := svc.CreateAnnouncement(ctx, public.CreateAnnouncementInput{
 		StaffActorID: staffActor,
@@ -782,21 +686,22 @@ func TestAdminMutationsUseAtomicWithinAuditedGlobalTxAndRollbackOnAuditFailure(t
 	if len(st.suppressions) != 1 {
 		t.Fatalf("expected DeleteSuppression rollback to preserve suppression row, got %d", len(st.suppressions))
 	}
-	if tx.rollbacks != 4 || invalidator.count != 3 || metricsRec.suppressionEvents != 1 || len(txAud.failRecords) != 0 {
+	if tx.RolledBack != 4 || invalidator.count != 3 || metricsRec.suppressionEvents != 1 || txAud.FailureCalls() != 0 {
 		t.Fatalf("audit failure rollback violated invariants: rollbacks=%d inv=%d supMetrics=%d failRecords=%d",
-			tx.rollbacks, invalidator.count, metricsRec.suppressionEvents, len(txAud.failRecords))
+			tx.RolledBack, invalidator.count, metricsRec.suppressionEvents, txAud.FailureCalls())
 	}
 
 	// 3. When the store write itself fails inside the tx, RecordStaffAuditGlobalTx is skipped and failure audit fires best-effort.
-	txAud.failTxErr = nil
-	txRecordsBeforeStoreErr := len(txAud.txRecords)
+	txAud.TxErr = nil
+	txRecordsBeforeStoreErr := txAud.TxCalls()
 	st.writeErr = errors.New("db write error")
 	if _, err := svc.DisableAnnouncement(ctx, created.ID, "CHG-3001 db write failure"); !errors.Is(err, st.writeErr) {
 		t.Fatalf("expected store error %v, got %v", st.writeErr, err)
 	}
-	if len(txAud.txRecords) != txRecordsBeforeStoreErr || len(txAud.failRecords) != 1 || txAud.failRecords[0].Action != "notifications.announcement.disable" {
+	failRecords := txAud.FailureInputs()
+	if txAud.TxCalls() != txRecordsBeforeStoreErr || len(failRecords) != 1 || failRecords[0].Action != "notifications.announcement.disable" {
 		t.Fatalf("expected best-effort failure audit without tx audit record, got txDelta=%d failRecords=%+v",
-			len(txAud.txRecords)-txRecordsBeforeStoreErr, txAud.failRecords)
+			txAud.TxCalls()-txRecordsBeforeStoreErr, failRecords)
 	}
 	st.writeErr = nil
 
@@ -811,8 +716,8 @@ func TestAdminMutationsUseAtomicWithinAuditedGlobalTxAndRollbackOnAuditFailure(t
 	}); err != nil {
 		t.Fatalf("SendOperationalNotice: %v", err)
 	}
-	if txAud.withScopeCalls != 1 {
-		t.Fatalf("expected SendOperationalNotice fallback to use WithAdminAuditScope (1 call), got %d", txAud.withScopeCalls)
+	if txAud.ScopeCalls() != 1 {
+		t.Fatalf("expected SendOperationalNotice fallback to use WithAdminAuditScope (1 call), got %d", txAud.ScopeCalls())
 	}
 }
 
@@ -822,9 +727,9 @@ func TestSendOperationalNoticeUsesAtomicAuditedGlobalTxWhenTxDispatcherAvailable
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	auditErr := errors.New("audit insert failed")
 	st := &fakeAdminStore{}
-	adminTx := &recordingTx{}
+	adminTx := &dbtest.FakeGlobalTransactor{}
 	invalidator := &fakeBannerInvalidator{}
-	auditor := &failingAtomicAuditor{err: auditErr}
+	auditor := &authctxtest.FakeTxAdminAuditor{TxErr: auditErr}
 	disp := &fakeTxBatchDispatcher{}
 
 	svc := admin.New(admin.Options{
@@ -854,8 +759,8 @@ func TestSendOperationalNoticeUsesAtomicAuditedGlobalTxWhenTxDispatcherAvailable
 	if len(disp.txBatches) != 1 || len(disp.txBatches[0]) != 1 {
 		t.Fatalf("expected SendOperationalNotice to enqueue inside atomic GlobalTx, got txBatches=%d legacyBatches=%d", len(disp.txBatches), len(disp.batches))
 	}
-	if auditor.calls != 1 || adminTx.calls != 1 {
-		t.Fatalf("expected 1 atomic audited global tx, got auditor.calls=%d adminTx.calls=%d", auditor.calls, adminTx.calls)
+	if auditor.TxCalls() != 1 || adminTx.GlobalCalls != 1 {
+		t.Fatalf("expected 1 atomic audited global tx, got auditor.TxCalls=%d adminTx.GlobalCalls=%d", auditor.TxCalls(), adminTx.GlobalCalls)
 	}
 }
 
@@ -864,7 +769,7 @@ func TestAdminFailsClosedWhenStaffAuditorOrAdminPoolsUnconfigured(t *testing.T) 
 
 	now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
 	st := &fakeAdminStore{}
-	adminTx := &recordingTx{}
+	adminTx := &dbtest.FakeGlobalTransactor{}
 	disp := &fakeBatchDispatcher{}
 	ctx := staffCtx(t)
 	staffActor := uuid.NewV7()
@@ -929,8 +834,8 @@ func TestAdminFailsClosedWhenStaffAuditorOrAdminPoolsUnconfigured(t *testing.T) 
 		Reason:          "audit missing test",
 	})
 	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
-	if adminTx.calls != 0 || len(st.announcements) != 0 || len(disp.batches) != 0 {
-		t.Fatalf("nil StaffAuditor must not execute side effects: tx=%d anns=%d batches=%d", adminTx.calls, len(st.announcements), len(disp.batches))
+	if adminTx.GlobalCalls != 0 || len(st.announcements) != 0 || len(disp.batches) != 0 {
+		t.Fatalf("nil StaffAuditor must not execute side effects: tx=%d anns=%d batches=%d", adminTx.GlobalCalls, len(st.announcements), len(disp.batches))
 	}
 
 	// 2. Nil AdminRead/AdminWrite MUST fail closed without downgrading to any tenant pool.

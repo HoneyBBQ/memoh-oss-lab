@@ -7,23 +7,21 @@ import (
 	"testing"
 	"time"
 
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
 	"github.com/felinics/memoh/v2/domains/iam/internal/metrics"
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
 func TestRecorderInstrumentsSampleOnceAndIdempotentClose(t *testing.T) {
 	t.Parallel()
 
-	reader := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	t.Cleanup(func() { _ = mp.Shutdown(context.WithoutCancel(t.Context())) })
+	prov := telemetrytest.NewProviders(t)
 
-	rec := metrics.New(mp, nil, nil, func(context.Context) (ports.StateMetricsSnapshot, error) {
+	rec := metrics.New(prov.MeterProvider, nil, nil, func(context.Context) (ports.StateMetricsSnapshot, error) {
 		return ports.StateMetricsSnapshot{
 			WaitlistByStatus: map[public.WaitlistStatus]int64{
 				public.WaitlistWaiting: 3,
@@ -49,26 +47,6 @@ func TestRecorderInstrumentsSampleOnceAndIdempotentClose(t *testing.T) {
 		t.Fatalf("SampleOnce failed: %v", err)
 	}
 
-	var rm metricdata.ResourceMetrics
-	if err := reader.Collect(ctx, &rm); err != nil {
-		t.Fatalf("Collect failed: %v", err)
-	}
-	seen := make(map[string]bool)
-	var sawCOSEAlg string
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			seen[m.Name] = true
-			if m.Name == "iam.webauthn.credential.registrations" {
-				if sum, ok := m.Data.(metricdata.Sum[int64]); ok {
-					for _, dp := range sum.DataPoints {
-						if val, exists := dp.Attributes.Value("cose_alg"); exists {
-							sawCOSEAlg = val.AsString()
-						}
-					}
-				}
-			}
-		}
-	}
 	for _, want := range []string{
 		"iam.auth.events",
 		"iam.rate_limits",
@@ -81,12 +59,12 @@ func TestRecorderInstrumentsSampleOnceAndIdempotentClose(t *testing.T) {
 		"iam.waitlist.oldest_waiting_age_seconds",
 		"iam.teams.count",
 	} {
-		if !seen[want] {
-			t.Fatalf("expected OTel metric %q in collected metrics: %v", want, seen)
+		if !prov.HasMetric(t, want) {
+			t.Fatalf("expected OTel metric %q in collected metrics", want)
 		}
 	}
-	if sawCOSEAlg != "ML-DSA-87" {
-		t.Fatalf("iam.webauthn.credential.registrations cose_alg = %q, want %q", sawCOSEAlg, "ML-DSA-87")
+	if got := prov.CounterInt64(t, "iam.webauthn.credential.registrations", attribute.String("cose_alg", "ML-DSA-87")); got != 1 {
+		t.Fatalf("iam.webauthn.credential.registrations{cose_alg=ML-DSA-87} = %d, want 1", got)
 	}
 
 	// Close must be safe and idempotent.
@@ -101,12 +79,10 @@ func TestRecorderInstrumentsSampleOnceAndIdempotentClose(t *testing.T) {
 func TestRecorderSuppressesStateGaugesWhenNotLeader(t *testing.T) {
 	t.Parallel()
 
-	reader := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	t.Cleanup(func() { _ = mp.Shutdown(context.WithoutCancel(t.Context())) })
+	prov := telemetrytest.NewProviders(t)
 
 	var sampleCalls atomic.Int32
-	rec := metrics.New(mp, nil, nil, func(context.Context) (ports.StateMetricsSnapshot, error) {
+	rec := metrics.New(prov.MeterProvider, nil, nil, func(context.Context) (ports.StateMetricsSnapshot, error) {
 		sampleCalls.Add(1)
 		return ports.StateMetricsSnapshot{
 			WaitlistByStatus:        map[public.WaitlistStatus]int64{public.WaitlistWaiting: 4},
@@ -133,21 +109,6 @@ func TestRecorderSuppressesStateGaugesWhenNotLeader(t *testing.T) {
 		return true, fn(ctx)
 	})
 
-	collectStateMetricNames := func() map[string]bool {
-		t.Helper()
-		var rm metricdata.ResourceMetrics
-		if err := reader.Collect(t.Context(), &rm); err != nil {
-			t.Fatalf("Collect failed: %v", err)
-		}
-		out := make(map[string]bool)
-		for _, sm := range rm.ScopeMetrics {
-			for _, m := range sm.Metrics {
-				out[m.Name] = true
-			}
-		}
-		return out
-	}
-
 	// 1. Follower replica does NOT sample and emits ZERO state gauge observations.
 	if err := rec.SampleOnce(t.Context()); err != nil {
 		t.Fatalf("follower SampleOnce failed: %v", err)
@@ -155,8 +116,8 @@ func TestRecorderSuppressesStateGaugesWhenNotLeader(t *testing.T) {
 	if sampleCalls.Load() != 0 {
 		t.Fatalf("follower unexpectedly ran state sampler (%d calls)", sampleCalls.Load())
 	}
-	if seen := collectStateMetricNames(); seen["iam.waitlist.entries"] || seen["iam.teams.count"] {
-		t.Fatalf("follower unexpectedly emitted state gauges: %v", seen)
+	if prov.HasMetric(t, "iam.waitlist.entries") || prov.HasMetric(t, "iam.teams.count") {
+		t.Fatal("follower unexpectedly emitted state gauges")
 	}
 
 	// 2. Elected leader samples once and emits all 3 state gauges.
@@ -167,8 +128,8 @@ func TestRecorderSuppressesStateGaugesWhenNotLeader(t *testing.T) {
 	if sampleCalls.Load() != 1 {
 		t.Fatalf("leader sampler calls = %d, want 1", sampleCalls.Load())
 	}
-	if seen := collectStateMetricNames(); !seen["iam.waitlist.entries"] || !seen["iam.waitlist.oldest_waiting_age_seconds"] || !seen["iam.teams.count"] {
-		t.Fatalf("leader missing expected state gauges: %v", seen)
+	if !prov.HasMetric(t, "iam.waitlist.entries") || !prov.HasMetric(t, "iam.waitlist.oldest_waiting_age_seconds") || !prov.HasMetric(t, "iam.teams.count") {
+		t.Fatal("leader missing expected state gauges")
 	}
 
 	// 3. Losing leadership immediately suppresses OTel callback emission even with a cached snapshot.
@@ -179,8 +140,8 @@ func TestRecorderSuppressesStateGaugesWhenNotLeader(t *testing.T) {
 	if sampleCalls.Load() != 1 {
 		t.Fatalf("demoted replica ran sampler (%d calls, want 1)", sampleCalls.Load())
 	}
-	if seen := collectStateMetricNames(); seen["iam.waitlist.entries"] || seen["iam.waitlist.oldest_waiting_age_seconds"] || seen["iam.teams.count"] {
-		t.Fatalf("demoted replica must suppress cached state gauges, got %v", seen)
+	if prov.HasMetric(t, "iam.waitlist.entries") || prov.HasMetric(t, "iam.waitlist.oldest_waiting_age_seconds") || prov.HasMetric(t, "iam.teams.count") {
+		t.Fatal("demoted replica must suppress cached state gauges")
 	}
 
 	// 4. Regaining leadership resumes emission; transient lock failure suppresses again.
@@ -188,8 +149,8 @@ func TestRecorderSuppressesStateGaugesWhenNotLeader(t *testing.T) {
 	if err := rec.SampleOnce(t.Context()); err != nil {
 		t.Fatalf("re-elected SampleOnce failed: %v", err)
 	}
-	if seen := collectStateMetricNames(); !seen["iam.teams.count"] {
-		t.Fatalf("re-elected leader did not resume emitting state gauges: %v", seen)
+	if !prov.HasMetric(t, "iam.teams.count") {
+		t.Fatal("re-elected leader did not resume emitting state gauges")
 	}
 
 	boom := errors.New("db pool unavailable")
@@ -197,7 +158,7 @@ func TestRecorderSuppressesStateGaugesWhenNotLeader(t *testing.T) {
 	if err := rec.SampleOnce(t.Context()); !errors.Is(err, boom) {
 		t.Fatalf("expected lock error %v, got %v", boom, err)
 	}
-	if seen := collectStateMetricNames(); seen["iam.teams.count"] {
-		t.Fatalf("expected lock error to suppress state gauges, got %v", seen)
+	if prov.HasMetric(t, "iam.teams.count") {
+		t.Fatal("expected lock error to suppress state gauges")
 	}
 }

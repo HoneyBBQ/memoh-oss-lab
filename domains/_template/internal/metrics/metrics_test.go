@@ -4,12 +4,10 @@ import (
 	"context"
 	"testing"
 
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-
 	"github.com/felinics/memoh/v2/domains/_template/internal/metrics"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
 type fakeStateReader struct {
@@ -23,45 +21,28 @@ func (f fakeStateReader) CountAllItems(_ context.Context, _ db.GlobalReader) (in
 func TestRecorderRecordsCounterGaugeAndClosesIdempotently(t *testing.T) {
 	t.Parallel()
 
-	reader := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	t.Cleanup(func() { _ = mp.Shutdown(context.WithoutCancel(t.Context())) })
+	prov := telemetrytest.NewProviders(t)
+	sysReader := &dbtest.FakeSystemReadRunner{}
 
 	rec := metrics.New(metrics.Options{
-		AdminReader:   dbtest.FakeSystemReadTx(),
+		SystemReader:  sysReader,
+		AdminReader:   dbtest.FakeGlobalReader(),
 		StateReader:   fakeStateReader{total: 7},
-		MeterProvider: mp,
+		MeterProvider: prov.MeterProvider,
 	})
 
 	rec.RecordItemCreated(t.Context())
 	if err := rec.SampleOnce(t.Context()); err != nil {
 		t.Fatalf("SampleOnce failed: %v", err)
 	}
-
-	var rm metricdata.ResourceMetrics
-	if err := reader.Collect(t.Context(), &rm); err != nil {
-		t.Fatalf("Collect failed: %v", err)
+	if sysReader.ReadCalls != 1 {
+		t.Fatalf("SystemReader.ReadCalls = %d, want 1", sysReader.ReadCalls)
 	}
-	seen := make(map[string]int64)
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			switch data := m.Data.(type) {
-			case metricdata.Sum[int64]:
-				if len(data.DataPoints) > 0 {
-					seen[m.Name] = data.DataPoints[0].Value
-				}
-			case metricdata.Gauge[int64]:
-				if len(data.DataPoints) > 0 {
-					seen[m.Name] = data.DataPoints[0].Value
-				}
-			}
-		}
+	if got := prov.CounterInt64(t, "template.items.created"); got != 1 {
+		t.Fatalf("template.items.created = %d, want 1", got)
 	}
-	if seen["template.items.created"] != 1 {
-		t.Fatalf("template.items.created = %d, want 1", seen["template.items.created"])
-	}
-	if seen["template.items.total"] != 7 {
-		t.Fatalf("template.items.total = %d, want 7", seen["template.items.total"])
+	if got := prov.GaugeInt64(t, "template.items.total"); got != 7 {
+		t.Fatalf("template.items.total = %d, want 7", got)
 	}
 
 	if err := rec.Close(); err != nil {

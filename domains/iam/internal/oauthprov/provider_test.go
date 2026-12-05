@@ -1,7 +1,6 @@
 package oauthprov
 
 import (
-	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -21,13 +20,10 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"golang.org/x/oauth2"
 
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
 func TestAppleClientSecretCanonicalJSONAndHints(t *testing.T) {
@@ -167,15 +163,9 @@ func TestExternalHTTPClientSuppressesTraceparentAndRecordsDuration(t *testing.T)
 	}))
 	srv.Start()
 
-	spanExp := tracetest.NewInMemoryExporter()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(spanExp))
-	t.Cleanup(func() { _ = tp.Shutdown(context.WithoutCancel(t.Context())) })
+	prov := telemetrytest.NewProviders(t)
 
-	reader := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	t.Cleanup(func() { _ = mp.Shutdown(context.WithoutCancel(t.Context())) })
-
-	ctx, parentSpan := tp.Tracer("test").Start(t.Context(), "parent")
+	ctx, parentSpan := prov.TracerProvider.Tracer("test").Start(t.Context(), "parent")
 	defer parentSpan.End()
 
 	oidcClient := NewOIDC(OIDCConfig{
@@ -186,8 +176,8 @@ func TestExternalHTTPClientSuppressesTraceparentAndRecordsDuration(t *testing.T)
 		RedirectURL:        "https://app.example.com/callback",
 		AuthoritativeEmail: true,
 		AllowsAutoLink:     true,
-		MeterProvider:      mp,
-		TracerProvider:     tp,
+		MeterProvider:      prov.MeterProvider,
+		TracerProvider:     prov.TracerProvider,
 	})
 	if _, err := oidcClient.AuthURL(ctx, "state1", "verifier1", "nonce1"); err != nil {
 		t.Fatalf("AuthURL failed: %v", err)
@@ -201,8 +191,8 @@ func TestExternalHTTPClientSuppressesTraceparentAndRecordsDuration(t *testing.T)
 		RedirectURL:    "https://app.example.com/callback",
 		Endpoint:       oauth2.Endpoint{AuthURL: srv.URL + "/auth", TokenURL: srv.URL + "/token"},
 		APIBaseURL:     srv.URL,
-		MeterProvider:  mp,
-		TracerProvider: tp,
+		MeterProvider:  prov.MeterProvider,
+		TracerProvider: prov.TracerProvider,
 	})
 	if ghClient.AllowsAutoLink() || ghClient.AuthoritativeEmail() {
 		t.Fatal("GitHub must never allow authoritative email auto-link")
@@ -215,19 +205,7 @@ func TestExternalHTTPClientSuppressesTraceparentAndRecordsDuration(t *testing.T)
 		t.Fatalf("unexpected GitHub identity: %+v", id)
 	}
 
-	var rm metricdata.ResourceMetrics
-	if err := reader.Collect(t.Context(), &rm); err != nil {
-		t.Fatalf("Collect metrics failed: %v", err)
-	}
-	foundDuration := false
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			if m.Name == metricOAuthProviderLatency {
-				foundDuration = true
-			}
-		}
-	}
-	if !foundDuration {
+	if !prov.HasMetric(t, metricOAuthProviderLatency) {
 		t.Fatalf("expected %s histogram to be recorded", metricOAuthProviderLatency)
 	}
 }

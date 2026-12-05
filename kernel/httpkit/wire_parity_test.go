@@ -12,13 +12,13 @@ import (
 
 	"connectrpc.com/connect"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"google.golang.org/protobuf/proto"
 
 	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
 func decodeConnectJSONDetail(t *testing.T, body []byte) (string, string, *commonv1.ErrorDetail) {
@@ -71,10 +71,9 @@ func TestEdgeAndRouterWireParityZeroPlainTextLeaks(t *testing.T) {
 		httpkit.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}))
 
-	tp := sdktrace.NewTracerProvider()
-	t.Cleanup(func() { _ = tp.Shutdown(context.WithoutCancel(t.Context())) })
+	prov := telemetrytest.NewProviders(t)
 	authn := &stubAuthenticator{byToken: map[string]authctx.AuthContext{}}
-	handler := httpkit.EdgeMiddleware(rt, httpkit.EdgeConfig{TrustedOrigins: []string{"https://app.example.com"}}, authn, nil, otelhttp.WithTracerProvider(tp))
+	handler := httpkit.EdgeMiddleware(rt, httpkit.EdgeConfig{TrustedOrigins: []string{"https://app.example.com"}}, authn, nil, otelhttp.WithTracerProvider(prov.TracerProvider))
 
 	// 1. Unmatched 404 emits canonical ProblemDetail JSON, never text/plain.
 	rec404 := httptest.NewRecorder()

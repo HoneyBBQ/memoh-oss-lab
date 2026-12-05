@@ -21,6 +21,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
+	"github.com/felinics/memoh/v2/kernel/rpckit/rpckittest"
 )
 
 func buildHygieneTestDescriptor(t *testing.T) protoreflect.MessageDescriptor {
@@ -267,19 +268,18 @@ func TestValidateProtoMessageNestedListsMapsUnicodeAndDepthGuard(t *testing.T) {
 func TestAuthInterceptorInputHygieneUnaryStreamingAndAuthOrdering(t *testing.T) {
 	t.Parallel()
 
-	sd := buildTestServiceDescriptor(
-		t,
-		"testrpc.v1",
-		"HygieneService",
-		&commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
-		[]methodSpec{
+	sd := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+		Package: "testrpc.v1",
+		Name:    "HygieneService",
+		Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
+		Methods: []rpckittest.MethodSpec{
 			{
-				name: "PublicEcho",
-				rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
+				Name: "PublicEcho",
+				Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
 			},
 			{
-				name: "PrivateEcho",
-				rule: &commonv1.MethodAuthRule{
+				Name: "PrivateEcho",
+				Auth: &commonv1.MethodAuthRule{
 					Auth:         commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED,
 					Scope:        commonv1.AuthScope_AUTH_SCOPE_TEAM,
 					AllowMachine: true,
@@ -287,12 +287,12 @@ func TestAuthInterceptorInputHygieneUnaryStreamingAndAuthOrdering(t *testing.T) 
 				},
 			},
 			{
-				name:            "PrivateStream",
-				rule:            &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_TEAM, AllowMachine: true, Permission: "resource:read"},
-				serverStreaming: true,
+				Name:            "PrivateStream",
+				Auth:            &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED, Scope: commonv1.AuthScope_AUTH_SCOPE_TEAM, AllowMachine: true, Permission: "resource:read"},
+				ServerStreaming: true,
 			},
 		},
-	)
+	})
 
 	const prefix = "/testrpc.v1.HygieneService/"
 	var handlerCalls int

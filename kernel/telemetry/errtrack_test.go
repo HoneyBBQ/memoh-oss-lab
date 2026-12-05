@@ -14,12 +14,12 @@ import (
 	"uuid"
 
 	"github.com/getsentry/sentry-go"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
 type memorySentryTransport struct {
@@ -152,9 +152,8 @@ func TestErrTrackFrameOrderingInAppTraceCorrelationAndScrubbing(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = rt.Shutdown(t.Context()) })
 
-	tp := sdktrace.NewTracerProvider()
-	t.Cleanup(func() { _ = tp.Shutdown(t.Context()) })
-	spanCtx, span := tp.Tracer("test").Start(t.Context(), "POST /rpc")
+	prov := telemetrytest.NewProviders(t)
+	spanCtx, span := prov.TracerProvider.Tracer("test").Start(t.Context(), "POST /rpc")
 	defer span.End()
 
 	ctx, we := telemetry.NewWideEvent(spanCtx)

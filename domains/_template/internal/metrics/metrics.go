@@ -28,6 +28,7 @@ var _ ports.MetricsRecorder = (*Recorder)(nil)
 // Options configures OpenTelemetry metrics and optional state gauge polling for the template domain.
 type Options struct {
 	Pool          *db.Pool
+	SystemReader  db.SystemReadRunner
 	AdminReader   db.GlobalReader
 	StateReader   ports.StateMetricsReader
 	MeterProvider metric.MeterProvider
@@ -73,9 +74,16 @@ func New(opts Options) *Recorder {
 	r := &Recorder{
 		itemsCreated: createdCounter,
 	}
-	if opts.AdminReader != nil && opts.StateReader != nil {
+	var crossRead db.CrossTenantReader
+	switch {
+	case opts.SystemReader != nil:
+		crossRead = db.SystemCrossTenantReader(opts.SystemReader)
+	case opts.AdminReader != nil:
+		crossRead = db.DirectCrossTenantReader(opts.AdminReader)
+	}
+	if crossRead != nil && opts.StateReader != nil {
 		r.poller = telemetry.NewPolledSnapshot(opts.PollInterval, opts.QueryTimeout, logger, func(ctx context.Context) (stateSnapshot, error) {
-			return sampleTotalItems(ctx, opts.Pool, opts.AdminReader, opts.StateReader)
+			return sampleTotalItems(ctx, opts.Pool, crossRead, opts.StateReader)
 		})
 	}
 	r.reg = registerStateGauge(meter, r.poller, logger)
@@ -141,9 +149,21 @@ func registerStateGauge(meter metric.Meter, poller *telemetry.PolledSnapshot[sta
 	return reg
 }
 
-func sampleTotalItems(ctx context.Context, pool *db.Pool, reader db.GlobalReader, state ports.StateMetricsReader) (stateSnapshot, error) {
+func sampleTotalItems(ctx context.Context, pool *db.Pool, reader db.CrossTenantReader, state ports.StateMetricsReader) (stateSnapshot, error) {
+	readCount := func(readCtx context.Context) (int64, error) {
+		var total int64
+		err := reader.WithinCrossTenantRead(readCtx, func(txCtx context.Context, r db.GlobalReader) error {
+			count, countErr := state.CountAllItems(txCtx, r)
+			if countErr != nil {
+				return countErr
+			}
+			total = count
+			return nil
+		})
+		return total, err
+	}
 	if pool == nil {
-		total, err := state.CountAllItems(ctx, reader)
+		total, err := readCount(ctx)
 		if err != nil {
 			return stateSnapshot{}, err
 		}
@@ -151,7 +171,7 @@ func sampleTotalItems(ctx context.Context, pool *db.Pool, reader db.GlobalReader
 	}
 	var total int64
 	acquired, err := db.TryAdvisoryLock(ctx, pool, pollerLockName, func(lockCtx context.Context) error {
-		count, countErr := state.CountAllItems(lockCtx, reader)
+		count, countErr := readCount(lockCtx)
 		if countErr != nil {
 			return countErr
 		}

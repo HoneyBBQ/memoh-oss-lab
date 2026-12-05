@@ -1,7 +1,6 @@
 package domain_test
 
 import (
-	"errors"
 	"testing"
 	"time"
 	"uuid"
@@ -9,15 +8,8 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 )
-
-func assertAppCode(t *testing.T, err error, wantKind apperr.Kind, wantCode string) {
-	t.Helper()
-	ae, ok := errors.AsType[*apperr.Error](err)
-	if !ok || ae.Kind != wantKind || ae.Code != wantCode {
-		t.Fatalf("err = %v; want kind=%v code=%q", err, wantKind, wantCode)
-	}
-}
 
 func TestUserAggregateLifecycleAndAntiLockout(t *testing.T) {
 	t.Parallel()
@@ -39,9 +31,9 @@ func TestUserAggregateLifecycleAndAntiLockout(t *testing.T) {
 
 	// UpdateProfile rejects empty or control-char names, updates valid ones.
 	badName := "bad\nname"
-	assertAppCode(t, user.UpdateProfile(&badName, nil, now.Add(time.Minute)), apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireError(t, user.UpdateProfile(&badName, nil, now.Add(time.Minute)), apperr.KindInvalidInput, public.CodeInvalidInput)
 	emptyName := "   "
-	assertAppCode(t, user.UpdateProfile(&emptyName, nil, now.Add(time.Minute)), apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireError(t, user.UpdateProfile(&emptyName, nil, now.Add(time.Minute)), apperr.KindInvalidInput, public.CodeInvalidInput)
 
 	newName := "Alice Lovelace"
 	newLoc := "zh-CN"
@@ -61,7 +53,7 @@ func TestUserAggregateLifecycleAndAntiLockout(t *testing.T) {
 		OAuthProviders:             nil,
 		PrimaryEmailLoginAvailable: false,
 	}
-	assertAppCode(t, user.ValidateFactorRemoval(domain.FactorRef{Kind: domain.FactorPasskey, PasskeyID: pk1}), apperr.KindPrecondition, public.CodeAntiLockout)
+	_ = apperrtest.RequireError(t, user.ValidateFactorRemoval(domain.FactorRef{Kind: domain.FactorPasskey, PasskeyID: pk1}), apperr.KindPrecondition, public.CodeAntiLockout)
 
 	// Adding second passkey allows removing pk1.
 	user.Factors.PasskeyIDs = []uuid.UUID{pk1, pk2}
@@ -74,7 +66,7 @@ func TestUserAggregateLifecycleAndAntiLockout(t *testing.T) {
 		OAuthProviders:             []string{"google"},
 		PrimaryEmailLoginAvailable: false,
 	}
-	assertAppCode(t, user.ValidateFactorRemoval(domain.FactorRef{Kind: domain.FactorOAuth, Provider: "google"}), apperr.KindPrecondition, public.CodeAntiLockout)
+	_ = apperrtest.RequireError(t, user.ValidateFactorRemoval(domain.FactorRef{Kind: domain.FactorOAuth, Provider: "google"}), apperr.KindPrecondition, public.CodeAntiLockout)
 
 	// Removing OAuth when email login IS available -> succeeds.
 	user.Factors.PrimaryEmailLoginAvailable = true
@@ -92,12 +84,12 @@ func TestUserAggregateLifecycleAndAntiLockout(t *testing.T) {
 	})
 	// NormalizeIdentityEmail allows @tombstone.invalid unless PrimaryEmailLoginAvailable is false.
 	// When PrimaryEmailLoginAvailable is false and no passkey/oauth exists, TOTP cannot be disabled.
-	assertAppCode(t, tombstoneEmailUser.ValidateFactorRemoval(domain.FactorRef{Kind: domain.FactorTOTP}), apperr.KindPrecondition, public.CodeAntiLockout)
+	_ = apperrtest.RequireError(t, tombstoneEmailUser.ValidateFactorRemoval(domain.FactorRef{Kind: domain.FactorTOTP}), apperr.KindPrecondition, public.CodeAntiLockout)
 
 	// Tombstone blocks when user is sole owner of any team.
 	soleTeam := public.NewTeamID()
 	_, err = user.Tombstone([]public.TeamID{soleTeam}, now.Add(3*time.Minute))
-	assertAppCode(t, err, apperr.KindPrecondition, public.CodeSoleOwnerMustTransferOrDeleteTeam)
+	_ = apperrtest.RequireError(t, err, apperr.KindPrecondition, public.CodeSoleOwnerMustTransferOrDeleteTeam)
 
 	delEvt, err := user.Tombstone(nil, now.Add(4*time.Minute))
 	if err != nil {
@@ -107,21 +99,21 @@ func TestUserAggregateLifecycleAndAntiLockout(t *testing.T) {
 		t.Fatalf("unexpected tombstone result: status=%s evt=%+v", user.Record.Status, delEvt)
 	}
 	// Inactive user rejects further profile edits.
-	assertAppCode(t, user.UpdateProfile(&newName, nil, now.Add(5*time.Minute)), apperr.KindPermissionDenied, public.CodeUserInactive)
+	_ = apperrtest.RequireError(t, user.UpdateProfile(&newName, nil, now.Add(5*time.Minute)), apperr.KindPermissionDenied, public.CodeUserInactive)
 
 	// Suspend and Unsuspend transitions.
 	suspUser, _, err := domain.NewUser(public.NewUserID(), "susp@example.com", "Susp", "en-US", now)
 	if err != nil {
 		t.Fatalf("NewUser failed: %v", err)
 	}
-	assertAppCode(t, suspUser.Unsuspend(now), apperr.KindPrecondition, public.CodeUserInvalidState)
+	_ = apperrtest.RequireError(t, suspUser.Unsuspend(now), apperr.KindPrecondition, public.CodeUserInvalidState)
 	if err := suspUser.Suspend(now.Add(time.Minute)); err != nil || suspUser.Record.Status != public.UserSuspended {
 		t.Fatalf("Suspend failed: status=%s err=%v", suspUser.Record.Status, err)
 	}
-	assertAppCode(t, suspUser.Suspend(now.Add(2*time.Minute)), apperr.KindPrecondition, public.CodeUserInvalidState)
-	assertAppCode(t, suspUser.RequireActive(), apperr.KindPermissionDenied, public.CodeUserInactive)
+	_ = apperrtest.RequireError(t, suspUser.Suspend(now.Add(2*time.Minute)), apperr.KindPrecondition, public.CodeUserInvalidState)
+	_ = apperrtest.RequireError(t, suspUser.RequireActive(), apperr.KindPermissionDenied, public.CodeUserInactive)
 	if err := suspUser.Unsuspend(now.Add(3 * time.Minute)); err != nil || suspUser.Record.Status != public.UserActive {
 		t.Fatalf("Unsuspend failed: status=%s err=%v", suspUser.Record.Status, err)
 	}
-	assertAppCode(t, user.Suspend(now), apperr.KindPrecondition, public.CodeUserInvalidState)
+	_ = apperrtest.RequireError(t, user.Suspend(now), apperr.KindPrecondition, public.CodeUserInvalidState)
 }

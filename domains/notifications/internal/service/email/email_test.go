@@ -25,11 +25,10 @@ import (
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/i18n"
 	"github.com/felinics/memoh/v2/kernel/jobs"
+	"github.com/felinics/memoh/v2/kernel/jobs/jobstest"
 	"github.com/felinics/memoh/v2/kernel/redis"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
-
-type fakeGlobalTx struct{}
 
 type fakeEmailStore struct {
 	dedup          map[string]string
@@ -50,20 +49,8 @@ type fakeProvider struct {
 	failErr error
 }
 
-type fakeEnqueuer struct {
-	items []jobs.BatchItem
-}
-
 type customPromoPayload struct {
 	Code string `json:"code"`
-}
-
-func (fakeGlobalTx) WithinGlobalTx(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalTx) error) error {
-	return fn(ctx, dbtest.FakeGlobalTx())
-}
-
-func (fakeGlobalTx) WithinGlobalRead(ctx context.Context, _ *db.TxOptions, fn func(context.Context, db.GlobalReader) error) error {
-	return fn(ctx, dbtest.FakeGlobalReader())
 }
 
 func newFakeEmailStore() *fakeEmailStore {
@@ -233,27 +220,11 @@ func (p *fakeProvider) Send(_ context.Context, msg notifspi.OutboundEmail) (stri
 	return "msg_" + msg.IdempotencyKey, nil
 }
 
-func (e *fakeEnqueuer) Insert(context.Context, jobs.JobArgs, *jobs.InsertOpts) error { return nil }
-
-func (e *fakeEnqueuer) InsertTx(_ context.Context, _ db.WriteTx, args jobs.JobArgs, opts *jobs.InsertOpts) error {
-	e.items = append(e.items, jobs.BatchItem{Args: args, Opts: opts})
-	return nil
-}
-
-func (e *fakeEnqueuer) InsertMany(context.Context, []jobs.BatchItem) (jobs.BatchResult, error) {
-	return jobs.BatchResult{}, nil
-}
-
-func (e *fakeEnqueuer) InsertManyTx(_ context.Context, _ db.WriteTx, items []jobs.BatchItem) error {
-	e.items = append(e.items, items...)
-	return nil
-}
-
-func mustDefaultArgs(t *testing.T, item jobs.BatchItem) ports.DefaultEmailJobArgs {
+func mustDefaultArgs(t *testing.T, raw jobs.JobArgs) ports.DefaultEmailJobArgs {
 	t.Helper()
-	args, ok := item.Args.(ports.DefaultEmailJobArgs)
+	args, ok := raw.(ports.DefaultEmailJobArgs)
 	if !ok {
-		t.Fatalf("expected DefaultEmailJobArgs, got %T", item.Args)
+		t.Fatalf("expected DefaultEmailJobArgs, got %T", raw)
 	}
 	return args
 }
@@ -279,7 +250,7 @@ func mustSealTestEmail(t *testing.T, kr *kcrypto.Keyring, templateID, dedupKey, 
 	return env
 }
 
-func newTestEmailService(t *testing.T, st *fakeEmailStore, prov notifspi.EmailProvider, nowFn func() time.Time, extraTemplates []notifspi.TemplateSpec, extraCats []notifspi.CategorySpec, limiter redis.RateLimiter) (*email.Service, *fakeEnqueuer) {
+func newTestEmailService(t *testing.T, st *fakeEmailStore, prov notifspi.EmailProvider, nowFn func() time.Time, extraTemplates []notifspi.TemplateSpec, extraCats []notifspi.CategorySpec, limiter redis.RateLimiter) (*email.Service, *jobstest.FakeEnqueuer) {
 	t.Helper()
 	rend, err := templates.NewRenderer(templates.Options{
 		FrontendBaseURL: "https://app.example.com",
@@ -292,7 +263,7 @@ func newTestEmailService(t *testing.T, st *fakeEmailStore, prov notifspi.EmailPr
 	if err != nil {
 		t.Fatalf("NewCategoryRegistry: %v", err)
 	}
-	enq := &fakeEnqueuer{}
+	enq := &jobstest.FakeEnqueuer{}
 	svc := email.New(email.Options{
 		StreamSenders: map[string]string{
 			string(public.StreamCriticalAuth):      "auth@example.com",
@@ -308,9 +279,9 @@ func newTestEmailService(t *testing.T, st *fakeEmailStore, prov notifspi.EmailPr
 		UnsubscribeRateLimitWindow:   time.Minute,
 		ProviderName:                 "smtp",
 	}, email.Dependencies{
-		GlobalTx:          fakeGlobalTx{},
-		GlobalExec:        db.GlobalTx{},
-		GlobalRead:        db.GlobalTx{},
+		GlobalTx:          &dbtest.FakeGlobalTransactor{},
+		GlobalExec:        dbtest.FakeGlobalExec(),
+		GlobalRead:        dbtest.FakeGlobalReader(),
 		Store:             st,
 		Enqueuer:          enq,
 		Provider:          prov,
@@ -347,10 +318,10 @@ func TestDefaultEmailCooldownRollbackAndFrontendVsPublicURL(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("EnqueueDefault: %v", err)
 	}
-	if len(enq.items) != 1 {
-		t.Fatalf("enqueued = %d, want 1", len(enq.items))
+	if len(enq.Items) != 1 {
+		t.Fatalf("enqueued = %d, want 1", len(enq.Items))
 	}
-	args := mustDefaultArgs(t, enq.items[0])
+	args := mustDefaultArgs(t, enq.Items[0].Args)
 
 	// Attempt 1 fails transiently: MUST release dedup AND delete cooldown!
 	if err := svc.ProcessDefaultEmailJob(t.Context(), args); err == nil {
@@ -395,7 +366,7 @@ func TestDefaultEmailCooldownRollbackAndFrontendVsPublicURL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PrepareDefault invite:2: %v", err)
 	}
-	args2 := mustDefaultArgs(t, item2)
+	args2 := mustDefaultArgs(t, item2.Args)
 	ctxWithTags, bag := telemetry.WithDiagnosticTags(t.Context())
 	if err := svc.ProcessDefaultEmailJob(ctxWithTags, args2); err != nil {
 		t.Fatalf("cooldown drop call errored: %v", err)
@@ -420,7 +391,7 @@ func TestEffectivePreferenceInheritanceAndMandatoryStream(t *testing.T) {
 	teamID := uuid.NewV7()
 
 	// Disable TEAM email globally.
-	_, _ = st.UpsertPreference(t.Context(), db.GlobalTx{}, userID, uuid.Nil(), public.CategoryTeam, map[string]bool{
+	_, _ = st.UpsertPreference(t.Context(), dbtest.FakeGlobalExec(), userID, uuid.Nil(), public.CategoryTeam, map[string]bool{
 		public.ChannelEmail: false,
 		public.ChannelInApp: true,
 	}, now)
@@ -437,7 +408,7 @@ func TestEffectivePreferenceInheritanceAndMandatoryStream(t *testing.T) {
 		t.Fatalf("EnqueueDefault: %v", err)
 	}
 	ctxWithTags, bag := telemetry.WithDiagnosticTags(t.Context())
-	if err := svc.ProcessDefaultEmailJob(ctxWithTags, mustDefaultArgs(t, enq.items[0])); err != nil {
+	if err := svc.ProcessDefaultEmailJob(ctxWithTags, mustDefaultArgs(t, enq.Items[0].Args)); err != nil {
 		t.Fatalf("ProcessDefaultEmailJob: %v", err)
 	}
 	if len(prov.sent) != 0 {
@@ -448,11 +419,11 @@ func TestEffectivePreferenceInheritanceAndMandatoryStream(t *testing.T) {
 	}
 
 	// Team override re-enables email -> delivered!
-	_, _ = st.UpsertPreference(t.Context(), db.GlobalTx{}, userID, teamID, public.CategoryTeam, map[string]bool{
+	_, _ = st.UpsertPreference(t.Context(), dbtest.FakeGlobalExec(), userID, teamID, public.CategoryTeam, map[string]bool{
 		public.ChannelEmail: true,
 		public.ChannelInApp: true,
 	}, now)
-	if err := svc.ProcessDefaultEmailJob(t.Context(), mustDefaultArgs(t, enq.items[0])); err != nil {
+	if err := svc.ProcessDefaultEmailJob(t.Context(), mustDefaultArgs(t, enq.Items[0].Args)); err != nil {
 		t.Fatalf("ProcessDefaultEmailJob after team override: %v", err)
 	}
 	if len(prov.sent) != 1 {
@@ -469,7 +440,7 @@ func TestEffectivePreferenceInheritanceAndMandatoryStream(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("EnqueueDefault mandatory: %v", err)
 	}
-	if err := svc.ProcessDefaultEmailJob(t.Context(), mustDefaultArgs(t, enq.items[1])); err != nil {
+	if err := svc.ProcessDefaultEmailJob(t.Context(), mustDefaultArgs(t, enq.Items[1].Args)); err != nil {
 		t.Fatalf("ProcessDefaultEmailJob mandatory: %v", err)
 	}
 	if len(prov.sent) != 2 || prov.sent[1].From != "noreply@example.com" || prov.sent[1].UnsubscribeURL != "" {
@@ -563,16 +534,16 @@ func TestOneClickUnsubscribeRateLimitAndSuppressionClear(t *testing.T) {
 	if uErr := svc.HandleOneClickUnsubscribe(t.Context(), tok, "203.0.113.10"); uErr != nil {
 		t.Fatalf("HandleOneClickUnsubscribe external: %v", uErr)
 	}
-	sup, ok, _ := st.GetSuppression(t.Context(), db.GlobalTx{}, svc.RecipientHMAC("ext@example.com"))
+	sup, ok, _ := st.GetSuppression(t.Context(), dbtest.FakeGlobalReader(), svc.RecipientHMAC("ext@example.com"))
 	if !ok || sup.Reason != public.SuppressionUnsubscribe {
 		t.Fatalf("expected UNSUBSCRIBE suppression, got ok=%v rec=%+v", ok, sup)
 	}
 
 	// ClearUnsubscribeSuppressionTx deletes UNSUBSCRIBE suppression cleanly.
-	if cErr := svc.ClearUnsubscribeSuppressionTx(t.Context(), db.GlobalTx{}, "ext@example.com"); cErr != nil {
+	if cErr := svc.ClearUnsubscribeSuppressionTx(t.Context(), dbtest.FakeGlobalTx(), "ext@example.com"); cErr != nil {
 		t.Fatalf("ClearUnsubscribeSuppressionTx: %v", cErr)
 	}
-	if _, stillExists, _ := st.GetSuppression(t.Context(), db.GlobalTx{}, svc.RecipientHMAC("ext@example.com")); stillExists {
+	if _, stillExists, _ := st.GetSuppression(t.Context(), dbtest.FakeGlobalReader(), svc.RecipientHMAC("ext@example.com")); stillExists {
 		t.Fatal("expected UNSUBSCRIBE suppression to be cleared")
 	}
 
@@ -580,16 +551,16 @@ func TestOneClickUnsubscribeRateLimitAndSuppressionClear(t *testing.T) {
 	if rErr := svc.RecordSuppression(t.Context(), "bounce@example.com", public.SuppressionHardBounce); rErr != nil {
 		t.Fatalf("RecordSuppression: %v", rErr)
 	}
-	if cErr := svc.ClearUnsubscribeSuppressionTx(t.Context(), db.GlobalTx{}, "bounce@example.com"); cErr != nil {
+	if cErr := svc.ClearUnsubscribeSuppressionTx(t.Context(), dbtest.FakeGlobalTx(), "bounce@example.com"); cErr != nil {
 		t.Fatalf("ClearUnsubscribeSuppressionTx hard bounce: %v", cErr)
 	}
-	if _, stillExists, _ := st.GetSuppression(t.Context(), db.GlobalTx{}, svc.RecipientHMAC("bounce@example.com")); !stillExists {
+	if _, stillExists, _ := st.GetSuppression(t.Context(), dbtest.FakeGlobalReader(), svc.RecipientHMAC("bounce@example.com")); !stillExists {
 		t.Fatal("HARD_BOUNCE suppression must not be cleared by ClearUnsubscribeSuppressionTx")
 	}
 
 	// Account holder unsubscribe preserves in_app=true & custom channels while turning email=false.
 	uid := uuid.NewV7()
-	_, _ = st.UpsertPreference(t.Context(), db.GlobalTx{}, uid, uuid.Nil(), public.CategoryTeam, map[string]bool{
+	_, _ = st.UpsertPreference(t.Context(), dbtest.FakeGlobalExec(), uid, uuid.Nil(), public.CategoryTeam, map[string]bool{
 		public.ChannelEmail: true,
 		public.ChannelInApp: true,
 		"slack":             true,
@@ -601,7 +572,7 @@ func TestOneClickUnsubscribeRateLimitAndSuppressionClear(t *testing.T) {
 	if acctErr := svc.HandleOneClickUnsubscribe(t.Context(), acctTok, "203.0.113.10"); acctErr != nil {
 		t.Fatalf("HandleOneClickUnsubscribe account: %v", acctErr)
 	}
-	pref, ok, _ := st.GetPreference(t.Context(), db.GlobalTx{}, uid, uuid.Nil(), public.CategoryTeam)
+	pref, ok, _ := st.GetPreference(t.Context(), dbtest.FakeGlobalReader(), uid, uuid.Nil(), public.CategoryTeam)
 	if !ok || pref.Channels[public.ChannelEmail] || !pref.Channels[public.ChannelInApp] || !pref.Channels["slack"] {
 		t.Fatalf("unexpected account unsubscribe preference state: %+v", pref)
 	}
@@ -625,7 +596,7 @@ func TestOneClickUnsubscribeRateLimitAndSuppressionClear(t *testing.T) {
 	if applyErr := svc.ApplyVerifiedUnsubscribe(t.Context(), claims); applyErr != nil {
 		t.Fatalf("ApplyVerifiedUnsubscribe: %v", applyErr)
 	}
-	if supRec, found, _ := st.GetSuppression(t.Context(), db.GlobalTx{}, svc.RecipientHMAC("split@example.com")); !found || supRec.Reason != public.SuppressionUnsubscribe {
+	if supRec, found, _ := st.GetSuppression(t.Context(), dbtest.FakeGlobalReader(), svc.RecipientHMAC("split@example.com")); !found || supRec.Reason != public.SuppressionUnsubscribe {
 		t.Fatalf("expected UNSUBSCRIBE suppression from split flow, got found=%v rec=%+v", found, supRec)
 	}
 }
@@ -652,10 +623,10 @@ func TestProviderRateLimitAndCancelPreserveClassificationAfterRollback(t *testin
 		t.Fatalf("PrepareDefault: %v", err)
 	}
 
-	sendErr := svc.ProcessDefaultEmailJob(t.Context(), mustDefaultArgs(t, item))
-	ae, ok := errors.AsType[*apperr.Error](sendErr)
-	if !ok || ae.Kind != apperr.KindRateLimited || ae.RetryAfter != 15*time.Second {
-		t.Fatalf("expected preserved KindRateLimited with RetryAfter=15s, got %v", sendErr)
+	sendErr := svc.ProcessDefaultEmailJob(t.Context(), mustDefaultArgs(t, item.Args))
+	ae := apperrtest.RequireError(t, sendErr, apperr.KindRateLimited, "provider.rate_limited")
+	if ae.RetryAfter != 15*time.Second {
+		t.Fatalf("expected RetryAfter=15s, got %v", ae.RetryAfter)
 	}
 	if !slices.Contains(st.deletedCDKeys, "cd:rl:1") {
 		t.Fatalf("expected cooldown rolled back on rate-limited send, got %v", st.deletedCDKeys)
@@ -664,7 +635,7 @@ func TestProviderRateLimitAndCancelPreserveClassificationAfterRollback(t *testin
 	// Permanent provider cancel error also rolls back claims and preserves jobs.IsCancel.
 	prov.failFor = 1
 	prov.failErr = jobs.Cancel(errors.New("550 5.1.1 user unknown"))
-	cancelErr := svc.ProcessDefaultEmailJob(t.Context(), mustDefaultArgs(t, item))
+	cancelErr := svc.ProcessDefaultEmailJob(t.Context(), mustDefaultArgs(t, item.Args))
 	if !jobs.IsCancel(cancelErr) {
 		t.Fatalf("expected preserved jobs.Cancel from provider, got %v", cancelErr)
 	}
@@ -720,7 +691,7 @@ func TestCustomSPITemplateAndCategoryAndBatchedCleanup(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("EnqueueDefault custom SPI: %v", err)
 	}
-	if err := svc.ProcessDefaultEmailJob(t.Context(), mustDefaultArgs(t, enq.items[0])); err != nil {
+	if err := svc.ProcessDefaultEmailJob(t.Context(), mustDefaultArgs(t, enq.Items[0].Args)); err != nil {
 		t.Fatalf("ProcessDefaultEmailJob custom SPI: %v", err)
 	}
 	if len(prov.sent) != 1 || prov.sent[0].Subject != "Promo SAVE20" {
@@ -918,11 +889,11 @@ func TestEnqueueDefaultBatchRendersOperationalNoticeAndEnqueuesAtomically(t *tes
 	if err := svc.EnqueueDefaultBatch(t.Context(), msgs); err != nil {
 		t.Fatalf("EnqueueDefaultBatch: %v", err)
 	}
-	if len(enq.items) != 2 {
-		t.Fatalf("enqueued batch len = %d, want 2", len(enq.items))
+	if len(enq.Items) != 2 {
+		t.Fatalf("enqueued batch len = %d, want 2", len(enq.Items))
 	}
-	for _, item := range enq.items {
-		if err := svc.ProcessDefaultEmailJob(t.Context(), mustDefaultArgs(t, item)); err != nil {
+	for _, item := range enq.Items {
+		if err := svc.ProcessDefaultEmailJob(t.Context(), mustDefaultArgs(t, item.Args)); err != nil {
 			t.Fatalf("ProcessDefaultEmailJob: %v", err)
 		}
 	}
@@ -1129,7 +1100,7 @@ func TestDefaultEmailPreferenceCheckUsesActorReadAndFailsClosedWithoutRunner(t *
 	if err != nil {
 		t.Fatalf("PrepareDefault: %v", err)
 	}
-	err = svcNoActor.ProcessDefaultEmailJob(t.Context(), mustDefaultArgs(t, item1))
+	err = svcNoActor.ProcessDefaultEmailJob(t.Context(), mustDefaultArgs(t, item1.Args))
 	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
 	if len(prov.sent) != 0 {
 		t.Fatalf("must not send email when actor preference reader is unconfigured, sent=%d", len(prov.sent))
@@ -1162,7 +1133,7 @@ func TestDefaultEmailPreferenceCheckUsesActorReadAndFailsClosedWithoutRunner(t *
 	if err != nil {
 		t.Fatalf("PrepareDefault: %v", err)
 	}
-	if err := svcActorRead.ProcessDefaultEmailJob(t.Context(), mustDefaultArgs(t, item2)); err != nil {
+	if err := svcActorRead.ProcessDefaultEmailJob(t.Context(), mustDefaultArgs(t, item2.Args)); err != nil {
 		t.Fatalf("ProcessDefaultEmailJob with ActorRead: %v", err)
 	}
 	if len(actorReader.ActorReadCalls) != 1 || actorReader.ActorReadCalls[0] != userID {

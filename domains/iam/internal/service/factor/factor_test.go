@@ -8,8 +8,7 @@ import (
 	"uuid"
 
 	"github.com/pquerna/otp/totp"
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
 	"github.com/felinics/memoh/v2/domains/iam/internal/metrics"
@@ -24,7 +23,8 @@ import (
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/events/eventstest"
-	"github.com/felinics/memoh/v2/kernel/redis"
+	"github.com/felinics/memoh/v2/kernel/redis/redistest"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
 type fakeFactorUsers struct {
@@ -50,10 +50,6 @@ type fakeFactorCeremonies struct {
 	oauthLinks         []ports.OAuthIdentity
 	challengeUserID    uuid.UUID
 	challengeExpiresAt time.Time
-}
-
-type toggleLimiter struct {
-	allow bool
 }
 
 type memPendingOAuthLinks struct {
@@ -216,10 +212,6 @@ func (f *fakeFactorCeremonies) RecordOAuthUse(context.Context, db.GlobalExec, uu
 	return nil
 }
 
-func (l *toggleLimiter) Allow(context.Context, string, int64, time.Duration) (redis.RateLimitResult, error) {
-	return redis.RateLimitResult{Allowed: l.allow, RetryAfter: time.Second}, nil
-}
-
 func (m *memPendingOAuthLinks) Save(_ context.Context, digest []byte, link ports.PendingOAuthLink, _ time.Duration) error {
 	if m.items == nil {
 		m.items = make(map[[32]byte]ports.PendingOAuthLink)
@@ -255,7 +247,7 @@ func TestUnifiedPasskeyMFARecoveryDeferredOAuthLinkAndRateLimit(t *testing.T) {
 	}
 	ceremonies := &fakeFactorCeremonies{}
 	pub := &eventstest.FakePublisher{}
-	limiter := &toggleLimiter{allow: true}
+	limiter := redistest.NewFakeRateLimiter(true)
 	clock := shared.NewClock(func() time.Time { return now })
 	settings := shared.CustomerSettings{
 		OTPPepper:          config.NewSecret("super-secret-pepper-for-tests-123456"),
@@ -340,7 +332,7 @@ func TestUnifiedPasskeyMFARecoveryDeferredOAuthLinkAndRateLimit(t *testing.T) {
 	}
 
 	// 5. P1-12: FinishPasskeyMFAChallenge enforces rate limit before DB tx.
-	limiter.allow = false
+	limiter.SetAllow(false)
 	_, err = svc.FinishPasskeyMFAChallenge(t.Context(), "any", uuid.NewV4(), "{}", public.LoginClient{ClientIP: "198.51.100.2"})
 	_ = apperrtest.RequireError(t, err, apperr.KindRateLimited, "")
 }
@@ -348,9 +340,7 @@ func TestUnifiedPasskeyMFARecoveryDeferredOAuthLinkAndRateLimit(t *testing.T) {
 func TestFinishPasskeyRegistrationRecordsCOSEAlgorithmMetric(t *testing.T) {
 	t.Parallel()
 
-	reader := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	t.Cleanup(func() { _ = mp.Shutdown(context.WithoutCancel(t.Context())) })
+	prov := telemetrytest.NewProviders(t)
 
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	userID := public.NewUserID()
@@ -367,7 +357,7 @@ func TestFinishPasskeyRegistrationRecordsCOSEAlgorithmMetric(t *testing.T) {
 	}
 	pub := &eventstest.FakePublisher{}
 	clock := shared.NewClock(func() time.Time { return now })
-	rec := metrics.New(mp, nil, nil, nil)
+	rec := metrics.New(prov.MeterProvider, nil, nil, nil)
 	settings := shared.CustomerSettings{
 		StepUpWindow:       5 * time.Minute,
 		FirstFactorWindow:  15 * time.Minute,
@@ -406,26 +396,8 @@ func TestFinishPasskeyRegistrationRecordsCOSEAlgorithmMetric(t *testing.T) {
 		t.Fatalf("FinishPasskeyRegistration failed: %v", err)
 	}
 
-	var rm metricdata.ResourceMetrics
-	if err := reader.Collect(t.Context(), &rm); err != nil {
-		t.Fatalf("Collect metrics: %v", err)
-	}
-	var gotAlg string
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			if m.Name == "iam.webauthn.credential.registrations" {
-				if sum, ok := m.Data.(metricdata.Sum[int64]); ok {
-					for _, dp := range sum.DataPoints {
-						if v, exists := dp.Attributes.Value("cose_alg"); exists && dp.Value == 1 {
-							gotAlg = v.AsString()
-						}
-					}
-				}
-			}
-		}
-	}
-	if gotAlg != "ML-DSA-87" {
-		t.Fatalf("iam.webauthn.credential.registrations cose_alg = %q, want %q", gotAlg, "ML-DSA-87")
+	if got := prov.CounterInt64(t, "iam.webauthn.credential.registrations", attribute.String("cose_alg", "ML-DSA-87")); got != 1 {
+		t.Fatalf("iam.webauthn.credential.registrations{cose_alg=ML-DSA-87} = %d, want 1", got)
 	}
 }
 
@@ -444,7 +416,7 @@ func TestTOTPEnrollmentUsesKeyringAndSurvivesKeyRotation(t *testing.T) {
 	ceremonies := &fakeFactorCeremonies{}
 	pub := &eventstest.FakePublisher{}
 	clock := shared.NewClock(func() time.Time { return now })
-	limiter := &toggleLimiter{allow: true}
+	limiter := redistest.NewFakeRateLimiter(true)
 	rates := shared.NewRateGuard(limiter, nil, shared.RateLimitSettings{AuthAction: 10})
 	globalTx := &dbtest.FakeGlobalTransactor{}
 

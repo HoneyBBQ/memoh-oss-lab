@@ -20,13 +20,7 @@ import (
 
 	"connectrpc.com/connect"
 	"connectrpc.com/grpcreflect"
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/reflect/protoregistry"
-	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
@@ -54,7 +48,9 @@ import (
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/jobs"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
+	"github.com/felinics/memoh/v2/kernel/rpckit/rpckittest"
 	"github.com/felinics/memoh/v2/kernel/storage"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
 // reValidOperationID matches stable lowerCamelCase ("streamLLMRelay") or kebab-case ("webhook-stripe") IDs.
@@ -907,7 +903,18 @@ func TestPublicAuthExplicitInvalidBearerDoesNotInvokePublicRPC(t *testing.T) {
 	cfg.InternalRPC.SharedSecret = config.NewSecret("prod-internal-rpc-secret-32-chars-minimum")
 	asm, err := bootstrap.AssembleWithExtension(cfg, bootstrap.InfraDeps{}, bootstrap.Extension{
 		ExtraPublicMount: func(reg *rpckit.ServiceRegistrar, rt *httpkit.Router) {
-			sd := buildPublicStreamingServiceDescriptor(t, "testpublic.v1", "StreamService", "WatchPublicFeed")
+			sd := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+				Package: "testpublic.v1",
+				Name:    "StreamService",
+				Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
+				Methods: []rpckittest.MethodSpec{
+					{
+						Name:            "WatchPublicFeed",
+						Auth:            &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
+						ServerStreaming: true,
+					},
+				},
+			})
 			reg.MountRouter(rt, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
 				sub := http.NewServeMux()
 				sub.Handle(streamProc, connect.NewServerStreamHandler(
@@ -969,56 +976,6 @@ func TestPublicAuthExplicitInvalidBearerDoesNotInvokePublicRPC(t *testing.T) {
 	if okStream.Receive() || okStream.Err() != nil {
 		t.Fatalf("expected clean stream EOF, got err=%v", okStream.Err())
 	}
-}
-
-func buildPublicStreamingServiceDescriptor(t *testing.T, pkg, serviceName, methodName string) protoreflect.ServiceDescriptor {
-	t.Helper()
-
-	sopts := &descriptorpb.ServiceOptions{}
-	proto.SetExtension(sopts, commonv1.E_ServiceAuth, &commonv1.ServiceAuthRule{
-		Plane: commonv1.Plane_PLANE_CUSTOMER,
-	})
-	mopts := &descriptorpb.MethodOptions{}
-	proto.SetExtension(mopts, commonv1.E_MethodAuth, &commonv1.MethodAuthRule{
-		Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC,
-	})
-	fdp := &descriptorpb.FileDescriptorProto{
-		Syntax:  new("proto3"),
-		Name:    new(pkg + "/" + strings.ToLower(serviceName) + ".proto"),
-		Package: new(pkg),
-		Dependency: []string{
-			"google/protobuf/wrappers.proto",
-			"memoh/common/v1/options.proto",
-		},
-		Service: []*descriptorpb.ServiceDescriptorProto{
-			{
-				Name:    new(serviceName),
-				Options: sopts,
-				Method: []*descriptorpb.MethodDescriptorProto{
-					{
-						Name:            new(methodName),
-						InputType:       new(".google.protobuf.StringValue"),
-						OutputType:      new(".google.protobuf.StringValue"),
-						Options:         mopts,
-						ServerStreaming: new(true),
-					},
-				},
-			},
-		},
-	}
-
-	var files protoregistry.Files
-	if err := files.RegisterFile(wrapperspb.File_google_protobuf_wrappers_proto); err != nil {
-		t.Fatalf("register wrapperspb: %v", err)
-	}
-	if err := files.RegisterFile(commonv1.File_memoh_common_v1_options_proto); err != nil {
-		t.Fatalf("register options.proto: %v", err)
-	}
-	fd, err := protodesc.NewFile(fdp, &files)
-	if err != nil {
-		t.Fatalf("protodesc.NewFile: %v", err)
-	}
-	return fd.Services().ByName(protoreflect.Name(serviceName))
 }
 
 func TestOfflineHTTPServersWithMissingAssembly(t *testing.T) {
@@ -1422,13 +1379,11 @@ func TestAssembleWorkersReturnsClosableAssemblyWithoutDuplicateStateGauges(t *te
 		t.Fatalf("nil WorkerAssembly.Close failed: %v", err)
 	}
 
-	reader := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	t.Cleanup(func() { _ = mp.Shutdown(context.WithoutCancel(t.Context())) })
+	prov := telemetrytest.NewProviders(t)
 
 	asm, err := bootstrap.AssembleWithExtension(
 		bootstrap.DefaultAPIConfig(),
-		bootstrap.InfraDeps{MeterProvider: mp},
+		bootstrap.InfraDeps{MeterProvider: prov.MeterProvider},
 		bootstrap.Extension{},
 	)
 	if err != nil {
@@ -1437,7 +1392,7 @@ func TestAssembleWorkersReturnsClosableAssemblyWithoutDuplicateStateGauges(t *te
 
 	closer := &stubWorkerCloser{}
 	wa, err := bootstrap.AssembleWorkersWithExtension(
-		bootstrap.InfraDeps{MeterProvider: mp},
+		bootstrap.InfraDeps{MeterProvider: prov.MeterProvider},
 		bootstrap.Extension{Modules: []any{closer}},
 	)
 	if err != nil {
@@ -1461,17 +1416,15 @@ func TestAssembleWorkersReturnsClosableAssemblyWithoutDuplicateStateGauges(t *te
 	if err := asm.Close(); err != nil {
 		t.Fatalf("asm.Close: %v", err)
 	}
-	var rm metricdata.ResourceMetrics
-	if err := reader.Collect(t.Context(), &rm); err != nil {
-		t.Fatalf("Collect after asm.Close: %v", err)
-	}
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			switch m.Name {
-			case "notifications.suppressions.active", "notifications.announcements.active",
-				"iam.waitlist.entries", "iam.waitlist.oldest_waiting_age_seconds", "iam.teams.count":
-				t.Fatalf("unexpected duplicate state gauge %s registered by WorkerAssembly", m.Name)
-			}
+	for _, gaugeName := range []string{
+		"notifications.suppressions.active",
+		"notifications.announcements.active",
+		"iam.waitlist.entries",
+		"iam.waitlist.oldest_waiting_age_seconds",
+		"iam.teams.count",
+	} {
+		if prov.HasMetric(t, gaugeName) {
+			t.Fatalf("unexpected duplicate state gauge %s registered by WorkerAssembly", gaugeName)
 		}
 	}
 

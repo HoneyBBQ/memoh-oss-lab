@@ -41,24 +41,8 @@ type rowCounter interface {
 }
 
 func TestIAMLifecycleCleanupPostgres18(t *testing.T) {
-	stack := harness.Start(t)
-	host, port, mail := harness.StartSMTP(t)
-	stack.API.Notifications.SMTP.Host, stack.API.Notifications.SMTP.Port = host, port
-	if !stack.PreMigrated {
-		if err := bootstrap.RunMigrations(t.Context(), stack.Migrator); err != nil {
-			t.Fatal(err)
-		}
-	}
-	pg := harness.OpenMigrator(t, stack.Migrator)
-	deps := harness.OpenAPI(t, stack.API)
-	asm, err := bootstrap.Assemble(stack.API, deps)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewTestServer(t, bootstrap.NewHTTPServers(stack.API, asm, nil).Public.Handler)
-	server.StartTLS()
-	harness.StartWorker(t, stack, bootstrap.AssembleWorkers)
-	live := lifecycleFixture{server: server, pg: pg, deps: deps, mail: mail}
+	app := harness.StartOSSApp(t, harness.WithSMTP(), harness.WithWorker())
+	live := lifecycleFixture{server: app.Public, pg: app.OpenMigrator(t), deps: app.Deps, mail: app.Mail}
 	t.Run("strong_email_change_rotates_and_freezes", live.strongEmailChange)
 	t.Run("double_confirmation_and_collision", live.doubleEmailChange)
 	t.Run("team_grace_restore_and_purge", live.teamLifecycle)
@@ -79,11 +63,11 @@ func (f lifecycleFixture) strongEmailChange(t *testing.T) {
 	oldDigest, otherDigest := browserSessionDigest(t, owner), browserSessionDigest(t, other)
 	oldCookies := owner.Cookies.Cookies(owner.Origin)
 	f.exec(t, `UPDATE iam_sessions SET step_up_verified_at=now()-interval '6 minutes' WHERE token_sha256=$1`, oldDigest)
-	_, err := owner.BeginEmailChange(ctx, browserRequest(owner, &iamv1.BeginEmailChangeRequest{NewEmail: newEmail}))
+	_, err := owner.BeginEmailChange(ctx, harness.BrowserRequest(owner, &iamv1.BeginEmailChangeRequest{NewEmail: newEmail}))
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStepUpRequired)
-	step, err := owner.BeginPasskeyStepUp(ctx, browserRequest(owner, &iamv1.BeginPasskeyStepUpRequest{}))
+	step, err := owner.BeginPasskeyStepUp(ctx, harness.BrowserRequest(owner, &iamv1.BeginPasskeyStepUpRequest{}))
 	opt := harness.Must(t, step, err)
-	verified, err := owner.FinishPasskeyStepUp(ctx, browserRequest(owner, &iamv1.FinishPasskeyStepUpRequest{
+	verified, err := owner.FinishPasskeyStepUp(ctx, harness.BrowserRequest(owner, &iamv1.FinishPasskeyStepUpRequest{
 		ChallengeId: opt.GetChallengeId(), AssertionJson: a.assertion(t, opt.GetOptionsJson(), testWebAuthnOrigin, 0),
 	}))
 	harness.Must(t, verified, err)
@@ -99,8 +83,8 @@ func (f lifecycleFixture) strongEmailChange(t *testing.T) {
 	if !strings.HasPrefix(link, iampub.EmailChangeCancelPath+"#mc_ecc_") {
 		t.Fatal("security alert did not contain a fragment-bound freeze link")
 	}
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 AND status='PENDING' AND old_email_code_hmac IS NULL`, change.GetRequestId()), 1)
-	rotated, err := owner.ConfirmEmailChange(ctx, browserRequest(owner, &iamv1.ConfirmEmailChangeRequest{RequestId: change.GetRequestId(), NewEmailCode: code}))
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 AND status='PENDING' AND old_email_code_hmac IS NULL`, change.GetRequestId()), 1)
+	rotated, err := owner.ConfirmEmailChange(ctx, harness.BrowserRequest(owner, &iamv1.ConfirmEmailChangeRequest{RequestId: change.GetRequestId(), NewEmailCode: code}))
 	harness.Must(t, rotated, err)
 	assertBrowserLoginCookie(t, rotated.Header())
 	currentDigest := browserSessionDigest(t, owner)
@@ -119,11 +103,11 @@ func (f lifecycleFixture) strongEmailChange(t *testing.T) {
 	if harness.Must(t, me, err).GetUser().GetEmail() != newEmail {
 		t.Fatal("rotated session did not see the normalized new email")
 	}
-	_, err = other.VerifyEmailOTP(ctx, browserRequest(other, staleLogin))
+	_, err = other.VerifyEmailOTP(ctx, harness.BrowserRequest(other, staleLogin))
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeOTPInvalid)
 	harness.WaitMail(t, f.mail, before, oldEmail, regexp.MustCompile(`(Your primary email address was changed to l\*\*\*@example.net)`))
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_auth_security_events WHERE actor_id=$1 AND action='iam.user.email_changed'`, userID), 1)
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_sessions WHERE user_id=$1 AND revoked_at IS NULL`, userID), 1)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_auth_security_events WHERE actor_id=$1 AND action='iam.user.email_changed'`, userID), 1)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_sessions WHERE user_id=$1 AND revoked_at IS NULL`, userID), 1)
 
 	other = harness.NewBrowser(t, f.server)
 	loginPasskey(t, f.pg, other, a, 0)
@@ -146,13 +130,13 @@ func (f lifecycleFixture) strongEmailChange(t *testing.T) {
 	if page.StatusCode != http.StatusSeeOther || page.Header.Get("Referrer-Policy") != "no-referrer" || !strings.Contains(page.Header.Get("Location"), "?status=confirm") {
 		t.Fatalf("unexpected freeze redirect response: status=%d location=%q", page.StatusCode, page.Header.Get("Location"))
 	}
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 AND status='PENDING'`, change.GetRequestId()), 1)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 AND status='PENDING'`, change.GetRequestId()), 1)
 	_, token, _ := strings.Cut(link, "#")
 	otherDigest = browserSessionDigest(t, other)
 	f.assertLocatorAbsent(t, authctx.CredentialSession, otherDigest)
 	anonymous := harness.NewBrowser(t, f.server)
 	cancel := &iamv1.CancelEmailChangeRequest{CancelToken: token}
-	frozen, err := anonymous.CancelEmailChange(ctx, browserRequest(anonymous, cancel))
+	frozen, err := anonymous.CancelEmailChange(ctx, harness.BrowserRequest(anonymous, cancel))
 	harness.Must(t, frozen, err)
 	f.assertLocatorAbsent(t, authctx.CredentialSession, currentDigest)
 	f.assertLocatorAbsent(t, authctx.CredentialSession, otherDigest)
@@ -160,10 +144,10 @@ func (f lifecycleFixture) strongEmailChange(t *testing.T) {
 		_, getErr := browser.GetMe(ctx, connect.NewRequest(&iamv1.GetMeRequest{}))
 		harness.AssertCode(t, getErr, connect.CodeUnauthenticated, "")
 	}
-	frozen, err = anonymous.CancelEmailChange(ctx, browserRequest(anonymous, cancel))
+	frozen, err = anonymous.CancelEmailChange(ctx, harness.BrowserRequest(anonymous, cancel))
 	harness.Must(t, frozen, err)
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 AND status='CANCELED'`, change.GetRequestId()), 1)
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_auth_security_events WHERE target_id=$1 AND action='iam.user.email_change_canceled'`, userID), 1)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 AND status='CANCELED'`, change.GetRequestId()), 1)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_auth_security_events WHERE target_id=$1 AND action='iam.user.email_change_canceled'`, userID), 1)
 }
 
 func (f lifecycleFixture) doubleEmailChange(t *testing.T) {
@@ -178,21 +162,21 @@ func (f lifecycleFixture) doubleEmailChange(t *testing.T) {
 	assertBrowserSession(t, f.pg, owner, "AAL1", true)
 	collision, before := f.beginChange(t, owner, takenEmail, true)
 	harness.WaitMail(t, f.mail, before, takenEmail, regexp.MustCompile(`(An email change attempt targeted an email already associated with another account)`))
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 OR new_email_normalized=$2`, collision.GetRequestId(), takenEmail), 0)
-	_, err := owner.ConfirmEmailChange(ctx, browserRequest(owner, &iamv1.ConfirmEmailChangeRequest{RequestId: collision.GetRequestId(), NewEmailCode: "123456"}))
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 OR new_email_normalized=$2`, collision.GetRequestId(), takenEmail), 0)
+	_, err := owner.ConfirmEmailChange(ctx, harness.BrowserRequest(owner, &iamv1.ConfirmEmailChangeRequest{RequestId: collision.GetRequestId(), NewEmailCode: "123456"}))
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeEmailChangeInvalid)
 
 	change, before := f.beginChange(t, owner, newEmail, true)
 	newCode := harness.WaitMail(t, f.mail, before, newEmail, changeCodePattern)
 	oldCode := harness.WaitMail(t, f.mail, before, oldEmail, changeCodePattern)
 	proof := &iamv1.ConfirmEmailChangeRequest{RequestId: change.GetRequestId(), NewEmailCode: newCode}
-	_, err = owner.ConfirmEmailChange(ctx, browserRequest(owner, proof))
+	_, err = owner.ConfirmEmailChange(ctx, harness.BrowserRequest(owner, proof))
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeEmailChangeInvalid)
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 AND status='PENDING' AND attempts=1`, change.GetRequestId()), 1)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 AND status='PENDING' AND attempts=1`, change.GetRequestId()), 1)
 	proof.OldEmailCode = &oldCode
-	confirmed, err := owner.ConfirmEmailChange(ctx, browserRequest(owner, proof))
+	confirmed, err := owner.ConfirmEmailChange(ctx, harness.BrowserRequest(owner, proof))
 	harness.Must(t, confirmed, err)
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 AND status='COMPLETED' AND old_email_confirmed_at IS NOT NULL AND new_email_confirmed_at IS NOT NULL`, change.GetRequestId()), 1)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 AND status='COMPLETED' AND old_email_confirmed_at IS NOT NULL AND new_email_confirmed_at IS NOT NULL`, change.GetRequestId()), 1)
 
 	const racedEmail = "lifecycle-raced@example.org"
 	change, before = f.beginChange(t, owner, racedEmail, true)
@@ -200,23 +184,23 @@ func (f lifecycleFixture) doubleEmailChange(t *testing.T) {
 	oldCode = harness.WaitMail(t, f.mail, before, newEmail, changeCodePattern)
 	harness.Login(t, harness.NewBrowser(t, f.server), f.mail, racedEmail, "")
 	digest := browserSessionDigest(t, owner)
-	_, err = owner.ConfirmEmailChange(ctx, browserRequest(owner, &iamv1.ConfirmEmailChangeRequest{
+	_, err = owner.ConfirmEmailChange(ctx, harness.BrowserRequest(owner, &iamv1.ConfirmEmailChangeRequest{
 		RequestId: change.GetRequestId(), NewEmailCode: newCode, OldEmailCode: &oldCode,
 	}))
 	harness.AssertCode(t, err, connect.CodeAlreadyExists, iampub.CodeEmailUnavailable)
 	if !bytes.Equal(digest, browserSessionDigest(t, owner)) {
 		t.Fatal("failed cutover rotated the session")
 	}
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 AND status='PENDING'`, change.GetRequestId()), 1)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 AND status='PENDING'`, change.GetRequestId()), 1)
 	for range 5 {
-		_, confirmErr := owner.ConfirmEmailChange(ctx, browserRequest(owner, &iamv1.ConfirmEmailChangeRequest{RequestId: change.GetRequestId(), NewEmailCode: "wrong"}))
+		_, confirmErr := owner.ConfirmEmailChange(ctx, harness.BrowserRequest(owner, &iamv1.ConfirmEmailChangeRequest{RequestId: change.GetRequestId(), NewEmailCode: "wrong"}))
 		harness.AssertCode(t, confirmErr, connect.CodeUnauthenticated, iampub.CodeEmailChangeInvalid)
 	}
-	_, err = owner.ConfirmEmailChange(ctx, browserRequest(owner, &iamv1.ConfirmEmailChangeRequest{
+	_, err = owner.ConfirmEmailChange(ctx, harness.BrowserRequest(owner, &iamv1.ConfirmEmailChangeRequest{
 		RequestId: change.GetRequestId(), NewEmailCode: newCode, OldEmailCode: &oldCode,
 	}))
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeEmailChangeInvalid)
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 AND attempts=max_attempts`, change.GetRequestId()), 1)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 AND attempts=max_attempts`, change.GetRequestId()), 1)
 }
 
 func (f lifecycleFixture) teamLifecycle(t *testing.T) {
@@ -239,9 +223,7 @@ func (f lifecycleFixture) teamLifecycle(t *testing.T) {
 	invitation := harness.Must(t, invite, err).GetInvitation()
 	machine := harness.NewBrowser(t, f.server)
 	accessTeam := func() error {
-		req := harness.TeamRequest(team, &iamv1.GetCurrentTeamRequest{})
-		req.Header().Set("Authorization", "Bearer "+key.GetRawKey())
-		_, getErr := machine.GetCurrentTeam(ctx, req)
+		_, getErr := machine.GetCurrentTeam(ctx, harness.MachineRequest(key.GetRawKey(), team, &iamv1.GetCurrentTeamRequest{}))
 		return getErr
 	}
 	if accessErr := accessTeam(); accessErr != nil {
@@ -263,7 +245,7 @@ func (f lifecycleFixture) teamLifecycle(t *testing.T) {
 	_, err = other.RestoreTeam(ctx, harness.TeamRequest(team, &iamv1.RestoreTeamRequest{}))
 	harness.AssertCode(t, err, connect.CodePermissionDenied, "")
 	admin := f.deps.AdminROPool.RawPool()
-	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM sys_domain_events WHERE team_id=$1 AND event_type='iam.team.deleted.v1'`, teamID), 0)
+	harness.AssertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM sys_domain_events WHERE team_id=$1 AND event_type='iam.team.deleted.v1'`, teamID), 0)
 	restored, err := owner.RestoreTeam(ctx, harness.TeamRequest(team, &iamv1.RestoreTeamRequest{}))
 	if got := harness.Must(t, restored, err).GetTeam(); got.GetStatus() != string(iampub.TeamActive) || got.GetDeleteAfter() != nil {
 		t.Fatal("restore did not reactivate the team and clear its deadline")
@@ -275,7 +257,7 @@ func (f lifecycleFixture) teamLifecycle(t *testing.T) {
 	harness.Eventually(t, "stale purge job to complete without deleting the restored team", func() bool {
 		return f.completedPurgeJobs(t, teamID) == 1
 	})
-	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM iam_teams WHERE id=$1 AND status='ACTIVE'`, teamID), 1)
+	harness.AssertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM iam_teams WHERE id=$1 AND status='ACTIVE'`, teamID), 1)
 
 	schedule()
 	f.execTeam(t, teamID, `UPDATE iam_teams SET delete_after=now()-interval '1 second' WHERE id=$1`, teamID)
@@ -285,10 +267,10 @@ func (f lifecycleFixture) teamLifecycle(t *testing.T) {
 	harness.Eventually(t, "River to finalize team deletion", func() bool {
 		return f.completedPurgeJobs(t, teamID) == 2
 	})
-	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM iam_teams WHERE id=$1 AND status='DELETED'`, teamID), 1)
-	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM iam_team_api_keys WHERE id=$1 AND revoked_at IS NOT NULL`, key.GetKey().GetId()), 1)
-	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM iam_team_invitations WHERE id=$1 AND status='REVOKED'`, invitation.GetId()), 1)
-	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM sys_domain_events WHERE team_id=$1 AND event_type='iam.team.deleted.v1'`, teamID), 1)
+	harness.AssertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM iam_teams WHERE id=$1 AND status='DELETED'`, teamID), 1)
+	harness.AssertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM iam_team_api_keys WHERE id=$1 AND revoked_at IS NOT NULL`, key.GetKey().GetId()), 1)
+	harness.AssertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM iam_team_invitations WHERE id=$1 AND status='REVOKED'`, invitation.GetId()), 1)
+	harness.AssertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM sys_domain_events WHERE team_id=$1 AND event_type='iam.team.deleted.v1'`, teamID), 1)
 	keyHash := crypto.SHA256Sum(key.GetRawKey())
 	f.assertLocatorAbsent(t, authctx.CredentialTeamAPIKey, keyHash[:])
 }
@@ -325,17 +307,16 @@ func (f lifecycleFixture) accountErasure(t *testing.T) {
 	invite, err := other.CreateTeamInvitation(ctx, harness.TeamRequest(otherTeam, &iamv1.CreateTeamInvitationRequest{Email: "pending-second-invite@example.com", Role: "MEMBER"}))
 	harness.Must(t, invite, err)
 
-	_, err = owner.DeleteMyAccount(ctx, browserRequest(owner, &iamv1.DeleteMyAccountRequest{}))
+	_, err = owner.DeleteMyAccount(ctx, harness.BrowserRequest(owner, &iamv1.DeleteMyAccountRequest{}))
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStepUpRequired)
 	registerTestPasskey(t, owner, newTestAuthenticator(t, true), 0, nil)
-	enrollment, err := owner.BeginTOTPEnrollment(ctx, browserRequest(owner, &iamv1.BeginTOTPEnrollmentRequest{}))
+	enrollment, err := owner.BeginTOTPEnrollment(ctx, harness.BrowserRequest(owner, &iamv1.BeginTOTPEnrollmentRequest{}))
 	totp := generateTestTOTP(t, harness.Must(t, enrollment, err).GetSecretBase32(), time.Now())
-	confirmed, err := owner.ConfirmTOTPEnrollment(ctx, browserRequest(owner, &iamv1.ConfirmTOTPEnrollmentRequest{Code: totp}))
+	confirmed, err := owner.ConfirmTOTPEnrollment(ctx, harness.BrowserRequest(owner, &iamv1.ConfirmTOTPEnrollmentRequest{Code: totp}))
 	harness.Must(t, confirmed, err)
-	issued, err := owner.CreatePersonalAccessToken(ctx, browserRequest(owner, &iamv1.CreatePersonalAccessTokenRequest{Name: name, Scopes: []string{string(authctx.SelfRead)}}))
+	issued, err := owner.CreatePersonalAccessToken(ctx, harness.BrowserRequest(owner, &iamv1.CreatePersonalAccessTokenRequest{Name: name, Scopes: []string{string(authctx.SelfRead)}}))
 	pat := harness.Must(t, issued, err).GetRawToken()
-	patReq := connect.NewRequest(&iamv1.GetMeRequest{})
-	patReq.Header().Set("Authorization", "Bearer "+pat)
+	patReq := harness.MachineRequest(pat, "", &iamv1.GetMeRequest{})
 	me, err := harness.NewBrowser(t, f.server).GetMe(ctx, patReq)
 	harness.Must(t, me, err)
 	patDigest := crypto.SHA256Sum(pat)
@@ -345,19 +326,19 @@ func (f lifecycleFixture) accountErasure(t *testing.T) {
 	change, _ := f.beginChange(t, owner, "lifecycle-erase-new@example.net", false)
 	stateID := f.seedErasureRecords(t, userID, email, name, sessionDigest)
 
-	_, err = owner.DeleteMyAccount(ctx, browserRequest(owner, &iamv1.DeleteMyAccountRequest{}))
+	_, err = owner.DeleteMyAccount(ctx, harness.BrowserRequest(owner, &iamv1.DeleteMyAccountRequest{}))
 	harness.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeSoleOwnerMustTransferOrDeleteTeam)
 	detail, _ := rpckit.ExtractErrorDetail(err)
 	if detail.GetMetadata()["team_id"] != team {
 		t.Fatalf("sole-owner guard returned the wrong team: %v", detail.GetMetadata())
 	}
 	admin := f.deps.AdminROPool.RawPool()
-	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM "iam_team_members" WHERE user_id=$1`, userID), 2)
-	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM sys_domain_events WHERE event_type='iam.team.audit.v1' AND payload->>'action'='iam.member.removed_on_account_delete' AND payload->>'actor_id'=$1`, userID), 0)
+	harness.AssertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM "iam_team_members" WHERE user_id=$1`, userID), 2)
+	harness.AssertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM sys_domain_events WHERE event_type='iam.team.audit.v1' AND payload->>'action'='iam.member.removed_on_account_delete' AND payload->>'actor_id'=$1`, userID), 0)
 	inviteAndAccept(t, owner, other, team, otherEmail, "MEMBER", f.mail)
 	transfer, err := owner.TransferTeamOwnership(ctx, harness.TeamRequest(team, &iamv1.TransferTeamOwnershipRequest{UserId: otherLogin.GetUser().GetId()}))
 	harness.Must(t, transfer, err)
-	deleted, err := owner.DeleteMyAccount(ctx, browserRequest(owner, &iamv1.DeleteMyAccountRequest{}))
+	deleted, err := owner.DeleteMyAccount(ctx, harness.BrowserRequest(owner, &iamv1.DeleteMyAccountRequest{}))
 	harness.Must(t, deleted, err)
 	cookies := (&http.Response{Header: deleted.Header()}).Cookies()
 	if len(cookies) != 1 || cookies[0].MaxAge != -1 || len(owner.Cookies.Cookies(owner.Origin)) != 0 {
@@ -369,11 +350,11 @@ func (f lifecycleFixture) accountErasure(t *testing.T) {
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
 	f.assertNegativeCache(t, authctx.CredentialPAT, patDigest[:])
 	f.assertErasedAccount(t, userID, email, name, change.GetRequestId(), stateID)
-	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM "iam_team_members" WHERE user_id=$1`, userID), 0)
+	harness.AssertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM "iam_team_members" WHERE user_id=$1`, userID), 0)
 	eventuallyCount(t, admin, `SELECT count(*) FROM sys_domain_events WHERE event_type='iam.team.audit.v1' AND payload->>'action'='iam.member.removed_on_account_delete' AND payload->>'actor_id'=$1`, 2, userID)
-	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM iam_teams WHERE id=$1 AND created_by=$2 AND status='ACTIVE'`, teamID, userID), 1)
-	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM iam_team_invitations WHERE email_normalized=$1`, email), 0)
-	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM sys_domain_events WHERE event_type='iam.user.deleted.v1' AND subject=$1 AND payload->>'user_id'=$1`, userID), 1)
+	harness.AssertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM iam_teams WHERE id=$1 AND created_by=$2 AND status='ACTIVE'`, teamID, userID), 1)
+	harness.AssertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM iam_team_invitations WHERE email_normalized=$1`, email), 0)
+	harness.AssertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM sys_domain_events WHERE event_type='iam.user.deleted.v1' AND subject=$1 AND payload->>'user_id'=$1`, userID), 1)
 	reregistered := harness.Login(t, harness.NewBrowser(t, f.server), f.mail, email, "")
 	if customerUserUUID(t, reregistered.GetUser()) == userID {
 		t.Fatal("the erased email must be available without resurrecting the tombstone")
@@ -416,7 +397,7 @@ func (f lifecycleFixture) seedErasureRecords(t *testing.T, userID, email, name s
 func (f lifecycleFixture) assertErasedAccount(t *testing.T, id, email, name, changeID string, stateID uuid.UUID) {
 	t.Helper()
 	ctx := t.Context()
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_users WHERE id=$1 AND status='DELETED_TOMBSTONE' AND email=$2
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_users WHERE id=$1 AND status='DELETED_TOMBSTONE' AND email=$2
 		AND email_normalized=$2 AND display_name='Deleted User'`, id, "deleted+"+id+"@tombstone.invalid"), 1)
 	for _, query := range []string{
 		`SELECT count(*) FROM "iam_sessions" WHERE user_id=$1`,
@@ -428,33 +409,26 @@ func (f lifecycleFixture) assertErasedAccount(t *testing.T, id, email, name, cha
 		`SELECT count(*) FROM "iam_recovery_codes" WHERE user_id=$1`,
 		`SELECT count(*) FROM "iam_oauth_identities" WHERE user_id=$1`,
 	} {
-		assertCount(t, f.pg.QueryRow(ctx, query, id), 0)
+		harness.AssertCount(t, f.pg.QueryRow(ctx, query, id), 0)
 	}
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_device_authorizations WHERE approved_by_user_id=$1`, id), 0)
-	assertCount(t, f.deps.Pool.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_oauth_states WHERE id=$1 OR initiator_user_id=$2`, stateID, id), 0)
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 OR user_id=$2 OR old_email_normalized=$3 OR new_email_normalized=$3`, changeID, id, email), 0)
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_otp_challenges WHERE email_normalized=$1`, email), 0)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_device_authorizations WHERE approved_by_user_id=$1`, id), 0)
+	harness.AssertCount(t, f.deps.Pool.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_oauth_states WHERE id=$1 OR initiator_user_id=$2`, stateID, id), 0)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id=$1 OR user_id=$2 OR old_email_normalized=$3 OR new_email_normalized=$3`, changeID, id, email), 0)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_otp_challenges WHERE email_normalized=$1`, email), 0)
 	admin := f.deps.AdminROPool.RawPool()
-	assertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM iam_waitlist_entries WHERE email_normalized=$1 OR display_name=$2`, email, name), 0)
+	harness.AssertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM iam_waitlist_entries WHERE email_normalized=$1 OR display_name=$2`, email, name), 0)
 	eventuallyCount(t, admin, `SELECT count(*) FROM "notif_preferences" WHERE user_id=$1`, 0, id)
 	eventuallyCount(t, admin, `SELECT count(*) FROM notif_inbox_items WHERE recipient_user_id=$1 OR body=$2 OR title=$3`, 0, id, email, name)
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_users WHERE email=$1 OR display_name=$2`, email, name), 0)
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_auth_security_events WHERE action='iam.user.deleted_tombstone' AND actor_type='customer' AND actor_id=$1 AND metadata='{}'`, id), 1)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_users WHERE email=$1 OR display_name=$2`, email, name), 0)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_auth_security_events WHERE action='iam.user.deleted_tombstone' AND actor_type='customer' AND actor_id=$1 AND metadata='{}'`, id), 1)
 }
 
 func eventuallyCount(t *testing.T, db rowCounter, query string, want int, args ...any) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	var got int
-	for {
-		if err := db.QueryRow(t.Context(), query, args...).Scan(&got); err == nil && got == want {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("query %q count = %d, want %d", query, got, want)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	harness.Eventually(t, query, func() bool {
+		var got int
+		return db.QueryRow(t.Context(), query, args...).Scan(&got) == nil && got == want
+	})
 }
 
 func (f lifecycleFixture) execTeam(t *testing.T, teamID uuid.UUID, query string, args ...any) {
@@ -498,7 +472,7 @@ func customerTeamUUID(t *testing.T, id string) uuid.UUID {
 func (f lifecycleFixture) beginChange(t *testing.T, browser harness.Browser, email string, oldConfirmation bool) (*iamv1.BeginEmailChangeResponse, int) {
 	t.Helper()
 	before := len(f.mail())
-	resp, err := browser.BeginEmailChange(t.Context(), browserRequest(browser, &iamv1.BeginEmailChangeRequest{NewEmail: email}))
+	resp, err := browser.BeginEmailChange(t.Context(), harness.BrowserRequest(browser, &iamv1.BeginEmailChangeRequest{NewEmail: email}))
 	out := harness.Must(t, resp, err)
 	if id, err := uuid.Parse(out.GetRequestId()); err != nil || id == uuid.Nil() {
 		t.Fatal("email change did not return a random request ID")
@@ -512,7 +486,7 @@ func (f lifecycleFixture) beginChange(t *testing.T, browser harness.Browser, ema
 func (f lifecycleFixture) emailStepUp(t *testing.T, b harness.Browser, email string) {
 	t.Helper()
 	proof := beginEmailStepUp(t, b, f.mail, email)
-	verified, err := b.VerifyStepUp(t.Context(), browserRequest(b, proof))
+	verified, err := b.VerifyStepUp(t.Context(), harness.BrowserRequest(b, proof))
 	harness.Must(t, verified, err)
 }
 

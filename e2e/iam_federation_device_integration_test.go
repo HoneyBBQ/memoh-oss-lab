@@ -60,45 +60,32 @@ type oauthResponse struct {
 }
 
 func TestIAMFederationAndDevicePostgres18(t *testing.T) {
-	stack := harness.Start(t)
-	host, port, mail := harness.StartSMTP(t)
-	stack.API.Notifications.SMTP.Host, stack.API.Notifications.SMTP.Port = host, port
-	stack.API.Env = "prod" // Test the real resolvers, not development identities.
-	cfg := &stack.API.IAM
-	cfg.PublicBaseURL, cfg.AdminBaseURL = "https://api.example.com", "https://admin-api.example.com"
-	cfg.FrontendBaseURL, cfg.AdminFrontendBaseURL = "https://app.example.com", "https://admin.example.com"
-	provider := newTestOAuthProvider(t, cfg)
-	cfg.StaffAuth.BreakGlass = iam.BreakGlassConfig{Enabled: true, Accounts: []iam.BreakGlassAccountConfig{
-		{Email: breakGlassEmail, DisplayName: "Emergency operator", TokenSHA256Hex: crypto.SHA256Hex(breakGlassToken)},
-		{Email: breakGlassOps, DisplayName: "Ops emergency", TokenSHA256Hex: crypto.SHA256Hex("another-test-only-emergency-token")},
-	}}
-	if err := cfg.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	if !stack.PreMigrated {
-		if err := bootstrap.RunMigrations(t.Context(), stack.Migrator); err != nil {
-			t.Fatal(err)
-		}
-	}
-	deps := harness.OpenAPI(t, stack.API)
-	modes := flags.NewStore(nil)
-	deps.Flags = modes
-	asm, err := bootstrap.Assemble(stack.API, deps)
-	if err != nil {
-		t.Fatal(err)
-	}
-	servers := bootstrap.NewHTTPServers(stack.API, asm, nil)
-	publicSrv := httptest.NewTestServer(t, servers.Public.Handler)
-	publicSrv.StartTLS()
-	adminSrv := httptest.NewTestServer(t, servers.Admin.Handler)
-	adminSrv.StartTLS()
-	localAdminSrv := httptest.NewTestServer(t, servers.Admin.Handler)
+	var provider *testOAuthProvider
+	app := harness.StartOSSApp(
+		t,
+		harness.WithSMTP(),
+		harness.WithWorker(),
+		harness.WithConfigMutator(func(apiCfg *bootstrap.APIConfig) {
+			apiCfg.Env = "prod" // Test the real resolvers, not development identities.
+			cfg := &apiCfg.IAM
+			cfg.PublicBaseURL, cfg.AdminBaseURL = "https://api.example.com", "https://admin-api.example.com"
+			cfg.FrontendBaseURL, cfg.AdminFrontendBaseURL = "https://app.example.com", "https://admin.example.com"
+			provider = newTestOAuthProvider(t, cfg)
+			cfg.StaffAuth.BreakGlass = iam.BreakGlassConfig{Enabled: true, Accounts: []iam.BreakGlassAccountConfig{
+				{Email: breakGlassEmail, DisplayName: "Emergency operator", TokenSHA256Hex: crypto.SHA256Hex(breakGlassToken)},
+				{Email: breakGlassOps, DisplayName: "Ops emergency", TokenSHA256Hex: crypto.SHA256Hex("another-test-only-emergency-token")},
+			}}
+			if err := cfg.Validate(); err != nil {
+				t.Fatal(err)
+			}
+		}),
+	)
+	localAdminSrv := httptest.NewTestServer(t, app.Servers.Admin.Handler)
 	localAdminSrv.Start()
 	f := federationFixture{
-		cfg: *cfg, provider: provider, pg: harness.OpenMigrator(t, stack.Migrator), adminRO: deps.AdminROPool, mail: mail, modes: modes,
-		public: publicSrv, admin: adminSrv, localAdmin: localAdminSrv,
+		cfg: app.Stack.API.IAM, provider: provider, pg: app.OpenMigrator(t), adminRO: app.Deps.AdminROPool, mail: app.Mail, modes: app.Flags,
+		public: app.Public, admin: app.Admin, localAdmin: localAdminSrv,
 	}
-	harness.StartWorker(t, stack, bootstrap.AssembleWorkers)
 	t.Run("google_apple_signed_login_and_MFA", f.testSocialLogin)
 	t.Run("shared_admission_and_invitation", f.testOAuthAdmission)
 	t.Run("github_collision_explicit_link_and_unlink", f.testGitHub)
@@ -113,11 +100,11 @@ func (f federationFixture) testSocialLogin(t *testing.T) {
 	cookie := assertOAuthLogin(t, res, f.cfg.FrontendBaseURL+"/settings?from=login", customerSessionCookie)
 	founder := harness.NewBrowser(t, f.public)
 	founder.Cookies.SetCookies(founder.Origin, []*http.Cookie{cookie})
-	me, err := founder.GetMe(t.Context(), browserRequest(founder, &iamv1.GetMeRequest{}))
+	me, err := founder.GetMe(t.Context(), harness.BrowserRequest(founder, &iamv1.GetMeRequest{}))
 	uid := customerUserUUID(t, harness.Must(t, me, err).GetUser())
 	assertBrowserSession(t, f.pg, founder, "AAL1", false)
-	assertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_oauth_identities WHERE user_id=$1 AND provider='google' AND last_used_at IS NOT NULL`, uid), 1)
-	teams, err := founder.ListMyTeams(t.Context(), browserRequest(founder, &iamv1.ListMyTeamsRequest{}))
+	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_oauth_identities WHERE user_id=$1 AND provider='google' AND last_used_at IS NOT NULL`, uid), 1)
+	teams, err := founder.ListMyTeams(t.Context(), harness.BrowserRequest(founder, &iamv1.ListMyTeamsRequest{}))
 	if len(harness.Must(t, teams, err).GetItems()) != 1 {
 		t.Fatal("OAuth signup must create an initial team")
 	}
@@ -147,16 +134,16 @@ func (f federationFixture) testSocialLogin(t *testing.T) {
 	}
 	res = apple.callback(t, state, code, apple.cookie, `{"name":{"firstName":"Apple","lastName":"Sign-in"},"email":"spoofed@example.com"}`)
 	assertOAuthLogin(t, res, f.cfg.FrontendBaseURL+"/", customerSessionCookie)
-	assertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_users WHERE email_normalized='fed-apple@example.com' AND display_name='Apple Sign-in'`), 1)
-	assertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_users WHERE email_normalized='spoofed@example.com'`), 0)
+	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_users WHERE email_normalized='fed-apple@example.com' AND display_name='Apple Sign-in'`), 1)
+	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_users WHERE email_normalized='spoofed@example.com'`), 0)
 	assertRFCProblem(t, apple.callback(t, state, code, apple.cookie, ""), http.StatusForbidden, iampub.CodeOAuthInvalidState)
 
 	// The unsigned form cannot override a signed and unverified email claim.
 	unverified := f.startCustomer(t, "apple", "/", "")
 	assertRFCProblem(t, unverified.finish(t, testOAuthClaims{Subject: "apple-unverified", Email: email, Verified: "false"}), http.StatusForbidden, iampub.CodeOAuthEmailUnverified)
-	enrollment, err := founder.BeginTOTPEnrollment(t.Context(), browserRequest(founder, &iamv1.BeginTOTPEnrollmentRequest{}))
+	enrollment, err := founder.BeginTOTPEnrollment(t.Context(), harness.BrowserRequest(founder, &iamv1.BeginTOTPEnrollmentRequest{}))
 	secret := harness.Must(t, enrollment, err).GetSecretBase32()
-	confirmed, err := founder.ConfirmTOTPEnrollment(t.Context(), browserRequest(founder, &iamv1.ConfirmTOTPEnrollmentRequest{Code: generateTestTOTP(t, secret, time.Now())}))
+	confirmed, err := founder.ConfirmTOTPEnrollment(t.Context(), harness.BrowserRequest(founder, &iamv1.ConfirmTOTPEnrollmentRequest{Code: generateTestTOTP(t, secret, time.Now())}))
 	recoveryCodes := harness.Must(t, confirmed, err).GetRecoveryCodes()
 	auto := f.startCustomer(t, "apple", "/account", "")
 	res = auto.finish(t, testOAuthClaims{Subject: "apple-auto-link", Email: email, Verified: true})
@@ -172,22 +159,22 @@ func (f federationFixture) testSocialLogin(t *testing.T) {
 		t.Fatalf("OAuth MFA redirect did not issue HttpOnly %s cookie", iampub.HostMFATicketCookieName)
 	}
 	digest := crypto.SHA256Sum(mfaCookie.Value)
-	assertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_mfa_challenges WHERE user_id=$1 AND ticket_sha256=$2 AND primary_method='OAUTH'`, uid, digest[:]), 1)
+	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_mfa_challenges WHERE user_id=$1 AND ticket_sha256=$2 AND primary_method='OAUTH'`, uid, digest[:]), 1)
 	// P0-14: auto-link must NOT bind the OAuth identity until MFA succeeds.
-	assertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_oauth_identities WHERE user_id=$1 AND provider='apple' AND provider_subject='apple-auto-link'`, uid), 0)
-	assertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_sessions WHERE user_id=$1`, uid), 1)
+	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_oauth_identities WHERE user_id=$1 AND provider='apple' AND provider_subject='apple-auto-link'`, uid), 0)
+	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_sessions WHERE user_id=$1`, uid), 1)
 
 	// Verify browser cookie fallback completes VerifyMFAChallenge with empty mfa_ticket in body via withMFATicketCookies.
 	mfaBrowser := harness.NewBrowser(t, f.public)
 	mfaBrowser.Cookies.SetCookies(mfaBrowser.Origin, []*http.Cookie{mfaCookie})
-	mfaVerifyResp, err := mfaBrowser.VerifyMFAChallenge(t.Context(), browserRequest(mfaBrowser, &iamv1.VerifyMFAChallengeRequest{
+	mfaVerifyResp, err := mfaBrowser.VerifyMFAChallenge(t.Context(), harness.BrowserRequest(mfaBrowser, &iamv1.VerifyMFAChallengeRequest{
 		RecoveryCode: recoveryCodes[0],
 	}))
 	if harness.Must(t, mfaVerifyResp, err).GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED {
 		t.Fatalf("cookie-backed VerifyMFAChallenge did not authenticate: %+v", mfaVerifyResp.Msg)
 	}
-	assertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_oauth_identities WHERE user_id=$1 AND provider='apple' AND provider_subject='apple-auto-link'`, uid), 1)
-	assertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_sessions WHERE user_id=$1`, uid), 2)
+	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_oauth_identities WHERE user_id=$1 AND provider='apple' AND provider_subject='apple-auto-link'`, uid), 1)
+	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_sessions WHERE user_id=$1`, uid), 2)
 }
 
 func (f federationFixture) testOAuthAdmission(t *testing.T) {
@@ -205,8 +192,8 @@ func (f federationFixture) testOAuthAdmission(t *testing.T) {
 	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != f.cfg.FrontendBaseURL+"/waitlist?outcome=WAITLIST_REQUIRED" || findCookie(res, customerSessionCookie) != nil {
 		t.Fatalf("invalid waitlist outcome: status=%d", res.StatusCode)
 	}
-	assertCount(t, f.adminRO.RawPool().QueryRow(t.Context(), `SELECT count(*) FROM iam_waitlist_entries WHERE email_normalized=$1 AND status='WAITING'`, email), 1)
-	assertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_users WHERE email_normalized=$1`, email), 0)
+	harness.AssertCount(t, f.adminRO.RawPool().QueryRow(t.Context(), `SELECT count(*) FROM iam_waitlist_entries WHERE email_normalized=$1 AND status='WAITING'`, email), 1)
+	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_users WHERE email_normalized=$1`, email), 0)
 	setMode(iampub.AdmissionInviteOnly)
 	blocked := f.startCustomer(t, "google", "/", "")
 	res = blocked.finish(t, claims)
@@ -221,12 +208,12 @@ func (f federationFixture) testOAuthAdmission(t *testing.T) {
 	cookie := assertOAuthLogin(t, invited.finish(t, claims), f.cfg.FrontendBaseURL+"/teams", customerSessionCookie)
 	member := harness.NewBrowser(t, f.public)
 	member.Cookies.SetCookies(member.Origin, []*http.Cookie{cookie})
-	listed, err := member.ListMyTeams(t.Context(), browserRequest(member, &iamv1.ListMyTeamsRequest{}))
+	listed, err := member.ListMyTeams(t.Context(), harness.BrowserRequest(member, &iamv1.ListMyTeamsRequest{}))
 	teams := harness.Must(t, listed, err).GetItems()
 	if len(teams) != 1 || teams[0].GetTeam().GetId() != team || teams[0].GetMember().GetRole() != string(iampub.RoleMember) {
 		t.Fatal("invitation did not bypass gate into the existing team only")
 	}
-	assertCount(t, f.adminRO.RawPool().QueryRow(t.Context(), `SELECT count(*) FROM iam_waitlist_entries WHERE email_normalized=$1 AND status='CONVERTED'`, email), 1)
+	harness.AssertCount(t, f.adminRO.RawPool().QueryRow(t.Context(), `SELECT count(*) FROM iam_waitlist_entries WHERE email_normalized=$1 AND status='CONVERTED'`, email), 1)
 }
 
 func (f federationFixture) testGitHub(t *testing.T) {
@@ -245,9 +232,9 @@ func (f federationFixture) testGitHub(t *testing.T) {
 	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != f.cfg.FrontendBaseURL+"/login?error="+iampub.CodeOAuthLinkRequired || findCookie(res, customerSessionCookie) != nil {
 		t.Fatal("GitHub collision did not require explicit linking")
 	}
-	assertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_oauth_identities WHERE user_id=$1`, uid), 0)
+	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_oauth_identities WHERE user_id=$1`, uid), 0)
 	request := &iamv1.BeginOAuthLinkRequest{Provider: "github", ReturnTo: "/settings/security"}
-	_, err := owner.BeginOAuthLink(t.Context(), browserRequest(owner, request))
+	_, err := owner.BeginOAuthLink(t.Context(), harness.BrowserRequest(owner, request))
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStepUpRequired)
 	f.emailStepUp(t, owner, email)
 	link := f.beginLink(t, owner, request)
@@ -255,15 +242,15 @@ func (f federationFixture) testGitHub(t *testing.T) {
 	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != f.cfg.FrontendBaseURL+"/settings/security" || findCookie(res, customerSessionCookie) != nil {
 		t.Fatalf("explicit linking failed: status=%d", res.StatusCode)
 	}
-	identities, err := owner.ListOAuthIdentities(t.Context(), browserRequest(owner, &iamv1.ListOAuthIdentitiesRequest{}))
+	identities, err := owner.ListOAuthIdentities(t.Context(), harness.BrowserRequest(owner, &iamv1.ListOAuthIdentitiesRequest{}))
 	list := harness.Must(t, identities, err).GetItems()
 	if len(list) != 1 || list[0].GetProvider() != "github" || list[0].GetProviderEmail() != email || list[0].GetLastUsedAt() != nil {
 		t.Fatal("wrong linked identity metadata")
 	}
-	assertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_auth_security_events WHERE actor_id=$1 AND action='iam.oauth.link'`, uid), 1)
+	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_auth_security_events WHERE actor_id=$1 AND action='iam.oauth.link'`, uid), 1)
 	login := f.startCustomer(t, "github", "/", "")
 	assertOAuthLogin(t, login.finish(t, claims), f.cfg.FrontendBaseURL+"/", customerSessionCookie)
-	assertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_oauth_identities WHERE user_id=$1 AND provider_subject=$2 AND last_used_at IS NOT NULL`, uid, claims.Subject), 1)
+	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_oauth_identities WHERE user_id=$1 AND provider_subject=$2 AND last_used_at IS NOT NULL`, uid, claims.Subject), 1)
 
 	const otherEmail = "fed-github-other@example.com"
 	another := harness.NewBrowser(t, f.public)
@@ -272,22 +259,21 @@ func (f federationFixture) testGitHub(t *testing.T) {
 	link = f.beginLink(t, another, request)
 	assertRFCProblem(t, link.finish(t, claims), http.StatusConflict, iampub.CodeOAuthAlreadyLinked)
 	unlink := &iamv1.UnlinkOAuthIdentityRequest{Provider: "github"}
-	_, err = oldSession.UnlinkOAuthIdentity(t.Context(), browserRequest(oldSession, unlink))
+	_, err = oldSession.UnlinkOAuthIdentity(t.Context(), harness.BrowserRequest(oldSession, unlink))
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStepUpRequired)
 	if _, execErr := f.pg.Exec(t.Context(), `UPDATE iam_users SET email='', email_normalized='' WHERE id=$1`, uid); execErr != nil {
 		t.Fatal(execErr)
 	}
-	_, err = owner.UnlinkOAuthIdentity(t.Context(), browserRequest(owner, unlink))
+	_, err = owner.UnlinkOAuthIdentity(t.Context(), harness.BrowserRequest(owner, unlink))
 	harness.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeAntiLockout)
 	if _, execErr := f.pg.Exec(t.Context(), `UPDATE iam_users SET email=$2, email_normalized=$2 WHERE id=$1`, uid, email); execErr != nil {
 		t.Fatal(execErr)
 	}
-	removed, err := owner.UnlinkOAuthIdentity(t.Context(), browserRequest(owner, unlink))
+	removed, err := owner.UnlinkOAuthIdentity(t.Context(), harness.BrowserRequest(owner, unlink))
 	harness.Must(t, removed, err)
-	assertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_oauth_identities WHERE user_id=$1`, uid), 0)
-	assertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_auth_security_events WHERE actor_id=$1 AND action='iam.oauth.unlink'`, uid), 1)
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_oauth_identities WHERE user_id=$1`, uid), 0)
+	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_auth_security_events WHERE actor_id=$1 AND action='iam.oauth.unlink'`, uid), 1)
+	harness.Eventually(t, "notifications_critical sealed security.alert.v1 jobs", func() bool {
 		var criticalCount int
 		if qErr := f.pg.QueryRow(
 			t.Context(),
@@ -295,25 +281,19 @@ func (f federationFixture) testGitHub(t *testing.T) {
 		).Scan(&criticalCount); qErr != nil {
 			t.Fatal(qErr)
 		}
-		if criticalCount-beforeAlertJobs == 2 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("notifications_critical sealed security.alert.v1 new job count = %d (total=%d, before=%d), want 2", criticalCount-beforeAlertJobs, criticalCount, beforeAlertJobs)
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	assertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM river_job WHERE queue='notifications_critical' AND args::text LIKE '%' || $1 || '%'`, email), 0)
+		return criticalCount-beforeAlertJobs == 2
+	})
+	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM river_job WHERE queue='notifications_critical' AND args::text LIKE '%' || $1 || '%'`, email), 0)
 	link = f.beginLink(t, owner, request)
-	logout, err := owner.Logout(t.Context(), browserRequest(owner, &iamv1.LogoutRequest{}))
+	logout, err := owner.Logout(t.Context(), harness.BrowserRequest(owner, &iamv1.LogoutRequest{}))
 	harness.Must(t, logout, err)
 	assertRFCProblem(t, link.finish(t, claims), http.StatusUnauthorized, iampub.CodeSessionNotFound)
-	assertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_oauth_identities WHERE user_id=$1`, uid), 0)
+	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_oauth_identities WHERE user_id=$1`, uid), 0)
 }
 
 func (f federationFixture) emailStepUp(t *testing.T, b harness.Browser, email string) {
 	t.Helper()
-	done, err := b.VerifyStepUp(t.Context(), browserRequest(b, beginEmailStepUp(t, b, f.mail, email)))
+	done, err := b.VerifyStepUp(t.Context(), harness.BrowserRequest(b, beginEmailStepUp(t, b, f.mail, email)))
 	harness.Must(t, done, err)
 }
 
@@ -326,7 +306,7 @@ func (f federationFixture) startCustomer(t *testing.T, kind, returnTo, invite st
 
 func (f federationFixture) beginLink(t *testing.T, owner harness.Browser, req *iamv1.BeginOAuthLinkRequest) oauthCeremony {
 	t.Helper()
-	reply, err := owner.BeginOAuthLink(t.Context(), browserRequest(owner, req))
+	reply, err := owner.BeginOAuthLink(t.Context(), harness.BrowserRequest(owner, req))
 	out := harness.Must(t, reply, err)
 	authorize, err := url.Parse(out.GetAuthorizeUrl())
 	if err != nil {
@@ -470,51 +450,51 @@ func (f federationFixture) testStaff(t *testing.T) {
 	staff := harness.NewStaffClients(f.admin.Client(), f.admin.URL)
 	claims := testOAuthClaims{Subject: "workforce-actor", Email: staffEmail, Verified: true, Name: "Workforce user", Groups: []string{"finance", "ops", "support"}}
 	cookie := assertOAuthLogin(t, signIn(claims), f.cfg.AdminFrontendBaseURL, iampub.StaffCookieName)
-	ordered, err := staff.GetStaffMe(ctx, cookieRequest(cookie, &iamadminv1.GetStaffMeRequest{}))
+	ordered, err := staff.GetStaffMe(ctx, harness.CookieRequest(cookie, &iamadminv1.GetStaffMeRequest{}))
 	user := harness.Must(t, ordered, err).GetStaff()
 	if user.GetRole() != "OPS" || user.GetEmail() != staffEmail || user.GetIsBreakGlass() {
 		t.Fatal("staff group priority or identity is wrong")
 	}
 	staffUUID := staffUserUUID(t, user)
 	publicClient := harness.NewPublicClients(f.public.Client(), f.public.URL)
-	_, err = publicClient.GetMe(ctx, cookieRequest(cookie, &iamv1.GetMeRequest{}))
+	_, err = publicClient.GetMe(ctx, harness.CookieRequest(cookie, &iamv1.GetMeRequest{}))
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_auth_security_events WHERE action='iam.staff.oidc_login' AND actor_type='staff' AND actor_id=$1`, staffUUID), 1)
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_users WHERE email_normalized=$1`, staffEmail), 0)
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_staff_sessions WHERE staff_user_id=$1 AND NOT is_break_glass AND extract(epoch FROM expires_at-created_at) BETWEEN 43199 AND 43201`, staffUUID), 1)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_auth_security_events WHERE action='iam.staff.oidc_login' AND actor_type='staff' AND actor_id=$1`, staffUUID), 1)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_users WHERE email_normalized=$1`, staffEmail), 0)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_staff_sessions WHERE staff_user_id=$1 AND NOT is_break_glass AND extract(epoch FROM expires_at-created_at) BETWEEN 43199 AND 43201`, staffUUID), 1)
 	noRole := testOAuthClaims{Subject: "no-role", Email: "unmapped-staff@example.com", Verified: true, Groups: []string{"unmapped"}}
 	assertRFCProblem(t, signIn(noRole), http.StatusForbidden, iampub.CodeStaffUnmappedGroup)
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_staff_users WHERE oidc_subject='no-role'`), 0)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_staff_users WHERE oidc_subject='no-role'`), 0)
 
 	claims.Groups, claims.Name = []string{"readers"}, "Refreshed name"
 	second := assertOAuthLogin(t, signIn(claims), f.cfg.AdminFrontendBaseURL, iampub.StaffCookieName)
-	synced, err := staff.GetStaffMe(ctx, cookieRequest(cookie, &iamadminv1.GetStaffMeRequest{}))
+	synced, err := staff.GetStaffMe(ctx, harness.CookieRequest(cookie, &iamadminv1.GetStaffMeRequest{}))
 	updated := harness.Must(t, synced, err).GetStaff()
 	if updated.GetId() != user.GetId() || updated.GetRole() != "READONLY" || updated.GetDisplayName() != claims.Name {
 		t.Fatal("group sync did not update the same staff identity")
 	}
-	_, err = staff.ApproveWaitlistEntry(ctx, cookieRequest(cookie, &iamadminv1.ApproveWaitlistEntryRequest{}))
+	_, err = staff.ApproveWaitlistEntry(ctx, harness.CookieRequest(cookie, &iamadminv1.ApproveWaitlistEntryRequest{}))
 	harness.AssertCode(t, err, connect.CodePermissionDenied, "")
-	loggedOut, err := staff.StaffLogout(ctx, cookieRequest(second, &iamadminv1.StaffLogoutRequest{}))
+	loggedOut, err := staff.StaffLogout(ctx, harness.CookieRequest(second, &iamadminv1.StaffLogoutRequest{}))
 	harness.Must(t, loggedOut, err)
 	if expired := findCookie(&http.Response{Header: loggedOut.Header()}, iampub.StaffCookieName); expired == nil || expired.MaxAge != -1 {
 		t.Fatal("staff logout did not clear session cookie")
 	}
-	_, err = staff.GetStaffMe(ctx, cookieRequest(second, &iamadminv1.GetStaffMeRequest{}))
+	_, err = staff.GetStaffMe(ctx, harness.CookieRequest(second, &iamadminv1.GetStaffMeRequest{}))
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
 	if _, execErr := f.pg.Exec(ctx, `UPDATE iam_staff_users SET status='DISABLED' WHERE id=$1`, staffUUID); execErr != nil {
 		t.Fatal(execErr)
 	}
-	_, err = staff.GetStaffMe(ctx, cookieRequest(cookie, &iamadminv1.GetStaffMeRequest{}))
+	_, err = staff.GetStaffMe(ctx, harness.CookieRequest(cookie, &iamadminv1.GetStaffMeRequest{}))
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
 	assertRFCProblem(t, signIn(claims), http.StatusForbidden, iampub.CodeStaffInactive)
 
 	customer := harness.NewBrowser(t, f.public)
 	harness.Login(t, customer, f.mail, "fed-plane@example.com", "")
 	customerCookie := customer.Cookies.Cookies(customer.Origin)[0]
-	_, err = staff.GetStaffMe(ctx, cookieRequest(customerCookie, &iamadminv1.GetStaffMeRequest{}))
+	_, err = staff.GetStaffMe(ctx, harness.CookieRequest(customerCookie, &iamadminv1.GetStaffMeRequest{}))
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
-	_, err = staff.GetStaffMe(ctx, machineRequest(customerCookie.Value, "", &iamadminv1.GetStaffMeRequest{}))
+	_, err = staff.GetStaffMe(ctx, harness.MachineRequest(customerCookie.Value, "", &iamadminv1.GetStaffMeRequest{}))
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
 	publicStaff := harness.NewStaffClients(f.public.Client(), f.public.URL)
 	_, err = publicStaff.BreakGlassLogin(ctx, connect.NewRequest(&iamadminv1.BreakGlassLoginRequest{}))
@@ -527,12 +507,6 @@ func (f federationFixture) testStaff(t *testing.T) {
 		t.Fatal("staff OIDC was mounted on the public listener")
 	}
 	f.testBreakGlass(t)
-}
-
-func cookieRequest[T any](cookie *http.Cookie, msg *T) *connect.Request[T] {
-	req := connect.NewRequest(msg)
-	req.Header().Set("Cookie", cookie.Name+"="+cookie.Value)
-	return req
 }
 
 func (f federationFixture) testBreakGlass(t *testing.T) {
@@ -561,14 +535,14 @@ func (f federationFixture) testBreakGlass(t *testing.T) {
 	if cookie == nil || cookie.Value == "" || cookie.Secure || !cookie.HttpOnly || cookie.Path != "/" || cookie.SameSite != http.SameSiteLaxMode {
 		t.Fatal("invalid loopback staff cookie")
 	}
-	me, err := staff.GetStaffMe(t.Context(), cookieRequest(cookie, &iamadminv1.GetStaffMeRequest{}))
+	me, err := staff.GetStaffMe(t.Context(), harness.CookieRequest(cookie, &iamadminv1.GetStaffMeRequest{}))
 	if harness.Must(t, me, err).GetStaff().GetId() != user.GetId() {
 		t.Fatal("loopback admin resolver did not accept the emergency session")
 	}
 	digest := crypto.SHA256Sum(cookie.Value)
-	assertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_staff_sessions s JOIN iam_staff_users u ON s.staff_user_id=u.id
+	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_staff_sessions s JOIN iam_staff_users u ON s.staff_user_id=u.id
   WHERE u.id=$1 AND u.oidc_issuer='break-glass' AND s.is_break_glass AND s.token_sha256=$2`, staffUUID, digest[:]), 1)
-	assertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_auth_security_events WHERE action='iam.staff.break_glass_login' AND actor_id=$1 AND reason=$2`, staffUUID, reason), 1)
+	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_auth_security_events WHERE action='iam.staff.break_glass_login' AND actor_id=$1 AND reason=$2`, staffUUID, reason), 1)
 }
 
 func staffUserUUID(t *testing.T, staff *iamadminv1.StaffUser) string {
@@ -604,7 +578,7 @@ func (f federationFixture) testDevice(t *testing.T) {
 		t.Fatal("invalid RFC 8628 authorization response")
 	}
 	digest := crypto.SHA256Sum(start.GetDeviceCode())
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_device_authorizations WHERE device_code_sha256=$1 AND status='PENDING' AND last_polled_at IS NULL`, digest[:]), 1)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_device_authorizations WHERE device_code_sha256=$1 AND status='PENDING' AND last_polled_at IS NULL`, digest[:]), 1)
 	poll := &iamv1.PollDeviceTokenRequest{DeviceCode: start.GetDeviceCode()}
 	_, err = cli.PollDeviceToken(ctx, connect.NewRequest(poll))
 	harness.AssertCode(t, err, connect.CodeInvalidArgument, iampub.CodeDeviceAuthorizationPending)
@@ -620,19 +594,19 @@ func (f federationFixture) testDevice(t *testing.T) {
 	inspect := &iamv1.InspectDeviceAuthorizationRequest{UserCode: strings.ToLower(strings.ReplaceAll(start.GetUserCode(), "-", ""))}
 	_, err = cli.InspectDeviceAuthorization(ctx, connect.NewRequest(inspect))
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
-	looked, err := owner.InspectDeviceAuthorization(ctx, browserRequest(owner, inspect))
+	looked, err := owner.InspectDeviceAuthorization(ctx, harness.BrowserRequest(owner, inspect))
 	details := harness.Must(t, looked, err)
 	if details.GetClientName() != "CLI test" || details.GetScopedTeamId() != team || !slices.Equal(scopes, details.GetRequestedScopes()) || !details.GetExpiresAt().AsTime().After(time.Now()) {
 		t.Fatal("device inspection metadata mismatch")
 	}
 	approval := &iamv1.ApproveDeviceAuthorizationRequest{UserCode: start.GetUserCode()}
-	_, err = other.ApproveDeviceAuthorization(ctx, browserRequest(other, approval))
+	_, err = other.ApproveDeviceAuthorization(ctx, harness.BrowserRequest(other, approval))
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeTeamForbidden)
-	approved, err := owner.ApproveDeviceAuthorization(ctx, browserRequest(owner, approval))
+	approved, err := owner.ApproveDeviceAuthorization(ctx, harness.BrowserRequest(owner, approval))
 	harness.Must(t, approved, err)
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_auth_security_events e JOIN iam_device_authorizations d ON e.target_id=d.id::text WHERE e.action='iam.device.approve' AND d.device_code_sha256=$1 AND d.status='APPROVED'`, digest[:]), 1)
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_personal_access_tokens WHERE user_id=$1`, ownerUUID), 0)
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT poll_interval_seconds FROM iam_device_authorizations WHERE device_code_sha256=$1`, digest[:]), 10)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_auth_security_events e JOIN iam_device_authorizations d ON e.target_id=d.id::text WHERE e.action='iam.device.approve' AND d.device_code_sha256=$1 AND d.status='APPROVED'`, digest[:]), 1)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_personal_access_tokens WHERE user_id=$1`, ownerUUID), 0)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT poll_interval_seconds FROM iam_device_authorizations WHERE device_code_sha256=$1`, digest[:]), 10)
 	if _, execErr := f.pg.Exec(ctx, `UPDATE iam_device_authorizations SET last_polled_at=now()-interval '11 seconds' WHERE device_code_sha256=$1`, digest[:]); execErr != nil {
 		t.Fatal(execErr)
 	}
@@ -643,46 +617,46 @@ func (f federationFixture) testDevice(t *testing.T) {
 		t.Fatal("device poll returned an invalid PAT")
 	}
 	hash := crypto.SHA256Sum(token)
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_personal_access_tokens WHERE user_id=$1 AND token_sha256=$2`, ownerUUID, hash[:]), 1)
-	assertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_device_authorizations WHERE device_code_sha256=$1 AND status='CONSUMED' AND consumed_at IS NOT NULL`, digest[:]), 1)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_personal_access_tokens WHERE user_id=$1 AND token_sha256=$2`, ownerUUID, hash[:]), 1)
+	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_device_authorizations WHERE device_code_sha256=$1 AND status='CONSUMED' AND consumed_at IS NOT NULL`, digest[:]), 1)
 	_, err = cli.PollDeviceToken(ctx, connect.NewRequest(poll))
 	harness.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeDeviceAlreadyConsumed)
 	_, err = cli.PollDeviceToken(ctx, connect.NewRequest(&iamv1.PollDeviceTokenRequest{DeviceCode: token}))
 	harness.AssertCode(t, err, connect.CodeInvalidArgument, iampub.CodeDeviceExpiredToken)
-	me, err := cli.GetMe(ctx, machineRequest(token, "", &iamv1.GetMeRequest{}))
+	me, err := cli.GetMe(ctx, harness.MachineRequest(token, "", &iamv1.GetMeRequest{}))
 	if harness.Must(t, me, err).GetUser().GetId() != ownerID {
 		t.Fatal("device PAT could not authenticate GetMe")
 	}
-	teamResp, err := cli.GetCurrentTeam(ctx, machineRequest(token, team, &iamv1.GetCurrentTeamRequest{}))
+	teamResp, err := cli.GetCurrentTeam(ctx, harness.MachineRequest(token, team, &iamv1.GetCurrentTeamRequest{}))
 	if harness.Must(t, teamResp, err).GetTeam().GetId() != team {
 		t.Fatal("expected scoped team access")
 	}
-	_, err = cli.GetCurrentTeam(ctx, machineRequest(token, second.GetActiveTeamId(), &iamv1.GetCurrentTeamRequest{}))
+	_, err = cli.GetCurrentTeam(ctx, harness.MachineRequest(token, second.GetActiveTeamId(), &iamv1.GetCurrentTeamRequest{}))
 	harness.AssertCode(t, err, connect.CodePermissionDenied, "")
-	_, err = cli.ListTeamMembers(ctx, machineRequest(token, team, &iamv1.ListTeamMembersRequest{}))
+	_, err = cli.ListTeamMembers(ctx, harness.MachineRequest(token, team, &iamv1.ListTeamMembersRequest{}))
 	harness.AssertCode(t, err, connect.CodePermissionDenied, "") // Role permits it; token scopes do not.
 	staff := harness.NewStaffClients(f.admin.Client(), f.admin.URL)
-	_, err = staff.GetStaffMe(ctx, machineRequest(token, "", &iamadminv1.GetStaffMeRequest{}))
+	_, err = staff.GetStaffMe(ctx, harness.MachineRequest(token, "", &iamadminv1.GetStaffMeRequest{}))
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
 
 	beforeInv := len(f.mail())
 	invReq := &iamv1.CreateTeamInvitationRequest{Email: otherEmail, Role: string(iampub.RoleMember)}
-	invited, err := cli.CreateTeamInvitation(ctx, machineRequest(token, team, invReq))
+	invited, err := cli.CreateTeamInvitation(ctx, harness.MachineRequest(token, team, invReq))
 	harness.Must(t, invited, err)
 	invToken := harness.WaitMail(t, f.mail, beforeInv, otherEmail, inviteTokenPattern)
-	accepted, err := other.AcceptInvitation(ctx, browserRequest(other, &iamv1.AcceptInvitationRequest{InviteToken: invToken}))
+	accepted, err := other.AcceptInvitation(ctx, harness.BrowserRequest(other, &iamv1.AcceptInvitationRequest{InviteToken: invToken}))
 	harness.Must(t, accepted, err)
 	beforeStepUp := len(f.mail())
-	stepReq, err := owner.BeginStepUp(ctx, browserRequest(owner, &iamv1.BeginStepUpRequest{}))
+	stepReq, err := owner.BeginStepUp(ctx, harness.BrowserRequest(owner, &iamv1.BeginStepUpRequest{}))
 	stepChallenge := harness.Must(t, stepReq, err)
 	stepCode := harness.WaitMail(t, f.mail, beforeStepUp, "fed-device-owner@example.com", regexp.MustCompile(`Your verification code is: ([0-9]{6})`))
-	stepVerified, err := owner.VerifyStepUp(ctx, browserRequest(owner, &iamv1.VerifyStepUpRequest{ChallengeId: stepChallenge.GetChallengeId(), OtpCode: stepCode}))
+	stepVerified, err := owner.VerifyStepUp(ctx, harness.BrowserRequest(owner, &iamv1.VerifyStepUpRequest{ChallengeId: stepChallenge.GetChallengeId(), OtpCode: stepCode}))
 	harness.Must(t, stepVerified, err)
 	transferred, err := owner.TransferTeamOwnership(ctx, harness.TeamRequest(team, &iamv1.TransferTeamOwnershipRequest{UserId: anotherID}))
 	harness.Must(t, transferred, err)
 	demoted, err := other.UpdateTeamMemberRole(ctx, harness.TeamRequest(team, &iamv1.UpdateTeamMemberRoleRequest{UserId: ownerID, Role: string(iampub.RoleMember)}))
 	harness.Must(t, demoted, err)
-	_, err = cli.CreateTeamInvitation(ctx, machineRequest(token, team, &iamv1.CreateTeamInvitationRequest{Email: "fed-device-denied@example.com", Role: string(iampub.RoleMember)}))
+	_, err = cli.CreateTeamInvitation(ctx, harness.MachineRequest(token, team, &iamv1.CreateTeamInvitationRequest{Email: "fed-device-denied@example.com", Role: string(iampub.RoleMember)}))
 	harness.AssertCode(t, err, connect.CodePermissionDenied, "") // Token scopes permit it; current role does not.
 	f.testDeviceTerminal(t, cli, owner)
 }
@@ -723,11 +697,11 @@ func (f federationFixture) testDeviceTerminal(t *testing.T, cli harness.PublicCl
 	ctx := t.Context()
 	started, err := cli.StartDeviceAuthorization(ctx, connect.NewRequest(&iamv1.StartDeviceAuthorizationRequest{}))
 	denied := harness.Must(t, started, err)
-	inspected, err := owner.InspectDeviceAuthorization(ctx, browserRequest(owner, &iamv1.InspectDeviceAuthorizationRequest{UserCode: denied.GetUserCode()}))
+	inspected, err := owner.InspectDeviceAuthorization(ctx, harness.BrowserRequest(owner, &iamv1.InspectDeviceAuthorizationRequest{UserCode: denied.GetUserCode()}))
 	if !slices.Equal(harness.Must(t, inspected, err).GetRequestedScopes(), []string{"iam:self:read", "iam:team:read"}) {
 		t.Fatal("invalid device grant default scopes")
 	}
-	result, err := owner.DenyDeviceAuthorization(ctx, browserRequest(owner, &iamv1.DenyDeviceAuthorizationRequest{UserCode: denied.GetUserCode()}))
+	result, err := owner.DenyDeviceAuthorization(ctx, harness.BrowserRequest(owner, &iamv1.DenyDeviceAuthorizationRequest{UserCode: denied.GetUserCode()}))
 	harness.Must(t, result, err)
 	_, err = cli.PollDeviceToken(ctx, connect.NewRequest(&iamv1.PollDeviceTokenRequest{DeviceCode: denied.GetDeviceCode()}))
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeDeviceAccessDenied)

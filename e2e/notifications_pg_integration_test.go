@@ -1,11 +1,9 @@
 package e2e_test
 
 import (
-	"context"
 	"encoding/json/v2"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"regexp"
 	"strings"
 	"sync"
@@ -26,9 +24,6 @@ import (
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db"
-	"github.com/felinics/memoh/v2/kernel/httpkit"
-	"github.com/felinics/memoh/v2/kernel/jobs"
-	"github.com/felinics/memoh/v2/kernel/rpckit"
 )
 
 var reListUnsubURL = regexp.MustCompile(`(?i)List-Unsubscribe:\s*<([^>]+)>`)
@@ -36,114 +31,39 @@ var reListUnsubURL = regexp.MustCompile(`(?i)List-Unsubscribe:\s*<([^>]+)>`)
 func TestNotificationsPostgres18RiverAndLoopbackSMTPIntegration(t *testing.T) {
 	ctx := t.Context()
 
-	stack := harness.Start(t)
-	smtpHost, smtpPort, smtpMessages := harness.StartSMTP(t)
-	if !stack.PreMigrated {
-		if err := bootstrap.RunMigrations(ctx, stack.Migrator); err != nil {
-			t.Fatalf("RunMigrations failed: %v", err)
-		}
-	}
-
-	cfg := stack.API
-	cfg.Env = "test"
-	cfg.Edge.AllowLocalPlainHTTP = true
-	cfg.InternalRPC.SharedSecret = config.NewSecret(bootstrap.DevInternalRPCSharedSecret)
-	cfg.IAM.OTPPepper = config.NewSecret("dev-otp-pepper-16chars-minimum")
-	cfg.Notifications.Provider = notifications.ProviderSMTP
-	cfg.Notifications.FrontendBaseURL = "http://localhost:3000"
-	cfg.Notifications.SuppressionPepper = config.NewSecret("dev-suppression-pepper-32-chars!!")
-	cfg.Notifications.UnsubscribeSecret = config.NewSecret("dev-unsubscribe-secret-32-chars!!")
-	cfg.Notifications.JobPayloadEncryptionKey = config.NewSecret("dev-job-payload-encryption-key-32!!")
-	cfg.Notifications.SMTP.Host = smtpHost
-	cfg.Notifications.SMTP.Port = smtpPort
-	cfg.Notifications.SMTP.TLSPolicy = notifications.SMTPTLSNone
-
-	pools := stack.DB.OpenRolePools(t)
-	pool := pools.App
-	workerPool := pools.Worker
-	adminROPool := pools.AdminRO
-	adminRWPool := pools.AdminRW
-
-	enqueuer, err := jobs.NewEnqueuer(pool)
-	if err != nil {
-		t.Fatalf("NewEnqueuer(pool): %v", err)
-	}
-	workerEnqueuer, err := jobs.NewEnqueuer(workerPool)
-	if err != nil {
-		t.Fatalf("NewEnqueuer(workerPool): %v", err)
-	}
-
-	// Start HTTP servers first so we can point Notifications.PublicBaseURL to pubSrv.URL for live RFC 8058 POST verification!
-	var pubHandler http.Handler
-	pubSrv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		pubHandler.ServeHTTP(w, r)
-	}))
-	pubSrv.Start()
-
-	cfg.Notifications.PublicBaseURL = pubSrv.URL
-	if valErr := cfg.Validate(); valErr != nil {
-		t.Fatalf("cfg.Validate failed: %v", valErr)
-	}
-
-	asm, err := bootstrap.Assemble(cfg, bootstrap.InfraDeps{
-		Pool:         pool,
-		AdminROPool:  adminROPool,
-		AdminRWPool:  adminRWPool,
-		WorkerPool:   workerPool,
-		SystemReader: workerPool,
-		Enqueuer:     enqueuer,
-	})
-	if err != nil {
-		t.Fatalf("bootstrap.Assemble: %v", err)
-	}
-	t.Cleanup(func() { _ = asm.Close() })
-	pubHandler = httpkit.EdgeMiddleware(
-		asm.PublicRouter,
-		cfg.Edge,
-		bootstrap.NewPublicAuthenticator(cfg, asm.IAM.CredentialResolver()),
-		nil,
+	app := harness.StartOSSApp(
+		t,
+		harness.WithSMTP(),
+		harness.WithWorker(),
+		harness.WithPlainHTTP(),
+		harness.WithLiveNotificationsPublicBaseURL(),
+		harness.WithConfigMutator(func(cfg *bootstrap.APIConfig) {
+			cfg.InternalRPC.SharedSecret = config.NewSecret(bootstrap.DevInternalRPCSharedSecret)
+			cfg.IAM.OTPPepper = config.NewSecret("dev-otp-pepper-16chars-minimum")
+			cfg.Notifications.Provider = notifications.ProviderSMTP
+			cfg.Notifications.FrontendBaseURL = "http://localhost:3000"
+			cfg.Notifications.SuppressionPepper = config.NewSecret("dev-suppression-pepper-32-chars!!")
+			cfg.Notifications.UnsubscribeSecret = config.NewSecret("dev-unsubscribe-secret-32-chars!!")
+			cfg.Notifications.JobPayloadEncryptionKey = config.NewSecret("dev-job-payload-encryption-key-32!!")
+			cfg.Notifications.SMTP.TLSPolicy = notifications.SMTPTLSNone
+			if err := cfg.Validate(); err != nil {
+				t.Fatalf("cfg.Validate failed: %v", err)
+			}
+		}),
 	)
-
-	adminEdge := httpkit.DefaultEdgeConfig()
-	adminEdge.AllowLocalPlainHTTP = true
-	adminSrv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(
-		asm.AdminRouter,
-		adminEdge,
-		bootstrap.NewAdminAuthenticator(cfg, asm.IAM.StaffSessionResolver()),
-		nil,
-	))
-	adminSrv.Start()
-
-	workerNotifCfg := cfg.Notifications
-	workerAsm, err := bootstrap.AssembleWorkers(bootstrap.InfraDeps{
-		Pool:          workerPool,
-		WorkerPool:    workerPool,
-		SystemReader:  workerPool,
-		Enqueuer:      workerEnqueuer,
-		Notifications: &workerNotifCfg,
-	})
-	if err != nil {
-		t.Fatalf("bootstrap.AssembleWorkers: %v", err)
-	}
-	t.Cleanup(func() { _ = workerAsm.Close() })
-	workerCfg := jobs.DefaultWorkerConfig()
-	workerCfg.FetchPollInterval = 50 * time.Millisecond
-	workerCfg.FetchCooldown = 25 * time.Millisecond
-	workerCfg.DrainTimeout = 5 * time.Second
-	workerClient, err := jobs.NewWorkerClient(workerPool, workerAsm.Registry, workerCfg)
-	if err != nil {
-		t.Fatalf("NewWorkerClient failed: %v", err)
-	}
-	if startErr := workerClient.Start(ctx); startErr != nil {
-		t.Fatalf("workerClient.Start failed: %v", startErr)
-	}
-	t.Cleanup(func() { _ = workerClient.Stop(context.WithoutCancel(ctx)) })
+	smtpMessages := app.Mail
+	pool := app.Deps.Pool
+	adminROPool := app.Deps.AdminROPool
+	adminRWPool := app.Deps.AdminRWPool
+	asm := app.Assembly
+	pubSrv := app.Public
+	adminSrv := app.Admin
 
 	// -------------------------------------------------------------------------
 	// EnqueueCritical (AuthOTPPayload) -> River -> Loopback SMTP
 	// -------------------------------------------------------------------------
 	const otpSecret = "048291"
-	err = asm.Notifications.CriticalDispatcher().EnqueueCritical(ctx, notifpub.CriticalMessage{
+	err := asm.Notifications.CriticalDispatcher().EnqueueCritical(ctx, notifpub.CriticalMessage{
 		DedupKey:  "iam:otp:live_pg_1",
 		ToEmail:   "Alice@Example.com",
 		Locale:    notifpub.LocaleEnUS,
@@ -194,8 +114,7 @@ func TestNotificationsPostgres18RiverAndLoopbackSMTPIntegration(t *testing.T) {
 			gotStream, len(gotHMAC), gotMasked, gotTpl, gotStatus)
 	}
 
-	var leakCount int
-	err = adminROPool.RawPool().QueryRow(
+	harness.AssertCount(t, adminROPool.RawPool().QueryRow(
 		ctx,
 		`SELECT count(*)
 		   FROM notif_deliveries
@@ -204,17 +123,10 @@ func TestNotificationsPostgres18RiverAndLoopbackSMTPIntegration(t *testing.T) {
 		     OR provider_message_id LIKE '%' || $1 || '%'
 		     OR error_code LIKE '%' || $1 || '%'`,
 		otpSecret,
-	).Scan(&leakCount)
-	if err != nil {
-		t.Fatalf("query PII/OTP leak check failed: %v", err)
-	}
-	if leakCount != 0 {
-		t.Fatalf("expected 0 occurrences of plaintext email or OTP in notif_deliveries, got %d", leakCount)
-	}
+	), 0)
 
 	// Verify river_job.args stores encrypted sealed payloads with 0 occurrences of plaintext email or OTP!
-	var riverLeakCount int
-	err = adminROPool.RawPool().QueryRow(
+	harness.AssertCount(t, adminROPool.RawPool().QueryRow(
 		ctx,
 		`SELECT count(*)
 		   FROM river_job
@@ -222,13 +134,7 @@ func TestNotificationsPostgres18RiverAndLoopbackSMTPIntegration(t *testing.T) {
 		    AND (args::text ILIKE '%alice@example.com%' OR args::text LIKE '%' || $2 || '%')`,
 		notifpub.CriticalQueue,
 		otpSecret,
-	).Scan(&riverLeakCount)
-	if err != nil {
-		t.Fatalf("query river_job sealed payload leak check failed: %v", err)
-	}
-	if riverLeakCount != 0 {
-		t.Fatalf("expected 0 occurrences of plaintext email or OTP in river_job.args, got %d", riverLeakCount)
-	}
+	), 0)
 
 	// -------------------------------------------------------------------------
 	// Expired CriticalMessage (ExpiresAt in the past) is dropped without SMTP I/O.
@@ -348,13 +254,7 @@ func TestNotificationsPostgres18RiverAndLoopbackSMTPIntegration(t *testing.T) {
 	}
 
 	// Verify authenticated user unsubscribe updated ONLY notif_preferences (NEVER notif_suppressions)!
-	var supCount int
-	if scanErr := adminROPool.RawPool().QueryRow(ctx, `SELECT count(*) FROM notif_suppressions`).Scan(&supCount); scanErr != nil {
-		t.Fatalf("query notif_suppressions failed: %v", scanErr)
-	}
-	if supCount != 0 {
-		t.Fatalf("notif_suppressions count = %d, want 0 for authenticated account unsubscribe", supCount)
-	}
+	harness.AssertCount(t, adminROPool.RawPool().QueryRow(ctx, `SELECT count(*) FROM notif_suppressions`), 0)
 
 	notifClient := notificationsv1connect.NewNotificationServiceClient(pubSrv.Client(), pubSrv.URL)
 	prefsResp, err := notifClient.GetPreferences(ctx, customerRequest(carolRes.SessionCookie, pubSrv.URL, "", &notificationsv1.GetPreferencesRequest{}))
@@ -372,13 +272,7 @@ func TestNotificationsPostgres18RiverAndLoopbackSMTPIntegration(t *testing.T) {
 	}
 
 	// Verify FORCE RLS blocks un-scoped role_app_tenant reads on notif_inbox_items and notif_preferences.
-	var rlsLeakCount int
-	if scanErr := pool.RawPool().QueryRow(ctx, `SELECT count(*) FROM notif_preferences`).Scan(&rlsLeakCount); scanErr != nil {
-		t.Fatalf("unscoped role_app_tenant query on notif_preferences failed: %v", scanErr)
-	}
-	if rlsLeakCount != 0 {
-		t.Fatalf("expected 0 rows from unscoped role_app_tenant query on notif_preferences under FORCE RLS, got %d", rlsLeakCount)
-	}
+	harness.AssertCount(t, pool.RawPool().QueryRow(ctx, `SELECT count(*) FROM notif_preferences`), 0)
 
 	// Attempting to disable SECURITY via UpdatePreferences must return CodeInvalidArgument + CodeMandatoryCategory!
 	badPrefReq := customerRequest(carolRes.SessionCookie, pubSrv.URL, "", &notificationsv1.UpdatePreferencesRequest{
@@ -393,12 +287,7 @@ func TestNotificationsPostgres18RiverAndLoopbackSMTPIntegration(t *testing.T) {
 		},
 	})
 	_, badPrefErr := notifClient.UpdatePreferences(ctx, badPrefReq)
-	if connect.CodeOf(badPrefErr) != connect.CodeInvalidArgument {
-		t.Fatalf("expected CodeInvalidArgument on mandatory SECURITY preference patch, got %v", badPrefErr)
-	}
-	if ed, ok := rpckit.ExtractErrorDetail(badPrefErr); !ok || ed.GetCode() != notifpub.CodeMandatoryCategory {
-		t.Fatalf("expected ErrorDetail %q, got %+v", notifpub.CodeMandatoryCategory, ed)
-	}
+	harness.AssertCode(t, badPrefErr, connect.CodeInvalidArgument, notifpub.CodeMandatoryCategory)
 
 	// Personal Inbox end-to-end check: CreateInboxItem -> GetUnreadCount -> MarkInboxItemRead.
 	createdInbox, err := asm.Notifications.InAppWriter().CreateInboxItem(ctx, notifpub.CreateInboxItemInput{
@@ -444,16 +333,12 @@ func TestNotificationsPostgres18RiverAndLoopbackSMTPIntegration(t *testing.T) {
 	}
 
 	readOnlyAuth := harness.IssueStaffSession(t, adminRWPool, "readonly-notif@memoh.test", "READONLY")
-	roReq := connect.NewRequest(annMsg)
-	roReq.Header().Set("Authorization", readOnlyAuth)
-	if _, roErr := adminNotifClient.CreateAnnouncement(ctx, roReq); connect.CodeOf(roErr) != connect.CodePermissionDenied {
+	if _, roErr := adminNotifClient.CreateAnnouncement(ctx, harness.StaffRequest(readOnlyAuth, annMsg)); connect.CodeOf(roErr) != connect.CodePermissionDenied {
 		t.Fatalf("expected READONLY staff role to be denied CreateAnnouncement, got %v", roErr)
 	}
 
 	opsAuth := harness.IssueStaffSession(t, adminRWPool, "ops-notif@memoh.test", "OPS")
-	opsReq := connect.NewRequest(annMsg)
-	opsReq.Header().Set("Authorization", opsAuth)
-	if _, opsErr := adminNotifClient.CreateAnnouncement(ctx, opsReq); opsErr != nil {
+	if _, opsErr := adminNotifClient.CreateAnnouncement(ctx, harness.StaffRequest(opsAuth, annMsg)); opsErr != nil {
 		t.Fatalf("OPS CreateAnnouncement failed: %v", opsErr)
 	}
 
@@ -476,8 +361,7 @@ func TestNotificationsPostgres18RiverAndLoopbackSMTPIntegration(t *testing.T) {
 func waitForRiverQueueCompleted(t *testing.T, pool *db.Pool, queue string, wantAtLeast int) {
 	t.Helper()
 	ctx := t.Context()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	harness.Eventually(t, fmt.Sprintf(">=%d completed River jobs on %s", wantAtLeast, queue), func() bool {
 		var completed int
 		if err := pool.RawPool().QueryRow(
 			ctx,
@@ -486,28 +370,6 @@ func waitForRiverQueueCompleted(t *testing.T, pool *db.Pool, queue string, wantA
 		).Scan(&completed); err != nil {
 			t.Fatalf("query river_job (%s): %v", queue, err)
 		}
-		if completed >= wantAtLeast {
-			return
-		}
-		if time.Now().After(deadline) {
-			var states []string
-			rows, _ := pool.RawPool().Query(ctx, `SELECT state || ':' || coalesce( array_to_string(errors, ';'), '') FROM river_job WHERE queue = $1`, queue)
-			if rows != nil {
-				for rows.Next() {
-					var s string
-					_ = rows.Scan(&s)
-					states = append(states, s)
-				}
-				rows.Close()
-			}
-			t.Fatalf("timed out waiting for >=%d completed jobs on %s (got %d; states=%v)", wantAtLeast, queue, completed, states)
-		}
-		timer := time.NewTimer(50 * time.Millisecond)
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			timer.Stop()
-			t.Fatalf("context canceled waiting for river queue %s: %v", queue, ctx.Err())
-		}
-	}
+		return completed >= wantAtLeast
+	})
 }

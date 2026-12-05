@@ -8,6 +8,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 )
@@ -34,7 +35,7 @@ func TestInvitationWaitlistEmailChangeAndTickets(t *testing.T) {
 	if got := inv.EffectiveStatus(now.Add(time.Hour)); got != public.InvitationExpired {
 		t.Fatalf("EffectiveStatus(at expiry) = %s, want EXPIRED", got)
 	}
-	assertAppCode(t, inv.Accept(public.NewUserID(), "bob@example.com", now.Add(2*time.Hour)), apperr.KindNotFound, public.CodeInviteNotFound)
+	_ = apperrtest.RequireError(t, inv.Accept(public.NewUserID(), "bob@example.com", now.Add(2*time.Hour)), apperr.KindNotFound, public.CodeInviteNotFound)
 	if acceptErr := inv.Accept(public.NewUserID(), "bob@example.com", now.Add(10*time.Minute)); acceptErr != nil {
 		t.Fatalf("Accept failed: %v", acceptErr)
 	}
@@ -71,7 +72,7 @@ func TestInvitationWaitlistEmailChangeAndTickets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEmailChange failed: %v", err)
 	}
-	assertAppCode(t, ec.Complete("old@example.com", false, true, now.Add(time.Minute)), apperr.KindUnauthenticated, public.CodeEmailChangeInvalid)
+	_ = apperrtest.RequireError(t, ec.Complete("old@example.com", false, true, now.Add(time.Minute)), apperr.KindUnauthenticated, public.CodeEmailChangeInvalid)
 	if ec.Record.Attempts != 1 {
 		t.Fatalf("expected Attempts=1 after failed confirm, got %d", ec.Record.Attempts)
 	}
@@ -117,7 +118,7 @@ func TestInvitationWaitlistEmailChangeAndTickets(t *testing.T) {
 		t.Fatalf("Consume failed: %v", consumeErr)
 	}
 	p4 := dev.Poll(now.Add(27 * time.Second))
-	assertAppCode(t, p4.Err, apperr.KindPrecondition, public.CodeDeviceAlreadyConsumed)
+	_ = apperrtest.RequireError(t, p4.Err, apperr.KindPrecondition, public.CodeDeviceAlreadyConsumed)
 
 	// Credential rotation grace & revocation
 	var keyInput public.CreateTeamAPIKeyInput
@@ -138,18 +139,18 @@ func TestInvitationWaitlistEmailChangeAndTickets(t *testing.T) {
 	}
 	// Already rotated predecessor cannot rotate again.
 	_, err = teamKey.Rotate(uuid.NewV7(), "mc_tk_live_ghi", grace, now)
-	assertAppCode(t, err, apperr.KindPrecondition, public.CodeKeyNotRotatable)
+	_ = apperrtest.RequireError(t, err, apperr.KindPrecondition, public.CodeKeyNotRotatable)
 
 	// OTPChallenge and MFAChallenge
 	otp, err := domain.NewOTPChallenge(uuid.NewV4(), "a@b.com", "LOGIN", []byte{9}, 2, 10*time.Minute, "", "en-US", now)
 	if err != nil {
 		t.Fatalf("NewOTPChallenge failed: %v", err)
 	}
-	assertAppCode(t, otp.RecordVerification("LOGIN", "a@b.com", false, now.Add(time.Minute)), apperr.KindUnauthenticated, public.CodeOTPInvalid)
+	_ = apperrtest.RequireError(t, otp.RecordVerification("LOGIN", "a@b.com", false, now.Add(time.Minute)), apperr.KindUnauthenticated, public.CodeOTPInvalid)
 	if otpErr := otp.RecordVerification("LOGIN", "a@b.com", true, now.Add(2*time.Minute)); otpErr != nil {
 		t.Fatalf("OTP verify failed: %v", otpErr)
 	}
-	assertAppCode(t, otp.RecordVerification("LOGIN", "a@b.com", true, now.Add(3*time.Minute)), apperr.KindUnauthenticated, public.CodeOTPInvalid)
+	_ = apperrtest.RequireError(t, otp.RecordVerification("LOGIN", "a@b.com", true, now.Add(3*time.Minute)), apperr.KindUnauthenticated, public.CodeOTPInvalid)
 
 	mfa := domain.RehydrateMFAChallenge(domain.MFAChallengeRecord{
 		ID: uuid.NewV4(), UserID: uid, CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute), MaxAttempts: 5,
@@ -158,16 +159,16 @@ func TestInvitationWaitlistEmailChangeAndTickets(t *testing.T) {
 	if usableErr := mfa.ValidateUsable(true, now.Add(time.Minute)); usableErr != nil {
 		t.Fatalf("ValidateUsable(hasStrongFactor=true) failed: %v", usableErr)
 	}
-	assertAppCode(t, mfa.ValidateUsable(false, now.Add(time.Minute)), apperr.KindUnauthenticated, public.CodeMFAInvalid)
+	_ = apperrtest.RequireError(t, mfa.ValidateUsable(false, now.Add(time.Minute)), apperr.KindUnauthenticated, public.CodeMFAInvalid)
 	verifiedBefore := now.Add(-time.Hour)
 	if totpErr := mfa.ValidateTOTPUsable(&verifiedBefore); totpErr != nil {
 		t.Fatalf("ValidateTOTPUsable(before) failed: %v", totpErr)
 	}
 	verifiedAfter := now.Add(time.Second)
-	assertAppCode(t, mfa.ValidateTOTPUsable(&verifiedAfter), apperr.KindUnauthenticated, public.CodeMFAInvalid)
+	_ = apperrtest.RequireError(t, mfa.ValidateTOTPUsable(&verifiedAfter), apperr.KindUnauthenticated, public.CodeMFAInvalid)
 
 	// Environment enforcement (P1-03): test credentials rejected when live is required.
-	assertAppCode(t, domain.ValidateAllowedEnvironment("test", "live"), apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireError(t, domain.ValidateAllowedEnvironment("test", "live"), apperr.KindInvalidInput, public.CodeInvalidInput)
 	if envErr := domain.ValidateAllowedEnvironment("live", "live"); envErr != nil {
 		t.Fatalf("ValidateAllowedEnvironment(live, live) failed: %v", envErr)
 	}

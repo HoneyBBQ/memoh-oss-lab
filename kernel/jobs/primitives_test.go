@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
 type (
@@ -191,13 +191,11 @@ func TestRegisterTaskOnDiscardSemantics(t *testing.T) {
 func TestFanoutScannerPaginationBudgetAndOTelMetrics(t *testing.T) {
 	t.Parallel()
 
-	metricReader := sdkmetric.NewManualReader()
-	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metricReader))
-	t.Cleanup(func() { _ = mp.Shutdown(context.WithoutCancel(t.Context())) })
+	prov := telemetrytest.NewProviders(t)
 
 	var logBuf bytes.Buffer
 	reg := NewRegistry()
-	reg.SetMeterProvider(mp)
+	reg.SetMeterProvider(prov.MeterProvider)
 	reg.SetLogger(telemetry.NewLogger(&logBuf, slog.LevelInfo))
 	q := reg.DefineQueue("work_exec", 4)
 	RegisterTask(reg, TaskSpec[workItemArgs]{
@@ -258,29 +256,16 @@ func TestFanoutScannerPaginationBudgetAndOTelMetrics(t *testing.T) {
 		t.Fatalf("emitted count after dedup run #3 = %d, want 6", len(enq.items))
 	}
 
-	var rm metricdata.ResourceMetrics
-	if err := metricReader.Collect(t.Context(), &rm); err != nil {
-		t.Fatalf("Collect metrics: %v", err)
-	}
-	got := make(map[string]int64)
-	for _, sm := range rm.ScopeMetrics {
-		for _, m := range sm.Metrics {
-			if sum, ok := m.Data.(metricdata.Sum[int64]); ok {
-				for _, dp := range sum.DataPoints {
-					sid, _ := dp.Attributes.Value(attrScannerID)
-					got[m.Name+"/"+sid.AsString()] = dp.Value
-				}
-			}
-		}
-	}
 	// Run 1: scanned=5 emitted=5 dedup=0 budgetHit=1
 	// Run 2: scanned=6 emitted=1 dedup=5 budgetHit=0
 	// Run 3: scanned=6 emitted=0 dedup=6 budgetHit=0
-	if got["jobs.fanout.scanned/test.scan_items"] != 17 ||
-		got["jobs.fanout.emitted/test.scan_items"] != 6 ||
-		got["jobs.fanout.deduplicated/test.scan_items"] != 11 ||
-		got["jobs.fanout.budget_hit/test.scan_items"] != 1 {
-		t.Fatalf("unexpected fanout metrics: %+v", got)
+	scannerAttr := attribute.String(attrScannerID, "test.scan_items")
+	scanned := prov.CounterInt64(t, "jobs.fanout.scanned", scannerAttr)
+	emitted := prov.CounterInt64(t, "jobs.fanout.emitted", scannerAttr)
+	dedup := prov.CounterInt64(t, "jobs.fanout.deduplicated", scannerAttr)
+	budgetHit := prov.CounterInt64(t, "jobs.fanout.budget_hit", scannerAttr)
+	if scanned != 17 || emitted != 6 || dedup != 11 || budgetHit != 1 {
+		t.Fatalf("unexpected fanout metrics: scanned=%d emitted=%d dedup=%d budgetHit=%d", scanned, emitted, dedup, budgetHit)
 	}
 	if !strings.Contains(logBuf.String(), `"level":"WARN"`) || !strings.Contains(logBuf.String(), `"msg":"jobs_fanout_budget_hit"`) {
 		t.Fatalf("expected WARN jobs_fanout_budget_hit log, got: %s", logBuf.String())

@@ -7,14 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect"
 	"connectrpc.com/otelconnect"
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
@@ -22,65 +19,34 @@ import (
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
+	"github.com/felinics/memoh/v2/kernel/rpckit/rpckittest"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
-type rpcErrorSink struct {
-	mu     sync.Mutex
-	events []telemetry.ErrorEventSummary
-}
-
-func (s *rpcErrorSink) SendErrorEvent(ev telemetry.ErrorEventSummary) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.events = append(s.events, ev)
-}
-
-func (s *rpcErrorSink) snapshot() []telemetry.ErrorEventSummary {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]telemetry.ErrorEventSummary, len(s.events))
-	copy(out, s.events)
-	return out
-}
-
 func TestInternalRPCDoubleInterceptor500ReportsExactlyOnce(t *testing.T) {
-	sink := &rpcErrorSink{}
-	rtTel, err := telemetry.SetupWithWriter(t.Context(), t.Output(), telemetry.DefaultConfig("internal-rpc"), telemetry.WithErrorSink(sink))
-	if err != nil {
-		t.Fatalf("SetupWithWriter failed: %v", err)
-	}
-	t.Cleanup(func() { _ = rtTel.Shutdown(context.WithoutCancel(t.Context())) })
+	sink := telemetrytest.SetupErrorSink(t)
+	prov := telemetrytest.NewProviders(t)
 
-	recorder := &spanRecorder{}
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(recorder))
-	mp := sdkmetric.NewMeterProvider()
-	t.Cleanup(func() {
-		_ = tp.Shutdown(context.WithoutCancel(t.Context()))
-		_ = mp.Shutdown(context.WithoutCancel(t.Context()))
-	})
-
-	sd := buildTestServiceDescriptor(
-		t,
-		"testrpc.v1",
-		"InternalDedupeService",
-		&commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_INTERNAL},
-		[]methodSpec{
+	sd := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+		Package: "testrpc.v1",
+		Name:    "InternalDedupeService",
+		Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_INTERNAL},
+		Methods: []rpckittest.MethodSpec{
 			{
-				name: "Fail500",
-				rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED},
+				Name: "Fail500",
+				Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED},
 			},
 		},
-	)
+	})
 	const prefix = "/testrpc.v1.InternalDedupeService/"
 
-	otelIC, err := rpckit.NewOTelInterceptor(true, otelconnect.WithTracerProvider(tp), otelconnect.WithMeterProvider(mp))
+	otelIC, err := rpckit.NewOTelInterceptor(true, otelconnect.WithTracerProvider(prov.TracerProvider), otelconnect.WithMeterProvider(prov.MeterProvider))
 	if err != nil {
 		t.Fatalf("NewOTelInterceptor failed: %v", err)
 	}
 	secret := config.NewSecret("internal-test-secret-1234")
 	reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_INTERNAL, otelIC, rpckit.NewInternalServerInterceptor(secret))
-	reg.Use(rpckit.NewAuthInterceptor(reg))
 
 	router := httpkit.NewRouter()
 	reg.MountRouter(router, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
@@ -121,7 +87,7 @@ func TestInternalRPCDoubleInterceptor500ReportsExactlyOnce(t *testing.T) {
 		}
 	}
 
-	events := sink.snapshot()
+	events := sink.Events()
 	if len(events) != 1 {
 		t.Fatalf("captured Sentry events on :19090 500 = %d, want EXACTLY 1 (got %+v)", len(events), events)
 	}
@@ -134,34 +100,28 @@ func TestInternalRPCDoubleInterceptor500ReportsExactlyOnce(t *testing.T) {
 }
 
 func TestRecoveryInterceptorUnaryStreamingAndAbortPassthrough(t *testing.T) {
-	sink := &rpcErrorSink{}
-	rtTel, err := telemetry.SetupWithWriter(t.Context(), t.Output(), telemetry.DefaultConfig("rpc-panic"), telemetry.WithErrorSink(sink))
-	if err != nil {
-		t.Fatalf("SetupWithWriter failed: %v", err)
-	}
-	t.Cleanup(func() { _ = rtTel.Shutdown(context.WithoutCancel(t.Context())) })
+	sink := telemetrytest.SetupErrorSink(t)
 
-	sd := buildTestServiceDescriptor(
-		t,
-		"testrpc.v1",
-		"PanicService",
-		&commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
-		[]methodSpec{
+	sd := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+		Package: "testrpc.v1",
+		Name:    "PanicService",
+		Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
+		Methods: []rpckittest.MethodSpec{
 			{
-				name: "UnaryPanic",
-				rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
+				Name: "UnaryPanic",
+				Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
 			},
 			{
-				name:            "StreamMidPanic",
-				rule:            &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
-				serverStreaming: true,
+				Name:            "StreamMidPanic",
+				Auth:            &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
+				ServerStreaming: true,
 			},
 			{
-				name: "UnaryAbort",
-				rule: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
+				Name: "UnaryAbort",
+				Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
 			},
 		},
-	)
+	})
 	const prefix = "/testrpc.v1.PanicService/"
 
 	reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
@@ -247,7 +207,7 @@ func TestRecoveryInterceptorUnaryStreamingAndAbortPassthrough(t *testing.T) {
 		t.Fatalf("expected http.ErrAbortHandler passthrough, got %v", abortRec)
 	}
 
-	events := sink.snapshot()
+	events := sink.Events()
 	if len(events) != 2 {
 		t.Fatalf("captured Sentry events = %d, want 2 (1 unary panic + 1 stream panic)", len(events))
 	}
@@ -260,7 +220,7 @@ func TestRecoveryInterceptorUnaryStreamingAndAbortPassthrough(t *testing.T) {
 	// 4. Verify enrichConnectError passes ce.Unwrap() to RecordErrorTelemetry.
 	wrappedCause := errors.New("raw connect inner cause")
 	_ = rpckit.ToConnectError(t.Context(), connect.NewError(connect.CodeInternal, wrappedCause))
-	eventsAfter := sink.snapshot()
+	eventsAfter := sink.Events()
 	if len(eventsAfter) != 3 || !strings.Contains(eventsAfter[2].Message, "raw connect inner cause") {
 		t.Fatalf("expected enrichConnectError to preserve ce.Unwrap(), got %+v", eventsAfter)
 	}
