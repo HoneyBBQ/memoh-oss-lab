@@ -7,6 +7,7 @@ import (
 	"uuid"
 
 	"github.com/felinics/memoh/v2/kernel/authctx"
+	"github.com/felinics/memoh/v2/kernel/authctx/authctxtest"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 )
@@ -22,11 +23,6 @@ type retryingGlobalTransactor struct {
 	failCommitAttempts int
 	attempts           int
 	commitErr          error
-}
-
-type observingTxAuditor struct {
-	recordingTxAuditor
-	committed []authctx.AdminAuditReceipt
 }
 
 func (g *optsCapturingGlobalTransactor) WithinGlobalRead(
@@ -55,11 +51,7 @@ func (g *optsCapturingGlobalTransactor) WithinGlobalTx(
 func TestWithinAuditedGlobalTxWithOptsForwardsTxOptionsAndPreservesAtomicity(t *testing.T) {
 	t.Parallel()
 
-	staffCtx := authctx.WithContext(t.Context(), authctx.AuthContext{
-		Plane:     authctx.PlaneStaff,
-		ActorID:   uuid.NewV7(),
-		StaffRole: "ADMIN",
-	})
+	staffCtx := authctxtest.WithStaff(t.Context(), uuid.Nil(), "ADMIN")
 	validIn := authctx.AdminAuditInput{
 		Action:     "iam.staff.flag.upsert",
 		TargetType: "FLAG",
@@ -69,7 +61,7 @@ func TestWithinAuditedGlobalTxWithOptsForwardsTxOptionsAndPreservesAtomicity(t *
 
 	// 1. Atomic TxAdminAuditor path forwards db.IsoSerializable on a pure db.GlobalTransactor and commits atomically.
 	gtx := &optsCapturingGlobalTransactor{inner: &dbtest.FakeGlobalTransactor{}}
-	aud := &recordingTxAuditor{durable: true}
+	aud := &authctxtest.FakeTxAdminAuditor{}
 	isoOpts := &db.TxOptions{IsoLevel: db.IsoSerializable, MaxRetries: 5}
 
 	var fnRan bool
@@ -79,9 +71,9 @@ func TestWithinAuditedGlobalTxWithOptsForwardsTxOptionsAndPreservesAtomicity(t *
 	}); err != nil {
 		t.Fatalf("WithinAuditedGlobalTxWithOpts happy path failed: %v", err)
 	}
-	if !fnRan || gtx.committed != 1 || gtx.rolledBack != 0 || aud.recordTxCalls != 1 || aud.failureCalls != 0 {
+	if !fnRan || gtx.committed != 1 || gtx.rolledBack != 0 || aud.TxCalls() != 1 || aud.FailureCalls() != 0 {
 		t.Fatalf("unexpected atomic state: fnRan=%v committed=%d rolledBack=%d record=%d fail=%d",
-			fnRan, gtx.committed, gtx.rolledBack, aud.recordTxCalls, aud.failureCalls)
+			fnRan, gtx.committed, gtx.rolledBack, aud.TxCalls(), aud.FailureCalls())
 	}
 	if len(gtx.seenOpts) != 1 || gtx.seenOpts[0] == nil || gtx.seenOpts[0].IsoLevel != db.IsoSerializable || gtx.seenOpts[0].MaxRetries != 5 {
 		t.Fatalf("expected IsoSerializable/MaxRetries=5 forwarded to WithinGlobalTx, got %+v", gtx.seenOpts)
@@ -89,16 +81,16 @@ func TestWithinAuditedGlobalTxWithOptsForwardsTxOptionsAndPreservesAtomicity(t *
 
 	// 2. Audit persistence error rolls back the serializable transaction without invoking failure logger.
 	auditErr := errors.New("audit insert failed")
-	aud.recordTxErr = auditErr
+	aud.TxErr = auditErr
 	if err := authctx.WithinAuditedGlobalTxWithOpts(staffCtx, aud, gtx, isoOpts, validIn, func(context.Context, db.GlobalTx) error {
 		return nil
 	}); !errors.Is(err, auditErr) {
 		t.Fatalf("expected auditErr, got %v", err)
 	}
-	if gtx.rolledBack != 1 || aud.failureCalls != 0 {
-		t.Fatalf("expected rollback without failure logging: rolledBack=%d fail=%d", gtx.rolledBack, aud.failureCalls)
+	if gtx.rolledBack != 1 || aud.FailureCalls() != 0 {
+		t.Fatalf("expected rollback without failure logging: rolledBack=%d fail=%d", gtx.rolledBack, aud.FailureCalls())
 	}
-	aud.recordTxErr = nil
+	aud.TxErr = nil
 
 	// 3. Callback error rolls back the serializable transaction and calls best-effort failure audit outside tx.
 	bizErr := errors.New("segment still referenced")
@@ -107,21 +99,22 @@ func TestWithinAuditedGlobalTxWithOptsForwardsTxOptionsAndPreservesAtomicity(t *
 	}); !errors.Is(err, bizErr) {
 		t.Fatalf("expected bizErr, got %v", err)
 	}
-	if gtx.rolledBack != 2 || aud.failureCalls != 1 || !errors.Is(aud.lastFailureErr, bizErr) {
-		t.Fatalf("expected rollback with best-effort failure audit: rolledBack=%d fail=%d lastErr=%v",
-			gtx.rolledBack, aud.failureCalls, aud.lastFailureErr)
+	failRecs := aud.FailureRecords()
+	if gtx.rolledBack != 2 || len(failRecs) != 1 || !errors.Is(failRecs[0].Cause, bizErr) {
+		t.Fatalf("expected rollback with best-effort failure audit: rolledBack=%d failRecs=%+v",
+			gtx.rolledBack, failRecs)
 	}
 
 	// 4. Legacy non-TxAdminAuditor fallback also forwards opts to WithinGlobalTx.
 	legacyGtx := &optsCapturingGlobalTransactor{inner: &dbtest.FakeGlobalTransactor{}}
-	legacyAud := &legacyOnlyAuditor{}
+	legacyAud := &authctxtest.FakeAdminAuditor{}
 	if err := authctx.WithinAuditedGlobalTxWithOpts(staffCtx, legacyAud, legacyGtx, isoOpts, validIn, func(context.Context, db.GlobalTx) error {
 		return nil
 	}); err != nil {
 		t.Fatalf("legacy WithinAuditedGlobalTxWithOpts failed: %v", err)
 	}
-	if legacyAud.scopeCalls != 1 || len(legacyGtx.seenOpts) != 1 || legacyGtx.seenOpts[0] == nil || legacyGtx.seenOpts[0].IsoLevel != db.IsoSerializable {
-		t.Fatalf("expected legacy fallback to forward IsoSerializable, got scope=%d opts=%+v", legacyAud.scopeCalls, legacyGtx.seenOpts)
+	if legacyAud.ScopeCalls() != 1 || len(legacyGtx.seenOpts) != 1 || legacyGtx.seenOpts[0] == nil || legacyGtx.seenOpts[0].IsoLevel != db.IsoSerializable {
+		t.Fatalf("expected legacy fallback to forward IsoSerializable, got scope=%d opts=%+v", legacyAud.ScopeCalls(), legacyGtx.seenOpts)
 	}
 
 	// 5. WithinAuditedGlobalTx delegates with nil opts.
@@ -156,18 +149,10 @@ func (r *retryingGlobalTransactor) WithinGlobalTx(ctx context.Context, _ *db.TxO
 	}
 }
 
-func (o *observingTxAuditor) RecordStaffAuditCommitted(_ context.Context, receipt authctx.AdminAuditReceipt) {
-	o.committed = append(o.committed, receipt)
-}
-
 func TestStaffAuditCommitObserverFiresOnceAfterRetryAndNeverOnCommitFailure(t *testing.T) {
 	t.Parallel()
 
-	staffCtx := authctx.WithContext(t.Context(), authctx.AuthContext{
-		Plane:     authctx.PlaneStaff,
-		ActorID:   uuid.NewV7(),
-		StaffRole: "ADMIN",
-	})
+	staffCtx := authctxtest.WithStaff(t.Context(), uuid.Nil(), "ADMIN")
 	validIn := authctx.AdminAuditInput{
 		Action:     "iam.staff.setting.update",
 		TargetType: "SETTING",
@@ -177,29 +162,28 @@ func TestStaffAuditCommitObserverFiresOnceAfterRetryAndNeverOnCommitFailure(t *t
 
 	// 1. Retried commit invokes RecordStaffAuditGlobalTx twice, but RecordStaffAuditCommitted strictly once after commit.
 	retrying := &retryingGlobalTransactor{failCommitAttempts: 1}
-	obs := &observingTxAuditor{}
-	obs.durable = true
+	obs := &authctxtest.FakeTxAdminAuditor{}
 	if err := authctx.WithinAuditedGlobalTx(staffCtx, obs, retrying, validIn, func(context.Context, db.GlobalTx) error {
 		return nil
 	}); err != nil {
 		t.Fatalf("WithinAuditedGlobalTx retry failed: %v", err)
 	}
-	if retrying.attempts != 2 || obs.recordTxCalls != 2 || len(obs.committed) != 1 || !obs.committed[0].Durable {
+	committed := obs.CommittedReceipts()
+	if retrying.attempts != 2 || obs.TxCalls() != 2 || len(committed) != 1 || !committed[0].Durable {
 		t.Fatalf("expected 2 tx attempts and exactly 1 post-commit observer call, got attempts=%d record=%d committed=%+v",
-			retrying.attempts, obs.recordTxCalls, obs.committed)
+			retrying.attempts, obs.TxCalls(), committed)
 	}
 
 	// 2. Terminal commit failure invokes RecordStaffAuditCommitted zero times.
 	commitErr := errors.New("serialization failure exhausted")
 	failing := &retryingGlobalTransactor{failCommitAttempts: 1, commitErr: commitErr}
-	obsFail := &observingTxAuditor{}
-	obsFail.durable = true
+	obsFail := &authctxtest.FakeTxAdminAuditor{}
 	if err := authctx.WithinAuditedGlobalTx(staffCtx, obsFail, failing, validIn, func(context.Context, db.GlobalTx) error {
 		return nil
 	}); !errors.Is(err, commitErr) {
 		t.Fatalf("expected commitErr, got %v", err)
 	}
-	if obsFail.recordTxCalls != 1 || len(obsFail.committed) != 0 {
-		t.Fatalf("observer must not fire on failed commit: record=%d committed=%+v", obsFail.recordTxCalls, obsFail.committed)
+	if obsFail.TxCalls() != 1 || obsFail.CommitCalls() != 0 {
+		t.Fatalf("observer must not fire on failed commit: record=%d committed=%+v", obsFail.TxCalls(), obsFail.CommittedReceipts())
 	}
 }

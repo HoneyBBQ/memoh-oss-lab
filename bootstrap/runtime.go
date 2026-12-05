@@ -85,7 +85,7 @@ func RunMigrations(ctx context.Context, mainMig db.MigrateConfig) error {
 	if err := db.MigrateUp(ctx, mainMig, migrations.FS, "."); err != nil {
 		return fmt.Errorf("migrate primary sql: %w", err)
 	}
-	if err := migrateRiverForConfig(ctx, mainMig); err != nil {
+	if err := jobs.MigrateWithConfig(ctx, mainMig); err != nil {
 		return fmt.Errorf("migrate river schema: %w", err)
 	}
 	return nil
@@ -141,29 +141,6 @@ func optionalPprofServer(cfg httpkit.DiagnosticsConfig) (*httpkit.ManagedServer,
 		return nil, nil
 	}
 	return &srv, srv.Server
-}
-
-func migrateRiverForConfig(ctx context.Context, mig db.MigrateConfig) error {
-	if err := mig.Validate(); err != nil {
-		return err
-	}
-	poolCfg := db.DefaultPoolConfig()
-	poolCfg.DSN = mig.DSN
-	poolCfg.MaxConns = 4
-	poolCfg.MinConns = 0
-	poolCfg.ConnectTimeout = mig.ConnectTimeout
-	poolCfg.LockTimeout = mig.LockTimeout
-	poolCfg.StatementTimeout = mig.StatementTimeout
-	poolCfg.TLSAllowTLS12 = mig.TLSAllowTLS12
-	poolCfg.PoolName = "migrator"
-	poolCfg.DisablePoolStats = true
-
-	migPool, err := db.Open(ctx, poolCfg)
-	if err != nil {
-		return err
-	}
-	defer migPool.Close()
-	return jobs.MigrateSchema(ctx, migPool.RawPool())
 }
 
 func routerOrProbes(router *httpkit.Router) *httpkit.Router {

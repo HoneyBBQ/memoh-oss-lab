@@ -23,6 +23,8 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/felinics/memoh/v2/kernel/config"
+	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
@@ -528,5 +530,37 @@ func TestMergeTaskInsertOptsPolicyAndOverrides(t *testing.T) {
 	}
 	if over.Unique == nil || !over.Unique.ByQueue || over.Unique.ByArgs {
 		t.Fatalf("unexpected overridden Unique: %+v", over.Unique)
+	}
+}
+
+func TestMigrateWithConfigValidationAndPoolConfig(t *testing.T) {
+	t.Parallel()
+
+	invalidCfg := db.DefaultMigrateConfig()
+	if err := MigrateWithConfig(t.Context(), invalidCfg); err == nil {
+		t.Fatal("expected MigrateWithConfig to reject empty DSN")
+	}
+
+	cfg := db.DefaultMigrateConfig()
+	cfg.DSN = config.NewSecret("postgres://role_migrator:pw@127.0.0.1:5432/app?sslmode=disable")
+	cfg.ConnectTimeout = 7 * time.Second
+	cfg.LockTimeout = 9 * time.Second
+	cfg.StatementTimeout = 2 * time.Minute
+	cfg.TLSAllowTLS12 = true
+
+	poolCfg := buildMigratorPoolConfig(cfg)
+	if poolCfg.MaxConns != 2 || poolCfg.MinConns != 0 || poolCfg.PoolName != "migrator" || !poolCfg.DisablePoolStats {
+		t.Fatalf("unexpected migrator pool bounds: max=%d min=%d name=%q disableStats=%v",
+			poolCfg.MaxConns, poolCfg.MinConns, poolCfg.PoolName, poolCfg.DisablePoolStats)
+	}
+	if poolCfg.DSN.ExposeSecret() != cfg.DSN.ExposeSecret() ||
+		poolCfg.ConnectTimeout != cfg.ConnectTimeout ||
+		poolCfg.LockTimeout != cfg.LockTimeout ||
+		poolCfg.StatementTimeout != cfg.StatementTimeout ||
+		!poolCfg.TLSAllowTLS12 {
+		t.Fatalf("buildMigratorPoolConfig did not propagate MigrateConfig fields: %+v", poolCfg)
+	}
+	if err := poolCfg.Validate(); err != nil {
+		t.Fatalf("buildMigratorPoolConfig().Validate() failed: %v", err)
 	}
 }

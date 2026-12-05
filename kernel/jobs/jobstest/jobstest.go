@@ -1,5 +1,5 @@
 // Package jobstest provides deterministic in-memory jobs.Enqueuer fakes, FIFO job draining,
-// live River idle/retry helpers, and contract test assertions for fanout scanners and cleanups.
+// live River idle helpers, and contract test assertions for fanout scanners and cleanups.
 package jobstest
 
 import (
@@ -47,6 +47,14 @@ type FakeEnqueuer struct {
 	Now func() time.Time
 	// Items holds all accepted (non-deduplicated) jobs in enqueue order.
 	Items []Enqueued
+	// Err optionally injects an error returned by Insert/InsertMany (and by InsertTx/InsertManyTx when TxErr is nil).
+	Err error
+	// TxErr optionally injects an error returned by InsertTx and InsertManyTx (overrides Err for transactional calls).
+	TxErr error
+	// InsertCalls counts non-transactional Insert and InsertMany invocations.
+	InsertCalls int
+	// InsertTxCalls counts transactional InsertTx and InsertManyTx invocations.
+	InsertTxCalls int
 }
 
 // FanoutContract supplies hooks to verify all mandatory Type 3 fanout scanner invariants.
@@ -130,14 +138,6 @@ func WaitUntilIdle(ctx context.Context, client *jobs.Client, timeout time.Durati
 	return client.WaitUntilIdle(ctx, timeout)
 }
 
-// RetryNow marks jobID immediately available for retry via River's official JobRetry API.
-func RetryNow(ctx context.Context, client *jobs.Client, jobID int64) error {
-	if client == nil {
-		return errors.New("jobstest: RetryNow requires a non-nil jobs.Client")
-	}
-	return client.RetryJob(ctx, jobID)
-}
-
 // AssertFanoutContract runs subtests validating empty-DB safety, multi-page keyset pagination without
 // head-of-line blocking, re-scan deduplication, and strict MaxEmit budget capping.
 func AssertFanoutContract[Cursor, Item any, TargetArgs jobs.JobArgs](
@@ -199,6 +199,10 @@ func AssertCleanupContract(t *testing.T, contract CleanupContract) {
 func (f *FakeEnqueuer) Insert(_ context.Context, args jobs.JobArgs, opts *jobs.InsertOpts) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.InsertCalls++
+	if f.Err != nil {
+		return f.Err
+	}
 	_ = f.appendLocked(args, opts)
 	return nil
 }
@@ -207,32 +211,35 @@ func (f *FakeEnqueuer) Insert(_ context.Context, args jobs.JobArgs, opts *jobs.I
 func (f *FakeEnqueuer) InsertTx(_ context.Context, _ db.WriteTx, args jobs.JobArgs, opts *jobs.InsertOpts) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.InsertTxCalls++
+	if err := f.txErrLocked(); err != nil {
+		return err
+	}
 	_ = f.appendLocked(args, opts)
 	return nil
 }
 
 // InsertMany records a batch of items in memory and reports newly inserted vs deduplicated counts.
 func (f *FakeEnqueuer) InsertMany(_ context.Context, items []jobs.BatchItem) (jobs.BatchResult, error) {
-	if len(items) == 0 {
-		return jobs.BatchResult{}, nil
-	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var res jobs.BatchResult
-	for _, item := range items {
-		if f.appendLocked(item.Args, item.Opts) {
-			res.Inserted++
-		} else {
-			res.Deduplicated++
-		}
+	f.InsertCalls++
+	if f.Err != nil {
+		return jobs.BatchResult{}, f.Err
 	}
-	return res, nil
+	return f.appendManyLocked(items), nil
 }
 
 // InsertManyTx records a batch of items in memory without touching PostgreSQL.
-func (f *FakeEnqueuer) InsertManyTx(ctx context.Context, _ db.WriteTx, items []jobs.BatchItem) error {
-	_, err := f.InsertMany(ctx, items)
-	return err
+func (f *FakeEnqueuer) InsertManyTx(_ context.Context, _ db.WriteTx, items []jobs.BatchItem) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.InsertTxCalls++
+	if err := f.txErrLocked(); err != nil {
+		return err
+	}
+	_ = f.appendManyLocked(items)
+	return nil
 }
 
 // Enqueued returns a thread-safe snapshot of all accepted jobs in enqueue order.
@@ -242,13 +249,34 @@ func (f *FakeEnqueuer) Enqueued() []Enqueued {
 	return slices.Clone(f.Items)
 }
 
-// Reset clears all captured jobs, deduplication keys, and Drain cursor state.
+// Reset clears all captured jobs, call counters, deduplication keys, and Drain cursor state.
 func (f *FakeEnqueuer) Reset() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.Items = nil
 	f.seenUnique = nil
 	f.drainCursor = 0
+	f.InsertCalls = 0
+	f.InsertTxCalls = 0
+}
+
+func (f *FakeEnqueuer) txErrLocked() error {
+	if f.TxErr != nil {
+		return f.TxErr
+	}
+	return f.Err
+}
+
+func (f *FakeEnqueuer) appendManyLocked(items []jobs.BatchItem) jobs.BatchResult {
+	var res jobs.BatchResult
+	for _, item := range items {
+		if f.appendLocked(item.Args, item.Opts) {
+			res.Inserted++
+		} else {
+			res.Deduplicated++
+		}
+	}
+	return res
 }
 
 func (f *FakeEnqueuer) appendLocked(args jobs.JobArgs, opts *jobs.InsertOpts) bool {

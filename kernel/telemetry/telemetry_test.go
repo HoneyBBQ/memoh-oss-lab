@@ -25,13 +25,13 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/felinics/memoh/v2/kernel/telemetry"
+	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
 func TestWideEventEmitIncludesFlagsAndTraceCorrelation(t *testing.T) {
 	t.Parallel()
 
-	tp := sdktrace.NewTracerProvider()
-	t.Cleanup(func() { _ = tp.Shutdown(t.Context()) })
+	p := telemetrytest.NewProviders(t)
 
 	// Verify WideEvent.Emit injects trace_id and span_id even on a plain slog JSONHandler,
 	// and avoids duplicate keys when used with telemetry.NewLogger.
@@ -41,7 +41,7 @@ func TestWideEventEmitIncludesFlagsAndTraceCorrelation(t *testing.T) {
 	var telBuf bytes.Buffer
 	telLogger := telemetry.NewLogger(&telBuf, slog.LevelInfo)
 
-	spanCtx, span := tp.Tracer("test").Start(t.Context(), "GET /api/v1/teams")
+	spanCtx, span := p.TracerProvider.Tracer("test").Start(t.Context(), "GET /api/v1/teams")
 	defer span.End()
 
 	ctx, we := telemetry.NewWideEvent(spanCtx)
@@ -83,14 +83,12 @@ func TestWideEventEmitIncludesFlagsAndTraceCorrelation(t *testing.T) {
 func TestWideEventStreamingErrorPromotesLogLevelAndStampsRootSpan(t *testing.T) {
 	t.Parallel()
 
-	memExp := tracetest.NewInMemoryExporter()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(memExp))
-	t.Cleanup(func() { _ = tp.Shutdown(t.Context()) })
+	p := telemetrytest.NewProviders(t)
 
 	var buf bytes.Buffer
 	logger := telemetry.NewLogger(&buf, slog.LevelInfo)
 
-	spanCtx, span := tp.Tracer("test").Start(t.Context(), "POST /stream")
+	spanCtx, span := p.TracerProvider.Tracer("test").Start(t.Context(), "POST /stream")
 	ctx, we := telemetry.NewWideEvent(spanCtx)
 	we.SetRootSpan(span)
 	we.SetAuth("customer", "usr_1", "tm_1")
@@ -117,7 +115,7 @@ func TestWideEventStreamingErrorPromotesLogLevelAndStampsRootSpan(t *testing.T) 
 		t.Fatalf("unexpected correlation fields on wide event: %+v", logged)
 	}
 
-	spans := memExp.GetSpans()
+	spans := p.Spans()
 	if len(spans) != 1 {
 		t.Fatalf("expected 1 span, got %d", len(spans))
 	}
@@ -339,8 +337,7 @@ func TestAllowlistExporterSanitizesSecretURLsQueriesAndParameterizedRoutes(t *te
 func TestTraceLogHandlerInjectsTraceAndSpanIDs(t *testing.T) {
 	t.Parallel()
 
-	tp := sdktrace.NewTracerProvider()
-	t.Cleanup(func() { _ = tp.Shutdown(t.Context()) })
+	p := telemetrytest.NewProviders(t)
 
 	var buf bytes.Buffer
 	cfg := telemetry.DefaultConfig("edge-api")
@@ -355,7 +352,7 @@ func TestTraceLogHandlerInjectsTraceAndSpanIDs(t *testing.T) {
 	}
 
 	buf.Reset()
-	spanCtx, span := tp.Tracer("test").Start(t.Context(), "inside_op")
+	spanCtx, span := p.TracerProvider.Tracer("test").Start(t.Context(), "inside_op")
 	logger.With(slog.String("component", "router")).InfoContext(spanCtx, "inside_span")
 	span.End()
 
@@ -576,17 +573,15 @@ func TestStandardOTelEnvOverridesAndMetricsExporterNone(t *testing.T) {
 func TestStartLinkedRootSpanAlwaysStartsFreshTraceWithLinks(t *testing.T) {
 	t.Parallel()
 
-	memExp := tracetest.NewInMemoryExporter()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(memExp))
-	t.Cleanup(func() { _ = tp.Shutdown(t.Context()) })
-	tracer := tp.Tracer("test")
+	p := telemetrytest.NewProviders(t)
+	tracer := p.TracerProvider.Tracer("test")
 
 	ambientCtx, ambientSpan := tracer.Start(t.Context(), "ambient.parent")
 	_, remoteSpan := tracer.Start(t.Context(), "remote.producer")
 	remoteSC := remoteSpan.SpanContext()
 	remoteSpan.End()
 	ambientSpan.End()
-	memExp.Reset()
+	p.ResetSpans()
 
 	_, rootSpan := telemetry.StartLinkedRootSpan(
 		ambientCtx,
@@ -597,7 +592,7 @@ func TestStartLinkedRootSpanAlwaysStartsFreshTraceWithLinks(t *testing.T) {
 	)
 	rootSpan.End()
 
-	spans := memExp.GetSpans()
+	spans := p.Spans()
 	if len(spans) != 1 {
 		t.Fatalf("exported spans = %d, want 1", len(spans))
 	}

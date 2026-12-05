@@ -5,9 +5,11 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/jobs"
 	"github.com/felinics/memoh/v2/kernel/jobs/jobstest"
 )
@@ -98,6 +100,84 @@ func TestFakeEnqueuerDedupAndReset(t *testing.T) {
 	}
 	if len(enq.Enqueued()) != 1 {
 		t.Fatalf("expected item accepted after Reset, got %d", len(enq.Enqueued()))
+	}
+}
+
+func TestFakeEnqueuerErrorsCallCountsAndConcurrency(t *testing.T) {
+	t.Parallel()
+
+	enq := &jobstest.FakeEnqueuer{}
+	tx := dbtest.FakeTx()
+
+	// Happy path call counting separates non-tx vs tx calls.
+	if err := enq.Insert(t.Context(), parentJobArgs{ID: "i1"}, nil); err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+	if _, err := enq.InsertMany(t.Context(), []jobs.BatchItem{{Args: parentJobArgs{ID: "i2"}}}); err != nil {
+		t.Fatalf("InsertMany: %v", err)
+	}
+	if err := enq.InsertTx(t.Context(), tx, parentJobArgs{ID: "t1"}, nil); err != nil {
+		t.Fatalf("InsertTx: %v", err)
+	}
+	if err := enq.InsertManyTx(t.Context(), tx, []jobs.BatchItem{{Args: parentJobArgs{ID: "t2"}}}); err != nil {
+		t.Fatalf("InsertManyTx: %v", err)
+	}
+	if enq.InsertCalls != 2 || enq.InsertTxCalls != 2 || len(enq.Enqueued()) != 4 {
+		t.Fatalf("unexpected counts: insert=%d tx=%d len=%d", enq.InsertCalls, enq.InsertTxCalls, len(enq.Enqueued()))
+	}
+
+	// TxErr fails only InsertTx/InsertManyTx without failing Insert/InsertMany.
+	txErr := errors.New("tx enqueue failed")
+	enq.TxErr = txErr
+	if err := enq.Insert(t.Context(), parentJobArgs{ID: "i3"}, nil); err != nil {
+		t.Fatalf("Insert should succeed when only TxErr is set: %v", err)
+	}
+	if err := enq.InsertTx(t.Context(), tx, parentJobArgs{ID: "t3"}, nil); !errors.Is(err, txErr) {
+		t.Fatalf("InsertTx err = %v, want %v", err, txErr)
+	}
+	if err := enq.InsertManyTx(t.Context(), tx, []jobs.BatchItem{{Args: parentJobArgs{ID: "t4"}}}); !errors.Is(err, txErr) {
+		t.Fatalf("InsertManyTx err = %v, want %v", err, txErr)
+	}
+	if len(enq.Enqueued()) != 5 {
+		t.Fatalf("failed tx calls must not append items: len=%d, want 5", len(enq.Enqueued()))
+	}
+
+	// Err fails Insert/InsertMany and acts as fallback for Tx calls when TxErr is nil.
+	genErr := errors.New("queue unavailable")
+	enq.Err = genErr
+	if err := enq.Insert(t.Context(), parentJobArgs{ID: "i4"}, nil); !errors.Is(err, genErr) {
+		t.Fatalf("Insert err = %v, want %v", err, genErr)
+	}
+	if _, err := enq.InsertMany(t.Context(), []jobs.BatchItem{{Args: parentJobArgs{ID: "i5"}}}); !errors.Is(err, genErr) {
+		t.Fatalf("InsertMany err = %v, want %v", err, genErr)
+	}
+	if err := enq.InsertTx(t.Context(), tx, parentJobArgs{ID: "t5"}, nil); !errors.Is(err, txErr) {
+		t.Fatalf("TxErr should override Err on InsertTx: err=%v, want %v", err, txErr)
+	}
+	enq.TxErr = nil
+	if err := enq.InsertTx(t.Context(), tx, parentJobArgs{ID: "t6"}, nil); !errors.Is(err, genErr) {
+		t.Fatalf("Err should fall back on InsertTx when TxErr is nil: err=%v, want %v", err, genErr)
+	}
+
+	// Reset clears items and counters cleanly.
+	enq.Err = nil
+	enq.Reset()
+	if enq.InsertCalls != 0 || enq.InsertTxCalls != 0 || len(enq.Enqueued()) != 0 {
+		t.Fatalf("Reset did not clear state: insert=%d tx=%d len=%d", enq.InsertCalls, enq.InsertTxCalls, len(enq.Enqueued()))
+	}
+
+	// Concurrent Insert / InsertTx / Enqueued calls are race-free.
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			_ = enq.Insert(t.Context(), parentJobArgs{ID: "c"}, nil)
+			_ = enq.InsertTx(t.Context(), tx, parentJobArgs{ID: "ct"}, nil)
+			_ = enq.Enqueued()
+		})
+	}
+	wg.Wait()
+	if enq.InsertCalls != 8 || enq.InsertTxCalls != 8 || len(enq.Enqueued()) != 16 {
+		t.Fatalf("unexpected concurrent counts: insert=%d tx=%d len=%d", enq.InsertCalls, enq.InsertTxCalls, len(enq.Enqueued()))
 	}
 }
 

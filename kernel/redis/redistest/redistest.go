@@ -1,4 +1,5 @@
-// Package redistest launches ephemeral Redis 8 Docker containers with per-test KeyPrefix isolation.
+// Package redistest launches ephemeral Redis 8 Docker containers with per-test KeyPrefix isolation
+// and provides thread-safe in-memory Redis test fakes such as FakeRateLimiter.
 package redistest
 
 import (
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/felinics/memoh/v2/kernel/internal/dockertest"
 	"github.com/felinics/memoh/v2/kernel/redis"
 )
 
@@ -23,7 +25,6 @@ const (
 	redisReadyTimeout     = 20 * time.Second
 	redisPingTimeout      = 1500 * time.Millisecond
 	redisPollInterval     = 100 * time.Millisecond
-	dockerInfoTimeout     = 5 * time.Second
 	dockerCleanupTimeout  = 15 * time.Second
 	randomPrefixByteCount = 8
 )
@@ -51,7 +52,7 @@ func RequireRedisWithEnv(tb testing.TB, forceEnvVar string) {
 	if testing.Short() && !forced {
 		tb.Skip("skipping redis integration test in -short mode")
 	}
-	if !dockerAvailable(tb.Context()) {
+	if !dockertest.Available() {
 		if forced {
 			tb.Fatal("docker daemon is not reachable while redis integration tests are required")
 		}
@@ -67,10 +68,10 @@ func StartRedis(ctx context.Context) (*TestRedis, error) {
 		return nil, err
 	}
 	tr := &TestRedis{containerID: cid}
-	addr, err := discoverRedisAddr(ctx, cid)
+	addr, err := dockertest.DiscoverPublishedPort(ctx, cid, "6379/tcp")
 	if err != nil {
 		_ = tr.Close(context.WithoutCancel(ctx))
-		return nil, err
+		return nil, fmt.Errorf("redistest: %w", err)
 	}
 	tr.addr = addr
 	if err := waitForRedisReady(ctx, addr); err != nil {
@@ -123,12 +124,6 @@ func (r *TestRedis) Close(ctx context.Context) error {
 	return r.closeErr
 }
 
-func dockerAvailable(ctx context.Context) bool {
-	checkCtx, cancel := context.WithTimeout(ctx, dockerInfoTimeout)
-	defer cancel()
-	return exec.CommandContext(checkCtx, "docker", "info").Run() == nil
-}
-
 func runRedisContainer(ctx context.Context) (string, error) {
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(
@@ -145,24 +140,10 @@ func runRedisContainer(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("redistest: docker run %s failed: %w\n%s", defaultRedisImage, err, strings.TrimSpace(stderr.String()))
 	}
 	cid := strings.TrimSpace(string(out))
-	if !isHexContainerID(cid) {
+	if !dockertest.IsHexContainerID(cid) {
 		return "", fmt.Errorf("redistest: unexpected docker container ID %q", cid)
 	}
 	return cid, nil
-}
-
-func discoverRedisAddr(ctx context.Context, cid string) (string, error) {
-	out, err := exec.CommandContext(ctx, "docker", "port", cid, "6379/tcp").CombinedOutput() //nolint:gosec // G204: validated hex container ID.
-	if err != nil {
-		return "", fmt.Errorf("redistest: docker port %s failed: %w (%s)", cid, err, strings.TrimSpace(string(out)))
-	}
-	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "127.0.0.1:") {
-			return trimmed, nil
-		}
-	}
-	return "", fmt.Errorf("redistest: could not parse 127.0.0.1 host:port from docker port output %q", string(out))
 }
 
 func waitForRedisReady(ctx context.Context, addr string) error {
@@ -201,16 +182,4 @@ func randomHexPrefix() string {
 		panic("redistest: crypto/rand read failed: " + err.Error())
 	}
 	return hex.EncodeToString(buf)
-}
-
-func isHexContainerID(cid string) bool {
-	if cid == "" {
-		return false
-	}
-	for _, r := range cid {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
-			return false
-		}
-	}
-	return true
 }

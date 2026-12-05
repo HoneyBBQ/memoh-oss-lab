@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/internal/dockertest"
 )
 
 // Standard PostgreSQL 18 runtime and migration role identifiers.
@@ -39,6 +41,7 @@ const (
 )
 
 const (
+	defaultPostgresImage     = "postgres:18-alpine"
 	defaultTemplateDBName    = "template_db"
 	defaultRequireIntEnv     = "REQUIRE_INTEGRATION"
 	defaultClusterMaxConns   = "300"
@@ -47,6 +50,12 @@ const (
 	postgresVersionDivisor   = 10000
 	randomPasswordByteLen    = 16
 	randomDBSuffixByteLen    = 8
+	postgresReadyTimeout     = 30 * time.Second
+	postgresPingTimeout      = 1500 * time.Millisecond
+	postgresPollInterval     = 200 * time.Millisecond
+	dockerCleanupTimeout     = 15 * time.Second
+	clusterStartTimeout      = 2 * time.Minute
+	clusterCloseTimeout      = 30 * time.Second
 	terminateWaitTimeout     = 5 * time.Second
 	terminatePollInterval    = 10 * time.Millisecond
 	databaseOperationTimeout = 15 * time.Second
@@ -110,6 +119,16 @@ type TemplateCluster struct {
 	closeErr          error
 }
 
+// ManagedCluster coordinates lazy, process-wide TemplateCluster sharing across a TestMain lifecycle.
+// Zero Docker containers are started when a test run executes only unit tests or skips integration tests in -short mode.
+type ManagedCluster struct {
+	spec        ClusterSpec
+	mu          sync.Mutex
+	cluster     *TemplateCluster
+	initErr     error
+	initialized bool
+}
+
 // TestDatabase holds per-test connection DSNs for an isolated cloned PostgreSQL 18 database.
 type TestDatabase struct {
 	// Name is the isolated PostgreSQL database name dropped on test cleanup.
@@ -140,6 +159,11 @@ type RolePools struct {
 	AdminRW *db.Pool
 	// Worker is the role_worker pool.
 	Worker *db.Pool
+}
+
+// DockerAvailable reports whether the local Docker daemon is reachable for launching test containers.
+func DockerAvailable() bool {
+	return dockertest.Available()
 }
 
 // DefaultRoleSpecs returns the canonical declarative 6-role PostgreSQL 18 topology
@@ -222,7 +246,7 @@ func RequirePostgresWithEnv(tb testing.TB, forceEnvVar string) {
 	if testing.Short() && !forced {
 		tb.Skip("skipping postgres integration test in -short mode")
 	}
-	if !DockerAvailable(tb.Context()) {
+	if !DockerAvailable() {
 		if forced {
 			tb.Fatal("docker daemon is not reachable while postgres integration tests are required")
 		}
@@ -265,6 +289,34 @@ func StartTemplatePostgres(ctx context.Context, spec ClusterSpec) (*TemplateClus
 		return nil, err
 	}
 	return cluster, nil
+}
+
+// StartCluster launches an ephemeral TemplateCluster with a bounded startup timeout and registers
+// tb.Cleanup to close it with context.WithoutCancel(tb.Context()).
+// Callers should gate integration tests with RequirePostgres or RequirePostgresWithEnv beforehand.
+func StartCluster(tb testing.TB, spec ClusterSpec) *TemplateCluster {
+	tb.Helper()
+
+	startCtx, cancel := context.WithTimeout(tb.Context(), clusterStartTimeout)
+	defer cancel()
+
+	cluster, err := StartTemplatePostgres(startCtx, spec)
+	if err != nil {
+		tb.Fatalf("dbtest: start postgres cluster: %v", err)
+	}
+	tb.Cleanup(func() {
+		closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(tb.Context()), clusterCloseTimeout)
+		defer closeCancel()
+		if closeErr := cluster.Close(closeCtx); closeErr != nil {
+			tb.Errorf("dbtest: close postgres cluster: %v", closeErr)
+		}
+	})
+	return cluster
+}
+
+// NewManagedCluster constructs a lazy process-wide ManagedCluster configured by spec without starting Docker.
+func NewManagedCluster(spec ClusterSpec) *ManagedCluster {
+	return &ManagedCluster{spec: spec}
 }
 
 // AssertSQLState asserts that err wraps a *pgconn.PgError whose SQLSTATE code equals wantSQLState.
@@ -327,15 +379,123 @@ func (c *TemplateCluster) Close(ctx context.Context) error {
 	return c.closeErr
 }
 
+// RunMain parses test flags, executes m, and closes any lazily started cluster before returning the exit code.
+// Zero containers are launched if tests never call Acquire, NewDatabase, or NewEmptyDatabase.
+func (mc *ManagedCluster) RunMain(m *testing.M) int {
+	if !flag.Parsed() {
+		flag.Parse()
+	}
+	defer func() {
+		if err := mc.Close(); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "dbtest: close managed postgres cluster: %v\n", err)
+		}
+	}()
+	return m.Run()
+}
+
+// Acquire returns the shared TemplateCluster, starting it lazily on first use with a bounded timeout.
+// Callers should gate integration tests with RequirePostgres or RequirePostgresWithEnv beforehand.
+func (mc *ManagedCluster) Acquire(tb testing.TB) *TemplateCluster {
+	tb.Helper()
+	if mc == nil {
+		tb.Fatal("dbtest: ManagedCluster must not be nil")
+	}
+
+	mc.mu.Lock()
+	if !mc.initialized {
+		startCtx, cancel := context.WithTimeout(context.WithoutCancel(tb.Context()), clusterStartTimeout)
+		mc.cluster, mc.initErr = StartTemplatePostgres(startCtx, mc.spec)
+		cancel()
+		mc.initialized = true
+	}
+	cluster, err := mc.cluster, mc.initErr
+	mc.mu.Unlock()
+
+	if err != nil {
+		tb.Fatalf("dbtest: start managed postgres cluster: %v", err)
+	}
+	return cluster
+}
+
+// NewDatabase acquires the shared cluster and clones an isolated pre-migrated database for tb.
+func (mc *ManagedCluster) NewDatabase(tb testing.TB) *TestDatabase {
+	tb.Helper()
+	return mc.Acquire(tb).NewDatabase(tb)
+}
+
+// NewEmptyDatabase acquires the shared cluster and creates an isolated unmigrated database for tb.
+func (mc *ManagedCluster) NewEmptyDatabase(tb testing.TB) *TestDatabase {
+	tb.Helper()
+	return mc.Acquire(tb).NewEmptyDatabase(tb)
+}
+
+// Close tears down any lazily started PostgreSQL container. Safe to call multiple times or when never started.
+func (mc *ManagedCluster) Close() error {
+	if mc == nil {
+		return nil
+	}
+	mc.mu.Lock()
+	cluster := mc.cluster
+	mc.cluster = nil
+	mc.initErr = nil
+	mc.initialized = false
+	mc.mu.Unlock()
+
+	if cluster == nil {
+		return nil
+	}
+	closeCtx, cancel := context.WithTimeout(context.Background(), clusterCloseTimeout)
+	defer cancel()
+	return cluster.Close(closeCtx)
+}
+
+// PoolConfig builds a test-tuned db.PoolConfig targeting role on this database with maxConns
+// (defaulting to 4 when maxConns <= 0), MinConns=0, and DisablePoolStats=true.
+func (d *TestDatabase) PoolConfig(role string, maxConns int32) db.PoolConfig {
+	if maxConns <= 0 {
+		maxConns = defaultTestRolePoolMax
+	}
+	cfg := db.DefaultPoolConfig()
+	cfg.PoolName = role
+	cfg.MaxConns = maxConns
+	cfg.MinConns = 0
+	cfg.DisablePoolStats = true
+	if d != nil {
+		if dsn, ok := d.roleDSN(role); ok {
+			cfg.DSN = config.NewSecret(dsn)
+		}
+	}
+	return cfg
+}
+
+// OpenRolePool opens a verified PostgreSQL 18 NOSUPERUSER NOBYPASSRLS pool for role with maxConns
+// (defaulting to 4 when <= 0) and registers tb.Cleanup(pool.Close).
+func (d *TestDatabase) OpenRolePool(tb testing.TB, role string, maxConns int32) *db.Pool {
+	tb.Helper()
+	if d == nil {
+		tb.Fatal("dbtest: TestDatabase must not be nil")
+	}
+	if dsn, ok := d.roleDSN(role); !ok || dsn == "" {
+		tb.Fatalf("dbtest: unsupported or unconfigured login role %q", role)
+	}
+	pool, err := db.Open(tb.Context(), d.PoolConfig(role, maxConns))
+	if err != nil {
+		tb.Fatalf("dbtest: open %s pool: %v", role, err)
+	}
+	tb.Cleanup(pool.Close)
+	verifyPG18Role(tb, pool.RawPool(), role)
+	return pool
+}
+
 // OpenRolePools opens verified PostgreSQL 18 NOSUPERUSER NOBYPASSRLS runtime pools for App, AdminRO, AdminRW, and Worker
 // and registers tb.Cleanup to close each pool before the test database is dropped.
 func (d *TestDatabase) OpenRolePools(tb testing.TB) RolePools {
 	tb.Helper()
 	return RolePools{
-		App:     openVerifiedRolePool(tb, d.App, RoleAppTenant),
-		AdminRO: openVerifiedRolePool(tb, d.AdminRO, RoleAdminRO),
-		AdminRW: openVerifiedRolePool(tb, d.AdminRW, RoleAdminRW),
-		Worker:  openVerifiedRolePool(tb, d.Worker, RoleWorker),
+		App:     d.OpenRolePool(tb, RoleAppTenant, defaultTestRolePoolMax),
+		AdminRO: d.OpenRolePool(tb, RoleAdminRO, defaultTestRolePoolMax),
+		AdminRW: d.OpenRolePool(tb, RoleAdminRW, defaultTestRolePoolMax),
+		Worker:  d.OpenRolePool(tb, RoleWorker, defaultTestRolePoolMax),
 	}
 }
 
@@ -355,10 +515,27 @@ func (d *TestDatabase) OpenMigrator(tb testing.TB) *pgx.Conn {
 	return conn
 }
 
+func (d *TestDatabase) roleDSN(role string) (string, bool) {
+	switch role {
+	case RoleMigrator:
+		return d.Migrator, true
+	case RoleAppTenant:
+		return d.App, true
+	case RoleAdminRO:
+		return d.AdminRO, true
+	case RoleAdminRW:
+		return d.AdminRW, true
+	case RoleWorker:
+		return d.Worker, true
+	default:
+		return "", false
+	}
+}
+
 func (c *TemplateCluster) bootstrap(ctx context.Context, migrateFn func(context.Context, db.MigrateConfig) error) error {
-	hostPort, err := discoverContainerPortErr(ctx, c.containerID, "5432/tcp")
+	hostPort, err := dockertest.DiscoverPublishedPort(ctx, c.containerID, "5432/tcp")
 	if err != nil {
-		return err
+		return fmt.Errorf("dbtest: %w", err)
 	}
 	c.hostPort = hostPort
 
@@ -577,24 +754,10 @@ func startFastPostgresContainer(ctx context.Context, image, superPW string) (str
 		return "", fmt.Errorf("dbtest: docker run %s failed: %w\n%s", image, err, strings.TrimSpace(stderr.String()))
 	}
 	cid := strings.TrimSpace(string(out))
-	if !isHexContainerID(cid) {
+	if !dockertest.IsHexContainerID(cid) {
 		return "", fmt.Errorf("dbtest: unexpected docker container ID %q", cid)
 	}
 	return cid, nil
-}
-
-func discoverContainerPortErr(ctx context.Context, cid, containerPort string) (string, error) {
-	out, err := exec.CommandContext(ctx, "docker", "port", cid, containerPort).CombinedOutput() //nolint:gosec // G204: validated hex container ID.
-	if err != nil {
-		return "", fmt.Errorf("dbtest: docker port %s %s failed: %w (%s)", cid, containerPort, err, strings.TrimSpace(string(out)))
-	}
-	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "127.0.0.1:") {
-			return trimmed, nil
-		}
-	}
-	return "", fmt.Errorf("dbtest: could not parse 127.0.0.1 host:port from docker port output %q", string(out))
 }
 
 func waitForPostgresReadyErr(ctx context.Context, superDSN string) error {
@@ -684,24 +847,6 @@ func createDBWithGrants(ctx context.Context, conn *pgx.Conn, dbName, templateNam
 		}
 	}
 	return nil
-}
-
-func openVerifiedRolePool(tb testing.TB, dsn, role string) *db.Pool {
-	tb.Helper()
-	cfg := db.DefaultPoolConfig()
-	cfg.DSN = config.NewSecret(dsn)
-	cfg.PoolName = role
-	cfg.MaxConns = defaultTestRolePoolMax
-	cfg.MinConns = 0
-	cfg.DisablePoolStats = true
-
-	pool, err := db.Open(tb.Context(), cfg)
-	if err != nil {
-		tb.Fatalf("dbtest: open %s pool: %v", role, err)
-	}
-	tb.Cleanup(pool.Close)
-	verifyPG18Role(tb, pool.RawPool(), role)
-	return pool
 }
 
 func verifyPG18Role(tb testing.TB, q interface {

@@ -42,11 +42,65 @@ func TestDefaultRoleSpecsAndAssertSQLState(t *testing.T) {
 	dbtest.AssertSQLState(t, wrapped, pgerrcode.InsufficientPrivilege)
 }
 
+func TestTestDatabasePoolConfigAndManagedClusterLazyLifecycle(t *testing.T) {
+	t.Parallel()
+
+	td := &dbtest.TestDatabase{
+		Name:     "test_db_unit",
+		HostPort: "127.0.0.1:54321",
+		Migrator: "postgres://role_migrator:pw@127.0.0.1:54321/test_db_unit?sslmode=disable",
+		App:      "postgres://role_app_tenant:pw@127.0.0.1:54321/test_db_unit?sslmode=disable",
+		AdminRO:  "postgres://role_admin_ro:pw@127.0.0.1:54321/test_db_unit?sslmode=disable",
+		AdminRW:  "postgres://role_admin_rw:pw@127.0.0.1:54321/test_db_unit?sslmode=disable",
+		Worker:   "postgres://role_worker:pw@127.0.0.1:54321/test_db_unit?sslmode=disable",
+	}
+
+	cases := []struct {
+		role     string
+		maxConns int32
+		wantMax  int32
+		wantDSN  string
+	}{
+		{role: dbtest.RoleMigrator, maxConns: 2, wantMax: 2, wantDSN: td.Migrator},
+		{role: dbtest.RoleAppTenant, maxConns: 0, wantMax: 4, wantDSN: td.App},
+		{role: dbtest.RoleAdminRO, maxConns: -1, wantMax: 4, wantDSN: td.AdminRO},
+		{role: dbtest.RoleAdminRW, maxConns: 6, wantMax: 6, wantDSN: td.AdminRW},
+		{role: dbtest.RoleWorker, maxConns: 8, wantMax: 8, wantDSN: td.Worker},
+	}
+	for _, tc := range cases {
+		cfg := td.PoolConfig(tc.role, tc.maxConns)
+		if cfg.DSN.ExposeSecret() != tc.wantDSN || cfg.PoolName != tc.role || cfg.MaxConns != tc.wantMax || cfg.MinConns != 0 || !cfg.DisablePoolStats {
+			t.Fatalf("PoolConfig(%q, %d) = %+v, want dsn=%q max=%d min=0 disableStats=true",
+				tc.role, tc.maxConns, cfg, tc.wantDSN, tc.wantMax)
+		}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("PoolConfig(%q, %d).Validate() failed: %v", tc.role, tc.maxConns, err)
+		}
+	}
+
+	if badCfg := td.PoolConfig(dbtest.RoleSystemRO, 2); !badCfg.DSN.IsEmpty() || badCfg.Validate() == nil {
+		t.Fatalf("NOLOGIN role %s must produce empty DSN failing Validate(), got %+v", dbtest.RoleSystemRO, badCfg)
+	}
+
+	// ManagedCluster must start zero containers when constructed and closed without Acquire.
+	mc := dbtest.NewManagedCluster(dbtest.ClusterSpec{})
+	if err := mc.Close(); err != nil {
+		t.Fatalf("unused ManagedCluster.Close() = %v, want nil", err)
+	}
+	if err := mc.Close(); err != nil {
+		t.Fatalf("second ManagedCluster.Close() = %v, want nil", err)
+	}
+	var nilMC *dbtest.ManagedCluster
+	if err := nilMC.Close(); err != nil {
+		t.Fatalf("nil ManagedCluster.Close() = %v, want nil", err)
+	}
+}
+
 func TestStartTemplatePostgresClonesAndEnforcesLeastPrivilegeRoles(t *testing.T) {
 	t.Parallel()
 	dbtest.RequirePostgres(t)
 
-	cluster, err := dbtest.StartTemplatePostgres(t.Context(), dbtest.ClusterSpec{
+	cluster := dbtest.StartCluster(t, dbtest.ClusterSpec{
 		Migrate: func(ctx context.Context, cfg db.MigrateConfig) error {
 			conn, err := pgx.Connect(ctx, cfg.DSN.ExposeSecret())
 			if err != nil {
@@ -61,14 +115,6 @@ func TestStartTemplatePostgresClonesAndEnforcesLeastPrivilegeRoles(t *testing.T)
 			return err
 		},
 	})
-	if err != nil {
-		t.Fatalf("StartTemplatePostgres: %v", err)
-	}
-	t.Cleanup(func() {
-		if closeErr := cluster.Close(context.WithoutCancel(t.Context())); closeErr != nil {
-			t.Errorf("cluster.Close: %v", closeErr)
-		}
-	})
 
 	dbA := cluster.NewDatabase(t)
 	dbB := cluster.NewDatabase(t)
@@ -78,6 +124,10 @@ func TestStartTemplatePostgresClonesAndEnforcesLeastPrivilegeRoles(t *testing.T)
 
 	poolsA := dbA.OpenRolePools(t)
 	poolsB := dbB.OpenRolePools(t)
+	extraAppPool := dbA.OpenRolePool(t, dbtest.RoleAppTenant, 2)
+	if extraAppPool == nil {
+		t.Fatal("OpenRolePool returned nil")
+	}
 	migA := dbA.OpenMigrator(t)
 	if migA == nil {
 		t.Fatal("OpenMigrator returned nil")

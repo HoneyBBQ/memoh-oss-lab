@@ -77,6 +77,8 @@ const (
 	traceParentHeader         = "traceparent"
 	traceStateHeader          = "tracestate"
 	riverMigrateUnlockTimeout = 10 * time.Second
+	migratorPoolMaxConns      = int32(2)
+	migratorPoolName          = "migrator"
 
 	riverRoleGrantsSQL = `
 DO $$
@@ -353,6 +355,20 @@ func MigrateSchema(ctx context.Context, migratorPool *pgxpool.Pool) error {
 		return fmt.Errorf("jobs: grant river runtime privileges: %w", err)
 	}
 	return nil
+}
+
+// MigrateWithConfig validates cfg, opens a short-lived migrator pool (MaxConns=2, MinConns=0,
+// PoolName="migrator", DisablePoolStats=true), runs MigrateSchema, and closes the pool before returning.
+func MigrateWithConfig(ctx context.Context, cfg db.MigrateConfig) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	migPool, err := db.Open(ctx, buildMigratorPoolConfig(cfg))
+	if err != nil {
+		return fmt.Errorf("jobs: open migrator pool: %w", err)
+	}
+	defer migPool.Close()
+	return MigrateSchema(ctx, migPool.RawPool())
 }
 
 // NewInsertOnlyClient creates a lightweight insert-only River client for API processes.
@@ -750,4 +766,18 @@ func validateQueueWorkerOverrides(overrides map[string]int) []error {
 		}
 	}
 	return errs
+}
+
+func buildMigratorPoolConfig(cfg db.MigrateConfig) db.PoolConfig {
+	poolCfg := db.DefaultPoolConfig()
+	poolCfg.DSN = cfg.DSN
+	poolCfg.MaxConns = migratorPoolMaxConns
+	poolCfg.MinConns = 0
+	poolCfg.ConnectTimeout = cfg.ConnectTimeout
+	poolCfg.LockTimeout = cfg.LockTimeout
+	poolCfg.StatementTimeout = cfg.StatementTimeout
+	poolCfg.TLSAllowTLS12 = cfg.TLSAllowTLS12
+	poolCfg.PoolName = migratorPoolName
+	poolCfg.DisablePoolStats = true
+	return poolCfg
 }

@@ -3,6 +3,7 @@ package dbtest_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"uuid"
 
@@ -168,5 +169,145 @@ func TestFakeTransactorAndScopeHelpers(t *testing.T) {
 	ft.InjectError = injected
 	if err := ft.WithinGlobalTx(t.Context(), nil, func(context.Context, db.GlobalTx) error { return nil }); !errors.Is(err, injected) {
 		t.Fatalf("InjectError err = %v, want %v", err, injected)
+	}
+}
+
+func TestFakeGlobalTransactorAndFakeTransactorOptsAndHooks(t *testing.T) {
+	t.Parallel()
+
+	t.Run("FakeGlobalTransactor", func(t *testing.T) {
+		t.Parallel()
+		f := &dbtest.FakeGlobalTransactor{}
+		isoOpts := &db.TxOptions{IsoLevel: db.IsoSerializable, MaxRetries: 4}
+		readOpts := &db.TxOptions{IsoLevel: db.IsoRepeatableRead}
+
+		var beforeOpts *db.TxOptions
+		var rollbackErrs []error
+		f.OnBeforeGlobalTx = func(_ context.Context, opts *db.TxOptions) error {
+			beforeOpts = opts
+			return nil
+		}
+		f.OnGlobalRollback = func(_ context.Context, err error) {
+			rollbackErrs = append(rollbackErrs, err)
+		}
+
+		if err := f.WithinGlobalTx(t.Context(), isoOpts, func(context.Context, db.GlobalTx) error { return nil }); err != nil {
+			t.Fatalf("WithinGlobalTx commit failed: %v", err)
+		}
+		if f.GlobalCalls != 1 || f.Committed != 1 || f.RolledBack != 0 || f.LastGlobalTxOpts != isoOpts || beforeOpts != isoOpts {
+			t.Fatalf("unexpected commit state: calls=%d committed=%d rolledBack=%d lastOpts=%v beforeOpts=%v",
+				f.GlobalCalls, f.Committed, f.RolledBack, f.LastGlobalTxOpts, beforeOpts)
+		}
+
+		cbErr := errors.New("callback failed")
+		if err := f.WithinGlobalTx(t.Context(), nil, func(context.Context, db.GlobalTx) error { return cbErr }); !errors.Is(err, cbErr) {
+			t.Fatalf("WithinGlobalTx rollback err = %v, want %v", err, cbErr)
+		}
+		if f.LastGlobalTxOpts != nil || f.Committed != 1 || f.RolledBack != 1 || len(rollbackErrs) != 1 || !errors.Is(rollbackErrs[0], cbErr) {
+			t.Fatalf("unexpected callback rollback state: lastOpts=%v committed=%d rolledBack=%d rollbackErrs=%v",
+				f.LastGlobalTxOpts, f.Committed, f.RolledBack, rollbackErrs)
+		}
+
+		beforeErr := errors.New("preflight rejected")
+		f.OnBeforeGlobalTx = func(context.Context, *db.TxOptions) error { return beforeErr }
+		cbCalled := false
+		if err := f.WithinGlobalTx(t.Context(), isoOpts, func(context.Context, db.GlobalTx) error {
+			cbCalled = true
+			return nil
+		}); !errors.Is(err, beforeErr) {
+			t.Fatalf("OnBeforeGlobalTx err = %v, want %v", err, beforeErr)
+		}
+		if cbCalled || f.RolledBack != 2 || len(rollbackErrs) != 2 || !errors.Is(rollbackErrs[1], beforeErr) {
+			t.Fatalf("unexpected before-hook abort state: cbCalled=%v rolledBack=%d rollbackErrs=%v", cbCalled, f.RolledBack, rollbackErrs)
+		}
+
+		if err := f.WithinGlobalRead(t.Context(), readOpts, func(context.Context, db.GlobalReader) error { return nil }); err != nil {
+			t.Fatalf("WithinGlobalRead failed: %v", err)
+		}
+		if f.GlobalReadCalls != 1 || f.LastGlobalReadOpts != readOpts || f.LastReadOpts != readOpts {
+			t.Fatalf("unexpected global read state: calls=%d lastGlobal=%v lastLegacy=%v",
+				f.GlobalReadCalls, f.LastGlobalReadOpts, f.LastReadOpts)
+		}
+	})
+
+	t.Run("FakeTransactor", func(t *testing.T) {
+		t.Parallel()
+		ft := dbtest.NewFakeTransactor()
+		isoOpts := &db.TxOptions{IsoLevel: db.IsoSerializable, MaxRetries: 3}
+		readOpts := &db.TxOptions{IsoLevel: db.IsoRepeatableRead}
+
+		var observedRollback error
+		ft.OnGlobalRollback = func(_ context.Context, err error) {
+			observedRollback = err
+		}
+
+		if err := ft.WithinGlobalTx(t.Context(), isoOpts, func(context.Context, db.GlobalTx) error { return nil }); err != nil {
+			t.Fatalf("WithinGlobalTx failed: %v", err)
+		}
+		if ft.Committed != 1 || ft.RolledBack != 0 || ft.LastGlobalTxOpts != isoOpts {
+			t.Fatalf("unexpected FakeTransactor commit state: committed=%d rolledBack=%d opts=%v",
+				ft.Committed, ft.RolledBack, ft.LastGlobalTxOpts)
+		}
+
+		boom := errors.New("write aborted")
+		if err := ft.WithinGlobalTx(t.Context(), isoOpts, func(context.Context, db.GlobalTx) error { return boom }); !errors.Is(err, boom) {
+			t.Fatalf("WithinGlobalTx err = %v, want %v", err, boom)
+		}
+		if ft.RolledBack != 1 || !errors.Is(observedRollback, boom) {
+			t.Fatalf("unexpected FakeTransactor rollback state: rolledBack=%d observed=%v", ft.RolledBack, observedRollback)
+		}
+
+		if err := ft.WithinGlobalRead(t.Context(), readOpts, func(context.Context, db.GlobalReader) error { return nil }); err != nil {
+			t.Fatalf("WithinGlobalRead failed: %v", err)
+		}
+		if ft.LastGlobalReadOpts != readOpts || ft.LastReadOpts != readOpts {
+			t.Fatalf("unexpected FakeTransactor read opts: global=%v legacy=%v", ft.LastGlobalReadOpts, ft.LastReadOpts)
+		}
+
+		// Verify concurrent global transactions are race-free.
+		var wg sync.WaitGroup
+		ft.OnGlobalRollback = nil
+		for range 8 {
+			wg.Go(func() {
+				_ = ft.WithinGlobalTx(t.Context(), isoOpts, func(context.Context, db.GlobalTx) error { return nil })
+			})
+		}
+		wg.Wait()
+		if ft.Committed != 9 {
+			t.Fatalf("Committed after concurrent runs = %d, want 9", ft.Committed)
+		}
+	})
+}
+
+func TestStandaloneFakeTeamAndActorRunners(t *testing.T) {
+	t.Parallel()
+
+	teamID := uuid.NewV7()
+	actorID := uuid.NewV7()
+
+	tt := &dbtest.FakeTeamTransactor{}
+	if err := tt.WithinTeamTx(t.Context(), uuid.Nil(), nil, func(context.Context, db.Tx) error { return nil }); !errors.Is(err, db.ErrInvalidTeamID) {
+		t.Fatalf("WithinTeamTx(nil) err = %v, want ErrInvalidTeamID", err)
+	}
+	opts := &db.TxOptions{IsoLevel: db.IsoReadCommitted}
+	if err := tt.WithinTeamTx(t.Context(), teamID, opts, func(context.Context, db.Tx) error { return nil }); err != nil {
+		t.Fatalf("WithinTeamTx failed: %v", err)
+	}
+	if err := tt.WithinTeamRead(t.Context(), teamID, func(context.Context, db.Reader) error { return nil }); err != nil {
+		t.Fatalf("WithinTeamRead failed: %v", err)
+	}
+	if len(tt.WriteCalls) != 1 || tt.WriteCalls[0].TeamID != teamID || tt.WriteCalls[0].Opts != opts || len(tt.ReadCalls) != 1 || tt.ReadCalls[0] != teamID {
+		t.Fatalf("unexpected FakeTeamTransactor state: writes=%+v reads=%+v", tt.WriteCalls, tt.ReadCalls)
+	}
+
+	ar := &dbtest.FakeActorReadRunner{}
+	if err := ar.WithinActorRead(t.Context(), uuid.Nil(), func(context.Context, db.GlobalReader) error { return nil }); !errors.Is(err, db.ErrInvalidActorID) {
+		t.Fatalf("WithinActorRead(nil) err = %v, want ErrInvalidActorID", err)
+	}
+	if err := ar.WithinActorRead(t.Context(), actorID, func(context.Context, db.GlobalReader) error { return nil }); err != nil {
+		t.Fatalf("WithinActorRead failed: %v", err)
+	}
+	if len(ar.ActorCalls) != 1 || ar.ActorCalls[0] != actorID {
+		t.Fatalf("unexpected FakeActorReadRunner calls: %+v", ar.ActorCalls)
 	}
 }
