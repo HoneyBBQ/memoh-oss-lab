@@ -4,23 +4,19 @@ package main
 
 import (
 	"context"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
-	"net/url"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/felinics/memoh/v2/kernel/httpclient"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
+	"github.com/felinics/memoh/v2/tools/devsim/simlib"
 )
 
 const (
@@ -43,8 +39,16 @@ const (
 )
 
 var (
-	errRemoteTargetRefused = errors.New("devsim refused: non-loopback target requires explicit -allow-remote=true")
+	errRemoteTargetRefused = simlib.ErrRemoteTargetRefused
 	errInvalidScenario     = errors.New("devsim: unsupported scenario (want auth-onboarding, email-gallery, security, or all)")
+)
+
+type (
+	mailpitClient        = simlib.MailpitClient
+	stepTrace            = simlib.StepTrace
+	authOnboardingReport = simlib.AuthOnboardingReport
+	galleryAuditReport   = simlib.GalleryAuditReport
+	loadReport           = simlib.LoadReport
 )
 
 type simOptions struct {
@@ -115,14 +119,14 @@ func runSim(parent context.Context, opts simOptions, logger *slog.Logger) error 
 	if err := validateTargetSafety(opts); err != nil {
 		return err
 	}
-	mp := newMailpitClient(opts.mailpitURL, nil)
+	mp := simlib.NewMailpitClient(opts.mailpitURL, nil, simlib.DefaultMailpitListLimit)
 	report, runErr := executeSimMode(ctx, opts, mp, logger)
 
 	if opts.stdout == nil {
 		opts.stdout = os.Stdout
 	}
 	if opts.jsonOut || report.EmailGallery != nil {
-		if writeErr := writeSimJSON(opts.stdout, report); writeErr != nil && runErr == nil {
+		if writeErr := simlib.WriteJSON(opts.stdout, report); writeErr != nil && runErr == nil {
 			return writeErr
 		}
 	} else if runErr == nil {
@@ -144,7 +148,7 @@ func executeSimMode(
 			slog.Float64("rps", opts.rps),
 			slog.Duration("duration", opts.duration),
 		)
-		res, err := runContinuousLoad(ctx, opts, mp)
+		res, err := simlib.RunContinuousLoad(ctx, opts.baseURL, opts.rps, opts.duration, mp, simlib.AuthOnboardingOptions{}, simlib.DefaultOSSLoadOp)
 		return simReport{Scenario: "continuous", Continuous: true, Load: &res}, err
 	}
 
@@ -159,7 +163,7 @@ func executeSimMode(
 	var errs []error
 	if scenario == scenarioAuthOnboarding || scenario == scenarioAll {
 		logger.InfoContext(ctx, "devsim_scenario_starting", slog.String("scenario", scenarioAuthOnboarding))
-		authRes, err := runAuthOnboarding(ctx, opts, mp)
+		authRes, err := simlib.RunAuthOnboarding(ctx, opts.baseURL, mp, simlib.AuthOnboardingOptions{})
 		report.AuthOnboarding = &authRes
 		if err != nil {
 			errs = append(errs, err)
@@ -185,46 +189,12 @@ func executeSimMode(
 }
 
 func validateTargetSafety(opts simOptions) error {
-	if opts.allowRemote {
-		return nil
-	}
-	for label, rawURL := range map[string]string{
+	return simlib.ValidateTargetSafety(opts.allowRemote, map[string]string{
 		"base-url":     opts.baseURL,
 		"admin-url":    opts.adminURL,
 		"internal-url": opts.internalURL,
 		"mailpit-url":  opts.mailpitURL,
-	} {
-		trimmed := strings.TrimSpace(rawURL)
-		if trimmed == "" {
-			continue
-		}
-		u, err := url.Parse(trimmed)
-		if err != nil || u.Hostname() == "" {
-			return fmt.Errorf("devsim: invalid %s %q", label, rawURL)
-		}
-		if !httpclient.IsLoopbackHost(u.Hostname()) {
-			return fmt.Errorf("%w: %s=%q", errRemoteTargetRefused, label, rawURL)
-		}
-	}
-	if trimmedSMTP := strings.TrimSpace(opts.smtpAddr); trimmedSMTP != "" {
-		host, _, err := net.SplitHostPort(trimmedSMTP)
-		if err != nil || host == "" {
-			return fmt.Errorf("devsim: invalid smtp-addr %q", opts.smtpAddr)
-		}
-		if !httpclient.IsLoopbackHost(host) {
-			return fmt.Errorf("%w: smtp-addr=%q", errRemoteTargetRefused, opts.smtpAddr)
-		}
-	}
-	return nil
-}
-
-func writeSimJSON(w io.Writer, report simReport) error {
-	raw, err := json.Marshal(report, jsontext.WithIndent("  "))
-	if err != nil {
-		return fmt.Errorf("marshal devsim json: %w", err)
-	}
-	_, err = fmt.Fprintf(w, "%s\n", raw)
-	return err
+	}, opts.smtpAddr)
 }
 
 func writeSimSummary(w io.Writer, report simReport) error {
@@ -238,9 +208,7 @@ func writeSimSummary(w io.Writer, report simReport) error {
 			report.AuthOnboarding.InvitationID,
 			report.AuthOnboarding.InboxCount,
 		)
-		for _, st := range report.AuthOnboarding.Steps {
-			fmt.Fprintf(&sb, "  - %-22s %4dms trace=%s %s\n", st.Name, st.DurationMS, st.TraceID, st.Note)
-		}
+		simlib.WriteStepTraces(&sb, report.AuthOnboarding.Steps, 22)
 	}
 	if report.Security != nil {
 		fmt.Fprintf(&sb, "Security: email=%s user=%s team=%s staff_checked=%t checks=%d\n",
@@ -250,9 +218,7 @@ func writeSimSummary(w io.Writer, report simReport) error {
 			report.Security.StaffChecked,
 			len(report.Security.Steps),
 		)
-		for _, st := range report.Security.Steps {
-			fmt.Fprintf(&sb, "  - %-26s %4dms trace=%s %s\n", st.Name, st.DurationMS, st.TraceID, st.Note)
-		}
+		simlib.WriteStepTraces(&sb, report.Security.Steps, 26)
 	}
 	if report.Load != nil {
 		fmt.Fprintf(&sb, "Load (%s): total=%d ok=%d expected_4xx=%d err=%d rps=%.2f p50=%.1fms p95=%.1fms p99=%.1fms\n",

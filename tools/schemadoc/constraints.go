@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"strings"
+
+	"github.com/felinics/memoh/v2/tools/internal/sqllex"
 )
 
 const (
@@ -29,46 +31,46 @@ type ConstraintSchema struct {
 	CheckExpr  string
 }
 
-func isTableConstraintStart(tokens []sqlToken) bool {
+func isTableConstraintStart(tokens []sqllex.Token) bool {
 	if len(tokens) == 0 {
 		return false
 	}
 	idx := 0
-	if isWord(tokens, 0, "constraint") && len(tokens) >= 3 && tokens[1].isIdent() {
+	if sqllex.IsWord(tokens, 0, "constraint") && len(tokens) >= 3 && tokens[1].IsIdent() {
 		idx = 2
 	}
 	return isKeyConstraintStart(tokens, idx) ||
-		(isWord(tokens, idx, kwCheck) && len(tokens) > idx+1 && tokens[idx+1].text == "(") ||
-		isWord(tokens, idx, "exclude")
+		(sqllex.IsWord(tokens, idx, kwCheck) && len(tokens) > idx+1 && tokens[idx+1].Text == "(") ||
+		sqllex.IsWord(tokens, idx, "exclude")
 }
 
-func isKeyConstraintStart(tokens []sqlToken, idx int) bool {
-	if isWord(tokens, idx, "primary") || isWord(tokens, idx, "foreign") {
-		return isWord(tokens, idx+1, "key")
+func isKeyConstraintStart(tokens []sqllex.Token, idx int) bool {
+	if sqllex.IsWord(tokens, idx, "primary") || sqllex.IsWord(tokens, idx, "foreign") {
+		return sqllex.IsWord(tokens, idx+1, "key")
 	}
-	return isWord(tokens, idx, "unique") && len(tokens) > idx+1 && (tokens[idx+1].text == "(" || isWord(tokens, idx+1, "nulls"))
+	return sqllex.IsWord(tokens, idx, "unique") && len(tokens) > idx+1 && (tokens[idx+1].Text == "(" || sqllex.IsWord(tokens, idx+1, "nulls"))
 }
 
 func parseReferencesClause(
 	tbl *TableSchema,
 	srcCols []string,
 	explicitName string,
-	tokens []sqlToken,
+	tokens []sqllex.Token,
 	idx int,
 ) (*ConstraintSchema, int) {
-	if !isWord(tokens, idx, "references") {
+	if !sqllex.IsWord(tokens, idx, "references") {
 		return nil, idx
 	}
-	targetRef, nextIdx, ok := readTableRef(tokens, idx+1)
+	targetRef, nextIdx, ok := sqllex.ReadTableRef(tokens, idx+1)
 	if !ok {
 		return nil, idx + 1
 	}
 	idx = nextIdx
 
 	var refCols []string
-	if idx < len(tokens) && tokens[idx].text == "(" {
-		if closeIdx := findMatchingParen(tokens, idx); closeIdx > idx {
-			refCols = parseIdentList(tokens[idx+1 : closeIdx])
+	if idx < len(tokens) && tokens[idx].Text == "(" {
+		if closeIdx := sqllex.FindMatchingParen(tokens, idx); closeIdx > idx {
+			refCols = sqllex.ParseIdentList(tokens[idx+1 : closeIdx])
 			idx = closeIdx + 1
 		}
 	}
@@ -84,29 +86,29 @@ func parseReferencesClause(
 		Name:       name,
 		Kind:       ConstraintForeignKey,
 		Columns:    srcCols,
-		RefSchema:  targetRef.normSchema(),
-		RefTable:   targetRef.table,
+		RefSchema:  targetRef.NormSchema(),
+		RefTable:   targetRef.Table,
 		RefColumns: refCols,
 		OnDelete:   onDelete,
 		OnUpdate:   onUpdate,
 	}, idx
 }
 
-func parseReferenceModifiers(tokens []sqlToken, idx int) (string, string, int) {
+func parseReferenceModifiers(tokens []sqllex.Token, idx int) (string, string, int) {
 	var onDelete, onUpdate string
 	for idx < len(tokens) {
 		switch {
-		case isWord(tokens, idx, "on") && isWord(tokens, idx+1, "delete"):
+		case sqllex.IsWord(tokens, idx, "on") && sqllex.IsWord(tokens, idx+1, "delete"):
 			onDelete, idx = parseReferentialAction(tokens, idx+2)
-		case isWord(tokens, idx, "on") && isWord(tokens, idx+1, "update"):
+		case sqllex.IsWord(tokens, idx, "on") && sqllex.IsWord(tokens, idx+1, "update"):
 			onUpdate, idx = parseReferentialAction(tokens, idx+2)
-		case isWord(tokens, idx, "match"):
+		case sqllex.IsWord(tokens, idx, "match"):
 			idx += 2
-		case isWord(tokens, idx, "not") && isWord(tokens, idx+1, "deferrable"):
+		case sqllex.IsWord(tokens, idx, "not") && sqllex.IsWord(tokens, idx+1, "deferrable"):
 			idx += 2
-		case isWord(tokens, idx, "deferrable"):
+		case sqllex.IsWord(tokens, idx, "deferrable"):
 			idx++
-		case isWord(tokens, idx, "initially") && (isWord(tokens, idx+1, "deferred") || isWord(tokens, idx+1, "immediate")):
+		case sqllex.IsWord(tokens, idx, "initially") && (sqllex.IsWord(tokens, idx+1, "deferred") || sqllex.IsWord(tokens, idx+1, "immediate")):
 			idx += 2
 		default:
 			return onDelete, onUpdate, idx
@@ -115,112 +117,112 @@ func parseReferenceModifiers(tokens []sqlToken, idx int) (string, string, int) {
 	return onDelete, onUpdate, idx
 }
 
-func parseReferentialAction(tokens []sqlToken, idx int) (string, int) {
-	if isWord(tokens, idx, "no") && isWord(tokens, idx+1, "action") {
+func parseReferentialAction(tokens []sqllex.Token, idx int) (string, int) {
+	if sqllex.IsWord(tokens, idx, "no") && sqllex.IsWord(tokens, idx+1, "action") {
 		return "NO ACTION", idx + 2
 	}
-	if isWord(tokens, idx, "set") && (isWord(tokens, idx+1, "null") || isWord(tokens, idx+1, "default")) {
-		act := "SET " + strings.ToUpper(tokens[idx+1].text)
+	if sqllex.IsWord(tokens, idx, "set") && (sqllex.IsWord(tokens, idx+1, "null") || sqllex.IsWord(tokens, idx+1, "default")) {
+		act := "SET " + strings.ToUpper(tokens[idx+1].Text)
 		idx += 2
-		if idx < len(tokens) && tokens[idx].text == "(" {
-			if closeIdx := findMatchingParen(tokens, idx); closeIdx > idx {
-				act += " (" + strings.Join(parseIdentList(tokens[idx+1:closeIdx]), ", ") + ")"
+		if idx < len(tokens) && tokens[idx].Text == "(" {
+			if closeIdx := sqllex.FindMatchingParen(tokens, idx); closeIdx > idx {
+				act += " (" + strings.Join(sqllex.ParseIdentList(tokens[idx+1:closeIdx]), ", ") + ")"
 				idx = closeIdx + 1
 			}
 		}
 		return act, idx
 	}
-	if isWord(tokens, idx, "cascade") || isWord(tokens, idx, "restrict") {
-		return strings.ToUpper(tokens[idx].text), idx + 1
+	if sqllex.IsWord(tokens, idx, "cascade") || sqllex.IsWord(tokens, idx, "restrict") {
+		return strings.ToUpper(tokens[idx].Text), idx + 1
 	}
 	return "", idx
 }
 
-func parseTableConstraint(tbl *TableSchema, tokens []sqlToken, forcedName string) *ConstraintSchema {
+func parseTableConstraint(tbl *TableSchema, tokens []sqllex.Token, forcedName string) *ConstraintSchema {
 	idx := 0
 	name := forcedName
-	if isWord(tokens, idx, "constraint") && idx+1 < len(tokens) && tokens[idx+1].isIdent() {
-		name = strings.ToLower(tokens[idx+1].text)
+	if sqllex.IsWord(tokens, idx, "constraint") && idx+1 < len(tokens) && tokens[idx+1].IsIdent() {
+		name = strings.ToLower(tokens[idx+1].Text)
 		idx += 2
 	}
 
 	switch {
-	case isWord(tokens, idx, "primary") && isWord(tokens, idx+1, "key"):
+	case sqllex.IsWord(tokens, idx, "primary") && sqllex.IsWord(tokens, idx+1, "key"):
 		return parseKeyTableConstraint(tbl, name, tokens[idx+2:], ConstraintPrimaryKey, "_pkey")
-	case isWord(tokens, idx, "unique"):
+	case sqllex.IsWord(tokens, idx, "unique"):
 		return parseUniqueTableConstraint(tbl, name, tokens[idx+1:])
-	case isWord(tokens, idx, "foreign") && isWord(tokens, idx+1, "key"):
+	case sqllex.IsWord(tokens, idx, "foreign") && sqllex.IsWord(tokens, idx+1, "key"):
 		return parseForeignKeyTableConstraint(tbl, name, tokens[idx+2:])
-	case isWord(tokens, idx, kwCheck) && idx+1 < len(tokens) && tokens[idx+1].text == "(":
+	case sqllex.IsWord(tokens, idx, kwCheck) && idx+1 < len(tokens) && tokens[idx+1].Text == "(":
 		return parseCheckTableConstraint(tbl, name, tokens[idx+1:])
-	case isWord(tokens, idx, "exclude"):
+	case sqllex.IsWord(tokens, idx, "exclude"):
 		if name == "" {
 			name = nextAutoConstraintName(tbl, tbl.Name+"_excl")
 		}
 		return &ConstraintSchema{
 			Name:      name,
 			Kind:      ConstraintExclude,
-			CheckExpr: formatTokens(tokens[idx+1:]),
+			CheckExpr: sqllex.FormatTokens(tokens[idx+1:]),
 		}
 	}
 	return nil
 }
 
-func parseKeyTableConstraint(tbl *TableSchema, name string, rest []sqlToken, kind ConstraintKind, defaultSuffix string) *ConstraintSchema {
-	if len(rest) == 0 || rest[0].text != "(" {
+func parseKeyTableConstraint(tbl *TableSchema, name string, rest []sqllex.Token, kind ConstraintKind, defaultSuffix string) *ConstraintSchema {
+	if len(rest) == 0 || rest[0].Text != "(" {
 		return nil
 	}
-	closeIdx := findMatchingParen(rest, 0)
+	closeIdx := sqllex.FindMatchingParen(rest, 0)
 	if closeIdx < 0 {
 		return nil
 	}
-	cols := parseIdentList(rest[1:closeIdx])
+	cols := sqllex.ParseIdentList(rest[1:closeIdx])
 	if name == "" {
 		name = tbl.Name + defaultSuffix
 	}
 	return &ConstraintSchema{Name: name, Kind: kind, Columns: cols}
 }
 
-func parseUniqueTableConstraint(tbl *TableSchema, name string, rest []sqlToken) *ConstraintSchema {
+func parseUniqueTableConstraint(tbl *TableSchema, name string, rest []sqllex.Token) *ConstraintSchema {
 	idx := 0
-	if isWord(rest, idx, "nulls") {
+	if sqllex.IsWord(rest, idx, "nulls") {
 		idx++
-		if isWord(rest, idx, "not") {
+		if sqllex.IsWord(rest, idx, "not") {
 			idx++
 		}
-		if isWord(rest, idx, "distinct") {
+		if sqllex.IsWord(rest, idx, "distinct") {
 			idx++
 		}
 	}
-	if idx >= len(rest) || rest[idx].text != "(" {
+	if idx >= len(rest) || rest[idx].Text != "(" {
 		return nil
 	}
-	closeIdx := findMatchingParen(rest, idx)
+	closeIdx := sqllex.FindMatchingParen(rest, idx)
 	if closeIdx < 0 {
 		return nil
 	}
-	cols := parseIdentList(rest[idx+1 : closeIdx])
+	cols := sqllex.ParseIdentList(rest[idx+1 : closeIdx])
 	if name == "" {
 		name = nextAutoConstraintName(tbl, fmt.Sprintf("%s_%s_key", tbl.Name, strings.Join(cols, "_")))
 	}
 	return &ConstraintSchema{Name: name, Kind: ConstraintUnique, Columns: cols}
 }
 
-func parseForeignKeyTableConstraint(tbl *TableSchema, name string, rest []sqlToken) *ConstraintSchema {
-	if len(rest) == 0 || rest[0].text != "(" {
+func parseForeignKeyTableConstraint(tbl *TableSchema, name string, rest []sqllex.Token) *ConstraintSchema {
+	if len(rest) == 0 || rest[0].Text != "(" {
 		return nil
 	}
-	closeIdx := findMatchingParen(rest, 0)
+	closeIdx := sqllex.FindMatchingParen(rest, 0)
 	if closeIdx < 0 {
 		return nil
 	}
-	cols := parseIdentList(rest[1:closeIdx])
+	cols := sqllex.ParseIdentList(rest[1:closeIdx])
 	fk, _ := parseReferencesClause(tbl, cols, name, rest, closeIdx+1)
 	return fk
 }
 
-func parseCheckTableConstraint(tbl *TableSchema, name string, rest []sqlToken) *ConstraintSchema {
-	closeIdx := findMatchingParen(rest, 0)
+func parseCheckTableConstraint(tbl *TableSchema, name string, rest []sqllex.Token) *ConstraintSchema {
+	closeIdx := sqllex.FindMatchingParen(rest, 0)
 	if closeIdx < 0 {
 		return nil
 	}
@@ -230,6 +232,6 @@ func parseCheckTableConstraint(tbl *TableSchema, name string, rest []sqlToken) *
 	return &ConstraintSchema{
 		Name:      name,
 		Kind:      ConstraintCheck,
-		CheckExpr: formatTokens(rest[1:closeIdx]),
+		CheckExpr: sqllex.FormatTokens(rest[1:closeIdx]),
 	}
 }

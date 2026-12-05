@@ -3,11 +3,13 @@ package main
 import (
 	"fmt"
 	"strings"
+
+	"github.com/felinics/memoh/v2/tools/internal/sqllex"
 )
 
 func checkMigrationSchemaIsolation(upSQL, displayPath, expectedSchema string) []Violation {
-	tokens := tokenizeSQL(upSQL, false)
-	stmts := splitTokensOnSemicolon(tokens)
+	tokens := sqllex.Tokenize(upSQL, migrationLexOpts)
+	stmts := sqllex.SplitTokensOnSemicolon(tokens)
 
 	var violations []Violation
 	for _, stmt := range stmts {
@@ -18,7 +20,7 @@ func checkMigrationSchemaIsolation(upSQL, displayPath, expectedSchema string) []
 	return violations
 }
 
-func checkSchemaIsolatedSubStmt(stmt []sqlToken, displayPath, expectedSchema string) []Violation {
+func checkSchemaIsolatedSubStmt(stmt []sqllex.Token, displayPath, expectedSchema string) []Violation {
 	if schemaName, ok := parseCreateSchemaName(stmt); ok {
 		if schemaName != expectedSchema {
 			return []Violation{{
@@ -44,77 +46,77 @@ func checkSchemaIsolatedSubStmt(stmt []sqlToken, displayPath, expectedSchema str
 	return nil
 }
 
-func checkSchemaTarget(ref tableRef, kind, displayPath, expectedSchema string) []Violation {
-	if normalizedSchema(ref.schema) == expectedSchema {
+func checkSchemaTarget(ref sqllex.TableRef, kind, displayPath, expectedSchema string) []Violation {
+	if ref.NormSchema() == expectedSchema {
 		return nil
 	}
 	return []Violation{{
 		Check:   checkSchemaIsolation,
 		File:    displayPath,
-		Message: fmt.Sprintf("migration %s %q must be in schema %q", kind, ref.canonical(), expectedSchema),
+		Message: fmt.Sprintf("migration %s %q must be in schema %q", kind, ref.Canonical(), expectedSchema),
 	}}
 }
 
-func parseCreateViewRef(stmt []sqlToken) (tableRef, bool) {
+func parseCreateViewRef(stmt []sqllex.Token) (sqllex.TableRef, bool) {
 	i := 0
-	if !isWord(stmt, i, "create") {
-		return tableRef{}, false
+	if !sqllex.IsWord(stmt, i, "create") {
+		return sqllex.TableRef{}, false
 	}
 	i++
-	if isWord(stmt, i, "or") && isWord(stmt, i+1, "replace") {
+	if sqllex.IsWord(stmt, i, "or") && sqllex.IsWord(stmt, i+1, "replace") {
 		i += 2
 	}
-	if isWord(stmt, i, "temp") || isWord(stmt, i, "temporary") {
-		return tableRef{}, false
+	if sqllex.IsWord(stmt, i, "temp") || sqllex.IsWord(stmt, i, "temporary") {
+		return sqllex.TableRef{}, false
 	}
-	if isWord(stmt, i, "recursive") || isWord(stmt, i, "materialized") {
+	if sqllex.IsWord(stmt, i, "recursive") || sqllex.IsWord(stmt, i, "materialized") {
 		i++
 	}
-	if !isWord(stmt, i, "view") {
-		return tableRef{}, false
+	if !sqllex.IsWord(stmt, i, "view") {
+		return sqllex.TableRef{}, false
 	}
 	i++
-	if isWord(stmt, i, "if") && isWord(stmt, i+1, "not") && isWord(stmt, i+2, "exists") {
+	if sqllex.IsWord(stmt, i, "if") && sqllex.IsWord(stmt, i+1, "not") && sqllex.IsWord(stmt, i+2, "exists") {
 		i += 3
 	}
-	ref, _, ok := readTableRef(stmt, i)
+	ref, _, ok := sqllex.ReadTableRef(stmt, i)
 	return ref, ok
 }
 
-func parseCreateFunctionRef(stmt []sqlToken) (tableRef, bool) {
+func parseCreateFunctionRef(stmt []sqllex.Token) (sqllex.TableRef, bool) {
 	i := 0
-	if !isWord(stmt, i, "create") {
-		return tableRef{}, false
+	if !sqllex.IsWord(stmt, i, "create") {
+		return sqllex.TableRef{}, false
 	}
 	i++
-	if isWord(stmt, i, "or") && isWord(stmt, i+1, "replace") {
+	if sqllex.IsWord(stmt, i, "or") && sqllex.IsWord(stmt, i+1, "replace") {
 		i += 2
 	}
-	if !isWord(stmt, i, "function") && !isWord(stmt, i, "procedure") {
-		return tableRef{}, false
+	if !sqllex.IsWord(stmt, i, "function") && !sqllex.IsWord(stmt, i, "procedure") {
+		return sqllex.TableRef{}, false
 	}
-	ref, _, ok := readTableRef(stmt, i+1)
+	ref, _, ok := sqllex.ReadTableRef(stmt, i+1)
 	return ref, ok
 }
 
-func parseCreateSchemaName(stmt []sqlToken) (string, bool) {
+func parseCreateSchemaName(stmt []sqllex.Token) (string, bool) {
 	i := 0
-	if !isWord(stmt, i, "create") || !isWord(stmt, i+1, "schema") {
+	if !sqllex.IsWord(stmt, i, "create") || !sqllex.IsWord(stmt, i+1, "schema") {
 		return "", false
 	}
 	i += 2
-	if isWord(stmt, i, "if") && isWord(stmt, i+1, "not") && isWord(stmt, i+2, "exists") {
+	if sqllex.IsWord(stmt, i, "if") && sqllex.IsWord(stmt, i+1, "not") && sqllex.IsWord(stmt, i+2, "exists") {
 		i += 3
 	}
-	if i >= len(stmt) || !stmt[i].isIdent() {
+	if i >= len(stmt) || !stmt[i].IsIdent() {
 		return "", false
 	}
-	return strings.ToLower(stmt[i].text), true
+	return strings.ToLower(stmt[i].Text), true
 }
 
 func checkCrossDomainForeignKeys(upSQL, displayPath string) []Violation {
-	tokens := tokenizeSQL(upSQL, false)
-	stmts := splitTokensOnSemicolon(tokens)
+	tokens := sqllex.Tokenize(upSQL, migrationLexOpts)
+	stmts := sqllex.SplitTokensOnSemicolon(tokens)
 
 	var violations []Violation
 	for _, stmt := range stmts {
@@ -132,76 +134,76 @@ func checkCrossDomainForeignKeys(upSQL, displayPath string) []Violation {
 	return violations
 }
 
-func parseCreateTableTokenSlice(stmt []sqlToken) (tableRef, []sqlToken, bool) {
+func parseCreateTableTokenSlice(stmt []sqllex.Token) (sqllex.TableRef, []sqllex.Token, bool) {
 	i := 0
-	if !isWord(stmt, i, "create") {
-		return tableRef{}, nil, false
+	if !sqllex.IsWord(stmt, i, "create") {
+		return sqllex.TableRef{}, nil, false
 	}
 	i++
-	if isWord(stmt, i, "temp") || isWord(stmt, i, "temporary") {
-		return tableRef{}, nil, false
+	if sqllex.IsWord(stmt, i, "temp") || sqllex.IsWord(stmt, i, "temporary") {
+		return sqllex.TableRef{}, nil, false
 	}
-	if isWord(stmt, i, "unlogged") {
+	if sqllex.IsWord(stmt, i, "unlogged") {
 		i++
 	}
-	if !isWord(stmt, i, "table") {
-		return tableRef{}, nil, false
+	if !sqllex.IsWord(stmt, i, "table") {
+		return sqllex.TableRef{}, nil, false
 	}
 	i++
-	if isWord(stmt, i, "if") && isWord(stmt, i+1, "not") && isWord(stmt, i+2, "exists") {
+	if sqllex.IsWord(stmt, i, "if") && sqllex.IsWord(stmt, i+1, "not") && sqllex.IsWord(stmt, i+2, "exists") {
 		i += 3
 	}
-	ref, nextIdx, hasRef := readTableRef(stmt, i)
+	ref, nextIdx, hasRef := sqllex.ReadTableRef(stmt, i)
 	if !hasRef {
-		return tableRef{}, nil, false
+		return sqllex.TableRef{}, nil, false
 	}
 	i = nextIdx
-	if i >= len(stmt) || stmt[i].text != "(" {
-		return tableRef{}, nil, false
+	if i >= len(stmt) || stmt[i].Text != "(" {
+		return sqllex.TableRef{}, nil, false
 	}
-	endParen := findMatchingParen(stmt, i)
+	endParen := sqllex.FindMatchingParen(stmt, i)
 	if endParen <= i {
-		return tableRef{}, nil, false
+		return sqllex.TableRef{}, nil, false
 	}
 	return ref, stmt[i+1 : endParen], true
 }
 
-func parseAlterTableTokenSlice(stmt []sqlToken) (tableRef, []sqlToken, bool) {
+func parseAlterTableTokenSlice(stmt []sqllex.Token) (sqllex.TableRef, []sqllex.Token, bool) {
 	i := 0
-	if !isWord(stmt, i, "alter") || !isWord(stmt, i+1, "table") {
-		return tableRef{}, nil, false
+	if !sqllex.IsWord(stmt, i, "alter") || !sqllex.IsWord(stmt, i+1, "table") {
+		return sqllex.TableRef{}, nil, false
 	}
 	i += 2
-	if isWord(stmt, i, "if") && isWord(stmt, i+1, "exists") {
+	if sqllex.IsWord(stmt, i, "if") && sqllex.IsWord(stmt, i+1, "exists") {
 		i += 2
 	}
-	if isWord(stmt, i, "only") {
+	if sqllex.IsWord(stmt, i, "only") {
 		i++
 	}
-	ref, nextIdx, hasRef := readTableRef(stmt, i)
+	ref, nextIdx, hasRef := sqllex.ReadTableRef(stmt, i)
 	if !hasRef || nextIdx >= len(stmt) {
-		return tableRef{}, nil, false
+		return sqllex.TableRef{}, nil, false
 	}
 	return ref, stmt[nextIdx:], true
 }
 
-func findCrossDomainReferences(srcRef tableRef, tokens []sqlToken, displayPath string) []Violation {
-	srcSchema := normalizedSchema(srcRef.schema)
-	srcPrefix := tableOwnerPrefix(srcRef.table)
+func findCrossDomainReferences(srcRef sqllex.TableRef, tokens []sqllex.Token, displayPath string) []Violation {
+	srcSchema := srcRef.NormSchema()
+	srcPrefix := tableOwnerPrefix(srcRef.Table)
 
 	var violations []Violation
 	for i := 0; i < len(tokens); i++ {
-		if !isWord(tokens, i, "references") {
+		if !sqllex.IsWord(tokens, i, "references") {
 			continue
 		}
-		targetRef, nextIdx, hasTarget := readTableRef(tokens, i+1)
+		targetRef, nextIdx, hasTarget := sqllex.ReadTableRef(tokens, i+1)
 		if !hasTarget {
 			continue
 		}
 		i = nextIdx - 1
 
-		targetSchema := normalizedSchema(targetRef.schema)
-		targetPrefix := tableOwnerPrefix(targetRef.table)
+		targetSchema := targetRef.NormSchema()
+		targetPrefix := tableOwnerPrefix(targetRef.Table)
 		if srcSchema == targetSchema && srcPrefix != "" && srcPrefix == targetPrefix {
 			continue
 		}
@@ -210,7 +212,7 @@ func findCrossDomainReferences(srcRef tableRef, tokens []sqlToken, displayPath s
 			File:  displayPath,
 			Message: fmt.Sprintf(
 				"cross-domain foreign key is forbidden: table %q (owner %q) must not reference %q (owner %q)",
-				srcRef.canonical(), srcPrefix, targetRef.canonical(), targetPrefix,
+				srcRef.Canonical(), srcPrefix, targetRef.Canonical(), targetPrefix,
 			),
 		})
 	}

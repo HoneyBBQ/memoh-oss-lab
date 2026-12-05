@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -13,7 +11,6 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -29,28 +26,24 @@ import (
 	notifv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1/notificationsv1connect"
 	"github.com/felinics/memoh/v2/bootstrap"
+	"github.com/felinics/memoh/v2/cmd/seed/seedlib"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	notifpub "github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/pagination"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
+	"github.com/felinics/memoh/v2/tools/devsim/simlib"
 )
 
 const (
-	secEvilOrigin           = "https://evil.example"
-	secUnregisteredPath     = "/memoh.nonexistent.v1.FakeService/Nope"
-	secSeedBase62Chars      = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-	secSeedNamespace        = "memoh-oss-dev-seed-v1:"
-	secDefaultSuperadminUID = "01900000-0000-7000-8000-000000000020"
-	secStaffAuditReason     = "devsim security verification"
-	secMaxProbeBodyBytes    = 16 << 10
+	secEvilOrigin        = "https://evil.example"
+	secUnregisteredPath  = "/memoh.nonexistent.v1.FakeService/Nope"
+	secStaffAuditReason  = "devsim security verification"
+	secMaxProbeBodyBytes = 16 << 10
 )
 
-var (
-	secInviteTokenRe = regexp.MustCompile(`/teams/invites/([[:alnum:]_]+)`)
-	secStepUpOTPRe   = regexp.MustCompile(`Your verification code is:\s*([0-9]{6})`)
-)
+var secInviteTokenRe = regexp.MustCompile(`/teams/invites/([[:alnum:]_]+)`)
 
 type securityReport struct {
 	Email        string      `json:"email"`
@@ -94,8 +87,8 @@ func newSecurityClients(baseURL, adminURL string) (securityClients, error) {
 	if err != nil {
 		return securityClients{}, fmt.Errorf("create security cookie jar: %w", err)
 	}
-	browserHTTP := &http.Client{Jar: jar, Timeout: simHTTPTimeout}
-	rawHTTP := &http.Client{Timeout: simHTTPTimeout}
+	browserHTTP := &http.Client{Jar: jar, Timeout: simlib.DefaultHTTPTimeout}
+	rawHTTP := &http.Client{Timeout: simlib.DefaultHTTPTimeout}
 	out := securityClients{
 		baseURL:    strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		adminURL:   strings.TrimRight(strings.TrimSpace(adminURL), "/"),
@@ -149,19 +142,19 @@ func runSecurityAuthAndTeamChecks(
 	mp *mailpitClient,
 	report *securityReport,
 ) (string, error) {
-	challengeID, step1, err := stepSendEmailOTP(ctx, c.auth, report.Email)
+	challengeID, step1, err := simlib.StepSendEmailOTP(ctx, c.auth, report.Email)
 	if err != nil {
 		return "", err
 	}
 	report.Steps = append(report.Steps, step1)
 
-	otpCode, loginMsgID, step2, err := stepWaitMailpitPattern(ctx, mp, report.Email, "", otpExplicitRe, otpDigitsRe, "WaitLoginOTP")
+	otpCode, loginMsgID, step2, err := mp.WaitForPattern(ctx, report.Email, "", simlib.OTPExplicitRegex, simlib.OTPDigitsRegex, "WaitLoginOTP")
 	if err != nil {
 		return "", err
 	}
 	report.Steps = append(report.Steps, step2)
 
-	userID, teamID, step3, err := stepVerifyEmailOTP(ctx, c.auth, report.Email, challengeID, otpCode)
+	userID, teamID, step3, err := simlib.StepVerifyEmailOTP(ctx, c.auth, report.Email, challengeID, otpCode)
 	if err != nil {
 		return "", err
 	}
@@ -293,22 +286,22 @@ func stepVerifyDuplicateAndResendInvite(
 	if err != nil {
 		return stepTrace{}, err
 	}
-	dupReq := connect.NewRequest(&iamv1.CreateTeamInvitationRequest{Email: inviteeEmail, Role: string(iampub.RoleMember), Locale: defaultSimLocale})
-	dupReq.Header().Set(httpkit.HeaderOrigin, defaultSimOrigin)
+	dupReq := connect.NewRequest(&iamv1.CreateTeamInvitationRequest{Email: inviteeEmail, Role: string(iampub.RoleMember), Locale: simlib.DefaultLocale})
+	dupReq.Header().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
 	dupReq.Header().Set(httpkit.DefaultTeamHeader, teamID)
 	_, dupErr := teamClient.CreateTeamInvitation(ctx, dupReq)
-	if checkErr := requireConnectCode(dupErr, connect.CodeAlreadyExists, iampub.CodeInvitationAlreadyPending, "duplicate pending invite"); checkErr != nil {
+	if checkErr := simlib.RequireConnectCode(dupErr, connect.CodeAlreadyExists, iampub.CodeInvitationAlreadyPending, "duplicate pending invite"); checkErr != nil {
 		return stepTrace{}, checkErr
 	}
 
-	resendReq := connect.NewRequest(&iamv1.ResendTeamInvitationRequest{InvitationId: invID, Locale: defaultSimLocale})
-	resendReq.Header().Set(httpkit.HeaderOrigin, defaultSimOrigin)
+	resendReq := connect.NewRequest(&iamv1.ResendTeamInvitationRequest{InvitationId: invID, Locale: simlib.DefaultLocale})
+	resendReq.Header().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
 	resendReq.Header().Set(httpkit.DefaultTeamHeader, teamID)
 	resendResp, err := teamClient.ResendTeamInvitation(ctx, resendReq)
 	if err != nil {
 		return stepTrace{}, fmt.Errorf("security ResendTeamInvitation: %w", err)
 	}
-	newToken, _, _, err := stepWaitMailpitPattern(ctx, mp, inviteeEmail, firstMsgID, secInviteTokenRe, nil, "WaitResendInvite")
+	newToken, _, _, err := mp.WaitForPattern(ctx, inviteeEmail, firstMsgID, secInviteTokenRe, nil, "WaitResendInvite")
 	if err != nil {
 		return stepTrace{}, err
 	}
@@ -335,15 +328,15 @@ func createAndExtractInvite(
 	req := connect.NewRequest(&iamv1.CreateTeamInvitationRequest{
 		Email:  inviteeEmail,
 		Role:   string(iampub.RoleMember),
-		Locale: defaultSimLocale,
+		Locale: simlib.DefaultLocale,
 	})
-	req.Header().Set(httpkit.HeaderOrigin, defaultSimOrigin)
+	req.Header().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
 	req.Header().Set(httpkit.DefaultTeamHeader, teamID)
 	resp, err := teamClient.CreateTeamInvitation(ctx, req)
 	if err != nil {
 		return "", "", "", fmt.Errorf("security CreateTeamInvitation: %w", err)
 	}
-	tok, msgID, _, err := stepWaitMailpitPattern(ctx, mp, inviteeEmail, "", secInviteTokenRe, nil, "WaitInitialInvite")
+	tok, msgID, _, err := mp.WaitForPattern(ctx, inviteeEmail, "", secInviteTokenRe, nil, "WaitInitialInvite")
 	if err != nil {
 		return "", "", "", err
 	}
@@ -356,7 +349,7 @@ func verifyRotatedInviteTokens(
 	oldToken, newToken string,
 ) error {
 	_, oldErr := teamClient.InspectInvitation(ctx, connect.NewRequest(&iamv1.InspectInvitationRequest{Token: oldToken}))
-	if err := requireConnectCode(oldErr, connect.CodeNotFound, iampub.CodeInviteNotFound, "inspect rotated-out invite token"); err != nil {
+	if err := simlib.RequireConnectCode(oldErr, connect.CodeNotFound, iampub.CodeInviteNotFound, "inspect rotated-out invite token"); err != nil {
 		return err
 	}
 	newResp, err := teamClient.InspectInvitation(ctx, connect.NewRequest(&iamv1.InspectInvitationRequest{Token: newToken}))
@@ -380,7 +373,7 @@ func stepVerifyAbortPendingEmailChange(
 		return stepTrace{}, err
 	}
 	beginReq := connect.NewRequest(&iamv1.BeginEmailChangeRequest{NewEmail: nextEmail})
-	beginReq.Header().Set(httpkit.HeaderOrigin, defaultSimOrigin)
+	beginReq.Header().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
 	beginResp, err := acct.BeginEmailChange(ctx, beginReq)
 	if err != nil {
 		return stepTrace{}, fmt.Errorf("security BeginEmailChange: %w", err)
@@ -394,7 +387,7 @@ func stepVerifyAbortPendingEmailChange(
 	}
 
 	abortReq := connect.NewRequest(&iamv1.AbortPendingEmailChangeRequest{})
-	abortReq.Header().Set(httpkit.HeaderOrigin, defaultSimOrigin)
+	abortReq.Header().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
 	abortResp, err := acct.AbortPendingEmailChange(ctx, abortReq)
 	if err != nil {
 		return stepTrace{}, fmt.Errorf("security AbortPendingEmailChange: %w", err)
@@ -428,12 +421,12 @@ func completeEmailStepUp(
 	email, excludeMsgID string,
 ) error {
 	req := connect.NewRequest(&iamv1.BeginStepUpRequest{})
-	req.Header().Set(httpkit.HeaderOrigin, defaultSimOrigin)
+	req.Header().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
 	resp, err := acct.BeginStepUp(ctx, req)
 	if err != nil {
 		return fmt.Errorf("security BeginStepUp: %w", err)
 	}
-	code, _, _, err := stepWaitMailpitPattern(ctx, mp, email, excludeMsgID, secStepUpOTPRe, otpDigitsRe, "WaitStepUpOTP")
+	code, _, _, err := mp.WaitForPattern(ctx, email, excludeMsgID, simlib.OTPExplicitRegex, simlib.OTPDigitsRegex, "WaitStepUpOTP")
 	if err != nil {
 		return err
 	}
@@ -441,7 +434,7 @@ func completeEmailStepUp(
 		ChallengeId: resp.Msg.GetChallengeId(),
 		OtpCode:     code,
 	})
-	verifyReq.Header().Set(httpkit.HeaderOrigin, defaultSimOrigin)
+	verifyReq.Header().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
 	if _, err := acct.VerifyStepUp(ctx, verifyReq); err != nil {
 		return fmt.Errorf("security VerifyStepUp: %w", err)
 	}
@@ -460,7 +453,7 @@ func stepVerifyNarrowPATDenial(
 		Scopes:       []string{string(iampub.PermTeamRead)},
 		Environment:  credEnv,
 	})
-	createReq.Header().Set(httpkit.HeaderOrigin, defaultSimOrigin)
+	createReq.Header().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
 	created, err := c.cred.CreatePersonalAccessToken(ctx, createReq)
 	if err != nil {
 		return stepTrace{}, fmt.Errorf("security CreatePersonalAccessToken: %w", err)
@@ -468,7 +461,7 @@ func stepVerifyNarrowPATDenial(
 	rawPAT := created.Msg.GetRawToken()
 	defer func() {
 		revReq := connect.NewRequest(&iamv1.RevokePersonalAccessTokenRequest{TokenId: created.Msg.GetToken().GetId()})
-		revReq.Header().Set(httpkit.HeaderOrigin, defaultSimOrigin)
+		revReq.Header().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
 		_, _ = c.cred.RevokePersonalAccessToken(ctx, revReq)
 	}()
 
@@ -486,7 +479,7 @@ func stepVerifyNarrowPATDenial(
 	mutReq.Header().Set(httpkit.HeaderAuthorization, "Bearer "+rawPAT)
 	mutReq.Header().Set(httpkit.DefaultTeamHeader, teamID)
 	_, mutErr := c.machine.CreateTeamInvitation(ctx, mutReq)
-	if err := requireConnectCode(mutErr, connect.CodePermissionDenied, "", "narrow-scope PAT mutation"); err != nil {
+	if err := simlib.RequireConnectCode(mutErr, connect.CodePermissionDenied, "", "narrow-scope PAT mutation"); err != nil {
 		return stepTrace{}, err
 	}
 	return stepTrace{
@@ -571,9 +564,9 @@ func stepVerifyUnregisteredRoute404(ctx context.Context, c securityClients) (ste
 func stepVerifyNULByteRejected(ctx context.Context, acct iamv1connect.AccountServiceClient) (stepTrace, error) {
 	start := time.Now()
 	req := connect.NewRequest(&iamv1.UpdateMyProfileRequest{DisplayName: new("sim\x00evil")})
-	req.Header().Set(httpkit.HeaderOrigin, defaultSimOrigin)
+	req.Header().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
 	_, err := acct.UpdateMyProfile(ctx, req)
-	if checkErr := requireConnectCode(err, connect.CodeInvalidArgument, rpckit.CodeInvalidString, "NUL byte wire hygiene"); checkErr != nil {
+	if checkErr := simlib.RequireConnectCode(err, connect.CodeInvalidArgument, rpckit.CodeInvalidString, "NUL byte wire hygiene"); checkErr != nil {
 		return stepTrace{}, checkErr
 	}
 	return stepTrace{
@@ -592,7 +585,7 @@ func stepVerifyNegativeLimitRejected(
 	req := connect.NewRequest(&iamv1.ListTeamMembersRequest{Limit: -1})
 	req.Header().Set(httpkit.DefaultTeamHeader, teamID)
 	_, err := teamClient.ListTeamMembers(ctx, req)
-	if checkErr := requireConnectCode(err, connect.CodeInvalidArgument, pagination.CodeInvalidLimit, "negative pagination limit"); checkErr != nil {
+	if checkErr := simlib.RequireConnectCode(err, connect.CodeInvalidArgument, pagination.CodeInvalidLimit, "negative pagination limit"); checkErr != nil {
 		return stepTrace{}, checkErr
 	}
 	return stepTrace{
@@ -615,9 +608,9 @@ func stepVerifyFabricatedChannelRejected(
 			},
 		},
 	})
-	req.Header().Set(httpkit.HeaderOrigin, defaultSimOrigin)
+	req.Header().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
 	_, err := notifClient.UpdatePreferences(ctx, req)
-	if checkErr := requireConnectCode(err, connect.CodeInvalidArgument, notifpub.CodeInvalidInput, "fabricated notification channel key"); checkErr != nil {
+	if checkErr := simlib.RequireConnectCode(err, connect.CodeInvalidArgument, notifpub.CodeInvalidInput, "fabricated notification channel key"); checkErr != nil {
 		return stepTrace{}, checkErr
 	}
 	return stepTrace{
@@ -724,7 +717,7 @@ func verifySeededOpsDenied(
 	})
 	mutReq.Header().Set(httpkit.HeaderAuthorization, "Bearer "+opsBearer)
 	_, mutErr := staff.UpdateStaffUserStatus(ctx, mutReq)
-	return requireConnectCode(mutErr, connect.CodePermissionDenied, "", "OPS UpdateStaffUserStatus")
+	return simlib.RequireConnectCode(mutErr, connect.CodePermissionDenied, "", "OPS UpdateStaffUserStatus")
 }
 
 func validateStaffMeResponse(msg *iamadminv1.GetStaffMeResponse) error {
@@ -751,24 +744,16 @@ func resolveSecurityStaffCreds(opts simOptions) (securityStaffCreds, error) {
 	}
 	return securityStaffCreds{
 		explicit:         false,
-		superadminBearer: deriveDevSeedBase62(secSeedNamespace+"session:staff-superadmin", iampub.SessionTokenLength),
-		opsBearer:        deriveDevSeedBase62(secSeedNamespace+"session:staff-ops", iampub.SessionTokenLength),
-		superadminID:     iampub.FormatStaffID(uuid.MustParse(secDefaultSuperadminUID)),
+		superadminBearer: seedlib.DeriveDevSessionSecret("staff-superadmin").Plaintext,
+		opsBearer:        seedlib.DeriveDevSessionSecret("staff-ops").Plaintext,
+		superadminID:     iampub.FormatStaffID(seedlib.SuperadminStaffID),
 	}, nil
 }
 
 func loadSeedJSONStaffCreds(source string) (securityStaffCreds, error) {
-	var raw []byte
-	if strings.HasPrefix(source, "{") {
-		raw = []byte(source)
-	} else {
-		clean := filepath.Clean(source)
-		//nolint:gosec // -seed-json / DEVSIM_SEED_JSON explicitly accepts an operator-provided local file path.
-		data, err := os.ReadFile(clean)
-		if err != nil {
-			return securityStaffCreds{}, fmt.Errorf("read seed json %s: %w", clean, err)
-		}
-		raw = data
+	raw, err := simlib.ReadSeedJSONSource(source)
+	if err != nil {
+		return securityStaffCreds{}, err
 	}
 	var doc ossSeedJSONDoc
 	if err := json.Unmarshal(raw, &doc); err != nil {
@@ -778,19 +763,8 @@ func loadSeedJSONStaffCreds(source string) (securityStaffCreds, error) {
 		explicit:         true,
 		superadminBearer: strings.TrimSpace(doc.Credentials.SuperadminStaffToken),
 		opsBearer:        strings.TrimSpace(doc.Credentials.OpsStaffToken),
-		superadminID:     normalizeSeedStaffID(doc.SuperadminStaffID),
+		superadminID:     simlib.NormalizeSeedStaffID(doc.SuperadminStaffID),
 	}, nil
-}
-
-func normalizeSeedStaffID(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || strings.HasPrefix(trimmed, "stf_") {
-		return trimmed
-	}
-	if parsed, err := uuid.Parse(trimmed); err == nil && parsed != uuid.Nil() {
-		return iampub.FormatStaffID(parsed)
-	}
-	return trimmed
 }
 
 func resolveSimCredEnv(cfgPath string) string {
@@ -809,91 +783,4 @@ func resolveSimCredEnv(cfgPath string) string {
 		return env
 	}
 	return iampub.EnvLive
-}
-
-func stepWaitMailpitPattern(
-	ctx context.Context,
-	mp *mailpitClient,
-	email, excludeMsgID string,
-	primaryRe, fallbackRe *regexp.Regexp,
-	stepName string,
-) (string, string, stepTrace, error) {
-	start := time.Now()
-	msg, err := mp.waitForMessage(ctx, otpPollTimeout, func(m mailpitMessageSummary) bool {
-		if excludeMsgID != "" && m.ID == excludeMsgID {
-			return false
-		}
-		for _, recipient := range m.To {
-			if strings.EqualFold(strings.TrimSpace(recipient.Address), email) {
-				return true
-			}
-		}
-		return false
-	})
-	if err != nil {
-		return "", "", stepTrace{}, fmt.Errorf("%s for %s: %w", stepName, email, err)
-	}
-	detail, err := mp.getMessage(ctx, msg.ID)
-	if err != nil {
-		return "", "", stepTrace{}, fmt.Errorf("%s fetch %s: %w", stepName, msg.ID, err)
-	}
-	match, err := extractRegexCapture(detail.Text, primaryRe, fallbackRe)
-	if err != nil {
-		return "", "", stepTrace{}, fmt.Errorf("%s extract from %s: %w", stepName, msg.ID, err)
-	}
-	return match, msg.ID, stepTrace{
-		Name:       stepName,
-		DurationMS: time.Since(start).Milliseconds(),
-		Note:       "mailpit_id=" + msg.ID,
-	}, nil
-}
-
-func extractRegexCapture(body string, primaryRe, fallbackRe *regexp.Regexp) (string, error) {
-	if primaryRe != nil {
-		if m := primaryRe.FindStringSubmatch(body); len(m) == 2 {
-			return m[1], nil
-		}
-	}
-	if fallbackRe != nil {
-		if m := fallbackRe.FindStringSubmatch(body); len(m) == 2 {
-			return m[1], nil
-		}
-	}
-	return "", errors.New("expected pattern not found in email text body")
-}
-
-func requireConnectCode(err error, wantCode connect.Code, wantDetail, label string) error {
-	if err == nil {
-		return fmt.Errorf("security %s: expected error %v, got nil", label, wantCode)
-	}
-	if connect.CodeOf(err) != wantCode {
-		return fmt.Errorf("security %s: Connect code = %v, want %v (%w)", label, connect.CodeOf(err), wantCode, err)
-	}
-	if wantDetail != "" {
-		d, ok := rpckit.ExtractErrorDetail(err)
-		if !ok || d.GetCode() != wantDetail {
-			return fmt.Errorf("security %s: error detail = %q, want %q (%w)", label, d.GetCode(), wantDetail, err)
-		}
-	}
-	return nil
-}
-
-func deriveDevSeedBase62(seed string, length int) string {
-	out := make([]byte, 0, length)
-	var counter uint32
-	for len(out) < length {
-		var buf [4]byte
-		binary.BigEndian.PutUint32(buf[:], counter)
-		counter++
-		h := sha256.New()
-		_, _ = h.Write([]byte(seed))
-		_, _ = h.Write(buf[:])
-		for _, b := range h.Sum(nil) {
-			if len(out) == length {
-				break
-			}
-			out = append(out, secSeedBase62Chars[int(b)%len(secSeedBase62Chars)])
-		}
-	}
-	return string(out)
 }

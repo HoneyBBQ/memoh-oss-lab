@@ -1,15 +1,14 @@
 package main
 
 import (
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"fmt"
 	"io"
-	"strings"
 	"uuid"
 
-	iampub "github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/cmd/seed/seedlib"
 )
+
+type seedCounts = seedlib.CoreCounts
 
 type seedURLs struct {
 	PublicAPI   string `json:"public_api"`
@@ -32,22 +31,6 @@ type seedCredentials struct {
 	ReadOnlyStaffToken    string `json:"readonly_staff_token,omitzero"`
 }
 
-type seedCounts struct {
-	Users           int `json:"users"`
-	Teams           int `json:"teams"`
-	Invitations     int `json:"invitations"`
-	WaitlistEntries int `json:"waitlist_entries"`
-	StaffUsers      int `json:"staff_users"`
-	TeamAPIKeys     int `json:"team_api_keys"`
-	PATs            int `json:"personal_access_tokens"`
-	SecurityEvents  int `json:"auth_security_events"`
-	InboxItems      int `json:"inbox_items"`
-	Announcements   int `json:"announcements"`
-	Preferences     int `json:"preferences"`
-	Deliveries      int `json:"deliveries"`
-	Suppressions    int `json:"suppressions"`
-}
-
 type seedReport struct {
 	Profile           string          `json:"profile"`
 	Env               string          `json:"env"`
@@ -66,50 +49,54 @@ type seedReport struct {
 	Counts            seedCounts      `json:"counts"`
 }
 
-func writeJSONReport(w io.Writer, report seedReport) error {
-	raw, err := json.Marshal(report, jsontext.WithIndent("  "))
-	if err != nil {
-		return fmt.Errorf("marshal seed json report: %w", err)
-	}
-	_, err = fmt.Fprintf(w, "%s\n", raw)
-	return err
-}
-
 func writeCheatSheet(w io.Writer, report seedReport) error {
-	var sb strings.Builder
-	sb.WriteString("\n=== Memoh OSS Dev Seed Cheat Sheet ===\n")
-	fmt.Fprintf(&sb, "Profile:       %s (env=%s)\n", report.Profile, report.Env)
-	fmt.Fprintf(&sb, "Public API:    %s\n", report.URLs.PublicAPI)
-	fmt.Fprintf(&sb, "Admin API:     %s\n", report.URLs.AdminAPI)
-	fmt.Fprintf(&sb, "Internal RPC:  %s\n", report.URLs.InternalRPC)
-	if report.URLs.Pprof != "" {
-		fmt.Fprintf(&sb, "Pprof:         %s\n", report.URLs.Pprof)
+	headerLines := []string{
+		fmt.Sprintf("Profile:       %s (env=%s)", report.Profile, report.Env),
+		"Public API:    " + report.URLs.PublicAPI,
+		"Admin API:     " + report.URLs.AdminAPI,
+		"Internal RPC:  " + report.URLs.InternalRPC,
 	}
-	fmt.Fprintf(&sb, "Mailpit UI:    %s\n", report.URLs.Mailpit)
-	fmt.Fprintf(&sb, "S3 Console:    %s\n", report.URLs.S3Console)
-	fmt.Fprintf(&sb, "Mock OIDC:     %s\n", report.URLs.MockOIDC)
-	fmt.Fprintf(&sb, "Grafana LGTM:  %s (with obs profile)\n", report.URLs.Grafana)
-	sb.WriteString("\n--- Seeded Identities ---\n")
-	fmt.Fprintf(&sb, "Founder User:  %s  (%s / %s)\n", report.FounderEmail, report.FounderUserID, report.FounderUserUUID)
-	fmt.Fprintf(&sb, "Primary Team:  %s  (%s / %s)\n", report.DevTeamSlug, report.DevTeamID, report.DevTeamUUID)
-	fmt.Fprintf(&sb, "Superadmin:    %s  (%s, role=%s)\n", report.SuperadminEmail, report.SuperadminStaffID, report.SuperadminRole)
-	sb.WriteString("\n--- Real DB-Hashed Dev Credentials ---\n")
-	fmt.Fprintf(&sb, "Customer Cookie (HTTP):  Cookie: %s\n", report.Credentials.CustomerSessionCookie)
-	fmt.Fprintf(&sb, "Personal Access Token:   Authorization: Bearer %s\n", report.Credentials.PersonalAccessToken)
-	fmt.Fprintf(&sb, "Team API Key:            Authorization: Bearer %s\n", report.Credentials.TeamAPIKey)
-	fmt.Fprintf(&sb, "Team Header:             X-Memoh-Team-ID: %s\n", report.DevTeamID)
-	fmt.Fprintf(&sb, "Superadmin Staff Bearer: Authorization: Bearer %s\n", report.Credentials.SuperadminStaffToken)
+	if report.URLs.Pprof != "" {
+		headerLines = append(headerLines, "Pprof:         "+report.URLs.Pprof)
+	}
+	headerLines = append(headerLines,
+		"Mailpit UI:    "+report.URLs.Mailpit,
+		"S3 Console:    "+report.URLs.S3Console,
+		"Mock OIDC:     "+report.URLs.MockOIDC,
+		"Grafana LGTM:  "+report.URLs.Grafana+" (with obs profile)",
+	)
+
+	credLines := []string{
+		"Customer Cookie (HTTP):  Cookie: " + report.Credentials.CustomerSessionCookie,
+		"Personal Access Token:   Authorization: Bearer " + report.Credentials.PersonalAccessToken,
+		"Team API Key:            Authorization: Bearer " + report.Credentials.TeamAPIKey,
+		"Team Header:             X-Memoh-Team-ID: " + report.DevTeamID,
+		"Superadmin Staff Bearer: Authorization: Bearer " + report.Credentials.SuperadminStaffToken,
+	}
 	if report.Credentials.OpsStaffToken != "" {
-		fmt.Fprintf(&sb, "Ops Staff Bearer:        Authorization: Bearer %s\n", report.Credentials.OpsStaffToken)
+		credLines = append(credLines, "Ops Staff Bearer:        Authorization: Bearer "+report.Credentials.OpsStaffToken)
 	}
 	if report.Credentials.ReadOnlyStaffToken != "" {
-		fmt.Fprintf(&sb, "ReadOnly Staff Bearer:   Authorization: Bearer %s\n", report.Credentials.ReadOnlyStaffToken)
+		credLines = append(credLines, "ReadOnly Staff Bearer:   Authorization: Bearer "+report.Credentials.ReadOnlyStaffToken)
 	}
-	sb.WriteString("======================================\n")
-	_, err := io.WriteString(w, sb.String())
-	return err
-}
 
-func formatSeedIDs(userID, teamID uuid.UUID) (string, string) {
-	return iampub.UserIDFromUUID(userID).String(), iampub.TeamIDFromUUID(teamID).String()
+	return seedlib.WriteCheatSheet(w, seedlib.CheatSheetSpec{
+		Title:  "=== Memoh OSS Dev Seed Cheat Sheet ===",
+		Footer: "======================================",
+		Sections: []seedlib.CheatSheetSection{
+			{Lines: headerLines},
+			{
+				Header: "--- Seeded Identities ---",
+				Lines: []string{
+					fmt.Sprintf("Founder User:  %s  (%s / %s)", report.FounderEmail, report.FounderUserID, report.FounderUserUUID),
+					fmt.Sprintf("Primary Team:  %s  (%s / %s)", report.DevTeamSlug, report.DevTeamID, report.DevTeamUUID),
+					fmt.Sprintf("Superadmin:    %s  (%s, role=%s)", report.SuperadminEmail, report.SuperadminStaffID, report.SuperadminRole),
+				},
+			},
+			{
+				Header: "--- Real DB-Hashed Dev Credentials ---",
+				Lines:  credLines,
+			},
+		},
+	})
 }

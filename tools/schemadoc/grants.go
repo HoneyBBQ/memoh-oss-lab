@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/felinics/memoh/v2/tools/internal/sqllex"
 )
 
 var canonicalSQLPrivileges = []string{"SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", privTrigger}
@@ -122,9 +124,9 @@ func (g *RoleGrant) isEmpty() bool {
 	return len(g.TablePrivs) == 0 && len(g.ColPrivs) == 0
 }
 
-func (c *SchemaCatalog) applyGrantOrRevoke(stmt []sqlToken, isRevoke bool) {
+func (c *SchemaCatalog) applyGrantOrRevoke(stmt []sqllex.Token, isRevoke bool) {
 	i := 1
-	if isRevoke && isWord(stmt, i, "grant") && isWord(stmt, i+1, "option") && isWord(stmt, i+2, "for") {
+	if isRevoke && sqllex.IsWord(stmt, i, "grant") && sqllex.IsWord(stmt, i+1, "option") && sqllex.IsWord(stmt, i+2, "for") {
 		i += 3
 	}
 	onIdx := findTopLevelWordIndex(stmt, i, "on")
@@ -155,33 +157,33 @@ func (c *SchemaCatalog) applyGrantOrRevoke(stmt []sqlToken, isRevoke bool) {
 	c.applyPrivilegesToTables(targets, roles, privs, isRevoke)
 }
 
-func findTopLevelWordIndex(stmt []sqlToken, start int, wantLower string) int {
+func findTopLevelWordIndex(stmt []sqllex.Token, start int, wantLower string) int {
 	for k := start; k < len(stmt); k++ {
-		if isWord(stmt, k, wantLower) {
+		if sqllex.IsWord(stmt, k, wantLower) {
 			return k
 		}
 	}
 	return -1
 }
 
-func parseGrantPrivs(tokens []sqlToken) []parsedPriv {
+func parseGrantPrivs(tokens []sqllex.Token) []parsedPriv {
 	var privs []parsedPriv
-	for _, item := range splitTopLevelComma(tokens) {
+	for _, item := range sqllex.SplitTopLevelComma(tokens) {
 		if len(item) == 0 {
 			continue
 		}
-		if isWord(item, 0, "all") {
+		if sqllex.IsWord(item, 0, "all") {
 			privs = append(privs, parsedPriv{name: privAll})
 			continue
 		}
-		if !item[0].isIdent() {
+		if !item[0].IsIdent() {
 			continue
 		}
-		pName := strings.ToUpper(item[0].text)
+		pName := strings.ToUpper(item[0].Text)
 		var cols []string
-		if len(item) >= 2 && item[1].text == "(" {
-			if closeIdx := findMatchingParen(item, 1); closeIdx > 1 {
-				cols = parseIdentList(item[2:closeIdx])
+		if len(item) >= 2 && item[1].Text == "(" {
+			if closeIdx := sqllex.FindMatchingParen(item, 1); closeIdx > 1 {
+				cols = sqllex.ParseIdentList(item[2:closeIdx])
 			}
 		}
 		privs = append(privs, parsedPriv{name: pName, cols: cols})
@@ -189,15 +191,15 @@ func parseGrantPrivs(tokens []sqlToken) []parsedPriv {
 	return privs
 }
 
-func advancePastGrantTableObject(stmt []sqlToken, idx int) (int, bool) {
-	if idx >= len(stmt) || stmt[idx].kind != tokWord {
+func advancePastGrantTableObject(stmt []sqllex.Token, idx int) (int, bool) {
+	if idx >= len(stmt) || stmt[idx].Kind != sqllex.KindWord {
 		return idx, true
 	}
-	switch strings.ToLower(stmt[idx].text) {
+	switch strings.ToLower(stmt[idx].Text) {
 	case "schema", "sequence", "function", "procedure", "database", "role", "type", "domain", "tablespace", "language":
 		return idx, false
 	case "all":
-		if isWord(stmt, idx+1, "sequences") || isWord(stmt, idx+1, "functions") || isWord(stmt, idx+1, "procedures") {
+		if sqllex.IsWord(stmt, idx+1, "sequences") || sqllex.IsWord(stmt, idx+1, "functions") || sqllex.IsWord(stmt, idx+1, "procedures") {
 			return idx, false
 		}
 	case "table":
@@ -206,35 +208,35 @@ func advancePastGrantTableObject(stmt []sqlToken, idx int) (int, bool) {
 	return idx, true
 }
 
-func parseGrantTableTargets(tokens []sqlToken) []tableRef {
-	var targets []tableRef
-	for _, item := range splitTopLevelComma(tokens) {
-		if ref, _, ok := readTableRef(item, 0); ok {
+func parseGrantTableTargets(tokens []sqllex.Token) []sqllex.TableRef {
+	var targets []sqllex.TableRef
+	for _, item := range sqllex.SplitTopLevelComma(tokens) {
+		if ref, _, ok := sqllex.ReadTableRef(item, 0); ok {
 			targets = append(targets, ref)
 		}
 	}
 	return targets
 }
 
-func parseGrantRoles(tokens []sqlToken) []string {
+func parseGrantRoles(tokens []sqllex.Token) []string {
 	var roles []string
-	for _, item := range splitTopLevelComma(tokens) {
+	for _, item := range sqllex.SplitTopLevelComma(tokens) {
 		if len(item) == 0 {
 			continue
 		}
-		if isWord(item, 0, "with") || isWord(item, 0, "cascade") || isWord(item, 0, "restrict") {
+		if sqllex.IsWord(item, 0, "with") || sqllex.IsWord(item, 0, "cascade") || sqllex.IsWord(item, 0, "restrict") {
 			break
 		}
-		if item[0].isIdent() {
-			roles = append(roles, strings.ToLower(item[0].text))
+		if item[0].IsIdent() {
+			roles = append(roles, strings.ToLower(item[0].Text))
 		}
 	}
 	return roles
 }
 
-func (c *SchemaCatalog) applyPrivilegesToTables(targets []tableRef, roles []string, privs []parsedPriv, isRevoke bool) {
+func (c *SchemaCatalog) applyPrivilegesToTables(targets []sqllex.TableRef, roles []string, privs []parsedPriv, isRevoke bool) {
 	for _, ref := range targets {
-		tbl := c.Tables[ref.qualifiedKey()]
+		tbl := c.Tables[ref.QualifiedKey()]
 		if tbl == nil {
 			continue
 		}

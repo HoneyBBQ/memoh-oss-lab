@@ -3,14 +3,16 @@ package main
 import (
 	"errors"
 	"strings"
+
+	"github.com/felinics/memoh/v2/tools/internal/sqllex"
 )
 
 // Interpret the subset of PL/pgSQL that migrations use to apply grants and policies.
-func (c *SchemaCatalog) applyDoBlock(stmt []sqlToken, sourceName string) error {
+func (c *SchemaCatalog) applyDoBlock(stmt []sqllex.Token, sourceName string) error {
 	var body string
 	for _, tok := range stmt {
-		if tok.kind == tokDollarString || tok.kind == tokString {
-			body = tok.text
+		if tok.Kind == sqllex.KindDollarString || tok.Kind == sqllex.KindString {
+			body = tok.Text
 			break
 		}
 	}
@@ -18,10 +20,10 @@ func (c *SchemaCatalog) applyDoBlock(stmt []sqlToken, sourceName string) error {
 		return nil
 	}
 
-	toks := tokenizeSQL(body)
+	toks := sqllex.Tokenize(body, sqllex.Options{})
 	beginIdx := -1
 	for i := range toks {
-		if isWord(toks, i, "begin") {
+		if sqllex.IsWord(toks, i, "begin") {
 			beginIdx = i + 1
 			break
 		}
@@ -32,7 +34,7 @@ func (c *SchemaCatalog) applyDoBlock(stmt []sqlToken, sourceName string) error {
 
 	endIdx := len(toks)
 	for i := len(toks) - 1; i >= beginIdx; i-- {
-		if isWord(toks, i, "end") {
+		if sqllex.IsWord(toks, i, "end") {
 			endIdx = i
 			break
 		}
@@ -48,7 +50,7 @@ func (c *SchemaCatalog) applyDoBlock(stmt []sqlToken, sourceName string) error {
 
 // execPLpgSQLBlock walks PL/pgSQL statements inside DO blocks until block terminators (END IF, ELSIF, ELSE, END LOOP).
 func (c *SchemaCatalog) execPLpgSQLBlock(
-	toks []sqlToken,
+	toks []sqllex.Token,
 	pos int,
 	env map[string]string,
 	active bool,
@@ -56,7 +58,7 @@ func (c *SchemaCatalog) execPLpgSQLBlock(
 ) (int, error) {
 	n := len(toks)
 	for pos < n {
-		if toks[pos].text == ";" {
+		if toks[pos].Text == ";" {
 			pos++
 			continue
 		}
@@ -82,15 +84,15 @@ func (c *SchemaCatalog) execPLpgSQLBlock(
 	return pos, nil
 }
 
-func isPLpgSQLBlockTerminator(toks []sqlToken, pos int) bool {
-	if isWord(toks, pos, "elsif") || isWord(toks, pos, "else") {
+func isPLpgSQLBlockTerminator(toks []sqllex.Token, pos int) bool {
+	if sqllex.IsWord(toks, pos, "elsif") || sqllex.IsWord(toks, pos, "else") {
 		return true
 	}
-	return isWord(toks, pos, "end") && (isWord(toks, pos+1, "if") || isWord(toks, pos+1, "loop"))
+	return sqllex.IsWord(toks, pos, "end") && (sqllex.IsWord(toks, pos+1, "if") || sqllex.IsWord(toks, pos+1, "loop"))
 }
 
 func (c *SchemaCatalog) dispatchPLpgSQLControlStmt(
-	toks []sqlToken,
+	toks []sqllex.Token,
 	pos int,
 	env map[string]string,
 	active bool,
@@ -98,13 +100,13 @@ func (c *SchemaCatalog) dispatchPLpgSQLControlStmt(
 ) (bool, int, error) {
 	n := len(toks)
 	switch {
-	case isWord(toks, pos, "if"):
+	case sqllex.IsWord(toks, pos, "if"):
 		nextPos, err := c.execPLpgSQLIf(toks, pos, env, active, sourceName)
 		return true, nextPos, err
-	case isWord(toks, pos, "for") && pos+2 < n && toks[pos+1].isIdent() && isWord(toks, pos+2, "in"):
+	case sqllex.IsWord(toks, pos, "for") && pos+2 < n && toks[pos+1].IsIdent() && sqllex.IsWord(toks, pos+2, "in"):
 		nextPos, err := c.execPLpgSQLForLoop(toks, pos, env, active, sourceName)
 		return true, nextPos, err
-	case isWord(toks, pos, "foreach") && pos+2 < n && toks[pos+1].isIdent() && isWord(toks, pos+2, "in"):
+	case sqllex.IsWord(toks, pos, "foreach") && pos+2 < n && toks[pos+1].IsIdent() && sqllex.IsWord(toks, pos+2, "in"):
 		nextPos, err := c.execPLpgSQLForeachLoop(toks, pos, env, active, sourceName)
 		return true, nextPos, err
 	default:
@@ -112,15 +114,15 @@ func (c *SchemaCatalog) dispatchPLpgSQLControlStmt(
 	}
 }
 
-func findSemicolonOrEnd(toks []sqlToken, pos int) int {
-	for pos < len(toks) && toks[pos].text != ";" {
+func findSemicolonOrEnd(toks []sqllex.Token, pos int) int {
+	for pos < len(toks) && toks[pos].Text != ";" {
 		pos++
 	}
 	return pos
 }
 
 func (c *SchemaCatalog) execPLpgSQLIf(
-	toks []sqlToken,
+	toks []sqllex.Token,
 	pos int,
 	env map[string]string,
 	parentActive bool,
@@ -129,7 +131,7 @@ func (c *SchemaCatalog) execPLpgSQLIf(
 	n := len(toks)
 	branchTaken := false
 
-	for pos < n && (isWord(toks, pos, "if") || isWord(toks, pos, "elsif")) {
+	for pos < n && (sqllex.IsWord(toks, pos, "if") || sqllex.IsWord(toks, pos, "elsif")) {
 		pos++ // consume IF or ELSIF
 		thenIdx := findTopLevelWord(toks, pos, "then")
 		if thenIdx < 0 {
@@ -147,7 +149,7 @@ func (c *SchemaCatalog) execPLpgSQLIf(
 		pos = nextPos
 	}
 
-	if isWord(toks, pos, "else") {
+	if sqllex.IsWord(toks, pos, "else") {
 		runElse := parentActive && !branchTaken
 		nextPos, err := c.execPLpgSQLBlock(toks, pos+1, env, runElse, sourceName)
 		if err != nil {
@@ -156,27 +158,27 @@ func (c *SchemaCatalog) execPLpgSQLIf(
 		pos = nextPos
 	}
 
-	if isWord(toks, pos, "end") && isWord(toks, pos+1, "if") {
+	if sqllex.IsWord(toks, pos, "end") && sqllex.IsWord(toks, pos+1, "if") {
 		return consumeOptionalSemicolon(toks, pos+2), nil
 	}
 	return pos, nil
 }
 
-func consumeOptionalSemicolon(toks []sqlToken, pos int) int {
-	if pos < len(toks) && toks[pos].text == ";" {
+func consumeOptionalSemicolon(toks []sqllex.Token, pos int) int {
+	if pos < len(toks) && toks[pos].Text == ";" {
 		return pos + 1
 	}
 	return pos
 }
 
 func (c *SchemaCatalog) execPLpgSQLForLoop(
-	toks []sqlToken,
+	toks []sqllex.Token,
 	pos int,
 	env map[string]string,
 	parentActive bool,
 	sourceName string,
 ) (int, error) {
-	varName := strings.ToLower(toks[pos+1].text)
+	varName := strings.ToLower(toks[pos+1].Text)
 	loopIdx := findTopLevelWord(toks, pos+3, "loop")
 	if loopIdx < 0 {
 		return len(toks), errors.New("unterminated FOR ... LOOP in DO block")
@@ -212,13 +214,13 @@ func (c *SchemaCatalog) execPLpgSQLForLoop(
 }
 
 func (c *SchemaCatalog) execPLpgSQLForeachLoop(
-	toks []sqlToken,
+	toks []sqllex.Token,
 	pos int,
 	env map[string]string,
 	parentActive bool,
 	sourceName string,
 ) (int, error) {
-	varName := strings.ToLower(toks[pos+1].text)
+	varName := strings.ToLower(toks[pos+1].Text)
 	loopIdx := findTopLevelWord(toks, pos+3, "loop")
 	if loopIdx < 0 {
 		return len(toks), errors.New("unterminated FOREACH ... LOOP in DO block")
@@ -226,8 +228,8 @@ func (c *SchemaCatalog) execPLpgSQLForeachLoop(
 
 	var values []string
 	for _, tok := range toks[pos+3 : loopIdx] {
-		if tok.kind == tokString {
-			values = append(values, tok.text)
+		if tok.Kind == sqllex.KindString {
+			values = append(values, tok.Text)
 		}
 	}
 	bodyStart := loopIdx + 1
@@ -258,18 +260,18 @@ func (c *SchemaCatalog) execPLpgSQLForeachLoop(
 	return consumeEndLoop(toks, endPos), nil
 }
 
-func consumeEndLoop(toks []sqlToken, pos int) int {
-	if isWord(toks, pos, "end") && isWord(toks, pos+1, "loop") {
+func consumeEndLoop(toks []sqllex.Token, pos int) int {
+	if sqllex.IsWord(toks, pos, "end") && sqllex.IsWord(toks, pos+1, "loop") {
 		pos += 2
-		if pos < len(toks) && toks[pos].text == ";" {
+		if pos < len(toks) && toks[pos].Text == ";" {
 			pos++
 		}
 	}
 	return pos
 }
 
-func (c *SchemaCatalog) execPLpgSQLStatement(stmt []sqlToken, env map[string]string, sourceName string) error {
-	if isWord(stmt, 0, "execute") {
+func (c *SchemaCatalog) execPLpgSQLStatement(stmt []sqllex.Token, env map[string]string, sourceName string) error {
+	if sqllex.IsWord(stmt, 0, "execute") {
 		dynamicSQL := evalPLpgSQLExecute(stmt[1:], env)
 		if dynamicSQL != "" {
 			return c.applySQLBlock(dynamicSQL, sourceName)
@@ -279,25 +281,25 @@ func (c *SchemaCatalog) execPLpgSQLStatement(stmt []sqlToken, env map[string]str
 	return c.applyStatement(stmt, sourceName)
 }
 
-func evalPLpgSQLExecute(expr []sqlToken, env map[string]string) string {
+func evalPLpgSQLExecute(expr []sqllex.Token, env map[string]string) string {
 	if len(expr) == 0 {
 		return ""
 	}
 	// EXECUTE 'GRANT ...'
-	if expr[0].kind == tokString {
-		return expr[0].text
+	if expr[0].Kind == sqllex.KindString {
+		return expr[0].Text
 	}
 	// EXECUTE format('...', arg1, arg2, ...)
-	if isWord(expr, 0, "format") && len(expr) >= 2 && expr[1].text == "(" {
-		closeIdx := findMatchingParen(expr, 1)
+	if sqllex.IsWord(expr, 0, "format") && len(expr) >= 2 && expr[1].Text == "(" {
+		closeIdx := sqllex.FindMatchingParen(expr, 1)
 		if closeIdx < 0 {
 			return ""
 		}
-		args := splitTopLevelComma(expr[2:closeIdx])
-		if len(args) == 0 || len(args[0]) == 0 || args[0][0].kind != tokString {
+		args := sqllex.SplitTopLevelComma(expr[2:closeIdx])
+		if len(args) == 0 || len(args[0]) == 0 || args[0][0].Kind != sqllex.KindString {
 			return ""
 		}
-		fmtStr := args[0][0].text
+		fmtStr := args[0][0].Text
 		resolvedArgs := make([]string, 0, len(args)-1)
 		for _, rawArg := range args[1:] {
 			resolvedArgs = append(resolvedArgs, evalSimpleScalar(rawArg, env))
@@ -307,20 +309,20 @@ func evalPLpgSQLExecute(expr []sqlToken, env map[string]string) string {
 	return ""
 }
 
-func evalSimpleScalar(tokens []sqlToken, env map[string]string) string {
+func evalSimpleScalar(tokens []sqllex.Token, env map[string]string) string {
 	if len(tokens) == 0 {
 		return ""
 	}
-	if tokens[0].kind == tokString {
-		return tokens[0].text
+	if tokens[0].Kind == sqllex.KindString {
+		return tokens[0].Text
 	}
-	if tokens[0].isIdent() {
-		if val, ok := env[strings.ToLower(tokens[0].text)]; ok {
+	if tokens[0].IsIdent() {
+		if val, ok := env[strings.ToLower(tokens[0].Text)]; ok {
 			return val
 		}
-		return tokens[0].text
+		return tokens[0].Text
 	}
-	return formatTokens(tokens)
+	return sqllex.FormatTokens(tokens)
 }
 
 func expandPGFormat(fmtStr string, args []string) string {
@@ -356,17 +358,17 @@ func expandPGFormat(fmtStr string, args []string) string {
 	return sb.String()
 }
 
-func evalPLpgSQLCondition(cond []sqlToken, env map[string]string) bool {
-	if len(cond) == 0 || !cond[0].isIdent() {
+func evalPLpgSQLCondition(cond []sqllex.Token, env map[string]string) bool {
+	if len(cond) == 0 || !cond[0].IsIdent() {
 		return true
 	}
-	lhs, ok := env[strings.ToLower(cond[0].text)]
+	lhs, ok := env[strings.ToLower(cond[0].Text)]
 	if !ok {
 		return true
 	}
 	if len(cond) == 3 {
 		rhs := evalSimpleScalar(cond[2:3], env)
-		switch cond[1].text {
+		switch cond[1].Text {
 		case "=":
 			return lhs == rhs
 		case "<>", "!=":
@@ -380,22 +382,22 @@ func evalPLpgSQLCondition(cond []sqlToken, env map[string]string) bool {
 	return true
 }
 
-func evalPLpgSQLInCondition(cond []sqlToken, lhs string, env map[string]string) (bool, bool) {
+func evalPLpgSQLInCondition(cond []sqllex.Token, lhs string, env map[string]string) (bool, bool) {
 	negate := false
 	inIdx := 1
-	if isWord(cond, 1, "not") && isWord(cond, 2, "in") {
+	if sqllex.IsWord(cond, 1, "not") && sqllex.IsWord(cond, 2, "in") {
 		negate = true
 		inIdx = 2
 	}
-	if !isWord(cond, inIdx, "in") || inIdx+1 >= len(cond) || cond[inIdx+1].text != "(" {
+	if !sqllex.IsWord(cond, inIdx, "in") || inIdx+1 >= len(cond) || cond[inIdx+1].Text != "(" {
 		return false, false
 	}
-	closeIdx := findMatchingParen(cond, inIdx+1)
+	closeIdx := sqllex.FindMatchingParen(cond, inIdx+1)
 	if closeIdx <= inIdx+1 {
 		return false, false
 	}
 	matched := false
-	for _, item := range splitTopLevelComma(cond[inIdx+2 : closeIdx]) {
+	for _, item := range sqllex.SplitTopLevelComma(cond[inIdx+2 : closeIdx]) {
 		if evalSimpleScalar(item, env) == lhs {
 			matched = true
 			break
@@ -407,14 +409,14 @@ func evalPLpgSQLInCondition(cond []sqlToken, lhs string, env map[string]string) 
 	return matched, true
 }
 
-func extractStringLiteralsInClause(toks []sqlToken) []string {
+func extractStringLiteralsInClause(toks []sqllex.Token) []string {
 	for i := range toks {
-		if isWord(toks, i, "in") && i+1 < len(toks) && toks[i+1].text == "(" {
-			if closeIdx := findMatchingParen(toks, i+1); closeIdx > i+1 {
+		if sqllex.IsWord(toks, i, "in") && i+1 < len(toks) && toks[i+1].Text == "(" {
+			if closeIdx := sqllex.FindMatchingParen(toks, i+1); closeIdx > i+1 {
 				var vals []string
 				for _, t := range toks[i+2 : closeIdx] {
-					if t.kind == tokString {
-						vals = append(vals, t.text)
+					if t.Kind == sqllex.KindString {
+						vals = append(vals, t.Text)
 					}
 				}
 				return vals
@@ -424,10 +426,10 @@ func extractStringLiteralsInClause(toks []sqlToken) []string {
 	return nil
 }
 
-func findTopLevelWord(toks []sqlToken, start int, wantLower string) int {
+func findTopLevelWord(toks []sqllex.Token, start int, wantLower string) int {
 	depth := 0
 	for i := start; i < len(toks); i++ {
-		switch toks[i].text {
+		switch toks[i].Text {
 		case "(":
 			depth++
 		case ")":
@@ -435,7 +437,7 @@ func findTopLevelWord(toks []sqlToken, start int, wantLower string) int {
 				depth--
 			}
 		default:
-			if depth == 0 && isWord(toks, i, wantLower) {
+			if depth == 0 && sqllex.IsWord(toks, i, wantLower) {
 				return i
 			}
 		}

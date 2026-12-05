@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/felinics/memoh/v2/tools/internal/sqllex"
 )
 
 // TableSchema describes the accumulated DDL metadata of a single PostgreSQL table.
@@ -36,63 +38,63 @@ func (t *TableSchema) QualifiedName() string {
 	return t.Schema + "." + t.Name
 }
 
-func (c *SchemaCatalog) applyCreateTable(stmt []sqlToken, idx int) {
-	if isWord(stmt, idx, "if") && isWord(stmt, idx+1, "not") && isWord(stmt, idx+2, "exists") {
+func (c *SchemaCatalog) applyCreateTable(stmt []sqllex.Token, idx int) {
+	if sqllex.IsWord(stmt, idx, "if") && sqllex.IsWord(stmt, idx+1, "not") && sqllex.IsWord(stmt, idx+2, "exists") {
 		idx += 3
 	}
-	ref, nextIdx, ok := readTableRef(stmt, idx)
+	ref, nextIdx, ok := sqllex.ReadTableRef(stmt, idx)
 	if !ok {
 		return
 	}
 	idx = nextIdx
 
 	// Declarative partition child: CREATE TABLE child PARTITION OF parent <bound_spec>
-	if isWord(stmt, idx, "partition") && isWord(stmt, idx+1, "of") {
+	if sqllex.IsWord(stmt, idx, "partition") && sqllex.IsWord(stmt, idx+1, "of") {
 		c.applyCreatePartitionChild(ref, stmt[idx+2:])
 		return
 	}
 
-	if idx >= len(stmt) || stmt[idx].text != "(" {
+	if idx >= len(stmt) || stmt[idx].Text != "(" {
 		return
 	}
-	closeIdx := findMatchingParen(stmt, idx)
+	closeIdx := sqllex.FindMatchingParen(stmt, idx)
 	if closeIdx < 0 {
 		return
 	}
 
 	tbl := c.ensureTable(ref)
-	for _, item := range splitTopLevelComma(stmt[idx+1 : closeIdx]) {
+	for _, item := range sqllex.SplitTopLevelComma(stmt[idx+1 : closeIdx]) {
 		applyTableBodyItem(tbl, item)
 	}
 	syncPrimaryKeyNotNull(tbl)
 
 	tail := stmt[closeIdx+1:]
 	for k := 0; k+1 < len(tail); k++ {
-		if isWord(tail, k, "partition") && isWord(tail, k+1, "by") {
-			tbl.PartitionBy = formatTokens(tail[k+2:])
+		if sqllex.IsWord(tail, k, "partition") && sqllex.IsWord(tail, k+1, "by") {
+			tbl.PartitionBy = sqllex.FormatTokens(tail[k+2:])
 			break
 		}
 	}
 }
 
-func (c *SchemaCatalog) applyCreatePartitionChild(ref tableRef, rest []sqlToken) {
-	parentRef, boundIdx, hasParent := readTableRef(rest, 0)
+func (c *SchemaCatalog) applyCreatePartitionChild(ref sqllex.TableRef, rest []sqllex.Token) {
+	parentRef, boundIdx, hasParent := sqllex.ReadTableRef(rest, 0)
 	if !hasParent {
 		return
 	}
-	boundSpec := formatTokens(rest[boundIdx:])
+	boundSpec := sqllex.FormatTokens(rest[boundIdx:])
 	parentTbl := c.ensureTable(parentRef)
 	parentTbl.Partitions = append(parentTbl.Partitions, PartitionChild{
-		Schema:    ref.normSchema(),
-		Name:      ref.table,
+		Schema:    ref.NormSchema(),
+		Name:      ref.Table,
 		BoundSpec: boundSpec,
 	})
 	childTbl := c.ensureTable(ref)
 	childTbl.IsPartitionChild = true
-	childTbl.PartitionParentID = parentRef.qualifiedKey()
+	childTbl.PartitionParentID = parentRef.QualifiedKey()
 }
 
-func applyTableBodyItem(tbl *TableSchema, item []sqlToken) {
+func applyTableBodyItem(tbl *TableSchema, item []sqllex.Token) {
 	if len(item) == 0 {
 		return
 	}
@@ -166,20 +168,20 @@ func nextAutoConstraintName(tbl *TableSchema, base string) string {
 	}
 }
 
-func (c *SchemaCatalog) applyAlterTable(stmt []sqlToken) {
+func (c *SchemaCatalog) applyAlterTable(stmt []sqllex.Token) {
 	i := 2
-	if isWord(stmt, i, "if") && isWord(stmt, i+1, "exists") {
+	if sqllex.IsWord(stmt, i, "if") && sqllex.IsWord(stmt, i+1, "exists") {
 		i += 2
 	}
-	if isWord(stmt, i, "only") {
+	if sqllex.IsWord(stmt, i, "only") {
 		i++
 	}
-	ref, nextIdx, ok := readTableRef(stmt, i)
+	ref, nextIdx, ok := sqllex.ReadTableRef(stmt, i)
 	if !ok || nextIdx >= len(stmt) {
 		return
 	}
 	tbl := c.ensureTable(ref)
-	actions := splitTopLevelComma(stmt[nextIdx:])
+	actions := sqllex.SplitTopLevelComma(stmt[nextIdx:])
 
 	for _, act := range actions {
 		if len(act) == 0 {
@@ -190,36 +192,36 @@ func (c *SchemaCatalog) applyAlterTable(stmt []sqlToken) {
 	syncPrimaryKeyNotNull(tbl)
 }
 
-func (c *SchemaCatalog) applyAlterTableAction(tbl *TableSchema, act []sqlToken) {
+func (c *SchemaCatalog) applyAlterTableAction(tbl *TableSchema, act []sqllex.Token) {
 	if applyAlterTableRLS(tbl, act) {
 		return
 	}
 	switch {
-	case isWord(act, 0, "add"):
+	case sqllex.IsWord(act, 0, "add"):
 		applyAlterTableAdd(tbl, act[1:])
-	case isWord(act, 0, "drop") && isWord(act, 1, "constraint"):
+	case sqllex.IsWord(act, 0, "drop") && sqllex.IsWord(act, 1, "constraint"):
 		applyAlterTableDropConstraint(tbl, act[2:])
-	case isWord(act, 0, "drop"):
+	case sqllex.IsWord(act, 0, "drop"):
 		applyAlterTableDropColumn(tbl, act[1:])
-	case isWord(act, 0, "alter"):
+	case sqllex.IsWord(act, 0, "alter"):
 		applyAlterTableAlterColumn(tbl, act[1:])
-	case isWord(act, 0, "rename"):
+	case sqllex.IsWord(act, 0, "rename"):
 		c.applyAlterTableRename(tbl, act[1:])
 	}
 }
 
-func applyAlterTableRLS(tbl *TableSchema, act []sqlToken) bool {
+func applyAlterTableRLS(tbl *TableSchema, act []sqllex.Token) bool {
 	switch {
-	case isWord(act, 0, "enable") && isRowLevelSecurityTail(act[1:]):
+	case sqllex.IsWord(act, 0, "enable") && isRowLevelSecurityTail(act[1:]):
 		tbl.RLSEnabled = true
 		return true
-	case isWord(act, 0, "disable") && isRowLevelSecurityTail(act[1:]):
+	case sqllex.IsWord(act, 0, "disable") && isRowLevelSecurityTail(act[1:]):
 		tbl.RLSEnabled = false
 		return true
-	case isWord(act, 0, "force") && isRowLevelSecurityTail(act[1:]):
+	case sqllex.IsWord(act, 0, "force") && isRowLevelSecurityTail(act[1:]):
 		tbl.RLSForced = true
 		return true
-	case isWord(act, 0, "no") && isWord(act, 1, "force") && isRowLevelSecurityTail(act[2:]):
+	case sqllex.IsWord(act, 0, "no") && sqllex.IsWord(act, 1, "force") && isRowLevelSecurityTail(act[2:]):
 		tbl.RLSForced = false
 		return true
 	default:
@@ -227,21 +229,21 @@ func applyAlterTableRLS(tbl *TableSchema, act []sqlToken) bool {
 	}
 }
 
-func isRowLevelSecurityTail(tokens []sqlToken) bool {
-	return isWord(tokens, 0, "row") && isWord(tokens, 1, "level") && isWord(tokens, 2, "security")
+func isRowLevelSecurityTail(tokens []sqllex.Token) bool {
+	return sqllex.IsWord(tokens, 0, "row") && sqllex.IsWord(tokens, 1, "level") && sqllex.IsWord(tokens, 2, "security")
 }
 
-func applyAlterTableAdd(tbl *TableSchema, rest []sqlToken) {
+func applyAlterTableAdd(tbl *TableSchema, rest []sqllex.Token) {
 	if isTableConstraintStart(rest) {
 		if cs := parseTableConstraint(tbl, rest, ""); cs != nil {
 			addOrReplaceConstraint(tbl, cs)
 		}
 		return
 	}
-	if isWord(rest, 0, "column") {
+	if sqllex.IsWord(rest, 0, "column") {
 		rest = rest[1:]
 	}
-	if isWord(rest, 0, "if") && isWord(rest, 1, "not") && isWord(rest, 2, "exists") {
+	if sqllex.IsWord(rest, 0, "if") && sqllex.IsWord(rest, 1, "not") && sqllex.IsWord(rest, 2, "exists") {
 		rest = rest[3:]
 	}
 	col, colConstraints := parseColumnDefinition(tbl, rest)
@@ -253,29 +255,29 @@ func applyAlterTableAdd(tbl *TableSchema, rest []sqlToken) {
 	}
 }
 
-func applyAlterTableDropConstraint(tbl *TableSchema, tokens []sqlToken) {
+func applyAlterTableDropConstraint(tbl *TableSchema, tokens []sqllex.Token) {
 	idx := 0
-	if isWord(tokens, idx, "if") && isWord(tokens, idx+1, "exists") {
+	if sqllex.IsWord(tokens, idx, "if") && sqllex.IsWord(tokens, idx+1, "exists") {
 		idx += 2
 	}
-	if idx < len(tokens) && tokens[idx].isIdent() {
-		target := strings.ToLower(tokens[idx].text)
+	if idx < len(tokens) && tokens[idx].IsIdent() {
+		target := strings.ToLower(tokens[idx].Text)
 		tbl.Constraints = slices.DeleteFunc(tbl.Constraints, func(cs *ConstraintSchema) bool {
 			return cs.Name == target
 		})
 	}
 }
 
-func applyAlterTableDropColumn(tbl *TableSchema, tokens []sqlToken) {
+func applyAlterTableDropColumn(tbl *TableSchema, tokens []sqllex.Token) {
 	idx := 0
-	if isWord(tokens, idx, "column") {
+	if sqllex.IsWord(tokens, idx, "column") {
 		idx++
 	}
-	if isWord(tokens, idx, "if") && isWord(tokens, idx+1, "exists") {
+	if sqllex.IsWord(tokens, idx, "if") && sqllex.IsWord(tokens, idx+1, "exists") {
 		idx += 2
 	}
-	if idx < len(tokens) && tokens[idx].isIdent() {
-		colName := strings.ToLower(tokens[idx].text)
+	if idx < len(tokens) && tokens[idx].IsIdent() {
+		colName := strings.ToLower(tokens[idx].Text)
 		tbl.Columns = slices.DeleteFunc(tbl.Columns, func(col *ColumnSchema) bool {
 			return col.Name == colName
 		})
@@ -285,15 +287,15 @@ func applyAlterTableDropColumn(tbl *TableSchema, tokens []sqlToken) {
 	}
 }
 
-func applyAlterTableAlterColumn(tbl *TableSchema, tokens []sqlToken) {
+func applyAlterTableAlterColumn(tbl *TableSchema, tokens []sqllex.Token) {
 	idx := 0
-	if isWord(tokens, idx, "column") {
+	if sqllex.IsWord(tokens, idx, "column") {
 		idx++
 	}
-	if idx >= len(tokens) || !tokens[idx].isIdent() {
+	if idx >= len(tokens) || !tokens[idx].IsIdent() {
 		return
 	}
-	col := findColumn(tbl, strings.ToLower(tokens[idx].text))
+	col := findColumn(tbl, strings.ToLower(tokens[idx].Text))
 	if col == nil {
 		return
 	}
@@ -302,36 +304,36 @@ func applyAlterTableAlterColumn(tbl *TableSchema, tokens []sqlToken) {
 		return
 	}
 	switch {
-	case isWord(tokens, idx, "set") && isWord(tokens, idx+1, "default"):
-		col.Default = formatTokens(tokens[idx+2:])
-	case isWord(tokens, idx, "drop") && isWord(tokens, idx+1, "default"):
+	case sqllex.IsWord(tokens, idx, "set") && sqllex.IsWord(tokens, idx+1, "default"):
+		col.Default = sqllex.FormatTokens(tokens[idx+2:])
+	case sqllex.IsWord(tokens, idx, "drop") && sqllex.IsWord(tokens, idx+1, "default"):
 		col.Default = ""
 	default:
 		applyAlterColumnType(col, tokens, idx)
 	}
 }
 
-func applyAlterColumnNullability(col *ColumnSchema, tokens []sqlToken, idx int) bool {
-	if !isWord(tokens, idx+1, "not") || !isWord(tokens, idx+2, "null") {
+func applyAlterColumnNullability(col *ColumnSchema, tokens []sqllex.Token, idx int) bool {
+	if !sqllex.IsWord(tokens, idx+1, "not") || !sqllex.IsWord(tokens, idx+2, "null") {
 		return false
 	}
-	if isWord(tokens, idx, "set") {
+	if sqllex.IsWord(tokens, idx, "set") {
 		col.NotNull = true
 		return true
 	}
-	if isWord(tokens, idx, "drop") {
+	if sqllex.IsWord(tokens, idx, "drop") {
 		col.NotNull = false
 		return true
 	}
 	return false
 }
 
-func applyAlterColumnType(col *ColumnSchema, tokens []sqlToken, idx int) {
+func applyAlterColumnType(col *ColumnSchema, tokens []sqllex.Token, idx int) {
 	start := -1
 	switch {
-	case isWord(tokens, idx, "set") && isWord(tokens, idx+1, "data") && isWord(tokens, idx+2, "type"):
+	case sqllex.IsWord(tokens, idx, "set") && sqllex.IsWord(tokens, idx+1, "data") && sqllex.IsWord(tokens, idx+2, "type"):
 		start = idx + 3
-	case isWord(tokens, idx, "type"):
+	case sqllex.IsWord(tokens, idx, "type"):
 		start = idx + 1
 	}
 	if start >= 0 {
@@ -341,10 +343,10 @@ func applyAlterColumnType(col *ColumnSchema, tokens []sqlToken, idx int) {
 	}
 }
 
-func (c *SchemaCatalog) applyAlterTableRename(tbl *TableSchema, tokens []sqlToken) {
-	if isWord(tokens, 0, "to") && len(tokens) >= 2 && tokens[1].isIdent() {
+func (c *SchemaCatalog) applyAlterTableRename(tbl *TableSchema, tokens []sqllex.Token) {
+	if sqllex.IsWord(tokens, 0, "to") && len(tokens) >= 2 && tokens[1].IsIdent() {
 		oldKey := tbl.QualifiedName()
-		tbl.Name = strings.ToLower(tokens[1].text)
+		tbl.Name = strings.ToLower(tokens[1].Text)
 		newKey := tbl.QualifiedName()
 		if oldKey != newKey {
 			delete(c.Tables, oldKey)
@@ -359,12 +361,12 @@ func (c *SchemaCatalog) applyAlterTableRename(tbl *TableSchema, tokens []sqlToke
 		return
 	}
 	idx := 0
-	if isWord(tokens, idx, "column") {
+	if sqllex.IsWord(tokens, idx, "column") {
 		idx++
 	}
-	if idx+2 < len(tokens) && tokens[idx].isIdent() && isWord(tokens, idx+1, "to") && tokens[idx+2].isIdent() {
-		oldName := strings.ToLower(tokens[idx].text)
-		newName := strings.ToLower(tokens[idx+2].text)
+	if idx+2 < len(tokens) && tokens[idx].IsIdent() && sqllex.IsWord(tokens, idx+1, "to") && tokens[idx+2].IsIdent() {
+		oldName := strings.ToLower(tokens[idx].Text)
+		newName := strings.ToLower(tokens[idx+2].Text)
 		if col := findColumn(tbl, oldName); col != nil {
 			col.Name = newName
 		}

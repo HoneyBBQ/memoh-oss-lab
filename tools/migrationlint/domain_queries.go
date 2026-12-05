@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/felinics/memoh/v2/tools/internal/sqllex"
 )
 
 var pgSetReturningFuncs = []string{
@@ -104,8 +106,8 @@ func lintDomainDir(root *os.Root, domainsDir, domain string, cfg Config) ([]Viol
 }
 
 func checkDomainQueryBoundaries(domain, sqlText, displayPath string, policy domainPolicy) []Violation {
-	tokens := tokenizeSQL(sqlText, true)
-	stmts := splitTokensOnSemicolon(tokens)
+	tokens := sqllex.Tokenize(sqlText, queryLexOpts)
+	stmts := sqllex.SplitTokensOnSemicolon(tokens)
 
 	var violations []Violation
 	for _, stmt := range stmts {
@@ -115,14 +117,14 @@ func checkDomainQueryBoundaries(domain, sqlText, displayPath string, policy doma
 		cteNames := collectCTENames(stmt)
 		refs := extractTableRefsFromTokens(stmt, true)
 		for _, ref := range refs {
-			if ref.schema == "" && cteNames[ref.table] {
+			if ref.Schema == "" && cteNames[ref.Table] {
 				continue
 			}
 			expectedSchema := policy.Schema
-			if ref.table == tableSysEventInbox {
+			if ref.Table == tableSysEventInbox {
 				expectedSchema = schemaPublic
 			}
-			if normalizedSchema(ref.schema) != expectedSchema {
+			if normalizedSchema(ref.Schema) != expectedSchema {
 				if v, handled := checkMirrorCrossSchemaReadOnly(domain, stmt, ref, displayPath, policy); handled {
 					if v != nil {
 						violations = append(violations, *v)
@@ -132,11 +134,11 @@ func checkDomainQueryBoundaries(domain, sqlText, displayPath string, policy doma
 				violations = append(violations, Violation{
 					Check:   checkSchemaIsolation,
 					File:    displayPath,
-					Message: fmt.Sprintf("domain %q query must reference %q in schema %q", domain, ref.canonical(), expectedSchema),
+					Message: fmt.Sprintf("domain %q query must reference %q in schema %q", domain, ref.Canonical(), expectedSchema),
 				})
 				continue
 			}
-			if ref.table == tableSysEventInbox || strings.HasPrefix(ref.table, policy.Prefix) {
+			if ref.Table == tableSysEventInbox || strings.HasPrefix(ref.Table, policy.Prefix) {
 				continue
 			}
 			violations = append(violations, Violation{
@@ -144,7 +146,7 @@ func checkDomainQueryBoundaries(domain, sqlText, displayPath string, policy doma
 				File:  displayPath,
 				Message: fmt.Sprintf(
 					"domain %q query references table %q outside allowed prefix %q (or shared \"sys_event_inbox\")",
-					domain, ref.canonical(), policy.Prefix,
+					domain, ref.Canonical(), policy.Prefix,
 				),
 			})
 		}
@@ -152,14 +154,14 @@ func checkDomainQueryBoundaries(domain, sqlText, displayPath string, policy doma
 	return violations
 }
 
-func collectCTENames(stmt []sqlToken) map[string]bool {
+func collectCTENames(stmt []sqllex.Token) map[string]bool {
 	ctes := make(map[string]bool)
 	for i := range stmt {
-		if !isWord(stmt, i, "with") || (i > 0 && stmt[i-1].text != "(") {
+		if !sqllex.IsWord(stmt, i, "with") || (i > 0 && stmt[i-1].Text != "(") {
 			continue
 		}
 		j := i + 1
-		if isWord(stmt, j, "recursive") {
+		if sqllex.IsWord(stmt, j, "recursive") {
 			j++
 		}
 		for j < len(stmt) {
@@ -168,7 +170,7 @@ func collectCTENames(stmt []sqlToken) map[string]bool {
 				break
 			}
 			ctes[cteName] = true
-			if nextIdx < len(stmt) && stmt[nextIdx].text == "," {
+			if nextIdx < len(stmt) && stmt[nextIdx].Text == "," {
 				j = nextIdx + 1
 				continue
 			}
@@ -178,46 +180,46 @@ func collectCTENames(stmt []sqlToken) map[string]bool {
 	return ctes
 }
 
-func parseSingleCTEHeader(stmt []sqlToken, j int) (string, int, bool) {
-	if j >= len(stmt) || !stmt[j].isIdent() {
+func parseSingleCTEHeader(stmt []sqllex.Token, j int) (string, int, bool) {
+	if j >= len(stmt) || !stmt[j].IsIdent() {
 		return "", j, false
 	}
-	cteName := strings.ToLower(stmt[j].text)
+	cteName := strings.ToLower(stmt[j].Text)
 	j++
-	if j < len(stmt) && stmt[j].text == "(" {
-		closeIdx := findMatchingParen(stmt, j)
+	if j < len(stmt) && stmt[j].Text == "(" {
+		closeIdx := sqllex.FindMatchingParen(stmt, j)
 		if closeIdx < 0 {
 			return "", j, false
 		}
 		j = closeIdx + 1
 	}
-	if !isWord(stmt, j, "as") {
+	if !sqllex.IsWord(stmt, j, "as") {
 		return "", j, false
 	}
 	j++
-	if isWord(stmt, j, "not") {
+	if sqllex.IsWord(stmt, j, "not") {
 		j++
 	}
-	if isWord(stmt, j, "materialized") {
+	if sqllex.IsWord(stmt, j, "materialized") {
 		j++
 	}
-	if j >= len(stmt) || stmt[j].text != "(" {
+	if j >= len(stmt) || stmt[j].Text != "(" {
 		return "", j, false
 	}
-	closeIdx := findMatchingParen(stmt, j)
+	closeIdx := sqllex.FindMatchingParen(stmt, j)
 	if closeIdx < 0 {
 		return "", j, false
 	}
 	return cteName, closeIdx + 1, true
 }
 
-func extractTableRefsFromTokens(tokens []sqlToken, atStmtBoundary bool) []tableRef {
+func extractTableRefsFromTokens(tokens []sqllex.Token, atStmtBoundary bool) []sqllex.TableRef {
 	stmtStarts := computeStmtStarts(tokens, atStmtBoundary)
 	inDeleteOrMerge := isDeleteOrMergeStmt(tokens, stmtStarts)
-	var refs []tableRef
+	var refs []sqllex.TableRef
 
 	for i := 0; i < len(tokens); i++ {
-		if tokens[i].text == "(" {
+		if tokens[i].Text == "(" {
 			if nested, nextIdx, ok := extractParenTableRefs(tokens, i); ok {
 				refs = append(refs, nested...)
 				i = nextIdx
@@ -234,7 +236,7 @@ func extractTableRefsFromTokens(tokens []sqlToken, atStmtBoundary bool) []tableR
 	return refs
 }
 
-func computeStmtStarts(tokens []sqlToken, atStmtBoundary bool) map[int]bool {
+func computeStmtStarts(tokens []sqllex.Token, atStmtBoundary bool) map[int]bool {
 	if !atStmtBoundary || len(tokens) == 0 {
 		return nil
 	}
@@ -244,7 +246,7 @@ func computeStmtStarts(tokens []sqlToken, atStmtBoundary bool) map[int]bool {
 		return starts
 	}
 	starts[idx] = true
-	if isWord(tokens, idx, "with") {
+	if sqllex.IsWord(tokens, idx, "with") {
 		if afterCTE := skipWithCTEHeaders(tokens, idx); afterCTE < len(tokens) {
 			starts[afterCTE] = true
 		}
@@ -252,25 +254,25 @@ func computeStmtStarts(tokens []sqlToken, atStmtBoundary bool) map[int]bool {
 	return starts
 }
 
-func skipExplainPrefix(tokens []sqlToken, idx int) int {
-	if !isWord(tokens, idx, "explain") {
+func skipExplainPrefix(tokens []sqllex.Token, idx int) int {
+	if !sqllex.IsWord(tokens, idx, "explain") {
 		return idx
 	}
 	idx++
-	if idx < len(tokens) && tokens[idx].text == "(" {
-		if closeIdx := findMatchingParen(tokens, idx); closeIdx > idx {
+	if idx < len(tokens) && tokens[idx].Text == "(" {
+		if closeIdx := sqllex.FindMatchingParen(tokens, idx); closeIdx > idx {
 			idx = closeIdx + 1
 		}
 	}
-	for idx < len(tokens) && (isWord(tokens, idx, "analyze") || isWord(tokens, idx, "verbose")) {
+	for idx < len(tokens) && (sqllex.IsWord(tokens, idx, "analyze") || sqllex.IsWord(tokens, idx, "verbose")) {
 		idx++
 	}
 	return idx
 }
 
-func skipWithCTEHeaders(tokens []sqlToken, withIdx int) int {
+func skipWithCTEHeaders(tokens []sqllex.Token, withIdx int) int {
 	j := withIdx + 1
-	if isWord(tokens, j, "recursive") {
+	if sqllex.IsWord(tokens, j, "recursive") {
 		j++
 	}
 	for j < len(tokens) {
@@ -279,7 +281,7 @@ func skipWithCTEHeaders(tokens []sqlToken, withIdx int) int {
 			return j
 		}
 		j = nextIdx
-		if j < len(tokens) && tokens[j].text == "," {
+		if j < len(tokens) && tokens[j].Text == "," {
 			j++
 			continue
 		}
@@ -288,23 +290,23 @@ func skipWithCTEHeaders(tokens []sqlToken, withIdx int) int {
 	return j
 }
 
-func isDeleteOrMergeStmt(tokens []sqlToken, stmtStarts map[int]bool) bool {
+func isDeleteOrMergeStmt(tokens []sqllex.Token, stmtStarts map[int]bool) bool {
 	for idx := range stmtStarts {
-		if isWord(tokens, idx, "delete") || isWord(tokens, idx, "merge") {
+		if sqllex.IsWord(tokens, idx, "delete") || sqllex.IsWord(tokens, idx, "merge") {
 			return true
 		}
 	}
 	return false
 }
 
-func extractParenTableRefs(tokens []sqlToken, openIdx int) ([]tableRef, int, bool) {
-	closeIdx := findMatchingParen(tokens, openIdx)
+func extractParenTableRefs(tokens []sqllex.Token, openIdx int) ([]sqllex.TableRef, int, bool) {
+	closeIdx := sqllex.FindMatchingParen(tokens, openIdx)
 	if closeIdx <= openIdx {
 		return nil, openIdx, false
 	}
 	prevFunc := ""
-	if openIdx > 0 && tokens[openIdx-1].isIdent() {
-		prevFunc = strings.ToLower(tokens[openIdx-1].text)
+	if openIdx > 0 && tokens[openIdx-1].IsIdent() {
+		prevFunc = strings.ToLower(tokens[openIdx-1].Text)
 	}
 	if slices.Contains(scalarFromFuncs, prevFunc) {
 		return nil, closeIdx, true
@@ -312,13 +314,13 @@ func extractParenTableRefs(tokens []sqlToken, openIdx int) ([]tableRef, int, boo
 	return extractTableRefsFromTokens(tokens[openIdx+1:closeIdx], true), closeIdx, true
 }
 
-func matchClauseTableRefs(tokens []sqlToken, i int, stmtStarts map[int]bool, inDeleteOrMerge bool) ([]tableRef, int, bool) {
-	if tokens[i].kind != tokWord {
+func matchClauseTableRefs(tokens []sqllex.Token, i int, stmtStarts map[int]bool, inDeleteOrMerge bool) ([]sqllex.TableRef, int, bool) {
+	if tokens[i].Kind != sqllex.KindWord {
 		return nil, i, false
 	}
-	switch strings.ToLower(tokens[i].text) {
+	switch strings.ToLower(tokens[i].Text) {
 	case "from":
-		if i > 0 && isWord(tokens, i-1, "distinct") {
+		if i > 0 && sqllex.IsWord(tokens, i-1, "distinct") {
 			return nil, i, false
 		}
 		refs, nextIdx := extractFromClause(tokens, i+1, inDeleteOrMerge)
@@ -333,9 +335,9 @@ func matchClauseTableRefs(tokens []sqlToken, i int, stmtStarts map[int]bool, inD
 		refs, nextIdx := parseFromItem(tokens, i+1)
 		return refs, nextIdx, len(refs) > 0
 	case sqlKwInto:
-		if i > 0 && (isWord(tokens, i-1, "insert") || isWord(tokens, i-1, "merge")) {
-			if ref, nextIdx, ok := readTableRef(tokens, i+1); ok {
-				return []tableRef{ref}, nextIdx, true
+		if i > 0 && (sqllex.IsWord(tokens, i-1, "insert") || sqllex.IsWord(tokens, i-1, "merge")) {
+			if ref, nextIdx, ok := sqllex.ReadTableRef(tokens, i+1); ok {
+				return []sqllex.TableRef{ref}, nextIdx, true
 			}
 		}
 	case sqlKwUpdate:
@@ -346,44 +348,44 @@ func matchClauseTableRefs(tokens []sqlToken, i int, stmtStarts map[int]bool, inD
 	return nil, i, false
 }
 
-func matchUpdateTarget(tokens []sqlToken, i int, stmtStarts map[int]bool) ([]tableRef, int, bool) {
+func matchUpdateTarget(tokens []sqllex.Token, i int, stmtStarts map[int]bool) ([]sqllex.TableRef, int, bool) {
 	if !stmtStarts[i] {
 		return nil, i, false
 	}
 	j := i + 1
-	if isWord(tokens, j, "only") {
+	if sqllex.IsWord(tokens, j, "only") {
 		j++
 	}
-	ref, nextIdx, ok := readTableRef(tokens, j)
+	ref, nextIdx, ok := sqllex.ReadTableRef(tokens, j)
 	if !ok {
 		return nil, i, false
 	}
-	return []tableRef{ref}, nextIdx, true
+	return []sqllex.TableRef{ref}, nextIdx, true
 }
 
-func matchTableListStatement(tokens []sqlToken, i int, stmtStarts map[int]bool) ([]tableRef, int, bool) {
+func matchTableListStatement(tokens []sqllex.Token, i int, stmtStarts map[int]bool) ([]sqllex.TableRef, int, bool) {
 	if !stmtStarts[i] {
 		return nil, i, false
 	}
 	k := i + 1
-	if isWord(tokens, k, "table") {
+	if sqllex.IsWord(tokens, k, "table") {
 		k++
 	}
-	var refs []tableRef
+	var refs []sqllex.TableRef
 	for k < len(tokens) {
-		if isWord(tokens, k, "only") {
+		if sqllex.IsWord(tokens, k, "only") {
 			k++
 		}
-		ref, nextIdx, ok := readTableRef(tokens, k)
+		ref, nextIdx, ok := sqllex.ReadTableRef(tokens, k)
 		if !ok {
 			break
 		}
 		refs = append(refs, ref)
 		k = nextIdx
-		if k < len(tokens) && tokens[k].text == "*" {
+		if k < len(tokens) && tokens[k].Text == "*" {
 			k++
 		}
-		if k >= len(tokens) || tokens[k].text != "," {
+		if k >= len(tokens) || tokens[k].Text != "," {
 			break
 		}
 		k++
@@ -391,22 +393,22 @@ func matchTableListStatement(tokens []sqlToken, i int, stmtStarts map[int]bool) 
 	return refs, k, len(refs) > 0
 }
 
-func extractFromClause(tokens []sqlToken, idx int, stopAtUsing bool) ([]tableRef, int) {
+func extractFromClause(tokens []sqllex.Token, idx int, stopAtUsing bool) ([]sqllex.TableRef, int) {
 	refs, idx := parseFromItem(tokens, idx)
 	for idx < len(tokens) {
 		if isFromClauseTerminator(tokens, idx, stopAtUsing) {
 			break
 		}
 		switch {
-		case tokens[idx].text == ",":
-			var more []tableRef
+		case tokens[idx].Text == ",":
+			var more []sqllex.TableRef
 			more, idx = parseFromItem(tokens, idx+1)
 			refs = append(refs, more...)
-		case isWord(tokens, idx, "join"):
-			var more []tableRef
+		case sqllex.IsWord(tokens, idx, "join"):
+			var more []sqllex.TableRef
 			more, idx = parseFromItem(tokens, idx+1)
 			refs = append(refs, more...)
-		case tokens[idx].text == "(":
+		case tokens[idx].Text == "(":
 			if nested, closeIdx, ok := extractParenTableRefs(tokens, idx); ok {
 				refs = append(refs, nested...)
 				idx = closeIdx + 1
@@ -420,52 +422,52 @@ func extractFromClause(tokens []sqlToken, idx int, stopAtUsing bool) ([]tableRef
 	return refs, idx
 }
 
-func isFromClauseTerminator(tokens []sqlToken, idx int, stopAtUsing bool) bool {
+func isFromClauseTerminator(tokens []sqllex.Token, idx int, stopAtUsing bool) bool {
 	tok := tokens[idx]
-	if tok.kind != tokWord {
+	if tok.Kind != sqllex.KindWord {
 		return false
 	}
-	switch strings.ToLower(tok.text) {
+	switch strings.ToLower(tok.Text) {
 	case "where", "group", "having", "window", "order", "limit", "offset",
 		"fetch", "for", "union", "intersect", "except", "returning",
 		"set", "values", sqlKwInto, "when":
 		return true
 	case sqlKwUsing:
-		return stopAtUsing || idx+1 >= len(tokens) || tokens[idx+1].text != "("
+		return stopAtUsing || idx+1 >= len(tokens) || tokens[idx+1].Text != "("
 	default:
 		return false
 	}
 }
 
-func parseFromItem(tokens []sqlToken, idx int) ([]tableRef, int) {
-	for idx < len(tokens) && (isWord(tokens, idx, "only") || isWord(tokens, idx, "lateral")) {
+func parseFromItem(tokens []sqllex.Token, idx int) ([]sqllex.TableRef, int) {
+	for idx < len(tokens) && (sqllex.IsWord(tokens, idx, "only") || sqllex.IsWord(tokens, idx, "lateral")) {
 		idx++
 	}
 	if idx >= len(tokens) {
 		return nil, idx
 	}
-	if tokens[idx].text == "(" {
+	if tokens[idx].Text == "(" {
 		if nested, closeIdx, ok := extractParenTableRefs(tokens, idx); ok {
 			return nested, closeIdx + 1
 		}
 		return nil, idx + 1
 	}
-	ref, nextIdx, ok := readTableRef(tokens, idx)
+	ref, nextIdx, ok := sqllex.ReadTableRef(tokens, idx)
 	if !ok {
 		return nil, idx
 	}
-	if nextIdx < len(tokens) && tokens[nextIdx].text == "(" {
+	if nextIdx < len(tokens) && tokens[nextIdx].Text == "(" {
 		argRefs, closeIdx, parenOK := extractParenTableRefs(tokens, nextIdx)
 		endIdx := nextIdx
 		if parenOK {
 			endIdx = closeIdx + 1
 		}
-		if ref.schema == "" && slices.Contains(pgSetReturningFuncs, ref.table) {
+		if ref.Schema == "" && slices.Contains(pgSetReturningFuncs, ref.Table) {
 			return argRefs, endIdx
 		}
-		return append([]tableRef{ref}, argRefs...), endIdx
+		return append([]sqllex.TableRef{ref}, argRefs...), endIdx
 	}
-	return []tableRef{ref}, nextIdx
+	return []sqllex.TableRef{ref}, nextIdx
 }
 
 // checkMirrorCrossSchemaReadOnly implements Open-Core Route A three-tier cross-schema access:
@@ -474,43 +476,43 @@ func parseFromItem(tokens []sqlToken, idx int) ([]tableRef, int) {
 // data-modifying CTEs, row locks, and wildcard projections.
 func checkMirrorCrossSchemaReadOnly(
 	domain string,
-	stmt []sqlToken,
-	ref tableRef,
+	stmt []sqllex.Token,
+	ref sqllex.TableRef,
 	displayPath string,
 	policy domainPolicy,
 ) (*Violation, bool) {
-	if policy.Schema == schemaPublic || ref.schema != schemaPublic || !strings.HasPrefix(ref.table, policy.Prefix) {
+	if policy.Schema == schemaPublic || ref.Schema != schemaPublic || !strings.HasPrefix(ref.Table, policy.Prefix) {
 		return nil, false
 	}
 	if !isPureReadOnlySelectStmt(stmt) {
 		return &Violation{
 			Check:   checkSchemaIsolation,
 			File:    displayPath,
-			Message: fmt.Sprintf("domain %q mirror reference to %q must be a pure read-only SELECT without DML or data-modifying CTEs", domain, ref.canonical()),
+			Message: fmt.Sprintf("domain %q mirror reference to %q must be a pure read-only SELECT without DML or data-modifying CTEs", domain, ref.Canonical()),
 		}, true
 	}
 	if hasRowLockClause(stmt) {
 		return &Violation{
 			Check:   checkSchemaIsolation,
 			File:    displayPath,
-			Message: fmt.Sprintf("domain %q mirror read of %q must not use row locks (FOR UPDATE / FOR SHARE)", domain, ref.canonical()),
+			Message: fmt.Sprintf("domain %q mirror read of %q must not use row locks (FOR UPDATE / FOR SHARE)", domain, ref.Canonical()),
 		}, true
 	}
 	if hasWildcardSelectProjection(stmt) {
 		return &Violation{
 			Check:   checkSchemaIsolation,
 			File:    displayPath,
-			Message: fmt.Sprintf("domain %q mirror read of %q must use explicit column projection (no SELECT * or alias.*)", domain, ref.canonical()),
+			Message: fmt.Sprintf("domain %q mirror read of %q must use explicit column projection (no SELECT * or alias.*)", domain, ref.Canonical()),
 		}, true
 	}
 	return nil, true
 }
 
-func isPureReadOnlySelectStmt(stmt []sqlToken) bool {
+func isPureReadOnlySelectStmt(stmt []sqllex.Token) bool {
 	starts := computeStmtStarts(stmt, true)
 	hasSelectOrValues := false
 	for idx := range starts {
-		if isWord(stmt, idx, "select") || isWord(stmt, idx, "values") {
+		if sqllex.IsWord(stmt, idx, "select") || sqllex.IsWord(stmt, idx, "values") {
 			hasSelectOrValues = true
 		}
 		if isDMLStartKeyword(stmt, idx) {
@@ -521,18 +523,18 @@ func isPureReadOnlySelectStmt(stmt []sqlToken) bool {
 		return false
 	}
 	for i := range stmt {
-		if (i == 0 || stmt[i-1].text == "(") && isDMLStartKeyword(stmt, i) {
+		if (i == 0 || stmt[i-1].Text == "(") && isDMLStartKeyword(stmt, i) {
 			return false
 		}
 	}
 	return true
 }
 
-func isDMLStartKeyword(stmt []sqlToken, idx int) bool {
-	if idx < 0 || idx >= len(stmt) || stmt[idx].kind != tokWord {
+func isDMLStartKeyword(stmt []sqllex.Token, idx int) bool {
+	if idx < 0 || idx >= len(stmt) || stmt[idx].Kind != sqllex.KindWord {
 		return false
 	}
-	switch strings.ToLower(stmt[idx].text) {
+	switch strings.ToLower(stmt[idx].Text) {
 	case "insert", sqlKwUpdate, "delete", "merge", sqlKwTruncate, sqlKwLock:
 		return true
 	default:
@@ -540,52 +542,52 @@ func isDMLStartKeyword(stmt []sqlToken, idx int) bool {
 	}
 }
 
-func hasRowLockClause(stmt []sqlToken) bool {
+func hasRowLockClause(stmt []sqllex.Token) bool {
 	for i := range stmt {
-		if !isWord(stmt, i, "for") {
+		if !sqllex.IsWord(stmt, i, "for") {
 			continue
 		}
-		if isWord(stmt, i+1, sqlKwUpdate) || isWord(stmt, i+1, "share") {
+		if sqllex.IsWord(stmt, i+1, sqlKwUpdate) || sqllex.IsWord(stmt, i+1, "share") {
 			return true
 		}
-		if isWord(stmt, i+1, "key") && isWord(stmt, i+2, "share") {
+		if sqllex.IsWord(stmt, i+1, "key") && sqllex.IsWord(stmt, i+2, "share") {
 			return true
 		}
-		if isWord(stmt, i+1, "no") && isWord(stmt, i+2, "key") && isWord(stmt, i+3, sqlKwUpdate) {
+		if sqllex.IsWord(stmt, i+1, "no") && sqllex.IsWord(stmt, i+2, "key") && sqllex.IsWord(stmt, i+3, sqlKwUpdate) {
 			return true
 		}
 	}
 	return false
 }
 
-func hasWildcardSelectProjection(stmt []sqlToken) bool {
+func hasWildcardSelectProjection(stmt []sqllex.Token) bool {
 	for i := range stmt {
-		if stmt[i].text != "*" || i == 0 {
+		if stmt[i].Text != "*" || i == 0 {
 			continue
 		}
-		if stmt[i-1].text == "." {
+		if stmt[i-1].Text == "." {
 			return true
 		}
-		if isWord(stmt, i-1, "select") || isWord(stmt, i-1, "distinct") || stmt[i-1].text == "," {
+		if sqllex.IsWord(stmt, i-1, "select") || sqllex.IsWord(stmt, i-1, "distinct") || stmt[i-1].Text == "," {
 			return true
 		}
-		if stmt[i-1].text == ")" && isDistinctOnCloseParen(stmt, i-1) {
+		if stmt[i-1].Text == ")" && isDistinctOnCloseParen(stmt, i-1) {
 			return true
 		}
 	}
 	return false
 }
 
-func isDistinctOnCloseParen(stmt []sqlToken, closeIdx int) bool {
+func isDistinctOnCloseParen(stmt []sqllex.Token, closeIdx int) bool {
 	depth := 0
 	for j := closeIdx; j >= 0; j-- {
-		switch stmt[j].text {
+		switch stmt[j].Text {
 		case ")":
 			depth++
 		case "(":
 			depth--
 			if depth == 0 {
-				return j >= 2 && isWord(stmt, j-1, "on") && isWord(stmt, j-2, "distinct")
+				return j >= 2 && sqllex.IsWord(stmt, j-1, "on") && sqllex.IsWord(stmt, j-2, "distinct")
 			}
 		}
 	}

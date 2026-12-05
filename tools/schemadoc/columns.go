@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"strings"
+
+	"github.com/felinics/memoh/v2/tools/internal/sqllex"
 )
 
 // ColumnSchema describes a single table column.
@@ -13,11 +15,11 @@ type ColumnSchema struct {
 	Default string
 }
 
-func parseColumnDefinition(tbl *TableSchema, tokens []sqlToken) (*ColumnSchema, []*ConstraintSchema) {
-	if len(tokens) < 2 || !tokens[0].isIdent() {
+func parseColumnDefinition(tbl *TableSchema, tokens []sqllex.Token) (*ColumnSchema, []*ConstraintSchema) {
+	if len(tokens) < 2 || !tokens[0].IsIdent() {
 		return nil, nil
 	}
-	colName := strings.ToLower(tokens[0].text)
+	colName := strings.ToLower(tokens[0].Text)
 	colType, idx := parseDataType(tokens, 1, false)
 	if colType == "" {
 		return nil, nil
@@ -31,8 +33,8 @@ func parseColumnDefinition(tbl *TableSchema, tokens []sqlToken) (*ColumnSchema, 
 
 	for idx < len(tokens) {
 		explicitName := ""
-		if isWord(tokens, idx, "constraint") && idx+1 < len(tokens) && tokens[idx+1].isIdent() {
-			explicitName = strings.ToLower(tokens[idx+1].text)
+		if sqllex.IsWord(tokens, idx, "constraint") && idx+1 < len(tokens) && tokens[idx+1].IsIdent() {
+			explicitName = strings.ToLower(tokens[idx+1].Text)
 			idx += 2
 			if idx >= len(tokens) {
 				break
@@ -50,50 +52,50 @@ func applyColumnConstraintClause(
 	tbl *TableSchema,
 	col *ColumnSchema,
 	explicitName string,
-	tokens []sqlToken,
+	tokens []sqllex.Token,
 	idx int,
 ) (int, []*ConstraintSchema) {
 	if handled, nextIdx := applyColumnNullabilityOrCollate(col, tokens, idx); handled {
 		return nextIdx, nil
 	}
 	switch {
-	case isWord(tokens, idx, "primary") && isWord(tokens, idx+1, "key"):
+	case sqllex.IsWord(tokens, idx, "primary") && sqllex.IsWord(tokens, idx+1, "key"):
 		col.NotNull = true
 		name := explicitName
 		if name == "" {
 			name = tbl.Name + "_pkey"
 		}
 		return idx + 2, []*ConstraintSchema{{Name: name, Kind: ConstraintPrimaryKey, Columns: []string{col.Name}}}
-	case isWord(tokens, idx, "unique"):
+	case sqllex.IsWord(tokens, idx, "unique"):
 		return parseColumnUniqueClause(tbl, col.Name, explicitName, tokens, idx+1)
-	case isWord(tokens, idx, "default"):
+	case sqllex.IsWord(tokens, idx, "default"):
 		exprEnd := scanDefaultExprEnd(tokens, idx+1)
-		col.Default = formatTokens(tokens[idx+1 : exprEnd])
+		col.Default = sqllex.FormatTokens(tokens[idx+1 : exprEnd])
 		return exprEnd, nil
-	case isWord(tokens, idx, kwCheck) && idx+1 < len(tokens) && tokens[idx+1].text == "(":
+	case sqllex.IsWord(tokens, idx, kwCheck) && idx+1 < len(tokens) && tokens[idx+1].Text == "(":
 		return parseColumnCheckClause(tbl, col.Name, explicitName, tokens, idx)
-	case isWord(tokens, idx, "references"):
+	case sqllex.IsWord(tokens, idx, "references"):
 		fk, nextIdx := parseReferencesClause(tbl, []string{col.Name}, explicitName, tokens, idx)
 		if fk == nil {
 			return nextIdx, nil
 		}
 		return nextIdx, []*ConstraintSchema{fk}
-	case isWord(tokens, idx, "generated"):
+	case sqllex.IsWord(tokens, idx, "generated"):
 		return parseColumnGeneratedClause(col, tokens, idx+1), nil
 	default:
 		return idx + 1, nil
 	}
 }
 
-func applyColumnNullabilityOrCollate(col *ColumnSchema, tokens []sqlToken, idx int) (bool, int) {
+func applyColumnNullabilityOrCollate(col *ColumnSchema, tokens []sqllex.Token, idx int) (bool, int) {
 	switch {
-	case isWord(tokens, idx, "not") && isWord(tokens, idx+1, "null"):
+	case sqllex.IsWord(tokens, idx, "not") && sqllex.IsWord(tokens, idx+1, "null"):
 		col.NotNull = true
 		return true, idx + 2
-	case isWord(tokens, idx, "null"):
+	case sqllex.IsWord(tokens, idx, "null"):
 		col.NotNull = false
 		return true, idx + 1
-	case isWord(tokens, idx, "collate"):
+	case sqllex.IsWord(tokens, idx, "collate"):
 		return true, idx + 2
 	default:
 		return false, idx
@@ -103,15 +105,15 @@ func applyColumnNullabilityOrCollate(col *ColumnSchema, tokens []sqlToken, idx i
 func parseColumnUniqueClause(
 	tbl *TableSchema,
 	colName, explicitName string,
-	tokens []sqlToken,
+	tokens []sqllex.Token,
 	idx int,
 ) (int, []*ConstraintSchema) {
-	if isWord(tokens, idx, "nulls") {
+	if sqllex.IsWord(tokens, idx, "nulls") {
 		idx++
-		if isWord(tokens, idx, "not") {
+		if sqllex.IsWord(tokens, idx, "not") {
 			idx++
 		}
-		if isWord(tokens, idx, "distinct") {
+		if sqllex.IsWord(tokens, idx, "distinct") {
 			idx++
 		}
 	}
@@ -125,10 +127,10 @@ func parseColumnUniqueClause(
 func parseColumnCheckClause(
 	tbl *TableSchema,
 	colName, explicitName string,
-	tokens []sqlToken,
+	tokens []sqllex.Token,
 	idx int,
 ) (int, []*ConstraintSchema) {
-	closeIdx := findMatchingParen(tokens, idx+1)
+	closeIdx := sqllex.FindMatchingParen(tokens, idx+1)
 	if closeIdx < 0 {
 		return len(tokens), nil
 	}
@@ -140,25 +142,25 @@ func parseColumnCheckClause(
 		Name:      name,
 		Kind:      ConstraintCheck,
 		Columns:   []string{colName},
-		CheckExpr: formatTokens(tokens[idx+2 : closeIdx]),
+		CheckExpr: sqllex.FormatTokens(tokens[idx+2 : closeIdx]),
 	}
 	return closeIdx + 1, []*ConstraintSchema{cs}
 }
 
-func parseColumnGeneratedClause(col *ColumnSchema, tokens []sqlToken, idx int) int {
-	if isWord(tokens, idx, "always") {
+func parseColumnGeneratedClause(col *ColumnSchema, tokens []sqllex.Token, idx int) int {
+	if sqllex.IsWord(tokens, idx, "always") {
 		idx++
-	} else if isWord(tokens, idx, "by") && isWord(tokens, idx+1, "default") {
+	} else if sqllex.IsWord(tokens, idx, "by") && sqllex.IsWord(tokens, idx+1, "default") {
 		idx += 2
 	}
-	if !isWord(tokens, idx, "as") {
+	if !sqllex.IsWord(tokens, idx, "as") {
 		return idx
 	}
 	idx++
-	if isWord(tokens, idx, "identity") {
+	if sqllex.IsWord(tokens, idx, "identity") {
 		idx++
-		if idx < len(tokens) && tokens[idx].text == "(" {
-			if closeIdx := findMatchingParen(tokens, idx); closeIdx > idx {
+		if idx < len(tokens) && tokens[idx].Text == "(" {
+			if closeIdx := sqllex.FindMatchingParen(tokens, idx); closeIdx > idx {
 				idx = closeIdx + 1
 			}
 		}
@@ -167,11 +169,11 @@ func parseColumnGeneratedClause(col *ColumnSchema, tokens []sqlToken, idx int) i
 		}
 		return idx
 	}
-	if idx < len(tokens) && tokens[idx].text == "(" {
-		if closeIdx := findMatchingParen(tokens, idx); closeIdx > idx {
-			col.Default = "GENERATED (" + formatTokens(tokens[idx+1:closeIdx]) + ")"
+	if idx < len(tokens) && tokens[idx].Text == "(" {
+		if closeIdx := sqllex.FindMatchingParen(tokens, idx); closeIdx > idx {
+			col.Default = "GENERATED (" + sqllex.FormatTokens(tokens[idx+1:closeIdx]) + ")"
 			idx = closeIdx + 1
-			if isWord(tokens, idx, "stored") {
+			if sqllex.IsWord(tokens, idx, "stored") {
 				idx++
 			}
 		}
@@ -179,7 +181,7 @@ func parseColumnGeneratedClause(col *ColumnSchema, tokens []sqlToken, idx int) i
 	return idx
 }
 
-func parseDataType(tokens []sqlToken, start int, stopOnUsing bool) (string, int) {
+func parseDataType(tokens []sqllex.Token, start int, stopOnUsing bool) (string, int) {
 	i := start
 	base, nextIdx, ok := parseBaseDataType(tokens, i, stopOnUsing)
 	if !ok {
@@ -189,9 +191,9 @@ func parseDataType(tokens []sqlToken, start int, stopOnUsing bool) (string, int)
 
 	// Optional array brackets: [] or [N]
 	var suffix strings.Builder
-	for i+1 < len(tokens) && tokens[i].text == "[" {
+	for i+1 < len(tokens) && tokens[i].Text == "[" {
 		j := i + 1
-		for j < len(tokens) && tokens[j].text != "]" {
+		for j < len(tokens) && tokens[j].Text != "]" {
 			j++
 		}
 		if j >= len(tokens) {
@@ -204,50 +206,50 @@ func parseDataType(tokens []sqlToken, start int, stopOnUsing bool) (string, int)
 	return base + suffix.String(), i
 }
 
-func parseBaseDataType(tokens []sqlToken, i int, stopOnUsing bool) (string, int, bool) {
+func parseBaseDataType(tokens []sqllex.Token, i int, stopOnUsing bool) (string, int, bool) {
 	switch {
-	case isWord(tokens, i, "double") && isWord(tokens, i+1, "precision"):
+	case sqllex.IsWord(tokens, i, "double") && sqllex.IsWord(tokens, i+1, "precision"):
 		return "DOUBLE PRECISION", i + 2, true
-	case isWord(tokens, i, "character") && isWord(tokens, i+1, "varying"):
+	case sqllex.IsWord(tokens, i, "character") && sqllex.IsWord(tokens, i+1, "varying"):
 		return "VARCHAR", i + 2, true
-	case isWord(tokens, i, "bit") && isWord(tokens, i+1, "varying"):
+	case sqllex.IsWord(tokens, i, "bit") && sqllex.IsWord(tokens, i+1, "varying"):
 		return "VARBIT", i + 2, true
-	case isWord(tokens, i, "timestamp") || isWord(tokens, i, "time"):
+	case sqllex.IsWord(tokens, i, "timestamp") || sqllex.IsWord(tokens, i, "time"):
 		return parseTemporalDataType(tokens, i), parseTemporalDataTypeEnd(tokens, i), true
 	default:
 		return parseNamedDataType(tokens, i, stopOnUsing)
 	}
 }
 
-func parseNamedDataType(tokens []sqlToken, i int, stopOnUsing bool) (string, int, bool) {
-	if i >= len(tokens) || !tokens[i].isIdent() || isColumnModifierKeyword(tokens, i, stopOnUsing) {
+func parseNamedDataType(tokens []sqllex.Token, i int, stopOnUsing bool) (string, int, bool) {
+	if i >= len(tokens) || !tokens[i].IsIdent() || isColumnModifierKeyword(tokens, i, stopOnUsing) {
 		return "", i, false
 	}
-	typeName := strings.ToUpper(tokens[i].text)
+	typeName := strings.ToUpper(tokens[i].Text)
 	i++
-	if i+1 < len(tokens) && tokens[i].text == "." && tokens[i+1].isIdent() {
-		typeName = strings.ToLower(typeName) + "." + strings.ToUpper(tokens[i+1].text)
+	if i+1 < len(tokens) && tokens[i].Text == "." && tokens[i+1].IsIdent() {
+		typeName = strings.ToLower(typeName) + "." + strings.ToUpper(tokens[i+1].Text)
 		i += 2
 	}
-	if i < len(tokens) && tokens[i].text == "(" {
-		if closeIdx := findMatchingParen(tokens, i); closeIdx > i {
-			typeName += "(" + formatTokens(tokens[i+1:closeIdx]) + ")"
+	if i < len(tokens) && tokens[i].Text == "(" {
+		if closeIdx := sqllex.FindMatchingParen(tokens, i); closeIdx > i {
+			typeName += "(" + sqllex.FormatTokens(tokens[i+1:closeIdx]) + ")"
 			i = closeIdx + 1
 		}
 	}
 	return typeName, i, true
 }
 
-func parseTemporalDataType(tokens []sqlToken, i int) string {
-	base := strings.ToUpper(tokens[i].text)
+func parseTemporalDataType(tokens []sqllex.Token, i int) string {
+	base := strings.ToUpper(tokens[i].Text)
 	i++
-	if i < len(tokens) && tokens[i].text == "(" {
-		if closeIdx := findMatchingParen(tokens, i); closeIdx > i {
-			base += "(" + formatTokens(tokens[i+1:closeIdx]) + ")"
+	if i < len(tokens) && tokens[i].Text == "(" {
+		if closeIdx := sqllex.FindMatchingParen(tokens, i); closeIdx > i {
+			base += "(" + sqllex.FormatTokens(tokens[i+1:closeIdx]) + ")"
 			i = closeIdx + 1
 		}
 	}
-	if isWord(tokens, i, "with") && isWord(tokens, i+1, "time") && isWord(tokens, i+2, "zone") {
+	if sqllex.IsWord(tokens, i, "with") && sqllex.IsWord(tokens, i+1, "time") && sqllex.IsWord(tokens, i+2, "zone") {
 		if strings.HasPrefix(base, "TIMESTAMP") && !strings.Contains(base, "(") {
 			return "TIMESTAMPTZ"
 		}
@@ -256,28 +258,28 @@ func parseTemporalDataType(tokens []sqlToken, i int) string {
 	return base
 }
 
-func parseTemporalDataTypeEnd(tokens []sqlToken, i int) int {
+func parseTemporalDataTypeEnd(tokens []sqllex.Token, i int) int {
 	i++
-	if i < len(tokens) && tokens[i].text == "(" {
-		if closeIdx := findMatchingParen(tokens, i); closeIdx > i {
+	if i < len(tokens) && tokens[i].Text == "(" {
+		if closeIdx := sqllex.FindMatchingParen(tokens, i); closeIdx > i {
 			i = closeIdx + 1
 		}
 	}
-	if (isWord(tokens, i, "with") || isWord(tokens, i, "without")) &&
-		isWord(tokens, i+1, "time") && isWord(tokens, i+2, "zone") {
+	if (sqllex.IsWord(tokens, i, "with") || sqllex.IsWord(tokens, i, "without")) &&
+		sqllex.IsWord(tokens, i+1, "time") && sqllex.IsWord(tokens, i+2, "zone") {
 		i += 3
 	}
 	return i
 }
 
-func isColumnModifierKeyword(tokens []sqlToken, idx int, stopOnUsing bool) bool {
-	if idx >= len(tokens) || tokens[idx].kind != tokWord {
+func isColumnModifierKeyword(tokens []sqllex.Token, idx int, stopOnUsing bool) bool {
+	if idx >= len(tokens) || tokens[idx].Kind != sqllex.KindWord {
 		return false
 	}
-	if isWord(tokens, idx, "not") && isWord(tokens, idx+1, "null") {
+	if sqllex.IsWord(tokens, idx, "not") && sqllex.IsWord(tokens, idx+1, "null") {
 		return true
 	}
-	switch strings.ToLower(tokens[idx].text) {
+	switch strings.ToLower(tokens[idx].Text) {
 	case "null", "primary", "unique", "default", kwCheck, "references", "constraint", "generated", "collate":
 		return true
 	case "using":
@@ -286,17 +288,17 @@ func isColumnModifierKeyword(tokens []sqlToken, idx int, stopOnUsing bool) bool 
 	return false
 }
 
-func scanDefaultExprEnd(tokens []sqlToken, start int) int {
+func scanDefaultExprEnd(tokens []sqllex.Token, start int) int {
 	if start >= len(tokens) {
 		return start
 	}
 	// Special case: DEFAULT NULL
-	if isWord(tokens, start, "null") {
+	if sqllex.IsWord(tokens, start, "null") {
 		return start + 1
 	}
 	depth := 0
 	for i := start; i < len(tokens); i++ {
-		switch tokens[i].text {
+		switch tokens[i].Text {
 		case "(", "[":
 			depth++
 			continue

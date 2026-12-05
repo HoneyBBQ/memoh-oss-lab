@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/felinics/memoh/v2/tools/internal/sqllex"
 )
 
 var (
@@ -24,6 +26,8 @@ var (
 	reMigrationFile    = regexp.MustCompile(`^20[2-9]\d(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{6}_[a-z0-9_]+\.sql$`)
 
 	forbiddenCloudCrossDomainPrefixes = []string{"iam_", "notif_", "wh_"}
+	migrationLexOpts                  = sqllex.Options{DollarMode: sqllex.DollarQuoteUnwrap, RedactStringLiteral: true}
+	queryLexOpts                      = sqllex.Options{DollarMode: sqllex.DollarQuoteOpaque, RedactStringLiteral: true}
 )
 
 type tenantTableState struct {
@@ -124,7 +128,7 @@ func lintMigrationUpSection(
 	content, displayPath, expectedSchema string,
 	rlsTables map[string]*tenantTableState,
 ) []Violation {
-	upSection, hasUp := extractGooseUpSection(content)
+	upSection, hasUp := sqllex.ExtractGooseUpSection(content)
 	if !hasUp {
 		return []Violation{{
 			Check:   checkMigrationTimeouts,
@@ -133,7 +137,7 @@ func lintMigrationUpSection(
 		}}
 	}
 	var violations []Violation
-	upNoComments := stripSQLComments(upSection)
+	upNoComments := sqllex.StripComments(upSection)
 	if !reLockTimeout.MatchString(upNoComments) {
 		violations = append(violations, Violation{
 			Check:   checkMigrationTimeouts,
@@ -185,31 +189,6 @@ func verifyTenantForceRLS(groupOrder []string, rlsByGroup map[string]map[string]
 	return violations
 }
 
-func extractGooseUpSection(content string) (string, bool) {
-	lines := strings.Split(content, "\n")
-	upStart := -1
-	upEnd := len(lines)
-
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if after, ok := strings.CutPrefix(trimmed, "--"); ok {
-			directive := strings.ToLower(strings.TrimSpace(after))
-			if directive == "+goose up" || strings.HasPrefix(directive, "+goose up ") {
-				upStart = i + 1
-				continue
-			}
-			if upStart >= 0 && (directive == "+goose down" || strings.HasPrefix(directive, "+goose down ")) {
-				upEnd = i
-				break
-			}
-		}
-	}
-	if upStart < 0 {
-		return "", false
-	}
-	return strings.Join(lines[upStart:upEnd], "\n"), true
-}
-
 func hasGooseNoTransaction(content string) bool {
 	for line := range strings.SplitSeq(content, "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -228,8 +207,8 @@ func hasGooseNoTransaction(content string) bool {
 
 func checkConcurrentIndexIdempotency(fullContent, upSQL, displayPath string) []Violation {
 	noTx := hasGooseNoTransaction(fullContent)
-	tokens := tokenizeSQL(upSQL, false)
-	stmts := splitTokensOnSemicolon(tokens)
+	tokens := sqllex.Tokenize(upSQL, migrationLexOpts)
+	stmts := sqllex.SplitTokensOnSemicolon(tokens)
 
 	droppedConcurrently := make(map[string]bool)
 	var violations []Violation
@@ -249,19 +228,19 @@ func checkConcurrentIndexIdempotency(fullContent, upSQL, displayPath string) []V
 	return violations
 }
 
-func recordDroppedConcurrentIndexes(stmt []sqlToken, dropped map[string]bool) bool {
-	if !isWord(stmt, 0, "drop") || !isWord(stmt, 1, "index") || !isWord(stmt, 2, "concurrently") ||
-		!isWord(stmt, 3, "if") || !isWord(stmt, 4, "exists") {
+func recordDroppedConcurrentIndexes(stmt []sqllex.Token, dropped map[string]bool) bool {
+	if !sqllex.IsWord(stmt, 0, "drop") || !sqllex.IsWord(stmt, 1, "index") || !sqllex.IsWord(stmt, 2, "concurrently") ||
+		!sqllex.IsWord(stmt, 3, "if") || !sqllex.IsWord(stmt, 4, "exists") {
 		return false
 	}
 	for k := 5; k < len(stmt); {
-		ref, nextIdx, ok := readTableRef(stmt, k)
+		ref, nextIdx, ok := sqllex.ReadTableRef(stmt, k)
 		if !ok {
 			break
 		}
-		dropped[ref.canonical()] = true
-		dropped[ref.table] = true
-		if nextIdx >= len(stmt) || stmt[nextIdx].text != "," {
+		dropped[ref.Canonical()] = true
+		dropped[ref.Table] = true
+		if nextIdx >= len(stmt) || stmt[nextIdx].Text != "," {
 			break
 		}
 		k = nextIdx + 1
@@ -270,33 +249,33 @@ func recordDroppedConcurrentIndexes(stmt []sqlToken, dropped map[string]bool) bo
 }
 
 func checkCreateConcurrentIndexStmt(
-	stmt []sqlToken,
+	stmt []sqllex.Token,
 	noTx bool,
 	displayPath string,
 	droppedConcurrently map[string]bool,
 ) (Violation, bool) {
 	k := 0
-	if !isWord(stmt, k, "create") {
+	if !sqllex.IsWord(stmt, k, "create") {
 		return Violation{}, false
 	}
 	k++
 	uniquePrefix := ""
-	if isWord(stmt, k, "unique") {
+	if sqllex.IsWord(stmt, k, "unique") {
 		uniquePrefix = "UNIQUE "
 		k++
 	}
-	if !isWord(stmt, k, "index") || !isWord(stmt, k+1, "concurrently") {
+	if !sqllex.IsWord(stmt, k, "index") || !sqllex.IsWord(stmt, k+1, "concurrently") {
 		return Violation{}, false
 	}
 	k += 2
-	hasIfNotExists := isWord(stmt, k, "if") && isWord(stmt, k+1, "not") && isWord(stmt, k+2, "exists")
+	hasIfNotExists := sqllex.IsWord(stmt, k, "if") && sqllex.IsWord(stmt, k+1, "not") && sqllex.IsWord(stmt, k+2, "exists")
 	if hasIfNotExists {
 		k += 3
 	}
-	idxRef, _, hasName := readTableRef(stmt, k)
+	idxRef, _, hasName := sqllex.ReadTableRef(stmt, k)
 	idxLabel := "<unnamed>"
 	if hasName {
-		idxLabel = idxRef.canonical()
+		idxLabel = idxRef.Canonical()
 	}
 	if !noTx {
 		return Violation{
@@ -305,7 +284,7 @@ func checkCreateConcurrentIndexStmt(
 			Message: fmt.Sprintf("CREATE %sINDEX CONCURRENTLY %q requires \"-- +goose NO TRANSACTION\"", uniquePrefix, idxLabel),
 		}, true
 	}
-	if !hasIfNotExists && (!hasName || (!droppedConcurrently[idxRef.canonical()] && !droppedConcurrently[idxRef.table])) {
+	if !hasIfNotExists && (!hasName || (!droppedConcurrently[idxRef.Canonical()] && !droppedConcurrently[idxRef.Table])) {
 		return Violation{
 			Check: "check6_concurrent_index_idempotency",
 			File:  displayPath,
@@ -319,8 +298,8 @@ func checkCreateConcurrentIndexStmt(
 }
 
 func collectMigrationRLSState(upSQL, displayPath string, tables map[string]*tenantTableState) {
-	tokens := tokenizeSQL(upSQL, false)
-	stmts := splitTokensOnSemicolon(tokens)
+	tokens := sqllex.Tokenize(upSQL, migrationLexOpts)
+	stmts := sqllex.SplitTokensOnSemicolon(tokens)
 
 	for _, stmt := range stmts {
 		for _, sub := range topLevelSubStatements(stmt) {
@@ -331,7 +310,7 @@ func collectMigrationRLSState(upSQL, displayPath string, tables map[string]*tena
 				continue
 			}
 			if ref, tailTokens, ok := parseAlterTableTokenSlice(sub); ok {
-				tableName := ref.canonical()
+				tableName := ref.Canonical()
 				if alterTableAddsTeamIDUUID(tailTokens) && !isExemptFromTenantRLS(tableName) {
 					markTenantTable(tables, tableName, displayPath)
 				}
@@ -353,32 +332,32 @@ func markTenantTable(tables map[string]*tenantTableState, tableName, displayPath
 	st.hasTeamID = true
 }
 
-func alterTableAddsTeamIDUUID(tail []sqlToken) bool {
+func alterTableAddsTeamIDUUID(tail []sqllex.Token) bool {
 	for i := range tail {
-		if !isWord(tail, i, "add") {
+		if !sqllex.IsWord(tail, i, "add") {
 			continue
 		}
 		k := i + 1
-		if isWord(tail, k, "column") {
+		if sqllex.IsWord(tail, k, "column") {
 			k++
 		}
-		if isWord(tail, k, "if") && isWord(tail, k+1, "not") && isWord(tail, k+2, "exists") {
+		if sqllex.IsWord(tail, k, "if") && sqllex.IsWord(tail, k+1, "not") && sqllex.IsWord(tail, k+2, "exists") {
 			k += 3
 		}
-		if k+1 < len(tail) && tail[k].isIdent() && strings.EqualFold(tail[k].text, "team_id") && isWord(tail, k+1, "uuid") {
+		if k+1 < len(tail) && tail[k].IsIdent() && strings.EqualFold(tail[k].Text, "team_id") && sqllex.IsWord(tail, k+1, "uuid") {
 			return true
 		}
 	}
 	return false
 }
 
-func joinTokenTexts(tokens []sqlToken) string {
+func joinTokenTexts(tokens []sqllex.Token) string {
 	var sb strings.Builder
 	for k, tok := range tokens {
 		if k > 0 {
 			sb.WriteByte(' ')
 		}
-		sb.WriteString(tok.text)
+		sb.WriteString(tok.Text)
 	}
 	return sb.String()
 }
@@ -408,11 +387,11 @@ func applyAlterTableRLSFlags(tables map[string]*tenantTableState, tableName, tai
 	}
 }
 
-func topLevelSubStatements(stmt []sqlToken) [][]sqlToken {
-	var subs [][]sqlToken
+func topLevelSubStatements(stmt []sqllex.Token) [][]sqllex.Token {
+	var subs [][]sqllex.Token
 	depth := 0
 	for i := range stmt {
-		switch stmt[i].text {
+		switch stmt[i].Text {
 		case "(":
 			depth++
 			continue
@@ -438,34 +417,34 @@ func isExemptFromTenantRLS(tableName string) bool {
 		strings.HasPrefix(base, "river_")
 }
 
-func parseCreateTableColumns(stmt []sqlToken) (string, string, bool) {
+func parseCreateTableColumns(stmt []sqllex.Token) (string, string, bool) {
 	i := 0
-	if !isWord(stmt, i, "create") {
+	if !sqllex.IsWord(stmt, i, "create") {
 		return "", "", false
 	}
 	i++
-	if isWord(stmt, i, "temp") || isWord(stmt, i, "temporary") {
+	if sqllex.IsWord(stmt, i, "temp") || sqllex.IsWord(stmt, i, "temporary") {
 		return "", "", false
 	}
-	if isWord(stmt, i, "unlogged") {
+	if sqllex.IsWord(stmt, i, "unlogged") {
 		i++
 	}
-	if !isWord(stmt, i, "table") {
+	if !sqllex.IsWord(stmt, i, "table") {
 		return "", "", false
 	}
 	i++
-	if isWord(stmt, i, "if") && isWord(stmt, i+1, "not") && isWord(stmt, i+2, "exists") {
+	if sqllex.IsWord(stmt, i, "if") && sqllex.IsWord(stmt, i+1, "not") && sqllex.IsWord(stmt, i+2, "exists") {
 		i += 3
 	}
-	ref, nextIdx, hasRef := readTableRef(stmt, i)
+	ref, nextIdx, hasRef := sqllex.ReadTableRef(stmt, i)
 	if !hasRef {
 		return "", "", false
 	}
 	i = nextIdx
-	if i >= len(stmt) || stmt[i].text != "(" {
+	if i >= len(stmt) || stmt[i].Text != "(" {
 		return "", "", false
 	}
-	endParen := findMatchingParen(stmt, i)
+	endParen := sqllex.FindMatchingParen(stmt, i)
 	if endParen <= i {
 		return "", "", false
 	}
@@ -474,15 +453,15 @@ func parseCreateTableColumns(stmt []sqlToken) (string, string, bool) {
 		if k > i+1 {
 			sb.WriteByte(' ')
 		}
-		sb.WriteString(stmt[k].text)
+		sb.WriteString(stmt[k].Text)
 	}
-	return ref.canonical(), sb.String(), true
+	return ref.Canonical(), sb.String(), true
 }
 
 func checkAuditGrants(sqlText, displayPath string) []Violation {
 	// Strip comments and single-quoted string literals, while flattening $$ markers into spaces so
 	// GRANT statements inside DO $$ ... $$ blocks are inspected accurately.
-	sanitized := sanitizeSQLKeepDollarBodies(sqlText)
+	sanitized := sqllex.SanitizeKeepDollarBodies(sqlText)
 	matches := reGrantStmt.FindAllStringSubmatch(sanitized, -1)
 
 	violations := make([]Violation, 0, len(matches))
@@ -519,7 +498,7 @@ func checkSingleAuditGrant(privs, onClause, displayPath string) []Violation {
 	}
 	var violations []Violation
 	for rawTarget := range strings.SplitSeq(onClause, ",") {
-		target := normalizeIdentifierRef(rawTarget)
+		target := sqllex.NormalizeIdentifierRef(rawTarget)
 		base := target
 		if _, after, hasDot := strings.Cut(target, "."); hasDot {
 			base = after
@@ -548,8 +527,8 @@ func checkKernelTableOwnership(sqlText, migrationBaseName, displayPath string) [
 		return nil
 	}
 
-	tokens := tokenizeSQL(sanitizeSQLKeepDollarBodies(sqlText), false)
-	stmts := splitTokensOnSemicolon(tokens)
+	tokens := sqllex.Tokenize(sqllex.SanitizeKeepDollarBodies(sqlText), migrationLexOpts)
+	stmts := sqllex.SplitTokensOnSemicolon(tokens)
 
 	var violations []Violation
 	for _, stmt := range stmts {
@@ -563,63 +542,63 @@ func checkKernelTableOwnership(sqlText, migrationBaseName, displayPath string) [
 	return violations
 }
 
-func checkKernelOwnershipAtToken(stmt []sqlToken, i int, migrationBaseName, displayPath string) []Violation {
+func checkKernelOwnershipAtToken(stmt []sqllex.Token, i int, migrationBaseName, displayPath string) []Violation {
 	switch {
-	case isWord(stmt, i, "alter") && isWord(stmt, i+1, "table"):
+	case sqllex.IsWord(stmt, i, "alter") && sqllex.IsWord(stmt, i+1, "table"):
 		k := skipOptionalIfExistsOnly(stmt, i+2)
-		if ref, _, ok := readTableRef(stmt, k); ok && isForbiddenKernelTable(migrationBaseName, ref.table) {
+		if ref, _, ok := sqllex.ReadTableRef(stmt, k); ok && isForbiddenKernelTable(migrationBaseName, ref.Table) {
 			return []Violation{{
 				Check:   checkCodeKernelOwnership,
 				File:    displayPath,
-				Message: fmt.Sprintf("migration %q must not ALTER kernel table %q outside *_sys_core.sql", migrationBaseName, ref.canonical()),
+				Message: fmt.Sprintf("migration %q must not ALTER kernel table %q outside *_sys_core.sql", migrationBaseName, ref.Canonical()),
 			}}
 		}
-	case isWord(stmt, i, "create") && isWord(stmt, i+1, "policy"):
+	case sqllex.IsWord(stmt, i, "create") && sqllex.IsWord(stmt, i+1, "policy"):
 		if v, ok := checkPolicyKernelOwnership(stmt, i+2, "CREATE POLICY", migrationBaseName, displayPath); ok {
 			return []Violation{v}
 		}
-	case isWord(stmt, i, "drop") && isWord(stmt, i+1, "policy"):
+	case sqllex.IsWord(stmt, i, "drop") && sqllex.IsWord(stmt, i+1, "policy"):
 		k := skipOptionalIfExistsOnly(stmt, i+2)
 		if v, ok := checkPolicyKernelOwnership(stmt, k, "DROP POLICY", migrationBaseName, displayPath); ok {
 			return []Violation{v}
 		}
-	case isWord(stmt, i, "grant") || isWord(stmt, i, "revoke"):
+	case sqllex.IsWord(stmt, i, "grant") || sqllex.IsWord(stmt, i, "revoke"):
 		return checkGrantRevokeKernelOwnership(stmt, i, migrationBaseName, displayPath)
 	}
 	return nil
 }
 
-func skipOptionalIfExistsOnly(stmt []sqlToken, k int) int {
-	if isWord(stmt, k, "if") && isWord(stmt, k+1, "exists") {
+func skipOptionalIfExistsOnly(stmt []sqllex.Token, k int) int {
+	if sqllex.IsWord(stmt, k, "if") && sqllex.IsWord(stmt, k+1, "exists") {
 		k += 2
 	}
-	if isWord(stmt, k, "only") {
+	if sqllex.IsWord(stmt, k, "only") {
 		k++
 	}
 	return k
 }
 
 func checkPolicyKernelOwnership(
-	stmt []sqlToken,
+	stmt []sqllex.Token,
 	k int,
 	action, migrationBaseName, displayPath string,
 ) (Violation, bool) {
-	if k >= len(stmt) || !stmt[k].isIdent() || !isWord(stmt, k+1, "on") {
+	if k >= len(stmt) || !stmt[k].IsIdent() || !sqllex.IsWord(stmt, k+1, "on") {
 		return Violation{}, false
 	}
-	ref, _, ok := readTableRef(stmt, k+2)
-	if !ok || !isForbiddenKernelTable(migrationBaseName, ref.table) {
+	ref, _, ok := sqllex.ReadTableRef(stmt, k+2)
+	if !ok || !isForbiddenKernelTable(migrationBaseName, ref.Table) {
 		return Violation{}, false
 	}
 	return Violation{
 		Check:   checkCodeKernelOwnership,
 		File:    displayPath,
-		Message: fmt.Sprintf("migration %q must not %s on kernel table %q outside *_sys_core.sql", migrationBaseName, action, ref.canonical()),
+		Message: fmt.Sprintf("migration %q must not %s on kernel table %q outside *_sys_core.sql", migrationBaseName, action, ref.Canonical()),
 	}, true
 }
 
-func checkGrantRevokeKernelOwnership(stmt []sqlToken, i int, migrationBaseName, displayPath string) []Violation {
-	op := strings.ToUpper(stmt[i].text)
+func checkGrantRevokeKernelOwnership(stmt []sqllex.Token, i int, migrationBaseName, displayPath string) []Violation {
+	op := strings.ToUpper(stmt[i].Text)
 	var violations []Violation
 	if op == "GRANT" {
 		if badPriv, ok := findGrantAllTablesMutationPriv(stmt, i); ok {
@@ -634,55 +613,55 @@ func checkGrantRevokeKernelOwnership(stmt []sqlToken, i int, migrationBaseName, 
 		}
 	}
 	for _, ref := range extractGrantOrRevokeTargets(stmt, i) {
-		if isForbiddenKernelTable(migrationBaseName, ref.table) {
+		if isForbiddenKernelTable(migrationBaseName, ref.Table) {
 			violations = append(violations, Violation{
 				Check:   checkCodeKernelOwnership,
 				File:    displayPath,
-				Message: fmt.Sprintf("migration %q must not %s privileges on kernel table %q outside *_sys_core.sql", migrationBaseName, op, ref.canonical()),
+				Message: fmt.Sprintf("migration %q must not %s privileges on kernel table %q outside *_sys_core.sql", migrationBaseName, op, ref.Canonical()),
 			})
 		}
 	}
 	return violations
 }
 
-func findGrantAllTablesMutationPriv(stmt []sqlToken, startIdx int) (string, bool) {
+func findGrantAllTablesMutationPriv(stmt []sqllex.Token, startIdx int) (string, bool) {
 	k := startIdx + 1
 	badPriv := ""
 	for k < len(stmt) {
-		if stmt[k].text == "(" {
-			endParen := findMatchingParen(stmt, k)
+		if stmt[k].Text == "(" {
+			endParen := sqllex.FindMatchingParen(stmt, k)
 			if endParen < 0 {
 				return "", false
 			}
 			k = endParen + 1
 			continue
 		}
-		if isWord(stmt, k, "on") {
+		if sqllex.IsWord(stmt, k, "on") {
 			k++
 			break
 		}
-		if isWord(stmt, k, "to") || isWord(stmt, k, "from") {
+		if sqllex.IsWord(stmt, k, "to") || sqllex.IsWord(stmt, k, "from") {
 			return "", false
 		}
 		if badPriv == "" && isForbiddenMutationPrivWord(stmt[k]) {
-			badPriv = strings.ToUpper(stmt[k].text)
+			badPriv = strings.ToUpper(stmt[k].Text)
 		}
 		k++
 	}
 	if badPriv == "" {
 		return "", false
 	}
-	if isWord(stmt, k, "all") && isWord(stmt, k+1, "tables") && isWord(stmt, k+2, "in") && isWord(stmt, k+3, "schema") {
+	if sqllex.IsWord(stmt, k, "all") && sqllex.IsWord(stmt, k+1, "tables") && sqllex.IsWord(stmt, k+2, "in") && sqllex.IsWord(stmt, k+3, "schema") {
 		return badPriv, true
 	}
 	return "", false
 }
 
-func isForbiddenMutationPrivWord(tok sqlToken) bool {
-	if tok.kind != tokWord {
+func isForbiddenMutationPrivWord(tok sqllex.Token) bool {
+	if tok.Kind != sqllex.KindWord {
 		return false
 	}
-	switch strings.ToLower(tok.text) {
+	switch strings.ToLower(tok.Text) {
 	case sqlKwUpdate, "delete", sqlKwTruncate, "all":
 		return true
 	default:
@@ -690,15 +669,15 @@ func isForbiddenMutationPrivWord(tok sqlToken) bool {
 	}
 }
 
-func isSQLStmtStart(stmt []sqlToken, idx int) bool {
+func isSQLStmtStart(stmt []sqllex.Token, idx int) bool {
 	if idx == 0 {
 		return true
 	}
 	prev := stmt[idx-1]
-	if prev.kind != tokWord {
+	if prev.Kind != sqllex.KindWord {
 		return false
 	}
-	switch strings.ToLower(prev.text) {
+	switch strings.ToLower(prev.Text) {
 	case "begin", "then", "else", "loop":
 		return true
 	default:
@@ -713,19 +692,19 @@ func isForbiddenKernelTable(migrationBaseName, table string) bool {
 	return strings.HasPrefix(table, "sys_")
 }
 
-func extractGrantOrRevokeTargets(stmt []sqlToken, startIdx int) []tableRef {
+func extractGrantOrRevokeTargets(stmt []sqllex.Token, startIdx int) []sqllex.TableRef {
 	k, ok := findGrantTargetListStart(stmt, startIdx)
 	if !ok {
 		return nil
 	}
-	var refs []tableRef
+	var refs []sqllex.TableRef
 	for k < len(stmt) {
-		ref, nextIdx, hasRef := readTableRef(stmt, k)
+		ref, nextIdx, hasRef := sqllex.ReadTableRef(stmt, k)
 		if !hasRef {
 			break
 		}
 		refs = append(refs, ref)
-		if nextIdx >= len(stmt) || stmt[nextIdx].text != "," {
+		if nextIdx >= len(stmt) || stmt[nextIdx].Text != "," {
 			break
 		}
 		k = nextIdx + 1
@@ -733,22 +712,22 @@ func extractGrantOrRevokeTargets(stmt []sqlToken, startIdx int) []tableRef {
 	return refs
 }
 
-func findGrantTargetListStart(stmt []sqlToken, startIdx int) (int, bool) {
+func findGrantTargetListStart(stmt []sqllex.Token, startIdx int) (int, bool) {
 	k := startIdx + 1
 	for k < len(stmt) {
-		if stmt[k].text == "(" {
-			endParen := findMatchingParen(stmt, k)
+		if stmt[k].Text == "(" {
+			endParen := sqllex.FindMatchingParen(stmt, k)
 			if endParen < 0 {
 				return 0, false
 			}
 			k = endParen + 1
 			continue
 		}
-		if isWord(stmt, k, "on") {
+		if sqllex.IsWord(stmt, k, "on") {
 			k++
 			break
 		}
-		if isWord(stmt, k, "to") || isWord(stmt, k, "from") {
+		if sqllex.IsWord(stmt, k, "to") || sqllex.IsWord(stmt, k, "from") {
 			return 0, false
 		}
 		k++
@@ -757,11 +736,11 @@ func findGrantTargetListStart(stmt []sqlToken, startIdx int) (int, bool) {
 		return 0, false
 	}
 	for _, nonTable := range []string{"schema", "sequence", "all", "function", "procedure", "database", "role", "domain", "type", "foreign", "tablespace", "large"} {
-		if isWord(stmt, k, nonTable) {
+		if sqllex.IsWord(stmt, k, nonTable) {
 			return 0, false
 		}
 	}
-	if isWord(stmt, k, "table") {
+	if sqllex.IsWord(stmt, k, "table") {
 		k++
 	}
 	return k, true
@@ -773,25 +752,25 @@ func checkCrossDomainSQLReferences(sqlText, displayPath, expectedSchema string, 
 	}
 
 	prefixes := cloudForbiddenPrefixes(cfg)
-	tokens := tokenizeSQL(sqlText, false)
+	tokens := sqllex.Tokenize(sqlText, migrationLexOpts)
 	var violations []Violation
 	for i := 0; i < len(tokens); i++ {
-		if i > 0 && tokens[i-1].text == "." {
+		if i > 0 && tokens[i-1].Text == "." {
 			continue
 		}
-		ref, nextIdx, ok := readTableRef(tokens, i)
+		ref, nextIdx, ok := sqllex.ReadTableRef(tokens, i)
 		if !ok {
 			continue
 		}
-		if !hasForbiddenCloudCrossDomainPrefix(ref.table, prefixes) {
+		if !hasForbiddenCloudCrossDomainPrefix(ref.Table, prefixes) {
 			i = nextIdx - 1
 			continue
 		}
-		if ref.schema == schemaPublic || (ref.schema == "" && isCrossDomainSQLTableContext(tokens, i)) {
+		if ref.Schema == schemaPublic || (ref.Schema == "" && isCrossDomainSQLTableContext(tokens, i)) {
 			violations = append(violations, Violation{
 				Check:   "check8_cross_domain_sql_reference",
 				File:    displayPath,
-				Message: fmt.Sprintf("cloud migration must not reference OSS table %q", ref.canonical()),
+				Message: fmt.Sprintf("cloud migration must not reference OSS table %q", ref.Canonical()),
 			})
 		}
 		i = nextIdx - 1
@@ -827,28 +806,28 @@ func hasForbiddenCloudCrossDomainPrefix(table string, prefixes []string) bool {
 	return false
 }
 
-func isCrossDomainSQLTableContext(tokens []sqlToken, idx int) bool {
+func isCrossDomainSQLTableContext(tokens []sqllex.Token, idx int) bool {
 	if idx <= 0 {
 		return false
 	}
 	prev := tokens[idx-1]
-	if isWord(tokens, idx-1, "only") {
+	if sqllex.IsWord(tokens, idx-1, "only") {
 		if idx < 2 {
 			return false
 		}
 		idx--
 		prev = tokens[idx-1]
 	}
-	if prev.kind != tokWord {
+	if prev.Kind != sqllex.KindWord {
 		return false
 	}
-	switch strings.ToLower(prev.text) {
+	switch strings.ToLower(prev.Text) {
 	case "from":
-		return idx < 2 || !isWord(tokens, idx-2, "distinct")
+		return idx < 2 || !sqllex.IsWord(tokens, idx-2, "distinct")
 	case "join", sqlKwUpdate, "references", "table", sqlKwTruncate, sqlKwLock, sqlKwUsing, "on":
 		return true
 	case sqlKwInto:
-		return idx >= 2 && (isWord(tokens, idx-2, "insert") || isWord(tokens, idx-2, "merge"))
+		return idx >= 2 && (sqllex.IsWord(tokens, idx-2, "insert") || sqllex.IsWord(tokens, idx-2, "merge"))
 	default:
 		return false
 	}

@@ -3,9 +3,7 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -14,31 +12,32 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/felinics/memoh/v2/bootstrap"
+	"github.com/felinics/memoh/v2/cmd/seed/seedlib"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
 const (
-	envPrefix      = "MEMOH_"
-	profileMinimal = seedProfile("minimal")
-	profileRich    = seedProfile("rich")
-
-	defaultMailpitURL   = "http://127.0.0.1:18025"
-	defaultS3ConsoleURL = "http://127.0.0.1:19001"
-	defaultMockOIDCURL  = "http://127.0.0.1:18095/default"
-	defaultGrafanaURL   = "http://127.0.0.1:13000"
+	envPrefix       = seedlib.EnvPrefix
+	profileMinimal  = seedlib.ProfileMinimal
+	profileRich     = seedlib.ProfileRich
+	founderEmail    = seedlib.FounderEmail
+	devTeamSlug     = seedlib.DevTeamSlug
+	superadminEmail = seedlib.SuperadminEmail
+	opsStaffEmail   = seedlib.OpsStaffEmail
 )
 
 var (
-	errSeedNonDevRefused = errors.New("seed refused: seed may only run in dev, development, local, or test environments")
-	errInvalidProfile    = errors.New("seed: unsupported profile (want minimal or rich)")
+	errSeedNonDevRefused = seedlib.ErrNonDevRefused
+	errInvalidProfile    = seedlib.ErrInvalidProfile
 )
 
-type seedProfile string
+type (
+	seedProfile = seedlib.Profile
+	seedConns   = seedlib.Conns
+)
 
 type seedOptions struct {
 	cfgPath   string
@@ -47,12 +46,6 @@ type seedOptions struct {
 	jsonOut   bool
 	stdout    io.Writer
 	stderr    io.Writer
-}
-
-type seedConns struct {
-	app     *pgx.Conn
-	adminRW *pgx.Conn
-	worker  *pgx.Conn
 }
 
 func main() {
@@ -81,28 +74,8 @@ func main() {
 	}
 }
 
-func (c seedConns) Close(ctx context.Context) {
-	closeCtx := context.WithoutCancel(ctx)
-	if c.worker != nil && c.worker != c.app && c.worker != c.adminRW {
-		_ = c.worker.Close(closeCtx)
-	}
-	if c.adminRW != nil && c.adminRW != c.app {
-		_ = c.adminRW.Close(closeCtx)
-	}
-	if c.app != nil {
-		_ = c.app.Close(closeCtx)
-	}
-}
-
 func parseProfile(raw string) (seedProfile, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case string(profileMinimal):
-		return profileMinimal, nil
-	case string(profileRich):
-		return profileRich, nil
-	default:
-		return "", fmt.Errorf("%w: %q", errInvalidProfile, raw)
-	}
+	return seedlib.ParseProfile(raw)
 }
 
 func runWithOptions(parent context.Context, opts seedOptions) error {
@@ -123,7 +96,7 @@ func runWithOptions(parent context.Context, opts seedOptions) error {
 		cfg.Telemetry.Environment = cfg.Env
 	}
 
-	logger := buildSeedLogger(opts, cfg)
+	logger := seedlib.BuildLogger(opts.stderr, cfg.Telemetry, cfg.Env, cfg.CellID)
 	logger.InfoContext(ctx, "oss_seed_starting",
 		slog.String("env", cfg.Env),
 		slog.String("profile", string(opts.profile)),
@@ -145,40 +118,14 @@ func runWithOptions(parent context.Context, opts seedOptions) error {
 	return emitSeedOutput(ctx, logger, opts, report)
 }
 
-func buildSeedLogger(opts seedOptions, cfg bootstrap.AllInOneConfig) *slog.Logger {
-	logOut := opts.stderr
-	if logOut == nil {
-		logOut = os.Stderr
-	}
-	base := telemetry.NewLoggerFromConfig(logOut, cfg.Telemetry)
-	attrs := []any{slog.String("env", cfg.Env)}
-	if trimmed := strings.TrimSpace(cfg.CellID); trimmed != "" {
-		attrs = append(attrs, slog.String("cell_id", trimmed))
-	}
-	return base.With(attrs...)
-}
-
 func openSeedConns(ctx context.Context, cfg bootstrap.AllInOneConfig) (seedConns, error) {
-	appDSN := firstNonEmptyDSN(cfg.DB.DSN.ExposeSecret(), cfg.Migrator.DSN.ExposeSecret())
-	adminDSN := firstNonEmptyDSN(cfg.AdminRWDB.DSN.ExposeSecret(), cfg.Migrator.DSN.ExposeSecret())
-	workerDSN := firstNonEmptyDSN(cfg.WorkerDB.DSN.ExposeSecret(), cfg.Migrator.DSN.ExposeSecret())
-
-	appConn, err := pgx.Connect(ctx, appDSN)
-	if err != nil {
-		return seedConns{}, fmt.Errorf("connect app db: %w", err)
-	}
-	adminConn, err := pgx.Connect(ctx, adminDSN)
-	if err != nil {
-		_ = appConn.Close(context.WithoutCancel(ctx))
-		return seedConns{}, fmt.Errorf("connect admin_rw db: %w", err)
-	}
-	workerConn, err := pgx.Connect(ctx, workerDSN)
-	if err != nil {
-		_ = adminConn.Close(context.WithoutCancel(ctx))
-		_ = appConn.Close(context.WithoutCancel(ctx))
-		return seedConns{}, fmt.Errorf("connect worker db: %w", err)
-	}
-	return seedConns{app: appConn, adminRW: adminConn, worker: workerConn}, nil
+	return seedlib.OpenConns(
+		ctx,
+		cfg.DB.DSN.ExposeSecret(),
+		cfg.AdminRWDB.DSN.ExposeSecret(),
+		cfg.WorkerDB.DSN.ExposeSecret(),
+		cfg.Migrator.DSN.ExposeSecret(),
+	)
 }
 
 func seedFixtures(
@@ -188,16 +135,16 @@ func seedFixtures(
 	profile seedProfile,
 	now time.Time,
 ) (seedReport, error) {
-	credEnv := resolveCredentialEnv(cfg.IAM.CredentialEnvironment)
-	iamRes, err := seedIAMFixtures(ctx, conns, profile, credEnv, now)
+	credEnv := seedlib.ResolveCredentialEnv(cfg.IAM.CredentialEnvironment)
+	iamRes, err := seedlib.SeedIAMFixtures(ctx, conns, profile, credEnv, now, seedlib.IAMOptions{})
 	if err != nil {
 		return seedReport{}, err
 	}
 
-	var notifRes notifSeedSummary
+	var notifRes seedlib.NotificationsSummary
 	if profile == profileRich {
 		pepper := []byte(cfg.Notifications.SuppressionPepper.ExposeSecret())
-		notifRes, err = seedNotificationFixtures(ctx, conns, pepper, now)
+		notifRes, err = seedlib.SeedNotificationFixtures(ctx, conns, pepper, now, seedlib.NotificationsOptions{})
 		if err != nil {
 			return seedReport{}, err
 		}
@@ -209,63 +156,49 @@ func buildSeedReport(
 	cfg bootstrap.AllInOneConfig,
 	profile seedProfile,
 	credEnv string,
-	iamRes iamSeedSummary,
-	notifRes notifSeedSummary,
+	iamRes seedlib.IAMSummary,
+	notifRes seedlib.NotificationsSummary,
 ) seedReport {
-	userTypeID, teamTypeID := formatSeedIDs(iamRes.founderID, iamRes.devTeamID)
+	userTypeID, teamTypeID := seedlib.FormatSeedIDs(iamRes.FounderID, iamRes.DevTeamID)
 	return seedReport{
 		Profile:           string(profile),
 		Env:               cfg.Env,
 		FounderUserID:     userTypeID,
-		FounderUserUUID:   iamRes.founderID,
+		FounderUserUUID:   iamRes.FounderID,
 		FounderEmail:      founderEmail,
 		DevTeamID:         teamTypeID,
-		DevTeamUUID:       iamRes.devTeamID,
+		DevTeamUUID:       iamRes.DevTeamID,
 		DevTeamSlug:       devTeamSlug,
-		SuperadminStaffID: iamRes.superadminID,
+		SuperadminStaffID: iamRes.SuperadminID,
 		SuperadminEmail:   superadminEmail,
 		SuperadminRole:    iampub.StaffSuperadmin,
 		CredentialEnv:     credEnv,
 		URLs:              buildSeedURLs(cfg),
 		Credentials: seedCredentials{
-			CustomerSessionCookie: iampub.LocalSessionCookieName + "=" + iamRes.customerSessionTok,
-			CustomerSessionToken:  iamRes.customerSessionTok,
-			PersonalAccessToken:   iamRes.patToken,
-			TeamAPIKey:            iamRes.teamAPIKeyToken,
-			SuperadminStaffToken:  iamRes.superadminToken,
-			OpsStaffToken:         iamRes.opsToken,
-			ReadOnlyStaffToken:    iamRes.readonlyToken,
+			CustomerSessionCookie: iampub.LocalSessionCookieName + "=" + iamRes.CustomerSessionToken,
+			CustomerSessionToken:  iamRes.CustomerSessionToken,
+			PersonalAccessToken:   iamRes.PATToken,
+			TeamAPIKey:            iamRes.TeamAPIKeyToken,
+			SuperadminStaffToken:  iamRes.SuperadminToken,
+			OpsStaffToken:         iamRes.OpsToken,
+			ReadOnlyStaffToken:    iamRes.ReadOnlyToken,
 		},
-		Counts: seedCounts{
-			Users:           iamRes.users,
-			Teams:           iamRes.teams,
-			Invitations:     iamRes.invitations,
-			WaitlistEntries: iamRes.waitlistEntries,
-			StaffUsers:      iamRes.staffUsers,
-			TeamAPIKeys:     iamRes.teamAPIKeys,
-			PATs:            iamRes.pats,
-			SecurityEvents:  iamRes.securityEvents,
-			InboxItems:      notifRes.inboxItems,
-			Announcements:   notifRes.announcements,
-			Preferences:     notifRes.preferences,
-			Deliveries:      notifRes.deliveries,
-			Suppressions:    notifRes.suppressions,
-		},
+		Counts: seedlib.NewCoreCounts(iamRes, notifRes),
 	}
 }
 
 func buildSeedURLs(cfg bootstrap.AllInOneConfig) seedURLs {
 	urls := seedURLs{
-		PublicAPI:   formatListenURL(cfg.PublicHTTP.Addr, "http://127.0.0.1:18080"),
-		AdminAPI:    formatListenURL(cfg.AdminHTTP.Addr, "http://127.0.0.1:18081"),
-		InternalRPC: formatListenURL(cfg.InternalRPC.HTTP.Addr, "http://127.0.0.1:19090"),
-		Mailpit:     defaultMailpitURL,
-		S3Console:   defaultS3ConsoleURL,
-		MockOIDC:    defaultMockOIDCURL,
-		Grafana:     defaultGrafanaURL,
+		PublicAPI:   seedlib.FormatListenURL(cfg.PublicHTTP.Addr, "http://127.0.0.1:18080"),
+		AdminAPI:    seedlib.FormatListenURL(cfg.AdminHTTP.Addr, "http://127.0.0.1:18081"),
+		InternalRPC: seedlib.FormatListenURL(cfg.InternalRPC.HTTP.Addr, "http://127.0.0.1:19090"),
+		Mailpit:     seedlib.DefaultMailpitURL,
+		S3Console:   seedlib.DefaultS3ConsoleURL,
+		MockOIDC:    seedlib.DefaultMockOIDCURL,
+		Grafana:     seedlib.DefaultGrafanaURL,
 	}
 	if cfg.Diagnostics.PprofEnabled {
-		urls.Pprof = formatListenURL(cfg.Diagnostics.PprofAddr, "http://127.0.0.1:6060") + "/debug/pprof/"
+		urls.Pprof = seedlib.FormatListenURL(cfg.Diagnostics.PprofAddr, "http://127.0.0.1:6060") + "/debug/pprof/"
 	}
 	return urls
 }
@@ -276,7 +209,7 @@ func emitSeedOutput(ctx context.Context, logger *slog.Logger, opts seedOptions, 
 		out = os.Stdout
 	}
 	if opts.jsonOut {
-		return writeJSONReport(out, report)
+		return seedlib.WriteJSONReport(out, report)
 	}
 	logger.InfoContext(ctx, "oss_seed_completed",
 		slog.String("profile", report.Profile),
@@ -290,27 +223,4 @@ func emitSeedOutput(ctx context.Context, logger *slog.Logger, opts seedOptions, 
 		slog.Int("inbox_items", report.Counts.InboxItems),
 	)
 	return writeCheatSheet(out, report)
-}
-
-func firstNonEmptyDSN(candidates ...string) string {
-	for _, raw := range candidates {
-		if trimmed := strings.TrimSpace(raw); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
-}
-
-func formatListenURL(addr, fallback string) string {
-	trimmed := strings.TrimSpace(addr)
-	if trimmed == "" {
-		return fallback
-	}
-	if strings.HasPrefix(trimmed, ":") {
-		return "http://127.0.0.1" + trimmed
-	}
-	if strings.Contains(trimmed, "://") {
-		return trimmed
-	}
-	return "http://" + trimmed
 }

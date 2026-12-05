@@ -7,6 +7,15 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/felinics/memoh/v2/tools/internal/sqllex"
+)
+
+const (
+	schemaPublic = sqllex.DefaultSchema
+	privAll      = "ALL"
+	privTrigger  = "TRIGGER"
+	kwCheck      = "check"
 )
 
 // SchemaCatalog holds the resolved PostgreSQL schema state accumulated from Goose Up migrations.
@@ -87,7 +96,7 @@ func (c *SchemaCatalog) LoadMigrationsDir(migrationsDir string) error {
 
 // ApplyMigrationSQL extracts the "-- +goose Up" section (or full SQL if no goose directive is present) and applies its DDL.
 func (c *SchemaCatalog) ApplyMigrationSQL(content, sourceName string) error {
-	upSQL, hasUp := extractGooseUpSection(content)
+	upSQL, hasUp := sqllex.ExtractGooseUpSection(content)
 	if !hasUp {
 		upSQL = content
 	}
@@ -95,8 +104,8 @@ func (c *SchemaCatalog) ApplyMigrationSQL(content, sourceName string) error {
 }
 
 func (c *SchemaCatalog) applySQLBlock(sqlText, sourceName string) error {
-	tokens := tokenizeSQL(sqlText)
-	stmts := splitTokensOnSemicolon(tokens)
+	tokens := sqllex.Tokenize(sqlText, sqllex.Options{})
+	stmts := sqllex.SplitTokensOnSemicolon(tokens)
 	for _, stmt := range stmts {
 		if len(stmt) == 0 {
 			continue
@@ -108,60 +117,35 @@ func (c *SchemaCatalog) applySQLBlock(sqlText, sourceName string) error {
 	return nil
 }
 
-func (c *SchemaCatalog) applyStatement(stmt []sqlToken, sourceName string) error {
+func (c *SchemaCatalog) applyStatement(stmt []sqllex.Token, sourceName string) error {
 	switch {
-	case isWord(stmt, 0, "do"):
+	case sqllex.IsWord(stmt, 0, "do"):
 		return c.applyDoBlock(stmt, sourceName)
-	case isWord(stmt, 0, "create"):
+	case sqllex.IsWord(stmt, 0, "create"):
 		return c.applyCreate(stmt)
-	case isWord(stmt, 0, "alter") && isWord(stmt, 1, "table"):
+	case sqllex.IsWord(stmt, 0, "alter") && sqllex.IsWord(stmt, 1, "table"):
 		c.applyAlterTable(stmt)
-	case isWord(stmt, 0, "drop"):
+	case sqllex.IsWord(stmt, 0, "drop"):
 		c.applyDrop(stmt)
-	case isWord(stmt, 0, "grant"):
+	case sqllex.IsWord(stmt, 0, "grant"):
 		c.applyGrantOrRevoke(stmt, false)
-	case isWord(stmt, 0, "revoke"):
+	case sqllex.IsWord(stmt, 0, "revoke"):
 		c.applyGrantOrRevoke(stmt, true)
 	}
 	return nil
 }
 
-func (c *SchemaCatalog) ensureTable(ref tableRef) *TableSchema {
-	key := ref.qualifiedKey()
+func (c *SchemaCatalog) ensureTable(ref sqllex.TableRef) *TableSchema {
+	key := ref.QualifiedKey()
 	if tbl := c.Tables[key]; tbl != nil {
 		return tbl
 	}
 	tbl := &TableSchema{
-		Schema: ref.normSchema(),
-		Name:   ref.table,
+		Schema: ref.NormSchema(),
+		Name:   ref.Table,
 		Grants: make(map[string]*RoleGrant),
 	}
 	c.Tables[key] = tbl
 	c.tableOrder = append(c.tableOrder, key)
 	return tbl
-}
-
-func extractGooseUpSection(content string) (string, bool) {
-	lines := strings.Split(content, "\n")
-	upStart := -1
-	upEnd := len(lines)
-
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if after, ok := strings.CutPrefix(trimmed, "--"); ok {
-			directive := strings.ToLower(strings.TrimSpace(after))
-			if directive == "+goose up" || strings.HasPrefix(directive, "+goose up ") {
-				upStart = i + 1
-				continue
-			}
-			if upStart >= 0 && (directive == "+goose down" || strings.HasPrefix(directive, "+goose down ")) {
-				upEnd = i
-				break
-			}
-		}
-	}
-	if upStart < 0 {
-		return "", false
-	}
-	return strings.Join(lines[upStart:upEnd], "\n"), true
 }

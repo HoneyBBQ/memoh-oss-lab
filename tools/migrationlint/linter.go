@@ -4,6 +4,8 @@ package main
 import (
 	"fmt"
 	"strings"
+
+	"github.com/felinics/memoh/v2/tools/internal/sqllex"
 )
 
 // Violation represents a single SQL migration or query lint error.
@@ -41,7 +43,7 @@ func Lint(migrationsDir, domainsDir string, cfg Config) ([]Violation, error) {
 }
 
 func checkWildcardRowSerialization(sqlText, displayPath string) []Violation {
-	sanitized := sanitizeSQLKeepDollarBodies(sqlText)
+	sanitized := sqllex.SanitizeKeepDollarBodies(sqlText)
 	found := reWildcardRowJSON.FindAllString(sanitized, -1)
 	if len(found) == 0 {
 		return nil

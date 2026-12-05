@@ -32,13 +32,14 @@ import (
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/pagination"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
+	"github.com/felinics/memoh/v2/tools/devsim/simlib"
 )
 
 type mockSecurityBackend struct {
 	mu               sync.Mutex
 	mailSeq          int
-	mailMessages     []mailpitMessageSummary
-	mailDetails      map[string]mailpitMessageDetail
+	mailMessages     []simlib.MailpitMessageSummary
+	mailDetails      map[string]simlib.MailpitMessageDetail
 	userID           string
 	teamID           string
 	userEmail        string
@@ -88,7 +89,7 @@ type mockStaffHandler struct {
 
 func newMockSecurityBackend(unauthStaff bool) *mockSecurityBackend {
 	return &mockSecurityBackend{
-		mailDetails:      make(map[string]mailpitMessageDetail),
+		mailDetails:      make(map[string]simlib.MailpitMessageDetail),
 		userID:           iampub.UserIDFromUUID(uuid.NewV7()).String(),
 		teamID:           iampub.TeamIDFromUUID(uuid.NewV7()).String(),
 		sessionCookieVal: "mock-sec-session-cookie-value",
@@ -107,16 +108,16 @@ func (m *mockSecurityBackend) addMail(toEmail, subject, text string) {
 	defer m.mu.Unlock()
 	m.mailSeq++
 	id := fmt.Sprintf("mp-%d", m.mailSeq)
-	m.mailMessages = append([]mailpitMessageSummary{{
+	m.mailMessages = append([]simlib.MailpitMessageSummary{{
 		ID:      id,
 		Subject: subject,
-		To:      []mailpitAddress{{Address: toEmail}},
+		To:      []simlib.MailpitAddress{{Address: toEmail}},
 	}}, m.mailMessages...)
-	m.mailDetails[id] = mailpitMessageDetail{
+	m.mailDetails[id] = simlib.MailpitMessageDetail{
 		ID:      id,
 		Subject: subject,
 		Text:    text,
-		To:      []mailpitAddress{{Address: toEmail}},
+		To:      []simlib.MailpitAddress{{Address: toEmail}},
 	}
 }
 
@@ -124,9 +125,9 @@ func (m *mockSecurityBackend) mailpitHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/messages", func(w http.ResponseWriter, _ *http.Request) {
 		m.mu.Lock()
-		msgs := append([]mailpitMessageSummary(nil), m.mailMessages...)
+		msgs := append([]simlib.MailpitMessageSummary(nil), m.mailMessages...)
 		m.mu.Unlock()
-		raw, _ := json.Marshal(mailpitMessagesResponse{
+		raw, _ := json.Marshal(simlib.MailpitMessagesResponse{
 			Total:         len(msgs),
 			MessagesCount: len(msgs),
 			Messages:      msgs,
@@ -217,7 +218,7 @@ func (h mockAccountHandler) GetMe(_ context.Context, _ *connect.Request[iamv1.Ge
 	email := h.m.userEmail
 	h.m.mu.Unlock()
 	return connect.NewResponse(&iamv1.GetMeResponse{
-		User: &iamv1.User{Id: h.m.userID, Email: email, DisplayName: simUserDisplayName, Status: string(iampub.UserActive)},
+		User: &iamv1.User{Id: h.m.userID, Email: email, DisplayName: simlib.UserDisplayName, Status: string(iampub.UserActive)},
 	}), nil
 }
 
@@ -300,7 +301,7 @@ func (h mockTeamHandler) ListTeamMembers(ctx context.Context, req *connect.Reque
 			UserId:      h.m.userID,
 			Role:        string(iampub.RoleOwner),
 			Email:       email,
-			DisplayName: simUserDisplayName,
+			DisplayName: simlib.UserDisplayName,
 			UserStatus:  string(iampub.UserActive),
 		}},
 	}), nil
@@ -425,25 +426,25 @@ func TestOSSSamplePayloadsCoverAllRegisteredTemplates(t *testing.T) {
 	}
 
 	for _, e := range emails {
-		if strings.TrimSpace(e.subject) == "" {
-			t.Errorf("empty subject for (%s, %s)", e.templateID, e.locale)
+		if strings.TrimSpace(e.Subject) == "" {
+			t.Errorf("empty subject for (%s, %s)", e.TemplateID, e.Locale)
 		}
-		if strings.TrimSpace(e.textBody) == "" {
-			t.Errorf("empty text body for (%s, %s)", e.templateID, e.locale)
+		if strings.TrimSpace(e.TextBody) == "" {
+			t.Errorf("empty text body for (%s, %s)", e.TemplateID, e.Locale)
 		}
-		if strings.TrimSpace(e.htmlBody) == "" {
-			t.Errorf("empty html body for (%s, %s)", e.templateID, e.locale)
+		if strings.TrimSpace(e.HTMLBody) == "" {
+			t.Errorf("empty html body for (%s, %s)", e.TemplateID, e.Locale)
 		}
-		if !strings.Contains(e.htmlBody, `style="`) {
-			t.Errorf("rendered HTML for (%s, %s) missing inline style attributes", e.templateID, e.locale)
+		if !strings.Contains(e.HTMLBody, `style="`) {
+			t.Errorf("rendered HTML for (%s, %s) missing inline style attributes", e.TemplateID, e.Locale)
 		}
-		if e.htmlBytes <= 0 || e.htmlBytes >= 90*1024 {
-			t.Errorf("rendered HTML size for (%s, %s) = %d bytes, want (0, 90KB)", e.templateID, e.locale, e.htmlBytes)
+		if e.HTMLBytes <= 0 || e.HTMLBytes >= 90*1024 {
+			t.Errorf("rendered HTML size for (%s, %s) = %d bytes, want (0, 90KB)", e.TemplateID, e.Locale, e.HTMLBytes)
 		}
 	}
 	for _, in := range inboxItems {
-		if strings.TrimSpace(in.title) == "" || strings.TrimSpace(in.textBody) == "" {
-			t.Errorf("empty inbox output for (%s, %s): %+v", in.templateID, in.locale, in)
+		if strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.TextBody) == "" {
+			t.Errorf("empty inbox output for (%s, %s): %+v", in.TemplateID, in.Locale, in)
 		}
 	}
 }
@@ -451,20 +452,20 @@ func TestOSSSamplePayloadsCoverAllRegisteredTemplates(t *testing.T) {
 func TestMailpitAuditParsingAndThreshold(t *testing.T) {
 	t.Parallel()
 
-	rendered := []renderedEmailItem{
+	rendered := []simlib.RenderedEmailItem{
 		{
-			templateID: "auth.otp.v1",
-			locale:     "en-US",
-			subject:    "Your sign-in code",
-			htmlBody:   `<div style="color:#111">482910</div>`,
-			htmlBytes:  35,
+			TemplateID: "auth.otp.v1",
+			Locale:     "en-US",
+			Subject:    "Your sign-in code",
+			HTMLBody:   `<div style="color:#111">482910</div>`,
+			HTMLBytes:  35,
 		},
 		{
-			templateID: "team.invited.v1",
-			locale:     "ja-JP",
-			subject:    "Team Invitation",
-			htmlBody:   `<div style="color:#111">Join</div>`,
-			htmlBytes:  33,
+			TemplateID: "team.invited.v1",
+			Locale:     "ja-JP",
+			Subject:    "Team Invitation",
+			HTMLBody:   `<div style="color:#111">Join</div>`,
+			HTMLBytes:  33,
 		},
 	}
 
@@ -473,12 +474,12 @@ func TestMailpitAuditParsingAndThreshold(t *testing.T) {
 		const runID = "gal-test0001"
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /api/v1/messages", func(w http.ResponseWriter, _ *http.Request) {
-			resp := mailpitMessagesResponse{
+			resp := simlib.MailpitMessagesResponse{
 				Total:         2,
 				MessagesCount: 2,
-				Messages: []mailpitMessageSummary{
-					{ID: "msg-otp", Subject: gallerySubjectMarker(runID, "auth.otp.v1", "en-US") + " Your sign-in code"},
-					{ID: "msg-inv", Subject: gallerySubjectMarker(runID, "team.invited.v1", "ja-JP") + " Team Invitation"},
+				Messages: []simlib.MailpitMessageSummary{
+					{ID: "msg-otp", Subject: simlib.GallerySubjectMarker(runID, "auth.otp.v1", "en-US") + " Your sign-in code"},
+					{ID: "msg-inv", Subject: simlib.GallerySubjectMarker(runID, "team.invited.v1", "ja-JP") + " Team Invitation"},
 				},
 			}
 			raw, _ := json.Marshal(resp)
@@ -488,21 +489,21 @@ func TestMailpitAuditParsingAndThreshold(t *testing.T) {
 		mux.HandleFunc("GET /api/v1/message/{id}/html-check", func(w http.ResponseWriter, r *http.Request) {
 			id := r.PathValue("id")
 			supported := scores[id]
-			resp := mailpitHTMLCheckResponse{
-				Total: mailpitHTMLCheckTotal{
+			resp := simlib.MailpitHTMLCheckResponse{
+				Total: simlib.MailpitHTMLCheckTotal{
 					Nodes:       42,
 					Tests:       20,
 					Supported:   supported,
 					Partial:     2.0,
 					Unsupported: 100.0 - supported - 2.0,
 				},
-				Warnings: []mailpitHTMLCheckWarning{
+				Warnings: []simlib.MailpitHTMLCheckWarning{
 					{
 						Slug:     "css-border-radius",
 						Title:    "border-radius",
 						Category: "css",
 						URL:      "https://www.caniemail.com/features/css-border-radius/",
-						Score: mailpitHTMLWarningScore{
+						Score: simlib.MailpitHTMLWarningScore{
 							Found:       2,
 							Supported:   88.0,
 							Partial:     4.0,
@@ -516,9 +517,9 @@ func TestMailpitAuditParsingAndThreshold(t *testing.T) {
 			_, _ = w.Write(raw)
 		})
 		mux.HandleFunc("GET /api/v1/message/{id}/link-check", func(w http.ResponseWriter, _ *http.Request) {
-			resp := mailpitLinkCheckResponse{
+			resp := simlib.MailpitLinkCheckResponse{
 				Errors: 0,
-				Links: []mailpitCheckedLink{
+				Links: []simlib.MailpitCheckedLink{
 					{URL: "http://127.0.0.1:3000/teams/invites/devsim-invite-token", StatusCode: 200, Status: "200 OK"},
 				},
 			}
@@ -529,8 +530,8 @@ func TestMailpitAuditParsingAndThreshold(t *testing.T) {
 
 		srv := httptest.NewTestServer(t, mux)
 		srv.Start()
-		mp := newMailpitClient(srv.URL, srv.Client())
-		return auditRenderedGallery(t.Context(), mp, runID, rendered, nil, minScore, true)
+		mp := simlib.NewMailpitClient(srv.URL, srv.Client(), simlib.DefaultMailpitListLimit)
+		return simlib.AuditRenderedGallery(t.Context(), mp, runID, rendered, nil, minScore, true)
 	}
 
 	t.Run("pass_above_threshold", func(t *testing.T) {
@@ -550,8 +551,8 @@ func TestMailpitAuditParsingAndThreshold(t *testing.T) {
 	t.Run("fail_below_threshold", func(t *testing.T) {
 		t.Parallel()
 		rep, err := runMockAudit(t, map[string]float64{"msg-otp": 96.0, "msg-inv": 72.5}, 85.0)
-		if !errors.Is(err, errHTMLScoreBelowThreshold) {
-			t.Fatalf("expected %v, got %v", errHTMLScoreBelowThreshold, err)
+		if !errors.Is(err, simlib.ErrHTMLScoreBelowThreshold) {
+			t.Fatalf("expected %v, got %v", simlib.ErrHTMLScoreBelowThreshold, err)
 		}
 		if rep.Passed || rep.FailedCount != 1 {
 			t.Fatalf("expected FailedCount=1 and Passed=false, got %+v", rep)
@@ -625,7 +626,7 @@ func TestSecurityScenarioEndToEndWithMockServer(t *testing.T) {
 			seedJSON:   seedJSON,
 		}
 		logger := slog.New(slog.DiscardHandler)
-		rep, err := executeSimMode(t.Context(), opts, newMailpitClient(mpSrv.URL, mpSrv.Client()), logger)
+		rep, err := executeSimMode(t.Context(), opts, simlib.NewMailpitClient(mpSrv.URL, mpSrv.Client(), simlib.DefaultMailpitListLimit), logger)
 		if err != nil {
 			t.Fatalf("executeSimMode(security) failed: %v", err)
 		}
@@ -655,7 +656,7 @@ func TestSecurityScenarioEndToEndWithMockServer(t *testing.T) {
 			baseURL:    pubSrv.URL,
 			adminURL:   admSrv.URL,
 			mailpitURL: mpSrv.URL,
-		}, newMailpitClient(mpSrv.URL, mpSrv.Client()))
+		}, simlib.NewMailpitClient(mpSrv.URL, mpSrv.Client(), simlib.DefaultMailpitListLimit))
 		if err != nil {
 			t.Fatalf("runSecurityScenario(unseeded) failed: %v", err)
 		}
@@ -667,7 +668,7 @@ func TestSecurityScenarioEndToEndWithMockServer(t *testing.T) {
 	t.Run("rejects_unknown_scenario_and_parses_seed_file", func(t *testing.T) {
 		t.Parallel()
 		logger := slog.New(slog.DiscardHandler)
-		_, err := executeSimMode(t.Context(), simOptions{scenario: "nonexistent"}, newMailpitClient("http://127.0.0.1:18025", nil), logger)
+		_, err := executeSimMode(t.Context(), simOptions{scenario: "nonexistent"}, simlib.NewMailpitClient("http://127.0.0.1:18025", nil, simlib.DefaultMailpitListLimit), logger)
 		if !errors.Is(err, errInvalidScenario) {
 			t.Fatalf("executeSimMode(nonexistent) = %v, want %v", err, errInvalidScenario)
 		}
