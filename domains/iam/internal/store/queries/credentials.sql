@@ -10,8 +10,8 @@ SELECT id, team_id, email_normalized, role, invited_by_user_id, status, expires_
        accepted_by_user_id, accepted_at, created_at
 FROM iam_team_invitations
 WHERE token_sha256 = sqlc.arg(token_sha256)
-  AND NULLIF(current_setting('app.team_id', true), '') IS NULL
-  AND token_sha256 = decode(NULLIF(current_setting('app.invite_token_sha256', true), ''), 'hex');
+  AND (SELECT NULLIF(current_setting('app.team_id', true), '')) IS NULL
+  AND token_sha256 = (SELECT decode(NULLIF(current_setting('app.invite_token_sha256', true), ''), 'hex'));
 
 -- name: GetTeamInvitationForUpdate :one
 SELECT id, team_id, email_normalized, role, invited_by_user_id, status, expires_at,
@@ -121,8 +121,8 @@ SELECT id, team_id, name, key_prefix, scopes, environment, created_by_user_id, e
        rotated_from_id, last_used_at, revoked_at, created_at
 FROM iam_team_api_keys
 WHERE token_sha256 = sqlc.arg(token_sha256)
-  AND NULLIF(current_setting('app.team_id', true), '') IS NULL
-  AND token_sha256 = decode(NULLIF(current_setting('app.api_key_sha256', true), ''), 'hex');
+  AND (SELECT NULLIF(current_setting('app.team_id', true), '')) IS NULL
+  AND token_sha256 = (SELECT decode(NULLIF(current_setting('app.api_key_sha256', true), ''), 'hex'));
 
 -- name: GetTeamAPIKeyForUpdate :one
 SELECT id, team_id, name, key_prefix, scopes, environment, created_by_user_id, expires_at, grace_ends_at,

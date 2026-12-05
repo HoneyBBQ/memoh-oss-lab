@@ -62,8 +62,8 @@ ALTER TABLE notif_inbox_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE notif_inbox_items FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY notif_inbox_items_actor_isolation ON notif_inbox_items
-    USING (recipient_user_id = NULLIF(current_setting('app.actor_id', true), '')::uuid)
-    WITH CHECK (recipient_user_id = NULLIF(current_setting('app.actor_id', true), '')::uuid);
+    USING (recipient_user_id = (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid))
+    WITH CHECK (recipient_user_id = (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid));
 
 CREATE TABLE notif_preferences (
     user_id UUID NOT NULL,
@@ -78,8 +78,8 @@ ALTER TABLE notif_preferences ENABLE ROW LEVEL SECURITY;
 ALTER TABLE notif_preferences FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY notif_preferences_actor_isolation ON notif_preferences
-    USING (user_id = NULLIF(current_setting('app.actor_id', true), '')::uuid)
-    WITH CHECK (user_id = NULLIF(current_setting('app.actor_id', true), '')::uuid);
+    USING (user_id = (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid))
+    WITH CHECK (user_id = (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid));
 
 CREATE TABLE notif_suppressions (
     recipient_hmac BYTEA PRIMARY KEY,

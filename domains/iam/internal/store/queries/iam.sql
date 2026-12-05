@@ -179,7 +179,7 @@ FROM iam_team_members AS m
 JOIN iam_teams AS t ON t.id = m.team_id
 JOIN iam_users AS u ON u.id = m.user_id
 WHERE m.user_id = sqlc.arg(user_id)
-  AND m.user_id = NULLIF(current_setting('app.actor_id', true), '')::uuid
+  AND m.user_id = (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid)
   AND (COALESCE(cardinality(sqlc.arg(statuses)::text[]), 0) = 0 OR t.status = ANY(sqlc.arg(statuses)::text[]))
 ORDER BY m.joined_at ASC, m.team_id ASC;
 
@@ -188,7 +188,7 @@ SELECT m.team_id
 FROM iam_team_members AS m
 JOIN iam_teams AS t ON t.id = m.team_id
 WHERE m.user_id = sqlc.arg(user_id)
-  AND m.user_id = NULLIF(current_setting('app.actor_id', true), '')::uuid
+  AND m.user_id = (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid)
   AND m.role = ANY(sqlc.arg(owner_roles)::text[])
   AND t.status <> 'DELETED'
 ORDER BY m.joined_at ASC, m.team_id ASC;

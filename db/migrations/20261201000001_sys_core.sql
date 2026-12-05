@@ -21,30 +21,47 @@ CREATE INDEX idx_sys_domain_events_occurred
 ALTER TABLE sys_domain_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sys_domain_events FORCE ROW LEVEL SECURITY;
 
-CREATE POLICY sys_domain_events_team_isolation ON sys_domain_events
+CREATE POLICY sys_domain_events_select ON sys_domain_events FOR SELECT
+    USING (
+        team_id = (
+            SELECT CASE
+                WHEN NULLIF(current_setting('app.team_id', true), '') IS NOT NULL
+                    THEN NULLIF(NULLIF(current_setting('app.team_id', true), '')::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
+                WHEN current_setting('app.global_tx', true) = 'on'
+                    THEN '00000000-0000-0000-0000-000000000000'::uuid
+                ELSE NULL::uuid
+            END
+        )
+    );
+
+CREATE POLICY sys_domain_events_team_insert ON sys_domain_events FOR INSERT
+    WITH CHECK (
+        team_id <> '00000000-0000-0000-0000-000000000000'::uuid
+        AND team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid)
+    );
+
+CREATE POLICY sys_domain_events_team_update ON sys_domain_events FOR UPDATE
     USING (
         team_id <> '00000000-0000-0000-0000-000000000000'::uuid
-        AND team_id = NULLIF(current_setting('app.team_id', true), '')::uuid
+        AND team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid)
     )
     WITH CHECK (
         team_id <> '00000000-0000-0000-0000-000000000000'::uuid
-        AND team_id = NULLIF(current_setting('app.team_id', true), '')::uuid
+        AND team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid)
+    );
+
+CREATE POLICY sys_domain_events_team_delete ON sys_domain_events FOR DELETE
+    USING (
+        team_id <> '00000000-0000-0000-0000-000000000000'::uuid
+        AND team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid)
     );
 
 CREATE POLICY sys_domain_events_global_insert ON sys_domain_events
     FOR INSERT
     WITH CHECK (
         team_id = '00000000-0000-0000-0000-000000000000'::uuid
-        AND NULLIF(current_setting('app.team_id', true), '') IS NULL
-        AND current_setting('app.global_tx', true) = 'on'
-    );
-
-CREATE POLICY sys_domain_events_global_tx_read ON sys_domain_events
-    FOR SELECT
-    USING (
-        team_id = '00000000-0000-0000-0000-000000000000'::uuid
-        AND NULLIF(current_setting('app.team_id', true), '') IS NULL
-        AND current_setting('app.global_tx', true) = 'on'
+        AND (SELECT NULLIF(current_setting('app.team_id', true), '')) IS NULL
+        AND (SELECT current_setting('app.global_tx', true)) = 'on'
     );
 
 CREATE TABLE sys_event_inbox (

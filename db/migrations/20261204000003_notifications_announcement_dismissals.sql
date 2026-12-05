@@ -16,8 +16,8 @@ ALTER TABLE notif_announcement_dismissals ENABLE ROW LEVEL SECURITY;
 ALTER TABLE notif_announcement_dismissals FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY notif_announcement_dismissals_actor_isolation ON notif_announcement_dismissals
-    USING (user_id = NULLIF(current_setting('app.actor_id', true), '')::uuid)
-    WITH CHECK (user_id = NULLIF(current_setting('app.actor_id', true), '')::uuid);
+    USING (user_id = (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid))
+    WITH CHECK (user_id = (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid));
 
 -- +goose StatementBegin
 DO $$

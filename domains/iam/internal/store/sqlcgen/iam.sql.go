@@ -427,7 +427,7 @@ SELECT m.team_id
 FROM iam_team_members AS m
 JOIN iam_teams AS t ON t.id = m.team_id
 WHERE m.user_id = $1
-  AND m.user_id = NULLIF(current_setting('app.actor_id', true), '')::uuid
+  AND m.user_id = (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid)
   AND m.role = ANY($2::text[])
   AND t.status <> 'DELETED'
 ORDER BY m.joined_at ASC, m.team_id ASC
@@ -586,7 +586,7 @@ FROM iam_team_members AS m
 JOIN iam_teams AS t ON t.id = m.team_id
 JOIN iam_users AS u ON u.id = m.user_id
 WHERE m.user_id = $1
-  AND m.user_id = NULLIF(current_setting('app.actor_id', true), '')::uuid
+  AND m.user_id = (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid)
   AND (COALESCE(cardinality($2::text[]), 0) = 0 OR t.status = ANY($2::text[]))
 ORDER BY m.joined_at ASC, m.team_id ASC
 `

@@ -82,8 +82,54 @@ SELECT id, team_id, name, key_prefix, scopes, environment, created_by_user_id, e
        rotated_from_id, last_used_at, revoked_at, created_at
 FROM iam_team_api_keys
 WHERE token_sha256 = $1
-  AND NULLIF(current_setting('app.team_id', true), '') IS NULL
-  AND token_sha256 = decode(NULLIF(current_setting('app.api_key_sha256', true), ''), 'hex')`
+  AND (SELECT NULLIF(current_setting('app.team_id', true), '')) IS NULL
+  AND token_sha256 = (SELECT decode(NULLIF(current_setting('app.api_key_sha256', true), ''), 'hex'))`
+
+	sqlListTeamAPIKeys = `
+SELECT id, team_id, name, key_prefix, scopes, environment, created_by_user_id, expires_at, grace_ends_at,
+       rotated_from_id, last_used_at, revoked_at, created_at
+FROM iam_team_api_keys
+WHERE team_id = $1
+  AND (
+    COALESCE(cardinality($2::text[]), 0) = 0
+    OR (
+      CASE
+        WHEN revoked_at IS NOT NULL THEN 'REVOKED'
+        WHEN (expires_at IS NOT NULL AND expires_at <= $3::timestamptz)
+          OR (grace_ends_at IS NOT NULL AND grace_ends_at <= $3::timestamptz) THEN 'EXPIRED'
+        ELSE 'ACTIVE'
+      END
+    ) = ANY($2::text[])
+  )
+  AND ($4::text = '' OR environment = $4::text)
+  AND (
+    $5::text = ''
+    OR lower(name) LIKE '%' || lower($5::text) || '%' ESCAPE '\'
+    OR lower(key_prefix) LIKE '%' || lower($5::text) || '%' ESCAPE '\'
+  )
+  AND (
+    $6::timestamptz IS NULL
+    OR (created_at, id) < ($6::timestamptz, $7::uuid)
+  )
+ORDER BY created_at DESC, id DESC
+LIMIT $8`
+
+	sqlListTeamInvitations = `
+SELECT id, team_id, email_normalized, role, invited_by_user_id, status, expires_at,
+       accepted_by_user_id, accepted_at, created_at
+FROM iam_team_invitations
+WHERE team_id = $1
+  AND (COALESCE(cardinality($2::text[]), 0) = 0 OR status = ANY($2::text[]))
+  AND (
+    $3::text = ''
+    OR lower(email_normalized) LIKE '%' || lower($3::text) || '%' ESCAPE '\'
+  )
+  AND (
+    $4::timestamptz IS NULL
+    OR (created_at, id) < ($4::timestamptz, $5::uuid)
+  )
+ORDER BY created_at DESC, id DESC
+LIMIT $6`
 
 	sqlGetTeamByID = `
 SELECT id, slug, display_name, status, delete_after, created_by, created_at, updated_at
@@ -105,7 +151,7 @@ FROM iam_team_members AS m
 JOIN iam_teams AS t ON t.id = m.team_id
 JOIN iam_users AS u ON u.id = m.user_id
 WHERE m.user_id = $1
-  AND m.user_id = NULLIF(current_setting('app.actor_id', true), '')::uuid
+  AND m.user_id = (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid)
   AND (COALESCE(cardinality($2::text[]), 0) = 0 OR t.status = ANY($2::text[]))
 ORDER BY m.joined_at ASC, m.team_id ASC`
 
@@ -216,10 +262,14 @@ LIMIT $2`
 type explainSeedFixture struct {
 	now                 time.Time
 	targetTeamID        uuid.UUID
+	otherTeamID         uuid.UUID
 	targetUserID        uuid.UUID
+	targetUserEmail     string
 	targetSessionDigest []byte
 	targetPATDigest     []byte
 	targetAPIKeyDigest  []byte
+	otherAPIKeyDigest   []byte
+	targetInviteDigest  []byte
 	targetInboxCursorTS time.Time
 	targetInboxCursorID uuid.UUID
 	targetTeamEventID   uuid.UUID
@@ -227,13 +277,18 @@ type explainSeedFixture struct {
 }
 
 type explainPlanCase struct {
-	name             string
-	roleScope        string
-	run              func(context.Context) (harness.ExplainPlan, error)
-	forbiddenSeqTabs []string
-	checkNoSeqScan   bool
-	maxSharedBlocks  int64
-	maxFilteredRows  int64
+	name                     string
+	roleScope                string
+	run                      func(context.Context) (harness.ExplainPlan, error)
+	forbiddenSeqTabs         []string
+	checkNoSeqScan           bool
+	forbidBitmapOr           bool
+	forbidSort               bool
+	requireInitPlan          bool
+	requireIndexOnly         bool
+	forbidBareCurrentSetting bool
+	maxSharedBlocks          int64
+	maxFilteredRows          int64
 }
 
 func TestOSSExplainPlans100k(t *testing.T) {
@@ -265,11 +320,30 @@ func TestOSSExplainPlans100k(t *testing.T) {
 			if tc.checkNoSeqScan {
 				harness.AssertNoSeqScan(t, plan, tc.forbiddenSeqTabs...)
 			}
+			if tc.forbidBitmapOr && harness.HasBitmapOr(plan) {
+				t.Fatalf("unexpected BitmapOr in %s: %s", tc.name, harness.Summary(plan))
+			}
+			if tc.forbidSort {
+				assertNoPlanNodeType(t, plan, "Sort")
+			}
+			if tc.requireInitPlan && !harness.HasInitPlan(plan) {
+				t.Fatalf("expected RLS InitPlan in %s: %s", tc.name, harness.Summary(plan))
+			}
+			if tc.requireIndexOnly {
+				assertHasPlanNodeType(t, plan, "Index Only Scan")
+			}
+			if tc.forbidBareCurrentSetting {
+				assertNoBareCurrentSettingFilter(t, plan)
+			}
 			harness.AssertZeroTempBlocks(t, plan)
 			harness.AssertMaxBuffers(t, plan, tc.maxSharedBlocks)
 			harness.AssertMaxFilteredRows(t, plan, tc.maxFilteredRows)
 		})
 	}
+
+	t.Run("RLSPolicyEquivalence", func(t *testing.T) {
+		assertOSSRLSPolicyEquivalence(t, appPool, fx)
+	})
 }
 
 func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) []explainPlanCase {
@@ -290,9 +364,13 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 			run: func(ctx context.Context) (harness.ExplainPlan, error) {
 				return harness.ExplainTeamRead(ctx, appPool, fx.targetTeamID, sqlResolveSessionWithTeam, fx.targetTeamID, fx.targetSessionDigest)
 			},
-			checkNoSeqScan:  true,
-			maxSharedBlocks: 40,
-			maxFilteredRows: 10,
+			checkNoSeqScan:           true,
+			forbidBitmapOr:           true,
+			forbidSort:               true,
+			requireInitPlan:          true,
+			forbidBareCurrentSetting: true,
+			maxSharedBlocks:          20,
+			maxFilteredRows:          5,
 		},
 		{
 			name:      "ResolvePATWithTeam",
@@ -300,9 +378,13 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 			run: func(ctx context.Context) (harness.ExplainPlan, error) {
 				return harness.ExplainTeamRead(ctx, appPool, fx.targetTeamID, sqlResolvePATWithTeam, fx.targetTeamID, fx.targetPATDigest)
 			},
-			checkNoSeqScan:  true,
-			maxSharedBlocks: 40,
-			maxFilteredRows: 10,
+			checkNoSeqScan:           true,
+			forbidBitmapOr:           true,
+			forbidSort:               true,
+			requireInitPlan:          true,
+			forbidBareCurrentSetting: true,
+			maxSharedBlocks:          20,
+			maxFilteredRows:          5,
 		},
 		{
 			name:      "ResolveTeamAPIKey",
@@ -310,9 +392,13 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 			run: func(ctx context.Context) (harness.ExplainPlan, error) {
 				return harness.ExplainTeamRead(ctx, appPool, fx.targetTeamID, sqlResolveTeamAPIKey, fx.targetTeamID, fx.targetAPIKeyDigest)
 			},
-			checkNoSeqScan:  true,
-			maxSharedBlocks: 30,
-			maxFilteredRows: 10,
+			checkNoSeqScan:           true,
+			forbidBitmapOr:           true,
+			forbidSort:               true,
+			requireInitPlan:          true,
+			forbidBareCurrentSetting: true,
+			maxSharedBlocks:          15,
+			maxFilteredRows:          5,
 		},
 		{
 			name:      "GetTeamAPIKeyByHash",
@@ -323,9 +409,47 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 					sqlGetTeamAPIKeyByHash, fx.targetAPIKeyDigest,
 				)
 			},
-			checkNoSeqScan:  true,
-			maxSharedBlocks: 20,
-			maxFilteredRows: 10,
+			checkNoSeqScan:           true,
+			forbidBitmapOr:           true,
+			forbidSort:               true,
+			requireInitPlan:          true,
+			forbidBareCurrentSetting: true,
+			maxSharedBlocks:          10,
+			maxFilteredRows:          5,
+		},
+		{
+			name:      "ListTeamAPIKeys",
+			roleScope: "role_app_tenant/WithinTeamRead",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainTeamRead(
+					ctx, appPool, fx.targetTeamID, sqlListTeamAPIKeys,
+					fx.targetTeamID, noTags, fx.now, "", "", nilTime, nilUUID, int32(25),
+				)
+			},
+			checkNoSeqScan:           true,
+			forbidBitmapOr:           true,
+			forbidSort:               true,
+			requireInitPlan:          true,
+			forbidBareCurrentSetting: true,
+			maxSharedBlocks:          15,
+			maxFilteredRows:          5,
+		},
+		{
+			name:      "ListTeamInvitations",
+			roleScope: "role_app_tenant/WithinTeamRead",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainTeamRead(
+					ctx, appPool, fx.targetTeamID, sqlListTeamInvitations,
+					fx.targetTeamID, noTags, "", nilTime, nilUUID, int32(25),
+				)
+			},
+			checkNoSeqScan:           true,
+			forbidBitmapOr:           true,
+			forbidSort:               true,
+			requireInitPlan:          true,
+			forbidBareCurrentSetting: true,
+			maxSharedBlocks:          15,
+			maxFilteredRows:          5,
 		},
 		{
 			name:      "GetCurrentTeam_GetTeamByID",
@@ -333,9 +457,13 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 			run: func(ctx context.Context) (harness.ExplainPlan, error) {
 				return harness.ExplainTeamRead(ctx, appPool, fx.targetTeamID, sqlGetTeamByID, fx.targetTeamID)
 			},
-			checkNoSeqScan:  true,
-			maxSharedBlocks: 20,
-			maxFilteredRows: 5,
+			checkNoSeqScan:           true,
+			forbidBitmapOr:           true,
+			forbidSort:               true,
+			requireInitPlan:          true,
+			forbidBareCurrentSetting: true,
+			maxSharedBlocks:          10,
+			maxFilteredRows:          5,
 		},
 		{
 			name:      "GetCurrentTeam_GetTeamMember",
@@ -343,9 +471,13 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 			run: func(ctx context.Context) (harness.ExplainPlan, error) {
 				return harness.ExplainTeamRead(ctx, appPool, fx.targetTeamID, sqlGetTeamMember, fx.targetTeamID, fx.targetUserID)
 			},
-			checkNoSeqScan:  true,
-			maxSharedBlocks: 20,
-			maxFilteredRows: 5,
+			checkNoSeqScan:           true,
+			forbidBitmapOr:           true,
+			forbidSort:               true,
+			requireInitPlan:          true,
+			forbidBareCurrentSetting: true,
+			maxSharedBlocks:          15,
+			maxFilteredRows:          5,
 		},
 		{
 			name:      "ListUserMemberships",
@@ -353,9 +485,12 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 			run: func(ctx context.Context) (harness.ExplainPlan, error) {
 				return harness.ExplainActorRead(ctx, appPool, fx.targetUserID, sqlListUserMemberships, fx.targetUserID, noTags)
 			},
-			checkNoSeqScan:  true,
-			maxSharedBlocks: 80,
-			maxFilteredRows: 20,
+			checkNoSeqScan:           true,
+			forbidBitmapOr:           true,
+			requireInitPlan:          true,
+			forbidBareCurrentSetting: true,
+			maxSharedBlocks:          40,
+			maxFilteredRows:          10,
 		},
 		{
 			name:      "ListInboxItems_Page1",
@@ -366,9 +501,13 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 					fx.targetUserID, nilBool, nilUUID, noTags, noTags, nilTime, nilUUID, int32(25),
 				)
 			},
-			checkNoSeqScan:  true,
-			maxSharedBlocks: 60,
-			maxFilteredRows: 10,
+			checkNoSeqScan:           true,
+			forbidBitmapOr:           true,
+			forbidSort:               true,
+			requireInitPlan:          true,
+			forbidBareCurrentSetting: true,
+			maxSharedBlocks:          20,
+			maxFilteredRows:          5,
 		},
 		{
 			name:      "ListInboxItems_Page2_Keyset",
@@ -379,9 +518,13 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 					fx.targetUserID, nilBool, nilUUID, noTags, noTags, &cursorTS, &cursorID, int32(25),
 				)
 			},
-			checkNoSeqScan:  true,
-			maxSharedBlocks: 60,
-			maxFilteredRows: 10,
+			checkNoSeqScan:           true,
+			forbidBitmapOr:           true,
+			forbidSort:               true,
+			requireInitPlan:          true,
+			forbidBareCurrentSetting: true,
+			maxSharedBlocks:          20,
+			maxFilteredRows:          5,
 		},
 		{
 			name:      "CountUnreadInboxItems",
@@ -389,9 +532,14 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 			run: func(ctx context.Context) (harness.ExplainPlan, error) {
 				return harness.ExplainActorRead(ctx, appPool, fx.targetUserID, sqlCountUnreadInboxItems, fx.targetUserID, nilUUID)
 			},
-			checkNoSeqScan:  true,
-			maxSharedBlocks: 40,
-			maxFilteredRows: 10,
+			checkNoSeqScan:           true,
+			forbidBitmapOr:           true,
+			forbidSort:               true,
+			requireInitPlan:          true,
+			requireIndexOnly:         true,
+			forbidBareCurrentSetting: true,
+			maxSharedBlocks:          25,
+			maxFilteredRows:          5,
 		},
 		{
 			name:      "IAM_PurgeExpiredOTPChallenges",
@@ -400,6 +548,7 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 				return harness.ExplainRollbackTx(ctx, workerPool, nil, sqlPurgeExpiredOTPChallenges, fx.now, explainCleanupBatchLimit)
 			},
 			checkNoSeqScan:  true,
+			forbidBitmapOr:  true,
 			maxSharedBlocks: 500,
 			maxFilteredRows: 10,
 		},
@@ -411,6 +560,7 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 			},
 			checkNoSeqScan:   true,
 			forbiddenSeqTabs: []string{"iam_sessions"},
+			forbidBitmapOr:   true,
 			maxSharedBlocks:  800,
 			maxFilteredRows:  10,
 		},
@@ -420,9 +570,12 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 			run: func(ctx context.Context) (harness.ExplainPlan, error) {
 				return harness.ExplainRollbackTx(ctx, workerPool, nil, sqlExpirePastDueInvitations, fx.now, explainCleanupBatchLimit)
 			},
-			checkNoSeqScan:  true,
-			maxSharedBlocks: 1500,
-			maxFilteredRows: 10,
+			checkNoSeqScan:           true,
+			forbidBitmapOr:           true,
+			requireInitPlan:          true,
+			forbidBareCurrentSetting: true,
+			maxSharedBlocks:          1500,
+			maxFilteredRows:          10,
 		},
 		{
 			name:      "IAM_ListExpiredPendingDeletionTeams",
@@ -434,7 +587,8 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 				)
 			},
 			checkNoSeqScan:  true,
-			maxSharedBlocks: 40,
+			forbidBitmapOr:  true,
+			maxSharedBlocks: 30,
 			maxFilteredRows: 20,
 		},
 		{
@@ -444,6 +598,7 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 				return harness.ExplainRollbackTx(ctx, workerPool, nil, sqlPurgeExpiredCooldowns, fx.now, explainCleanupBatchLimit)
 			},
 			checkNoSeqScan:  true,
+			forbidBitmapOr:  true,
 			maxSharedBlocks: 500,
 			maxFilteredRows: 10,
 		},
@@ -457,6 +612,7 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 				)
 			},
 			checkNoSeqScan:  true,
+			forbidBitmapOr:  true,
 			maxSharedBlocks: 500,
 			maxFilteredRows: 50,
 		},
@@ -470,6 +626,7 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 				)
 			},
 			checkNoSeqScan:  true,
+			forbidBitmapOr:  true,
 			maxSharedBlocks: 500,
 			maxFilteredRows: 10,
 		},
@@ -479,9 +636,13 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 			run: func(ctx context.Context) (harness.ExplainPlan, error) {
 				return harness.ExplainTeamRead(ctx, appPool, fx.targetTeamID, sqlLoadStoredDomainEvent, fx.targetTeamEventID, fx.targetTeamID)
 			},
-			checkNoSeqScan:  true,
-			maxSharedBlocks: 20,
-			maxFilteredRows: 5,
+			checkNoSeqScan:           true,
+			forbidBitmapOr:           true,
+			forbidSort:               true,
+			requireInitPlan:          true,
+			forbidBareCurrentSetting: true,
+			maxSharedBlocks:          10,
+			maxFilteredRows:          5,
 		},
 		{
 			name:      "SysDomainEvents_LoadGlobalEvent",
@@ -489,9 +650,13 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 			run: func(ctx context.Context) (harness.ExplainPlan, error) {
 				return harness.ExplainGlobalRead(ctx, appPool, nil, sqlLoadStoredDomainEvent, fx.targetGlobalEventID, uuid.Nil())
 			},
-			checkNoSeqScan:  true,
-			maxSharedBlocks: 20,
-			maxFilteredRows: 5,
+			checkNoSeqScan:           true,
+			forbidBitmapOr:           true,
+			forbidSort:               true,
+			requireInitPlan:          true,
+			forbidBareCurrentSetting: true,
+			maxSharedBlocks:          10,
+			maxFilteredRows:          5,
 		},
 		{
 			name:      "SysDomainEvents_ListTeamEvents",
@@ -499,9 +664,13 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 			run: func(ctx context.Context) (harness.ExplainPlan, error) {
 				return harness.ExplainTeamRead(ctx, appPool, fx.targetTeamID, sqlListTeamDomainEvents, fx.targetTeamID, int32(50))
 			},
-			checkNoSeqScan:  true,
-			maxSharedBlocks: 40,
-			maxFilteredRows: 10,
+			checkNoSeqScan:           true,
+			forbidBitmapOr:           true,
+			forbidSort:               true,
+			requireInitPlan:          true,
+			forbidBareCurrentSetting: true,
+			maxSharedBlocks:          15,
+			maxFilteredRows:          5,
 		},
 		{
 			name:      "SysDomainEvents_SystemRead",
@@ -510,7 +679,9 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 				return harness.ExplainSystemRead(ctx, workerPool, sqlLoadStoredDomainEvent, fx.targetTeamEventID, fx.targetTeamID)
 			},
 			checkNoSeqScan:  true,
-			maxSharedBlocks: 20,
+			forbidBitmapOr:  true,
+			forbidSort:      true,
+			maxSharedBlocks: 10,
 			maxFilteredRows: 5,
 		},
 	}
@@ -528,9 +699,11 @@ func seedOSSExplainFixture(ctx context.Context, conn *pgx.Conn) (explainSeedFixt
 	}
 
 	fx := explainSeedFixture{
-		now:          now,
-		targetTeamID: teams[0],
-		targetUserID: users[0],
+		now:             now,
+		targetTeamID:    teams[0],
+		otherTeamID:     teams[1],
+		targetUserID:    users[0],
+		targetUserEmail: "user-00000@example.test",
 	}
 
 	if err := seedIAMCoreTables(ctx, conn, now, users, teams); err != nil {
@@ -722,6 +895,9 @@ func seedIAMCredentialTables(
 			if keyIdx == 0 {
 				fx.targetAPIKeyDigest = digest
 			}
+			if tIdx == 1 && k == 0 {
+				fx.otherAPIKeyDigest = digest
+			}
 			created := now.Add(-time.Duration(keyIdx+1) * time.Second)
 			keyRows = append(keyRows, []any{
 				uuid.NewV7(), tid, fmt.Sprintf("key-%d", k), "mc_tk_live", digest,
@@ -739,7 +915,7 @@ func seedIAMCredentialTables(
 		return fmt.Errorf("copy iam_team_api_keys: %w", err)
 	}
 
-	return seedIAMChallengeAndInviteTables(ctx, conn, now, users, teams)
+	return seedIAMChallengeAndInviteTables(ctx, conn, now, users, teams, fx)
 }
 
 func seedIAMChallengeAndInviteTables(
@@ -748,6 +924,7 @@ func seedIAMChallengeAndInviteTables(
 	now time.Time,
 	users []uuid.UUID,
 	teams []uuid.UUID,
+	fx *explainSeedFixture,
 ) error {
 	totalOTP := explainActiveOTPCount + explainDueOTPCount
 	otpRows := make([][]any, totalOTP)
@@ -786,9 +963,17 @@ func seedIAMChallengeAndInviteTables(
 				status = "PENDING"
 				expiresAt = now.Add(72 * time.Hour)
 			}
+			invDigest := deterministicDigest("invite", invIdx)
+			if invIdx == 0 {
+				fx.targetInviteDigest = invDigest
+			}
+			email := fmt.Sprintf("invite-%d@example.test", invIdx)
+			if tIdx == 1 && j == 0 {
+				email = fx.targetUserEmail
+			}
 			inviteRows = append(inviteRows, []any{
-				uuid.NewV7(), tid, fmt.Sprintf("invite-%d@example.test", invIdx), "MEMBER",
-				deterministicDigest("invite", invIdx), inviter, status, expiresAt, now.Add(-24 * time.Hour),
+				uuid.NewV7(), tid, email, "MEMBER",
+				invDigest, inviter, status, expiresAt, now.Add(-24 * time.Hour),
 			})
 			invIdx++
 		}
@@ -976,4 +1161,131 @@ func seedDomainEventRows(ctx context.Context, conn *pgx.Conn, now time.Time, tea
 func deterministicDigest(prefix string, idx int) []byte {
 	sum := sha256.Sum256(fmt.Appendf(nil, "%s:%08d", prefix, idx))
 	return sum[:]
+}
+
+func assertNoPlanNodeType(tb testing.TB, plan harness.ExplainPlan, forbidden string) {
+	tb.Helper()
+	for _, node := range plan.Nodes {
+		if node.NodeType == forbidden {
+			tb.Fatalf("unexpected %s node in plan: %s", forbidden, harness.Summary(plan))
+		}
+	}
+}
+
+func assertHasPlanNodeType(tb testing.TB, plan harness.ExplainPlan, required string) {
+	tb.Helper()
+	for _, node := range plan.Nodes {
+		if node.NodeType == required {
+			return
+		}
+	}
+	tb.Fatalf("expected %s node in plan: %s", required, harness.Summary(plan))
+}
+
+func assertNoBareCurrentSettingFilter(tb testing.TB, plan harness.ExplainPlan) {
+	tb.Helper()
+	for _, filter := range harness.PlanFilters(plan) {
+		if strings.Contains(filter, "current_setting(") {
+			tb.Fatalf("unexpected unwrapped current_setting() in plan filter %q; plan=%s", filter, harness.Summary(plan))
+		}
+	}
+}
+
+func assertOSSRLSPolicyEquivalence(t *testing.T, appPool *db.Pool, fx explainSeedFixture) {
+	t.Helper()
+
+	countWithGUCs := func(gucs map[string]string, query string) int64 {
+		t.Helper()
+		tx, err := appPool.RawPool().BeginTx(t.Context(), pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatalf("begin read tx: %v", err)
+		}
+		defer func() { _ = tx.Rollback(t.Context()) }()
+
+		for _, name := range []string{"app.team_id", "app.global_tx", "app.actor_id", "app.api_key_sha256", "app.invite_token_sha256", "app.iam_erasure_email"} {
+			if _, err := tx.Exec(t.Context(), "SELECT set_config($1, $2, true)", name, gucs[name]); err != nil {
+				t.Fatalf("set_config(%q): %v", name, err)
+			}
+		}
+		var count int64
+		if err := tx.QueryRow(t.Context(), query).Scan(&count); err != nil {
+			t.Fatalf("query %q with GUCs %v failed: %v", query, gucs, err)
+		}
+		return count
+	}
+
+	// 1. sys_domain_events_select: verify all 4 GUC combinations match original isolation semantics.
+	if got := countWithGUCs(map[string]string{"app.team_id": fx.targetTeamID.String()}, `SELECT count(*) FROM sys_domain_events`); got != explainEventsPerTeam {
+		t.Fatalf("sys_domain_events(team_id=T) = %d, want %d", got, explainEventsPerTeam)
+	}
+	if got := countWithGUCs(map[string]string{"app.team_id": fx.targetTeamID.String(), "app.global_tx": "on"}, `SELECT count(*) FROM sys_domain_events`); got != explainEventsPerTeam {
+		t.Fatalf("sys_domain_events(team_id=T, global_tx=on) = %d, want %d", got, explainEventsPerTeam)
+	}
+	if got := countWithGUCs(map[string]string{"app.team_id": uuid.Nil().String(), "app.global_tx": "on"}, `SELECT count(*) FROM sys_domain_events`); got != 0 {
+		t.Fatalf("sys_domain_events(team_id=nil, global_tx=on) = %d, want 0", got)
+	}
+	if got := countWithGUCs(map[string]string{"app.global_tx": "on"}, `SELECT count(*) FROM sys_domain_events`); got != explainGlobalEventCount {
+		t.Fatalf("sys_domain_events(team_id='', global_tx=on) = %d, want %d", got, explainGlobalEventCount)
+	}
+	if got := countWithGUCs(map[string]string{}, `SELECT count(*) FROM sys_domain_events`); got != 0 {
+		t.Fatalf("sys_domain_events(team_id='', global_tx='') = %d, want 0", got)
+	}
+
+	// 2. iam_team_members_read: verify team-only, actor-only, combined team+actor (WithActorScope), and empty scopes.
+	const expectedTeamMembers = (explainUserCount * explainMembersPerUser) / explainTenantCount
+	if got := countWithGUCs(map[string]string{"app.team_id": fx.otherTeamID.String()}, `SELECT count(*) FROM iam_team_members`); got != expectedTeamMembers {
+		t.Fatalf("iam_team_members(team_id=other) = %d, want %d", got, expectedTeamMembers)
+	}
+	if got := countWithGUCs(map[string]string{"app.actor_id": fx.targetUserID.String()}, `SELECT count(*) FROM iam_team_members`); got != explainMembersPerUser {
+		t.Fatalf("iam_team_members(actor_id=U) = %d, want %d", got, explainMembersPerUser)
+	}
+	// targetUserID is not a member of otherTeamID (teams[1]), so union must be exact sum.
+	wantUnionMembers := int64(expectedTeamMembers + explainMembersPerUser)
+	if got := countWithGUCs(map[string]string{"app.team_id": fx.otherTeamID.String(), "app.actor_id": fx.targetUserID.String()}, `SELECT count(*) FROM iam_team_members`); got != wantUnionMembers {
+		t.Fatalf("iam_team_members(team_id=other, actor_id=U) = %d, want %d", got, wantUnionMembers)
+	}
+	if got := countWithGUCs(map[string]string{}, `SELECT count(*) FROM iam_team_members`); got != 0 {
+		t.Fatalf("iam_team_members(empty) = %d, want 0", got)
+	}
+
+	// 3. iam_teams_read: verify team-only, actor-only, combined team+actor, and empty scopes.
+	if got := countWithGUCs(map[string]string{"app.team_id": fx.otherTeamID.String()}, `SELECT count(*) FROM iam_teams`); got != 1 {
+		t.Fatalf("iam_teams(team_id=other) = %d, want 1", got)
+	}
+	if got := countWithGUCs(map[string]string{"app.actor_id": fx.targetUserID.String()}, `SELECT count(*) FROM iam_teams`); got != explainMembersPerUser {
+		t.Fatalf("iam_teams(actor_id=U) = %d, want %d", got, explainMembersPerUser)
+	}
+	if got := countWithGUCs(map[string]string{"app.team_id": fx.otherTeamID.String(), "app.actor_id": fx.targetUserID.String()}, `SELECT count(*) FROM iam_teams`); got != explainMembersPerUser+1 {
+		t.Fatalf("iam_teams(team_id=other, actor_id=U) = %d, want %d", got, explainMembersPerUser+1)
+	}
+	if got := countWithGUCs(map[string]string{}, `SELECT count(*) FROM iam_teams`); got != 0 {
+		t.Fatalf("iam_teams(empty) = %d, want 0", got)
+	}
+
+	// 4. iam_team_api_keys_tenant_read: team scope excludes token_sha256 fallback; global token lookup sees 1 row.
+	otherKeyHex := hex.EncodeToString(fx.otherAPIKeyDigest)
+	if got := countWithGUCs(map[string]string{"app.team_id": fx.targetTeamID.String(), "app.api_key_sha256": otherKeyHex}, `SELECT count(*) FROM iam_team_api_keys`); got != explainAPIKeysPerTeam {
+		t.Fatalf("iam_team_api_keys(team_id=T, other api_key_sha256) = %d, want %d", got, explainAPIKeysPerTeam)
+	}
+	if got := countWithGUCs(map[string]string{"app.api_key_sha256": otherKeyHex}, `SELECT count(*) FROM iam_team_api_keys`); got != 1 {
+		t.Fatalf("iam_team_api_keys(api_key_sha256=H) = %d, want 1", got)
+	}
+	if got := countWithGUCs(map[string]string{}, `SELECT count(*) FROM iam_team_api_keys`); got != 0 {
+		t.Fatalf("iam_team_api_keys(empty) = %d, want 0", got)
+	}
+
+	// 5. iam_team_invitations_tenant_read: team, token, erasure, and empty scopes.
+	inviteHex := hex.EncodeToString(fx.targetInviteDigest)
+	if got := countWithGUCs(map[string]string{"app.invite_token_sha256": inviteHex}, `SELECT count(*) FROM iam_team_invitations`); got != 1 {
+		t.Fatalf("iam_team_invitations(invite_token_sha256=H) = %d, want 1", got)
+	}
+	if got := countWithGUCs(map[string]string{"app.actor_id": fx.targetUserID.String(), "app.iam_erasure_email": fx.targetUserEmail}, `SELECT count(*) FROM iam_team_invitations`); got != 1 {
+		t.Fatalf("iam_team_invitations(erasure actor+email) = %d, want 1", got)
+	}
+	if got := countWithGUCs(map[string]string{"app.actor_id": fx.targetUserID.String(), "app.iam_erasure_email": "someone-else@example.test"}, `SELECT count(*) FROM iam_team_invitations`); got != 0 {
+		t.Fatalf("iam_team_invitations(mismatched erasure email) = %d, want 0", got)
+	}
+	if got := countWithGUCs(map[string]string{}, `SELECT count(*) FROM iam_team_invitations`); got != 0 {
+		t.Fatalf("iam_team_invitations(empty) = %d, want 0", got)
+	}
 }

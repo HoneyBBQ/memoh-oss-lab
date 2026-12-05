@@ -52,36 +52,42 @@ ALTER TABLE iam_teams FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY iam_teams_read ON iam_teams FOR SELECT
     USING (
-        id = NULLIF(current_setting('app.team_id', true), '')::uuid
-        OR EXISTS (
-            SELECT 1 FROM iam_team_members AS m
-            WHERE m.team_id = iam_teams.id
-              AND m.user_id = NULLIF(current_setting('app.actor_id', true), '')::uuid
+        id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid)
+        OR (
+            (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid) IS NOT NULL
+            AND EXISTS (
+                SELECT 1 FROM iam_team_members AS m
+                WHERE m.team_id = iam_teams.id
+                  AND m.user_id = (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid)
+            )
         )
     );
 CREATE POLICY iam_teams_insert ON iam_teams FOR INSERT
-    WITH CHECK (id = NULLIF(current_setting('app.team_id', true), '')::uuid);
+    WITH CHECK (id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid));
 CREATE POLICY iam_teams_update ON iam_teams FOR UPDATE
-    USING (id = NULLIF(current_setting('app.team_id', true), '')::uuid)
-    WITH CHECK (id = NULLIF(current_setting('app.team_id', true), '')::uuid);
+    USING (id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid))
+    WITH CHECK (id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid));
 CREATE POLICY iam_teams_delete ON iam_teams FOR DELETE
-    USING (id = NULLIF(current_setting('app.team_id', true), '')::uuid);
+    USING (id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid));
 
 ALTER TABLE iam_team_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE iam_team_members FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY iam_team_members_read ON iam_team_members FOR SELECT
     USING (
-        team_id = NULLIF(current_setting('app.team_id', true), '')::uuid
-        OR user_id = NULLIF(current_setting('app.actor_id', true), '')::uuid
+        CASE
+            WHEN team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid) THEN true
+            WHEN user_id = (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid) THEN true
+            ELSE false
+        END
     );
 CREATE POLICY iam_team_members_insert ON iam_team_members FOR INSERT
-    WITH CHECK (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
+    WITH CHECK (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid));
 CREATE POLICY iam_team_members_update ON iam_team_members FOR UPDATE
-    USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid)
-    WITH CHECK (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
+    USING (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid))
+    WITH CHECK (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid));
 CREATE POLICY iam_team_members_delete ON iam_team_members FOR DELETE
-    USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
+    USING (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid));
 
 CREATE TABLE iam_otp_challenges (
     id UUID PRIMARY KEY,
@@ -491,49 +497,77 @@ BEGIN
             WITH CHECK ((status = 'WAITING' AND decided_by_staff_id IS NULL AND decision_reason = '' AND cooldown_until IS NULL)
                         OR (status = 'CONVERTED' AND cooldown_until IS NULL));
         CREATE POLICY iam_waitlist_entries_tenant_erasure_delete ON iam_waitlist_entries FOR DELETE TO role_app_tenant
-            USING (email_normalized = current_setting('app.iam_erasure_email', true)
-                   AND EXISTS (SELECT 1 FROM iam_users AS u WHERE u.id = NULLIF(current_setting('app.actor_id', true), '')::uuid
-                               AND u.email_normalized = iam_waitlist_entries.email_normalized));
+            USING (
+                email_normalized = (
+                    SELECT u.email_normalized
+                    FROM iam_users AS u
+                    WHERE u.id = (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid)
+                      AND u.email_normalized = (SELECT NULLIF(current_setting('app.iam_erasure_email', true), ''))
+                )
+            );
 
         CREATE POLICY iam_oauth_states_tenant_customer ON iam_oauth_states FOR ALL TO role_app_tenant
             USING (plane = 'CUSTOMER')
             WITH CHECK (plane = 'CUSTOMER');
 
-        CREATE POLICY iam_team_invitations_team_read ON iam_team_invitations FOR SELECT TO role_app_tenant
-            USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
-        CREATE POLICY iam_team_invitations_token_read ON iam_team_invitations FOR SELECT TO role_app_tenant
-            USING (NULLIF(current_setting('app.team_id', true), '') IS NULL
-                   AND token_sha256 = decode(NULLIF(current_setting('app.invite_token_sha256', true), ''), 'hex'));
+        -- Combine team-scoped, invite-token lookup, and customer account-erasure reads into
+        -- a single SELECT policy so PostgreSQL avoids BitmapOr across permissive policies.
+        CREATE POLICY iam_team_invitations_tenant_read ON iam_team_invitations FOR SELECT TO role_app_tenant
+            USING (
+                CASE
+                    WHEN team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid) THEN true
+                    WHEN token_sha256 = (
+                        SELECT CASE
+                            WHEN NULLIF(current_setting('app.team_id', true), '') IS NULL
+                                THEN decode(NULLIF(current_setting('app.invite_token_sha256', true), ''), 'hex')
+                            ELSE NULL::bytea
+                        END
+                    ) THEN true
+                    WHEN email_normalized = (
+                        SELECT u.email_normalized
+                        FROM iam_users AS u
+                        WHERE u.id = (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid)
+                          AND u.email_normalized = (SELECT NULLIF(current_setting('app.iam_erasure_email', true), ''))
+                    ) THEN true
+                    ELSE false
+                END
+            );
+        CREATE POLICY iam_team_invitations_insert ON iam_team_invitations FOR INSERT TO role_app_tenant
+            WITH CHECK (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid));
+        CREATE POLICY iam_team_invitations_update ON iam_team_invitations FOR UPDATE TO role_app_tenant
+            USING (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid))
+            WITH CHECK (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid));
         -- Account erasure may remove invitations addressed to the current customer
         -- without requiring membership in the inviting team.
-        CREATE POLICY iam_team_invitations_erasure_read ON iam_team_invitations FOR SELECT TO role_app_tenant
-            USING (email_normalized = current_setting('app.iam_erasure_email', true)
-                   AND EXISTS (SELECT 1 FROM iam_users AS u WHERE u.id = NULLIF(current_setting('app.actor_id', true), '')::uuid
-                               AND u.email_normalized = iam_team_invitations.email_normalized));
-        CREATE POLICY iam_team_invitations_insert ON iam_team_invitations FOR INSERT TO role_app_tenant
-            WITH CHECK (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
-        CREATE POLICY iam_team_invitations_update ON iam_team_invitations FOR UPDATE TO role_app_tenant
-            USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid)
-            WITH CHECK (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
-        CREATE POLICY iam_team_invitations_delete ON iam_team_invitations FOR DELETE TO role_app_tenant
-            USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
-        CREATE POLICY iam_team_invitations_erasure_delete ON iam_team_invitations FOR DELETE TO role_app_tenant
-            USING (email_normalized = current_setting('app.iam_erasure_email', true)
-                   AND EXISTS (SELECT 1 FROM iam_users AS u WHERE u.id = NULLIF(current_setting('app.actor_id', true), '')::uuid
-                               AND u.email_normalized = iam_team_invitations.email_normalized));
+        CREATE POLICY iam_team_invitations_tenant_delete ON iam_team_invitations FOR DELETE TO role_app_tenant
+            USING (
+                CASE
+                    WHEN team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid) THEN true
+                    WHEN email_normalized = (
+                        SELECT u.email_normalized
+                        FROM iam_users AS u
+                        WHERE u.id = (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid)
+                          AND u.email_normalized = (SELECT NULLIF(current_setting('app.iam_erasure_email', true), ''))
+                    ) THEN true
+                    ELSE false
+                END
+            );
 
-        CREATE POLICY iam_team_api_keys_team_read ON iam_team_api_keys FOR SELECT TO role_app_tenant
-            USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
-        CREATE POLICY iam_team_api_keys_token_read ON iam_team_api_keys FOR SELECT TO role_app_tenant
-            USING (NULLIF(current_setting('app.team_id', true), '') IS NULL
-                   AND token_sha256 = decode(NULLIF(current_setting('app.api_key_sha256', true), ''), 'hex'));
+        CREATE POLICY iam_team_api_keys_tenant_read ON iam_team_api_keys FOR SELECT TO role_app_tenant
+            USING (
+                CASE
+                    WHEN (SELECT NULLIF(current_setting('app.team_id', true), '')) IS NOT NULL
+                        THEN team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid)
+                    ELSE token_sha256 = (SELECT decode(NULLIF(current_setting('app.api_key_sha256', true), ''), 'hex'))
+                END
+            );
         CREATE POLICY iam_team_api_keys_insert ON iam_team_api_keys FOR INSERT TO role_app_tenant
-            WITH CHECK (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
+            WITH CHECK (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid));
         CREATE POLICY iam_team_api_keys_update ON iam_team_api_keys FOR UPDATE TO role_app_tenant
-            USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid)
-            WITH CHECK (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
+            USING (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid))
+            WITH CHECK (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid));
         CREATE POLICY iam_team_api_keys_delete ON iam_team_api_keys FOR DELETE TO role_app_tenant
-            USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
+            USING (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid));
     END IF;
 
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'role_admin_rw') THEN
@@ -548,15 +582,15 @@ BEGIN
             USING (plane = 'STAFF')
             WITH CHECK (plane = 'STAFF');
         CREATE POLICY iam_waitlist_entries_admin_rw ON iam_waitlist_entries FOR ALL TO role_admin_rw
-            USING (NULLIF(current_setting('app.team_id', true), '') IS NULL
-                   AND current_setting('app.global_tx', true) = 'on')
-            WITH CHECK (NULLIF(current_setting('app.team_id', true), '') IS NULL
-                        AND current_setting('app.global_tx', true) = 'on');
+            USING ((SELECT NULLIF(current_setting('app.team_id', true), '') IS NULL
+                           AND current_setting('app.global_tx', true) = 'on'))
+            WITH CHECK ((SELECT NULLIF(current_setting('app.team_id', true), '') IS NULL
+                                AND current_setting('app.global_tx', true) = 'on'));
         CREATE POLICY iam_team_api_keys_admin_rw_read ON iam_team_api_keys FOR SELECT TO role_admin_rw
-            USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
+            USING (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid));
         CREATE POLICY iam_team_api_keys_admin_rw_update ON iam_team_api_keys FOR UPDATE TO role_admin_rw
-            USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid)
-            WITH CHECK (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
+            USING (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid))
+            WITH CHECK (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid));
     END IF;
 
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'role_worker') THEN
@@ -577,20 +611,20 @@ BEGIN
         CREATE POLICY iam_oauth_states_worker_all ON iam_oauth_states FOR ALL TO role_worker
             USING (true) WITH CHECK (true);
         CREATE POLICY iam_team_api_keys_worker_select ON iam_team_api_keys FOR SELECT TO role_worker
-            USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
+            USING (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid));
         CREATE POLICY iam_team_invitations_worker_select ON iam_team_invitations FOR SELECT TO role_worker
-            USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid
-                   OR (NULLIF(current_setting('app.team_id', true), '') IS NULL
+            USING (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid)
+                   OR ((SELECT NULLIF(current_setting('app.team_id', true), '')) IS NULL
                        AND status IN ('PENDING', 'EXPIRED') AND expires_at <= now()));
         CREATE POLICY iam_team_api_keys_worker_purge ON iam_team_api_keys FOR UPDATE TO role_worker
-            USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid)
-            WITH CHECK (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid);
+            USING (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid))
+            WITH CHECK (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid));
         CREATE POLICY iam_team_invitations_worker_purge ON iam_team_invitations FOR UPDATE TO role_worker
-            USING (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid
-                   OR (NULLIF(current_setting('app.team_id', true), '') IS NULL
+            USING (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid)
+                   OR ((SELECT NULLIF(current_setting('app.team_id', true), '')) IS NULL
                        AND status = 'PENDING' AND expires_at <= now()))
-            WITH CHECK (team_id = NULLIF(current_setting('app.team_id', true), '')::uuid
-                        OR (NULLIF(current_setting('app.team_id', true), '') IS NULL AND status = 'EXPIRED'));
+            WITH CHECK (team_id = (SELECT NULLIF(current_setting('app.team_id', true), '')::uuid)
+                        OR ((SELECT NULLIF(current_setting('app.team_id', true), '')) IS NULL AND status = 'EXPIRED'));
     END IF;
 
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'role_admin_ro') THEN
