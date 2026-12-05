@@ -434,6 +434,30 @@ fi
 go run ./tools/devsim "${args[@]}"
 '''
 
+[tasks."bench:smoke"]
+description = "Run self-contained embedded OSS open-loop smoke benchmark (S1/S4/S5 on real Docker PG18 fsync=on)"
+run = "go run ./tools/bench -embedded=true -scenario=all -tenants=100 -rate=40 -warmup=2s -duration=5s -cooldown=2s -enforce-p1=true"
+
+[tasks."bench:run"]
+description = "Run OSS open-loop benchmark harness passing through CLI flags"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+exec go run ./tools/bench "$@"
+'''
+
+[tasks."bench:compare"]
+description = "Compare two or more benchstat benchmark output files via golang.org/x/perf/cmd/benchstat"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "$#" -lt 2 ]; then
+  echo "Usage: mise run bench:compare -- <baseline.txt> <candidate.txt>" >&2
+  exit 1
+fi
+exec go run golang.org/x/perf/cmd/benchstat@latest "$@"
+'''
+
 [tasks."email:gen"]
 description = "Compile email templates with deterministic CSS inlining"
 sources = [
