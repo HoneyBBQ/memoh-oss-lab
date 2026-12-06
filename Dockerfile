@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 
 ARG VERSION=dev
 ARG COMMIT=unknown
@@ -25,7 +25,7 @@ RUN go build -trimpath \
     -ldflags="-s -w -X github.com/felinics/memoh/v2/kernel/buildinfo.Version=${VERSION} -X github.com/felinics/memoh/v2/kernel/buildinfo.Commit=${COMMIT} -X github.com/felinics/memoh/v2/kernel/buildinfo.BuildTime=${BUILD_TIME}" \
     -o /out/memoh-oss ./cmd/memoh-oss
 
-FROM gcr.io/distroless/static-debian13:nonroot AS runtime
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS runtime
 
 ARG VERSION=dev
 ARG COMMIT=unknown
@@ -43,5 +43,7 @@ COPY --from=builder /out/memoh-oss /usr/local/bin/memoh-oss
 EXPOSE 18080 18081 19090
 
 USER 65532:65532
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 CMD ["/usr/local/bin/memoh-oss", "-healthcheck"]
 
 ENTRYPOINT ["/usr/local/bin/memoh-oss"]

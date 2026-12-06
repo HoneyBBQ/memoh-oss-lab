@@ -30,9 +30,10 @@ import (
 )
 
 const (
-	serviceName     = "memoh-oss"
-	envPrefix       = "MEMOH_"
-	shutdownTimeout = 15 * time.Second
+	serviceName       = "memoh-oss"
+	envPrefix         = "MEMOH_"
+	publicHTTPAddrEnv = envPrefix + "PUBLIC_HTTP__ADDR"
+	shutdownTimeout   = 15 * time.Second
 )
 
 type ossRuntimeDeps struct {
@@ -57,6 +58,8 @@ func defaultOSSConfig() bootstrap.AllInOneConfig {
 func main() {
 	cfgPath := flag.String("config", "deploy/configs/oss.yaml", "path to Memoh OSS YAML configuration file")
 	showVersion := flag.Bool("version", false, "print binary build version metadata and exit")
+	healthcheck := flag.Bool("healthcheck", false, "probe local /readyz endpoint and exit 0 on HTTP 200 or 1 otherwise")
+	healthcheckURL := flag.String("healthcheck-url", "", "override readiness probe URL for -healthcheck")
 	flag.Parse()
 
 	if *showVersion {
@@ -65,12 +68,30 @@ func main() {
 		}
 		return
 	}
+	if *healthcheck {
+		os.Exit(runHealthcheck(context.Background(), *cfgPath, *healthcheckURL, os.Stderr))
+	}
 
 	bootLogger := telemetry.NewLogger(os.Stdout, slog.LevelInfo)
 	if err := run(*cfgPath); err != nil {
 		bootLogger.ErrorContext(context.Background(), "memoh_oss_failed", slog.String("error", err.Error()))
 		os.Exit(1)
 	}
+}
+
+func runHealthcheck(ctx context.Context, cfgPath, explicitURL string, stderr io.Writer) int {
+	targetURL := bootstrap.ResolveHealthcheckURL(
+		explicitURL,
+		cfgPath,
+		"public_http",
+		publicHTTPAddrEnv,
+		defaultOSSConfig().PublicHTTP.Addr,
+	)
+	if err := bootstrap.RunHealthcheck(ctx, targetURL); err != nil {
+		_, _ = fmt.Fprintf(stderr, "healthcheck failed: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 func (d *ossRuntimeDeps) Close() {
