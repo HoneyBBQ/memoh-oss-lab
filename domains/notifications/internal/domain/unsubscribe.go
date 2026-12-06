@@ -87,12 +87,9 @@ func VerifyUnsubscribeToken(
 	if !ok || payloadB64 == "" || sigB64 == "" {
 		return UnsubscribeClaims{}, apperr.New(apperr.KindUnauthenticated, public.CodeInvalidUnsubscribeToken, "invalid unsubscribe token")
 	}
-	gotSig, err := base64.RawURLEncoding.DecodeString(sigB64)
-	if err != nil {
-		return UnsubscribeClaims{}, apperr.Wrap(err, apperr.KindUnauthenticated, public.CodeInvalidUnsubscribeToken, "invalid unsubscribe signature encoding")
-	}
 	wantSig := crypto.HMACSHA256(secret, unsubscribeTokenDomain+payloadB64)
-	if !crypto.ConstantTimeEqual(gotSig, wantSig) {
+	wantSigB64 := base64.RawURLEncoding.EncodeToString(wantSig)
+	if !crypto.ConstantTimeEqual([]byte(sigB64), []byte(wantSigB64)) {
 		return UnsubscribeClaims{}, apperr.New(apperr.KindUnauthenticated, public.CodeInvalidUnsubscribeToken, "invalid unsubscribe token signature")
 	}
 	return decodeAndValidateUnsubscribePayload(payloadB64, categories, now)
