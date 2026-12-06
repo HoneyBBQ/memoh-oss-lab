@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -286,6 +287,7 @@ func RunS5(ctx context.Context, cfg S5Config) (ScenarioResult, error) {
 		ActiveCredentialCount: len(seed.Tenants[coldCount:]) * 3,
 	}
 	httpClient := NewBenchmarkHTTPClient(cfg.Options.Workers)
+	defer httpClient.CloseIdleConnections()
 	w, err := NewS1Workload(cfg.BaseURL, httpClient, activeSeed, cfg.Options.ZipfS)
 	if err != nil {
 		return ScenarioResult{}, err
@@ -303,7 +305,7 @@ func RunS5(ctx context.Context, cfg S5Config) (ScenarioResult, error) {
 		return ScenarioResult{}, err
 	}
 
-	res, sweepsDuringLoad, err := runS5InterferencePhase(ctx, cfg, w, coldCount, activeCount, idleWrites, idleSweeps, baseRes)
+	res, sweepsDuringLoad, err := runS5InterferencePhase(ctx, cfg, w, coldCount, activeCount, idleSweeps, idleWrites, baseRes)
 	if err != nil {
 		return res, err
 	}
@@ -507,9 +509,8 @@ func runS5InterferencePhase(
 	ctx context.Context,
 	cfg S5Config,
 	w *S1Workload,
-	coldCount, activeCount int,
+	coldCount, activeCount, idleJobs int,
 	idleWrites int64,
-	idleJobs int,
 	baseStats OpenLoopStats,
 ) (ScenarioResult, int64, error) {
 	loopCtx, loopCancel := context.WithCancel(ctx)
@@ -517,20 +518,25 @@ func runS5InterferencePhase(
 
 	var (
 		scanDone chan struct{}
+		stopOnce sync.Once
 		sweeps   atomic.Int64
 		scanErr  atomic.Pointer[error]
 	)
+	stopSweep := func() {
+		stopOnce.Do(func() {
+			loopCancel()
+			if scanDone != nil {
+				<-scanDone
+			}
+		})
+	}
+	defer stopSweep()
+
 	opts := cfg.Options
 	opts.Warmup = 0 // already warmed in baseline phase
-
 	extraAssertions := append([]DomainAssertion{
 		idleZeroWriteAmplificationAssertion(idleWrites, cfg.TriggerScanners != nil),
 	}, cfg.ExtraAssertions...)
-	details := map[string]any{
-		"cold_tenants": coldCount, "active_tenants": activeCount,
-		"idle_scanner_jobs": idleJobs, "idle_scanner_writes": idleWrites,
-		"baseline_p50_ms": baseStats.OK.P50MS, "baseline_p99_ms": baseStats.OK.P99MS,
-	}
 
 	res, err := ExecuteScenario(ctx, ScenarioSpec{
 		ID: "S5", Name: "Multi-Tenant Idle Scan Interference",
@@ -545,16 +551,13 @@ func runS5InterferencePhase(
 			return nil
 		},
 		OnSteadyEnd: func(context.Context) error {
-			loopCancel()
-			if scanDone != nil {
-				<-scanDone
-			}
+			stopSweep()
 			if ep := scanErr.Load(); ep != nil {
 				return *ep
 			}
 			return nil
 		},
-		Details: details,
+		Details: s5InterferenceDetails(coldCount, activeCount, idleJobs, idleWrites, baseStats),
 	})
 	if err != nil {
 		return res, sweeps.Load(), err
@@ -562,6 +565,14 @@ func runS5InterferencePhase(
 	res.Details["interference_p99_ms"] = res.Stats.OK.P99MS
 	res.Details["p99_lift_ms"] = round3(res.Stats.OK.P99MS - baseStats.OK.P99MS)
 	return res, sweeps.Load(), nil
+}
+
+func s5InterferenceDetails(coldCount, activeCount, idleJobs int, idleWrites int64, baseStats OpenLoopStats) map[string]any {
+	return map[string]any{
+		"cold_tenants": coldCount, "active_tenants": activeCount,
+		"idle_scanner_jobs": idleJobs, "idle_scanner_writes": idleWrites,
+		"baseline_p50_ms": baseStats.OK.P50MS, "baseline_p99_ms": baseStats.OK.P99MS,
+	}
 }
 
 func runPeriodicSweepLoop(

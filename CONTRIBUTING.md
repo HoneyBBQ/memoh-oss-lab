@@ -49,8 +49,8 @@ Thank you for your interest in contributing to Memoh. This guide describes the l
 
 ### English-Only Source & Documentation Policy
 
-- All source files (`.go`, `.proto`, `.sql`, `.ts`, `.tsx`, `.yaml`, `.yml`, `mise.toml`) and code comments must be written in **English** (excluding localized message/template bundles under `locales/` or `dist/`).
-- All documentation files (`*.md`) must be written in **English**, except explicit localized mirrors such as `README_CN.md`.
+- All source files (`.go`, `.proto`, `.sql`, `.ts`, `.tsx`, `.yaml`, `.yml`, `mise.toml`), code comments, and runtime log messages must be written in **English** (excluding localized message/template bundles under `locales/` or `dist/`).
+- All repository guidance, PR/issue templates, CI messages, and primary documentation files (`*.md`) must be written in **English**, except explicit localized mirrors such as `README_CN.md`.
 - Keep `docs/` strictly scoped to the 3 self-hosting guides ([`docs/self-hosting.md`](docs/self-hosting.md), [`docs/authentication.md`](docs/authentication.md), and [`docs/email-customization.md`](docs/email-customization.md)); do not add extra guides or generated schema dictionaries into `docs/`. The repository ships `tools/schemadoc` (`go run ./tools/schemadoc`) as a standalone pure-Go SQL schema dictionary and ERD generator when you want to inspect or validate migration schemas offline.
 - Automated checks in `policy/docs_policy_test.go` enforce language hygiene and zero broken relative Markdown links.
 
@@ -77,5 +77,5 @@ We welcome thoughtful contributions regardless of whether you used AI coding too
 - `mise run check` passes locally (linters, migration lint, email drift check, architecture boundary tests, docs policy tests, web checks, binary hygiene, and `-race` Go tests).
 - New configuration keys include validation in `Validate()` and safe fail-closed defaults.
 - Relevant self-hosting guides under `docs/` are updated when user-facing behavior or configuration changes (while keeping `docs/` strictly to its 3 guides).
-- PR titles and commit messages follow Conventional Commits (`feat(iam): ...`, `fix(notifications): ...`, `docs: ...`; never prefix PR titles with `wip:`).
+- PR titles and commit messages use English Conventional Commits `<type>(<scope>):` prefixes (`feat(iam): ...`, `fix(notifications): ...`, `docs: ...`; never prefix PR titles with `wip:`). Commit summaries and PR bodies default to Chinese for Chinese-session and internal work, while external community PRs and commits in either Chinese or English are accepted.
 - The PR description includes `Verified at: <7-char HEAD SHA>`, exact commands run, and any uncovered scope; never commit binary screenshots into Git history.

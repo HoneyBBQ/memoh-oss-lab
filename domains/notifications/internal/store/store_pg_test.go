@@ -70,8 +70,8 @@ func TestUpdateDeliveryStatusByProviderMessageIDMonotonicOnPostgres(t *testing.T
 	}{
 		{public.DeliverySent, ""},
 		{public.DeliveryDelivered, ""},
-		{public.DeliveryBounced, "resend.bounce.permanent"},
-		{public.DeliveryComplained, "resend.spam_complaint"},
+		{public.DeliveryBounced, "webhook-provider.bounce.permanent"},
+		{public.DeliveryComplained, "webhook-provider.spam_complaint"},
 	} {
 		n, updErr := st.UpdateDeliveryStatusByProviderMessageID(ctx, pools.AdminRW, step.next, step.errCode, "msg-forward-1")
 		if updErr != nil || n != 1 {
@@ -97,7 +97,7 @@ func TestUpdateDeliveryStatusByProviderMessageIDMonotonicOnPostgres(t *testing.T
 			t.Fatalf("regression COMPLAINED -> %s: updated=%d err=%v, want (0, nil)", regressed, n, updErr)
 		}
 	}
-	if got := readRow(t, hmac1); got.Status != public.DeliveryComplained || got.ErrorCode != "resend.spam_complaint" {
+	if got := readRow(t, hmac1); got.Status != public.DeliveryComplained || got.ErrorCode != "webhook-provider.spam_complaint" {
 		t.Fatalf("COMPLAINED row was mutated by out-of-order updates: %+v", got)
 	}
 

@@ -366,20 +366,20 @@ func skipNonCodeSpan(s string, i int) (int, bool) {
 	n := len(s)
 	switch s[i] {
 	case '\'':
-		return skipSingleQuotedLiteral(s, i), true
+		return sqllex.SkipSingleQuoted(s, i), true
 	case '"':
-		return skipDoubleQuotedLiteral(s, i), true
+		return sqllex.SkipDoubleQuoted(s, i), true
 	case '-':
 		if i+1 < n && s[i+1] == '-' {
-			return skipLineEnd(s, i+2), true
+			return sqllex.SkipLineComment(s, i), true
 		}
 	case '/':
 		if i+1 < n && s[i+1] == '*' {
-			return skipNestedBlockComment(s, i+2), true
+			return sqllex.SkipBlockComment(s, i), true
 		}
 	case '$':
-		if tag, ok := matchSQLDollarTag(s[i:]); ok {
-			return skipDollarQuotedBody(s, i, tag), true
+		if next, ok := sqllex.SkipDollarQuoted(s, i); ok {
+			return next, true
 		}
 	}
 	return i, false

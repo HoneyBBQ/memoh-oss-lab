@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -96,8 +97,8 @@ func RegisterFlags(fs *flag.FlagSet, opts *CLIOptions, includeExtended bool) {
 
 // Validate checks CLIOptions invariants before executing any benchmark scenarios.
 func (o CLIOptions) Validate() error {
-	if o.Rate <= 0 {
-		return fmt.Errorf("benchlib: -rate must be positive, got %v", o.Rate)
+	if math.IsNaN(o.Rate) || math.IsInf(o.Rate, 0) || o.Rate <= 0 {
+		return fmt.Errorf("benchlib: -rate must be positive and finite, got %v", o.Rate)
 	}
 	if o.Workers <= 0 {
 		return fmt.Errorf("benchlib: -workers must be positive, got %d", o.Workers)
@@ -108,8 +109,8 @@ func (o CLIOptions) Validate() error {
 	if o.Warmup < 0 || o.Cooldown < 0 {
 		return errors.New("benchlib: -warmup and -cooldown must be non-negative")
 	}
-	if o.ZipfS < 0 {
-		return fmt.Errorf("benchlib: -zipf-s must be >= 0, got %v", o.ZipfS)
+	if math.IsNaN(o.ZipfS) || math.IsInf(o.ZipfS, 0) || o.ZipfS < 0 {
+		return fmt.Errorf("benchlib: -zipf-s must be finite and >= 0, got %v", o.ZipfS)
 	}
 	if o.Tenants < 0 {
 		return fmt.Errorf("benchlib: -tenants must be >= 0, got %d", o.Tenants)

@@ -43,7 +43,6 @@ type embeddedOSSStack struct {
 	pubSrv    *http.Server
 	adminSrv  *http.Server
 	baseURL   string
-	adminURL  string
 }
 
 func startEmbeddedOSSStack(ctx context.Context) (*embeddedOSSStack, error) {
@@ -218,7 +217,7 @@ func (s *embeddedOSSStack) startHTTPListeners(ctx context.Context, cfg bootstrap
 	if err != nil {
 		return fmt.Errorf("start public HTTP server: %w", err)
 	}
-	adminURL, adminSrv, err := serveLoopbackHTTP(ctx, servers.Admin)
+	_, adminSrv, err := serveLoopbackHTTP(ctx, servers.Admin)
 	if err != nil {
 		_ = pubSrv.Close()
 		return fmt.Errorf("start admin HTTP server: %w", err)
@@ -226,7 +225,6 @@ func (s *embeddedOSSStack) startHTTPListeners(ctx context.Context, cfg bootstrap
 	s.pubSrv = pubSrv
 	s.adminSrv = adminSrv
 	s.baseURL = pubURL
-	s.adminURL = adminURL
 	return nil
 }
 

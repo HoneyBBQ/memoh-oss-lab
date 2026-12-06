@@ -48,7 +48,7 @@ Memoh separates database privileges into 6 dedicated roles (see [`deploy/dev/pos
 | --- | --- | --- |
 | `role_migrator` | `migrator.dsn` | Schema DDL owner running Goose migrations on startup (or dedicated init Job) |
 | `role_app_tenant` | `db.dsn` | Public API pool constrained by transaction-local `app.team_id` and `app.actor_id` RLS |
-| `role_worker` | `worker_db.dsn` | Background River workers (`notifications_critical`, `notifications_default`, `default`, `maintenance`) |
+| `role_worker` | `worker_db.dsn` | Background River workers (`notifications_critical`, `notifications_default`, `domain_events`, `default`, `scheduler`, `maintenance`) |
 | `role_admin_rw` | `admin_rw_db.dsn` | Staff admin mutations on `:18081` (never granted to public customer pool) |
 | `role_admin_ro` | `admin_db.dsn` | Read-only cross-tenant inspection for `:18081` staff queries |
 | `role_system_ro` | *(NOLOGIN, granted `INHERIT FALSE` to `role_worker`)* | Scoped `SET LOCAL ROLE role_system_ro` inside `READ ONLY` transactions for cross-tenant metric polling and background scans |
@@ -103,10 +103,10 @@ migrator:
 redis:
   addrs:
     - "redis.internal:6379"
+  tls_enabled: true
   key_prefix: "memoh:"
 
-site:
-  edition: "oss"
+i18n:
   default_locale: "en-US"
   supported_locales: ["en-US", "zh-CN"]
 
@@ -133,7 +133,7 @@ notifications:
     port: 587
     username: "memoh"
     tls_policy: "mandatory"
-  # Inject smtp.password, suppression_pepper, and unsubscribe_secret via *_FILE.
+  # Inject smtp.password, suppression_pepper, unsubscribe_secret, and job_payload_encryption_key via *_FILE.
 ```
 
 ### Secret Injection (`*_FILE`)
@@ -144,6 +144,7 @@ Use `MEMOH_*_FILE` environment variables pointing to mounted secret files (e.g.,
 - `MEMOH_IAM__TOTP_ENCRYPTION_KEY_FILE` (32+ bytes)
 - `MEMOH_NOTIFICATIONS__SUPPRESSION_PEPPER_FILE`
 - `MEMOH_NOTIFICATIONS__UNSUBSCRIBE_SECRET_FILE`
+- `MEMOH_NOTIFICATIONS__JOB_PAYLOAD_ENCRYPTION_KEY_FILE`
 - `MEMOH_NOTIFICATIONS__SMTP__PASSWORD_FILE`
 - `MEMOH_INTERNAL_RPC__SHARED_SECRET_FILE`
 
@@ -161,7 +162,7 @@ Use `MEMOH_*_FILE` environment variables pointing to mounted secret files (e.g.,
 - **Point-in-Time Restore Checklist**:
   1. Restore into a **fresh PostgreSQL 18 instance** rather than overwriting a live primary in place.
   2. Re-verify all 6 `NOSUPERUSER NOBYPASSRLS` roles (`role_migrator`, `role_app_tenant`, `role_worker`, `role_admin_rw`, `role_admin_ro`, and `NOLOGIN` `role_system_ro` granted to `role_worker` `WITH INHERIT FALSE`) and confirm tenant tables still have `ENABLE` + `FORCE ROW LEVEL SECURITY`.
-  3. Before starting `memoh-oss`, inspect `public.river_job` for in-flight rows (`state IN ('available', 'running', 'retryable')`) to avoid unexpected re-delivery of historical emails, and flush Redis (`FLUSHALL`) so cached locators and negative caches cannot diverge from restored database state.
+  3. Before starting `memoh-oss`, inspect `public.river_job` for in-flight rows (`state IN ('available', 'running', 'retryable')`) to avoid unexpected re-delivery of historical emails, and flush Redis (`FLUSHALL`) so negative caches, pending OAuth ceremonies, and rate-limit state cannot diverge from restored database state.
 - **Failed Migrations (Forward-Only)**: Production schema upgrades are strictly forward-only—never run `goose down`. Standard transactional migrations roll back atomically without leaving dirty version rows; if a `-- +goose NO TRANSACTION` migration (such as `CREATE INDEX CONCURRENTLY`) fails mid-way, query `pg_index WHERE NOT indisvalid`, drop any `INVALID` index as `role_migrator` (`DROP INDEX CONCURRENTLY IF EXISTS ...`), and re-run migrations.
 
 ## Next Steps

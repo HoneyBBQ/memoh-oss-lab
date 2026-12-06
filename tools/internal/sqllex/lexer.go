@@ -205,6 +205,87 @@ func ExtractGooseUpSection(content string) (string, bool) {
 	return strings.Join(lines[upStart:upEnd], "\n"), true
 }
 
+// SkipLineComment advances past a SQL line comment starting at i ("--"), stopping before '\n' or EOF.
+func SkipLineComment(s string, i int) int {
+	if i+1 < len(s) && s[i] == '-' && s[i+1] == '-' {
+		i += 2
+	}
+	for i < len(s) && s[i] != '\n' {
+		i++
+	}
+	return i
+}
+
+// SkipBlockComment advances past a (possibly nested) SQL block comment starting at i ("/*").
+func SkipBlockComment(s string, i int) int {
+	n := len(s)
+	if i+1 >= n || s[i] != '/' || s[i+1] != '*' {
+		return i
+	}
+	i += 2
+	for depth := 1; i < n && depth > 0; {
+		if s[i] == '/' && i+1 < n && s[i+1] == '*' {
+			depth++
+			i += 2
+			continue
+		}
+		if s[i] == '*' && i+1 < n && s[i+1] == '/' {
+			depth--
+			i += 2
+			continue
+		}
+		i++
+	}
+	return i
+}
+
+// SkipSingleQuoted advances past a SQL single-quoted string literal starting at i, honoring ” escapes.
+func SkipSingleQuoted(s string, i int) int {
+	if i >= len(s) || s[i] != '\'' {
+		return i
+	}
+	return skipSingleQuoted(s, i, nil)
+}
+
+// SkipDoubleQuoted advances past a SQL double-quoted identifier starting at i, honoring "" escapes.
+func SkipDoubleQuoted(s string, i int) int {
+	n := len(s)
+	if i >= n || s[i] != '"' {
+		return i
+	}
+	i++
+	for i < n {
+		if s[i] == '"' {
+			i++
+			if i < n && s[i] == '"' {
+				i++
+				continue
+			}
+			break
+		}
+		i++
+	}
+	return i
+}
+
+// SkipDollarQuoted advances past a PostgreSQL dollar-quoted literal ($tag$...$tag$) starting at i.
+// It returns (i, false) when s[i:] does not begin with a valid dollar-quote delimiter.
+func SkipDollarQuoted(s string, i int) (int, bool) {
+	if i >= len(s) || s[i] != '$' {
+		return i, false
+	}
+	tag, ok := matchDollarTag(s[i:])
+	if !ok {
+		return i, false
+	}
+	bodyStart := i + len(tag)
+	endRel := strings.Index(s[bodyStart:], tag)
+	if endRel < 0 {
+		return len(s), true
+	}
+	return bodyStart + endRel + len(tag), true
+}
+
 func scanNextToken(s string, i int, opts Options) (*Token, int) {
 	c := s[i]
 	n := len(s)
@@ -292,37 +373,12 @@ func scanDollarToken(s string, i int, mode DollarQuoteMode) (*Token, int) {
 
 func skipComment(s string, i int) (int, bool) {
 	if s[i] == '-' && i+1 < len(s) && s[i+1] == '-' {
-		return skipLineComment(s, i+2), true
+		return SkipLineComment(s, i), true
 	}
 	if s[i] == '/' && i+1 < len(s) && s[i+1] == '*' {
-		return skipBlockComment(s, i+2), true
+		return SkipBlockComment(s, i), true
 	}
 	return i, false
-}
-
-func skipLineComment(s string, i int) int {
-	for i < len(s) && s[i] != '\n' {
-		i++
-	}
-	return i
-}
-
-func skipBlockComment(s string, i int) int {
-	n := len(s)
-	for depth := 1; i < n && depth > 0; {
-		if s[i] == '/' && i+1 < n && s[i+1] == '*' {
-			depth++
-			i += 2
-			continue
-		}
-		if s[i] == '*' && i+1 < n && s[i+1] == '/' {
-			depth--
-			i += 2
-			continue
-		}
-		i++
-	}
-	return i
 }
 
 func skipSingleQuoted(s string, i int, copyTo *strings.Builder) int {

@@ -110,3 +110,35 @@ func TestSanitizersAndGooseSection(t *testing.T) {
 		t.Fatal("expected missing goose Up section to return false")
 	}
 }
+
+func TestByteSkipHelpers(t *testing.T) {
+	t.Parallel()
+
+	line := "-- comment text\nSELECT 1"
+	if got := SkipLineComment(line, 0); line[got:] != "\nSELECT 1" {
+		t.Fatalf("SkipLineComment remainder = %q", line[got:])
+	}
+
+	block := "/* outer /* nested */ tail */SELECT 1"
+	if got := SkipBlockComment(block, 0); block[got:] != "SELECT 1" {
+		t.Fatalf("SkipBlockComment remainder = %q", block[got:])
+	}
+
+	sq := "'it''s;ok'rest"
+	if got := SkipSingleQuoted(sq, 0); sq[got:] != "rest" {
+		t.Fatalf("SkipSingleQuoted remainder = %q", sq[got:])
+	}
+
+	dq := `"col""name"rest`
+	if got := SkipDoubleQuoted(dq, 0); dq[got:] != "rest" {
+		t.Fatalf("SkipDoubleQuoted remainder = %q", dq[got:])
+	}
+
+	dollar := "$tag$body;with;semicolons$tag$after"
+	if got, ok := SkipDollarQuoted(dollar, 0); !ok || dollar[got:] != "after" {
+		t.Fatalf("SkipDollarQuoted = (%d, %v, rem=%q)", got, ok, dollar[got:])
+	}
+	if got, ok := SkipDollarQuoted("$1", 0); ok || got != 0 {
+		t.Fatalf("SkipDollarQuoted($1) = (%d, %v), want (0, false)", got, ok)
+	}
+}

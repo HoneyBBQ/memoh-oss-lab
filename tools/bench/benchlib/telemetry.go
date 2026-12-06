@@ -30,12 +30,21 @@ SELECT xact_commit, xact_rollback, blks_hit, blks_read, deadlocks, temp_files, t
 FROM pg_stat_database
 WHERE datname = current_database()`
 	pgStatStatementsQuerySQL = `
-SELECT queryid, left(regexp_replace(query, '\s+', ' ', 'g'), 160), calls, total_exec_time, shared_blks_hit, shared_blks_read, rows
+SELECT
+  queryid,
+  MIN(left(regexp_replace(query, '\s+', ' ', 'g'), 160)),
+  SUM(calls)::bigint,
+  SUM(total_exec_time),
+  SUM(shared_blks_hit)::bigint,
+  SUM(shared_blks_read)::bigint,
+  SUM(rows)::bigint
 FROM pg_stat_statements
 WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+  AND toplevel = true
   AND query NOT ILIKE '%pg_stat_statements%'
   AND query NOT ILIKE '%pg_stat_user_tables%'
-  AND query NOT ILIKE '%pg_stat_activity%'`
+  AND query NOT ILIKE '%pg_stat_activity%'
+GROUP BY queryid`
 	pgIdleInTxQuerySQL = `
 SELECT count(*)
 FROM pg_stat_activity
@@ -561,7 +570,17 @@ func queryStatementStats(ctx context.Context, conn *pgx.Conn) (map[int64]stmtSta
 		if scanErr := rows.Scan(&r.queryID, &r.query, &r.calls, &r.totalExecMS, &r.sharedBlksHit, &r.sharedBlksRead, &r.rows); scanErr != nil {
 			return nil, false, "pg_stat_statements scan failed: " + scanErr.Error()
 		}
-		out[r.queryID] = r
+		prev := out[r.queryID]
+		if prev.query == "" {
+			prev.queryID = r.queryID
+			prev.query = r.query
+		}
+		prev.calls += r.calls
+		prev.totalExecMS += r.totalExecMS
+		prev.sharedBlksHit += r.sharedBlksHit
+		prev.sharedBlksRead += r.sharedBlksRead
+		prev.rows += r.rows
+		out[r.queryID] = prev
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, "pg_stat_statements iterate failed: " + err.Error()

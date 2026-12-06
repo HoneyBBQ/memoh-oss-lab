@@ -186,6 +186,60 @@ test("allows t.Skip guarded by testing.Short(), Docker availability, or disk con
   assert.equal(diskResult.violations.length, 0);
 });
 
+test("blocks t.Skip in else branch of testing.Short(), negated !testing.Short(), and shared *test helper files", () => {
+  const diff = [
+    makeDiff("domains/iam/internal/service/auth_test.go", [
+      "func TestElseBranchAndNegatedShort(t *testing.T) {",
+      "\tif testing.Short() {",
+      '\t\tt.Log("short")',
+      "\t} else {",
+      '\t\tt.Skip("skipping in non-short else branch")',
+      "\t}",
+      "\tif !testing.Short() {",
+      '\t\tt.Skip("negated short guard")',
+      "\t}",
+      "\tif ! testing.Short() {",
+      '\t\tt.Skip("spaced negated short guard")',
+      "\t}",
+      '\tif testing.Short() { t.Log("short") } else { t.Skip("inline else skip") }',
+      '\tif !testing.Short() { t.Skip("inline negated skip") }',
+      "}",
+    ]),
+    makeDiff("domains/iam/internal/iamtest/helpers.go", [
+      "func SetupFixture(tb testing.TB) {",
+      '\ttb.Skip("bare skip inside shared test helper")',
+      "}",
+      "func RequirePostgres(tb testing.TB) {",
+      '\ttb.Skip("allowed inside RequirePostgres helper")',
+      "}",
+    ]),
+    makeDiff("domains/iam/internal/service/else_if_test.go", [
+      "func TestElseIfShortAllowed(t *testing.T) {",
+      "\tif otherCond {",
+      '\t\tt.Log("other")',
+      "\t} else if testing.Short() {",
+      '\t\tt.Skip("allowed else-if short guard")',
+      "\t}",
+      "}",
+    ]),
+  ].join("\n");
+
+  const result = analyzeDiff(diff);
+  assert.equal(result.violations.length, 6);
+  assert.ok(result.violations.every((v) => v.rule === "bare-test-skip"));
+  assert.deepEqual(
+    result.violations.map((v) => v.file),
+    [
+      "domains/iam/internal/service/auth_test.go",
+      "domains/iam/internal/service/auth_test.go",
+      "domains/iam/internal/service/auth_test.go",
+      "domains/iam/internal/service/auth_test.go",
+      "domains/iam/internal/service/auth_test.go",
+      "domains/iam/internal/iamtest/helpers.go",
+    ],
+  );
+});
+
 test("highlights touched OSS high-risk paths and excludes guard script/test and markdown docs", () => {
   const diff = [
     makeDiff(".github/scripts/pr-diff-guard.test.mjs", [

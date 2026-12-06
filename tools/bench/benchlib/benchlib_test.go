@@ -303,6 +303,43 @@ func TestReportJSONBenchstatAndFlags(t *testing.T) {
 	}
 }
 
+func TestValidationRejectsNonFiniteRateAndZipfS(t *testing.T) {
+	t.Parallel()
+
+	nonFinite := []float64{math.NaN(), math.Inf(1), math.Inf(-1)}
+	for _, bad := range nonFinite {
+		if _, err := NewOpenLoopRunner(OpenLoopConfig{
+			Rate:     bad,
+			Workers:  1,
+			Duration: time.Second,
+		}); err == nil {
+			t.Errorf("NewOpenLoopRunner(Rate=%v) succeeded, want error", bad)
+		}
+
+		badRateOpts := CLIOptions{
+			BaseURL:  "http://127.0.0.1:18080",
+			Rate:     bad,
+			Workers:  1,
+			Duration: time.Second,
+			ZipfS:    DefaultZipfExponent,
+		}
+		if err := badRateOpts.Validate(); err == nil {
+			t.Errorf("CLIOptions.Validate(Rate=%v) succeeded, want error", bad)
+		}
+
+		badZipfOpts := CLIOptions{
+			BaseURL:  "http://127.0.0.1:18080",
+			Rate:     DefaultRateRPS,
+			Workers:  1,
+			Duration: time.Second,
+			ZipfS:    bad,
+		}
+		if err := badZipfOpts.Validate(); err == nil {
+			t.Errorf("CLIOptions.Validate(ZipfS=%v) succeeded, want error", bad)
+		}
+	}
+}
+
 func assertWithinRelErr(t *testing.T, label string, got, want float64) {
 	t.Helper()
 	const maxRel = 0.002

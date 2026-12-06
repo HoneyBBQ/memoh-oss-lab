@@ -38,6 +38,9 @@ func MintUnsubscribeToken(
 	category public.Category,
 	rawEmail string,
 ) (string, error) {
+	if len(secret) == 0 {
+		return "", apperr.New(apperr.KindInternal, public.CodePreconditionFailed, "unsubscribe signing secret is required")
+	}
 	normEmail := NormalizeEmail(rawEmail)
 	if normEmail == "" {
 		return "", apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "recipient email is required for unsubscribe token")
@@ -82,6 +85,9 @@ func VerifyUnsubscribeToken(
 	now time.Time,
 	rawToken string,
 ) (UnsubscribeClaims, error) {
+	if len(secret) == 0 {
+		return UnsubscribeClaims{}, apperr.New(apperr.KindInternal, public.CodePreconditionFailed, "unsubscribe signing secret is required")
+	}
 	trimmed := strings.TrimSpace(rawToken)
 	payloadB64, sigB64, ok := strings.Cut(trimmed, ".")
 	if !ok || payloadB64 == "" || sigB64 == "" {

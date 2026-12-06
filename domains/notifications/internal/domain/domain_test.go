@@ -208,6 +208,15 @@ func TestUnsubscribeTokenMintAndVerify(t *testing.T) {
 		t.Fatalf("unexpected claims: %+v", claims)
 	}
 
+	// Empty secret must fail closed on both mint and verify.
+	for _, emptySecret := range [][]byte{nil, {}} {
+		_, mintErr := domain.MintUnsubscribeToken(emptySecret, catReg, time.Hour, now, &uid, &teamID, public.CategoryOperational, "alice@example.com")
+		_ = apperrtest.RequireError(t, mintErr, apperr.KindInternal, public.CodePreconditionFailed)
+
+		_, verifyErr := domain.VerifyUnsubscribeToken(emptySecret, catReg, now, tok)
+		_ = apperrtest.RequireError(t, verifyErr, apperr.KindInternal, public.CodePreconditionFailed)
+	}
+
 	// Tampered signature rejected.
 	_, err = domain.VerifyUnsubscribeToken(secret, catReg, now, tok+"x")
 	_ = apperrtest.RequireError(t, err, apperr.KindUnauthenticated, public.CodeInvalidUnsubscribeToken)

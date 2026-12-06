@@ -40,18 +40,18 @@ func TestEmailProviderRegistry(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Register smtp failed: %v", err)
 	}
-	if err := reg.Register("resend", func(_ context.Context, _ map[string]any) (notifspi.EmailProvider, error) {
-		return stubEmailProvider{id: "resend-1"}, nil
+	if err := reg.Register("webhook-provider", func(_ context.Context, _ map[string]any) (notifspi.EmailProvider, error) {
+		return stubEmailProvider{id: "webhook-provider-1"}, nil
 	}); err != nil {
-		t.Fatalf("Register resend failed: %v", err)
+		t.Fatalf("Register webhook-provider failed: %v", err)
 	}
 	if err := reg.Register("smtp", func(_ context.Context, _ map[string]any) (notifspi.EmailProvider, error) {
 		return stubEmailProvider{}, nil
 	}); !errors.Is(err, notifspi.ErrDuplicateEmailProvider) {
 		t.Fatalf("expected ErrDuplicateEmailProvider, got %v", err)
 	}
-	if !slices.Equal(reg.Drivers(), []string{"resend", "smtp"}) {
-		t.Fatalf("Drivers() = %v, want [resend smtp]", reg.Drivers())
+	if !slices.Equal(reg.Drivers(), []string{"smtp", "webhook-provider"}) {
+		t.Fatalf("Drivers() = %v, want [smtp webhook-provider]", reg.Drivers())
 	}
 	if !reg.Has("SMTP") || reg.Has("postmark") {
 		t.Fatal("unexpected Has result")

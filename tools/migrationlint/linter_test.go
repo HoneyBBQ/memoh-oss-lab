@@ -1502,6 +1502,38 @@ WHERE s.id = d.id;
 			wantCheckMatch: "check_retention_delete_bounded",
 		},
 		{
+			name: "valid_purge_with_bounded_cte_referenced_via_in_and_any",
+			querySQL: `-- name: PurgeExpiredSessionsFromCTE :execrows
+WITH doomed AS (
+    SELECT id FROM iam_sessions WHERE expires_at <= $1 LIMIT $2
+)
+DELETE FROM iam_sessions
+WHERE id IN (SELECT id FROM doomed);
+
+-- name: PurgeExpiredSessionsFromAnyCTE :execrows
+WITH doomed AS (
+    SELECT id FROM iam_sessions WHERE expires_at <= $1 LIMIT $2
+)
+DELETE FROM iam_sessions
+WHERE id = ANY(ARRAY(SELECT id FROM doomed));
+`,
+		},
+		{
+			name: "invalid_bounded_config_cte_scalar_cutoff_does_not_bound_delete",
+			querySQL: `WITH cfg AS (SELECT cutoff FROM settings LIMIT 1)
+DELETE FROM events WHERE created_at < (SELECT cutoff FROM cfg);
+`,
+			wantCheckMatch: "check_retention_delete_bounded",
+		},
+		{
+			name: "invalid_bounded_cte_not_in_does_not_bound_delete",
+			querySQL: `-- name: PurgeExpiredSessionsNotIn :execrows
+WITH keep AS (SELECT id FROM iam_sessions LIMIT 10)
+DELETE FROM iam_sessions WHERE expires_at < $1 AND id NOT IN (SELECT id FROM keep);
+`,
+			wantCheckMatch: "check_retention_delete_bounded",
+		},
+		{
 			name: "invalid_unbounded_delete_with_empty_whitelist_reason",
 			querySQL: `-- migrationlint:allow-unbounded-delete
 -- name: PurgeExpiredSessions :execrows

@@ -455,7 +455,7 @@ if [ "$#" -lt 2 ]; then
   echo "Usage: mise run bench:compare -- <baseline.txt> <candidate.txt>" >&2
   exit 1
 fi
-exec go run golang.org/x/perf/cmd/benchstat@latest "$@"
+exec go run golang.org/x/perf/cmd/benchstat@v0.0.0-20261117185222-4febdb082b2c "$@"
 '''
 
 [tasks."email:gen"]

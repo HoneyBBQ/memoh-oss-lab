@@ -43,6 +43,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/crypto"
+	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/events"
 	"github.com/felinics/memoh/v2/kernel/flags"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
@@ -53,7 +54,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
-// reValidOperationID matches stable lowerCamelCase ("streamLLMRelay") or kebab-case ("webhook-stripe") IDs.
+// reValidOperationID matches stable lowerCamelCase ("streamLLMRelay") or kebab-case ("webhook-provider") IDs.
 var reValidOperationID = regexp.MustCompile(`^[a-z][a-zA-Z0-9]*(-[a-z0-9]+)*$`)
 
 type credentialResolverFunc func(context.Context, iampub.CredentialRequest) (authctx.AuthContext, error)
@@ -1493,5 +1494,57 @@ func TestBuildOverlayStaffAuditorPropagatesImmutablyToNotifications(t *testing.T
 	}))
 	if connect.CodeOf(callErr) != connect.CodePermissionDenied || auditor.calls.Load() != 1 {
 		t.Fatalf("expected overlay StaffAuditor to intercept Notifications RPC once: calls=%d err=%v", auditor.calls.Load(), callErr)
+	}
+}
+
+func TestResolveCoreInfraDoesNotDowngradeAdminWriterToTenantPool(t *testing.T) {
+	t.Parallel()
+
+	tenantPool := &db.Pool{}
+	var observedWithoutAdminRW bootstrap.CoreRuntime
+	asmWithoutAdminRW, err := bootstrap.AssembleWithExtension(
+		bootstrap.DefaultAPIConfig(),
+		bootstrap.InfraDeps{Pool: tenantPool, AdminRWPool: nil},
+		bootstrap.Extension{
+			BuildOverlay: func(rt bootstrap.CoreRuntime) bootstrap.Extension {
+				observedWithoutAdminRW = rt
+				return bootstrap.Extension{}
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("AssembleWithExtension(without AdminRWPool): %v", err)
+	}
+	t.Cleanup(func() { _ = asmWithoutAdminRW.Close() })
+
+	if observedWithoutAdminRW.Pool != tenantPool {
+		t.Fatalf("CoreRuntime.Pool = %p, want %p", observedWithoutAdminRW.Pool, tenantPool)
+	}
+	if observedWithoutAdminRW.AdminWriter != nil {
+		t.Fatalf("CoreRuntime.AdminWriter = %v, want nil when AdminRWPool is omitted", observedWithoutAdminRW.AdminWriter)
+	}
+	if observedWithoutAdminRW.AdminReader != nil {
+		t.Fatalf("CoreRuntime.AdminReader = %v, want nil when AdminROPool is omitted", observedWithoutAdminRW.AdminReader)
+	}
+
+	adminRWPool := &db.Pool{}
+	var observedWithAdminRW bootstrap.CoreRuntime
+	asmWithAdminRW, err := bootstrap.AssembleWithExtension(
+		bootstrap.DefaultAPIConfig(),
+		bootstrap.InfraDeps{Pool: tenantPool, AdminRWPool: adminRWPool},
+		bootstrap.Extension{
+			BuildOverlay: func(rt bootstrap.CoreRuntime) bootstrap.Extension {
+				observedWithAdminRW = rt
+				return bootstrap.Extension{}
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("AssembleWithExtension(with AdminRWPool): %v", err)
+	}
+	t.Cleanup(func() { _ = asmWithAdminRW.Close() })
+
+	if observedWithAdminRW.AdminWriter != adminRWPool {
+		t.Fatalf("CoreRuntime.AdminWriter = %v, want %p when AdminRWPool is provided", observedWithAdminRW.AdminWriter, adminRWPool)
 	}
 }

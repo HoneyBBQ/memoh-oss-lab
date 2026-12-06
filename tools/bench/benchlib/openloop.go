@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"slices"
 	"sync"
@@ -158,8 +159,8 @@ type workerState struct {
 
 // NewOpenLoopRunner validates cfg and constructs an OpenLoopRunner.
 func NewOpenLoopRunner(cfg OpenLoopConfig) (*OpenLoopRunner, error) {
-	if cfg.Rate <= 0 {
-		return nil, fmt.Errorf("benchlib: open-loop rate must be positive, got %v", cfg.Rate)
+	if math.IsNaN(cfg.Rate) || math.IsInf(cfg.Rate, 0) || cfg.Rate <= 0 {
+		return nil, fmt.Errorf("benchlib: open-loop rate must be positive and finite, got %v", cfg.Rate)
 	}
 	if cfg.Workers <= 0 {
 		return nil, fmt.Errorf("benchlib: open-loop workers must be positive, got %d", cfg.Workers)

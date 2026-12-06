@@ -76,6 +76,8 @@ test("computes size thresholds accurately and excludes generated files from line
 test("maps Conventional Commits title types and ignores wip or unmapped types", () => {
   const cases = [
     ["feat(iam): add passkey challenge", "feat"],
+    ["feat(iam): 新增会话吊销接口", "feat"],
+    ["fix(notifications)!: 修复退订令牌校验漏洞", "fix"],
     ["fix!: reject expired state token", "fix"],
     ["perf(db): add composite index", "perf"],
     ["refactor: simplify retry loop", "refactor"],

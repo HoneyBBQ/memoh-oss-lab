@@ -67,6 +67,7 @@ Overrides are **granular**: any template file omitted from `templates_override_d
 | `security.alert.v1` | `critical_auth` | Account security alerts (MFA, Passkey, OAuth link/unlink, email change) |
 | `security.break_glass.v1` | `critical_auth` | Emergency Break-Glass login alert to recovery operators |
 | `team.invited.v1` | `transactional` | Team membership invitation |
+| `iam.waitlist_joined.v1` | `transactional` | Waitlist submission confirmation |
 | `iam.waitlist_approved.v1` | `transactional` | Waitlist approval & sign-in invitation |
 | `operational.notice.v1` | `operational_digest` | General operational digest notice (supports RFC 8058 unsubscribe) |
 
@@ -85,19 +86,19 @@ Memoh negotiates user and request locales using **BCP 47 / RFC 4647** matching a
 1. Explicit request locale
 2. Persisted user profile locale
 3. Request `Accept-Language` header
-4. Configured `site.default_locale` fallback (`en-US` by default)
+4. Configured `i18n.default_locale` fallback (`en-US` by default)
 
-To add a new language (for example, `ja-JP` or `fr-FR`):
+Memoh ships with 4 built-in locales (`en-US`, `zh-CN`, `zh-HK`, `ja-JP`). To add another language (for example, `fr-FR`) or customize built-in locale strings:
 
-1. Add the canonical BCP 47 tag to `site.supported_locales` in your configuration:
+1. Add the canonical BCP 47 tag to `i18n.supported_locales` in your configuration:
 
    ```yaml
-   site:
+   i18n:
      default_locale: "en-US"
-     supported_locales: ["en-US", "zh-CN", "ja-JP"]
+     supported_locales: ["en-US", "zh-CN", "zh-HK", "ja-JP", "fr-FR"]
    ```
 
-2. Provide localized JSON message bundles (`locales/<bcp47>.json`) or override templates under `<templates_override_dir>/<bcp47>/` covering the built-in email and inbox template IDs.
+2. Point `notifications.locale_override_dir` to a directory containing localized JSON message bundles (`<locale_override_dir>/<bcp47>.json`), or provide template overrides under `notifications.templates_override_dir` (`<templates_override_dir>/<bcp47>/`) covering the built-in email and inbox template IDs.
 3. Restart `memoh-oss` and verify startup smoke-rendering succeeds with zero template or missing-key errors.
 
 ## Unsubscribe & Zero-PII Suppression Hygiene

@@ -4,12 +4,12 @@ Standalone open-source module (`github.com/felinics/memoh/v2`). Every `mise run`
 
 ## Architecture Map
 
-- `kernel/` — Zero-business-noun platform primitives (`app`, `apperr`, `authctx`, `config`, `crypto`, `db`, `events`, `flags`, `httpclient`, `httpkit`, `i18n`, `jobs`, `pagination`, `redis`, `rpckit`, `storage`, `telemetry`, `typeid`).
+- `kernel/` — Zero-business-noun platform primitives (`app`, `apperr`, `authctx`, `buildinfo`, `config`, `crypto`, `db`, `events`, `flags`, `httpclient`, `httpkit`, `i18n`, `jobs`, `pagination`, `redis`, `rpckit`, `storage`, `telemetry`, `typeid`).
 - `domains/{iam,notifications,site,_template}/` — Domain modules following the 6-axis DAG: `config.go` + `module.go` + `public/` + optional `spi/` + `internal/{domain,ports,metrics,store,service/<feature>,transport,jobs}` (plus optional test-only `internal/integration/` for single-domain PostgreSQL integration tests).
 - `bootstrap/` — Explicit constructor assembly (`kernel/app.Container`), three listeners (`:18080` public, `:18081` staff admin, `:19090` internal H2C), and extension seams.
 - `e2e/` — Full-stack black-box PostgreSQL 18 + Redis 8 + SMTP integration tests and shared `e2e/harness` test stack.
 - `policy/` — Reusable AST/type-checked layer boundary engine (`package policy`), kernel noun guardrails, binary symbol hygiene, and English-only/link-checked docs policy.
-- `cmd/{memoh-oss,seed}/` & `tools/{configschema,devsim,emailcompile,migrationlint,scaffold,schemadoc}/` — Runtime binary, dev fixtures, offline compilers, and linters.
+- `cmd/{memoh-oss,seed}/` & `tools/{bench,configschema,devsim,emailcompile,migrationlint,scaffold,schemadoc}/` — Runtime binary, dev fixtures, benchmarks, offline compilers, and linters.
 - `api/{proto,proto-internal,gen}/` & `web/` — ConnectRPC v2 / Protobuf (`memoh.*`) contracts, Go stubs, and `@memoh/api-sdk`.
 
 ## Golden Rules
@@ -18,12 +18,12 @@ Standalone open-source module (`github.com/felinics/memoh/v2`). Every `mise run`
 2. **Domain Isolation**: `internal/domain/` stays pure Go (zero `pgx`, `connect`, `proto`, `httpkit`, or `river` imports). `internal/service/` root holds no non-test `.go` files (place code in `internal/service/<feature>/`). Never import raw `github.com/riverqueue/river` outside `kernel/jobs`; never export `internal/*` types from `module.go`, `config.go`, `public/`, or `spi/`.
 3. **Go 1.27 & Linter Invariants**: Use `encoding/json/v2` + `encoding/json/jsontext` (v1 `encoding/json` is forbidden), `errors.AsType[T]` (`errors.As` is forbidden), explicit `uuid.NewV7()` / `uuid.NewV4()` (`uuid.New()` is forbidden), strict `sloglint` (`attr-only`, `static-msg`, `context: scope`, `snake_case`, no global logger), and `t.Context()` (`usetesting`).
 4. **Zero `if dev` & Zero Build Tags**: Never branch on environment names or add build tags to hide dev logic inside production packages (`kernel/`, `domains/`, `bootstrap/`, `cmd/memoh-oss/`). Keep all dev seeding/simulation strictly in `cmd/seed` and `tools/devsim` (enforced by `policy/boundary_scan_test.go` and `policy/binary_hygiene_test.go`).
-5. **Contracts & Docs Hygiene**: Annotate every ConnectRPC service/method with `memoh.common.v1.service_auth` / `method_auth`; avoid reserved keywords in proto package segments. Keep all source files and primary docs 100% English (only `README_CN.md` is localized) and keep `docs/` scoped to the 3 self-hosting guides (`docs/self-hosting.md`, `docs/authentication.md`, `docs/email-customization.md`).
+5. **Contracts & Docs Hygiene**: Annotate every ConnectRPC service/method with `memoh.common.v1.service_auth` / `method_auth`; avoid reserved keywords in proto package segments. Keep source code, comments, logs, repository guidance, PR/issue templates, CI messages, and primary docs English-only (only `README_CN.md` is localized), and keep `docs/` scoped to the 3 self-hosting guides (`docs/self-hosting.md`, `docs/authentication.md`, `docs/email-customization.md`).
 
 ## Agent Execution Guardrails
 
 1. **3-Strike Stop & Escalate**: If the same gate or test fails 3 consecutive fix attempts, stop and report the root cause to a human. Never add bare `//nolint`, `//nolint:all`, unreasoned `eslint-disable`/`@ts-ignore`, non-`-short` bare `t.Skip(`, weaken assertions, or loosen `policy/` checks to turn CI green.
-2. **Commit & PR Hygiene**: Never write AI `Co-authored-by:` trailers or forge `Signed-off-by:`; use `Assisted-by: <tool>/<model>` only when recording tool provenance. PR titles must follow Conventional Commits (no `wip:`), and PR descriptions must keep zero template `- [ ]` checkboxes.
+2. **Commit & PR Hygiene**: Never write AI `Co-authored-by:` trailers or forge `Signed-off-by:`; use `Assisted-by: <tool>/<model>` only when recording tool provenance. PR titles and commit messages must use English Conventional Commits `<type>(<scope>):` prefixes (no `wip:`); commit summaries and PR bodies default to Chinese for Chinese-session and internal work (external community PRs and commits in either Chinese or English are accepted), and PR descriptions must keep zero template `- [ ]` checkboxes.
 3. **Maker-Checker Adversarial Review**: Before human review on migrations/RLS, auth/crypto, kernel boundaries, or CI/policy files, run a fresh-context adversarial review with only `git diff` and module contracts (no author rationale).
 
 ## Verification & Dev Commands (`mise`)
@@ -43,7 +43,7 @@ mise run dev:urls      # print local endpoints (honors .worktree.env)
 mise run db:reset      # non-interactive volume wipe + migrate + seed
 SQL='SELECT count(*) FROM public.iam_users;' mise run db:query
 mise run jobs:status   # inspect public.river_job counts by queue and state
-mise run sim           # run devsim scenarios (SCENARIO=all|auth-onboarding|email-gallery)
+mise run sim           # run devsim scenarios (SCENARIO=all|auth-onboarding|email-gallery|security)
 mise run email:audit   # render email gallery into Mailpit and verify caniemail scores
 mise run gen           # regenerate Protobuf, Web SDK, sqlc, email templates & config schemas
 ```

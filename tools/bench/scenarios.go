@@ -17,7 +17,6 @@ var ossSupportedScenarios = []string{"S1", "S4", "S5"}
 type ossRunnerEnv struct {
 	opts      benchlib.CLIOptions
 	baseURL   string
-	adminURL  string
 	superDSN  string
 	telemetry *benchlib.TelemetryCollector
 	httpCli   *http.Client
@@ -66,18 +65,17 @@ func openOSSRunnerEnv(ctx context.Context, opts benchlib.CLIOptions) (*ossRunner
 	env := &ossRunnerEnv{
 		opts:     opts,
 		baseURL:  strings.TrimRight(opts.BaseURL, "/"),
-		adminURL: strings.TrimRight(opts.AdminURL, "/"),
 		superDSN: strings.TrimSpace(opts.DSN),
 		httpCli:  benchlib.NewBenchmarkHTTPClient(opts.Workers),
 	}
 	if opts.Embedded {
 		stack, err := startEmbeddedOSSStack(ctx)
 		if err != nil {
+			env.Close(ctx)
 			return nil, err
 		}
 		env.embedded = stack
 		env.baseURL = stack.baseURL
-		env.adminURL = stack.adminURL
 		env.superDSN = stack.infra.SuperuserDSN
 	}
 	if env.superDSN == "" {
@@ -106,6 +104,9 @@ func openOSSRunnerEnv(ctx context.Context, opts benchlib.CLIOptions) (*ossRunner
 func (e *ossRunnerEnv) Close(ctx context.Context) {
 	if e == nil {
 		return
+	}
+	if e.httpCli != nil {
+		e.httpCli.CloseIdleConnections()
 	}
 	if e.telemetry != nil {
 		e.telemetry.Close()

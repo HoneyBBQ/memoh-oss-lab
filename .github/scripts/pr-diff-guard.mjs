@@ -33,10 +33,13 @@ export const DEFAULT_HIGH_RISK_PATTERNS = [
 ];
 
 const JS_TS_EXT_RE = /\.(?:[cm]?[jt]sx?|vue|svelte)$/i;
+const GO_TEST_HELPER_PATH_RE = /(?:^|\/)(?:[a-z0-9_]*test|harness)\/[^/]+\.go$/;
 const GO_TEST_SKIP_RE = /(?:^|[^A-Za-z0-9_.])(?:t|tb|b)\.Skip(?:f|Now)?\s*\(/;
+const GO_TEST_SKIP_PREFIX_RE = /(^|[^A-Za-z0-9_.])(?:t|tb|b)\.Skip(?:f|Now)?\s*\(/;
+const TESTING_SHORT_RE = /\btesting\.Short\s*\(\s*\)/;
+const NEGATED_TESTING_SHORT_RE = /!\s*testing\.Short\s*\(\s*\)/;
 
 const VALID_SKIP_GUARD_PATTERNS = [
-  /\btesting\.Short\s*\(\s*\)/,
   /\b(?:[Dd]ockerAvailable|dockertest\.Available|isDockerAvailable|hasDocker)\s*\(/,
   /\b(?:require|check)(?:Docker|Postgres|PG|Redis|Integration)\b/i,
 ];
@@ -455,24 +458,78 @@ function inspectJsTsLine(file, lineNum, line) {
   return violations;
 }
 
+function isGoTestFile(filePath) {
+  const normalized = filePath.replace(/\\/g, "/");
+  return (
+    normalized.endsWith("_test.go") || GO_TEST_HELPER_PATH_RE.test(normalized)
+  );
+}
+
 function matchesSkipGuardText(text) {
+  if (TESTING_SHORT_RE.test(text) && !NEGATED_TESTING_SHORT_RE.test(text)) {
+    return true;
+  }
   return VALID_SKIP_GUARD_PATTERNS.some((re) => re.test(text));
 }
 
-function hasValidSkipContext(line, precedingLines) {
-  const skipIdx = line.search(GO_TEST_SKIP_RE);
-  if (skipIdx > 0) {
-    const inlinePrefix = stripGoStringsAndComments(line.slice(0, skipIdx), true);
-    if (/\bif\b/.test(inlinePrefix) && matchesSkipGuardText(inlinePrefix)) {
-      return true;
+function extractHeaderBeforeBrace(codeNoStr, openIdx) {
+  const openBraces = [];
+  let start = 0;
+  let parenDepth = 0;
+
+  for (let p = 0; p < openIdx; p += 1) {
+    const ch = codeNoStr[p];
+    if (ch === "(") {
+      parenDepth += 1;
+    } else if (ch === ")") {
+      if (parenDepth > 0) {
+        parenDepth -= 1;
+      }
+    } else if (ch === ";" && parenDepth === 0 && openBraces.length === 0) {
+      start = p + 1;
+    } else if (ch === "{" && parenDepth === 0) {
+      openBraces.push(p);
+    } else if (ch === "}" && parenDepth === 0) {
+      if (openBraces.length > 0) {
+        openBraces.pop();
+        if (
+          openBraces.length === 0 &&
+          /^\s*else\b/.test(codeNoStr.slice(p + 1, openIdx))
+        ) {
+          start = p + 1;
+        }
+      } else {
+        start = p + 1;
+      }
     }
   }
 
+  if (openBraces.length > 0) {
+    start = Math.max(start, openBraces[openBraces.length - 1] + 1);
+  }
+
+  return {
+    header: codeNoStr.slice(start, openIdx),
+    hasPriorBoundary: start > 0,
+  };
+}
+
+function hasValidSkipContext(line, precedingLines) {
+  const codeLine = stripGoStringsAndComments(line, false);
+  const skipMatch = codeLine.match(GO_TEST_SKIP_PREFIX_RE);
+  const prefixEnd = skipMatch
+    ? (skipMatch.index ?? 0) + skipMatch[1].length
+    : 0;
+  const scanLines = precedingLines.map((raw) =>
+    stripGoStringsAndComments(raw, false),
+  );
+  if (prefixEnd > 0) {
+    scanLines.push(codeLine.slice(0, prefixEnd));
+  }
+
   let braceDepth = 0;
-  for (let i = precedingLines.length - 1; i >= 0; i -= 1) {
-    const raw = precedingLines[i];
-    const codeNoStr = stripGoStringsAndComments(raw, false);
-    const codeWithStr = stripGoStringsAndComments(raw, true);
+  for (let i = scanLines.length - 1; i >= 0; i -= 1) {
+    const codeNoStr = scanLines[i];
 
     for (let j = codeNoStr.length - 1; j >= 0; j -= 1) {
       const ch = codeNoStr[j];
@@ -480,36 +537,39 @@ function hasValidSkipContext(line, precedingLines) {
         braceDepth += 1;
       } else if (ch === "{") {
         braceDepth -= 1;
-      }
-    }
+        if (braceDepth < 0) {
+          const { header: lineHeader, hasPriorBoundary } =
+            extractHeaderBeforeBrace(codeNoStr, j);
+          const headerParts = [lineHeader];
+          if (!hasPriorBoundary) {
+            let k = i - 1;
+            while (
+              k >= 0 &&
+              i - k <= 4 &&
+              !/\b(?:if|func)\b/.test(headerParts[0])
+            ) {
+              const prevCode = scanLines[k].trim();
+              if (!prevCode || /[;{}]$/.test(prevCode)) {
+                break;
+              }
+              headerParts.unshift(prevCode);
+              k -= 1;
+            }
+          }
+          const header = headerParts.join(" ");
 
-    if (braceDepth < 0) {
-      const headerParts = [codeWithStr];
-      let k = i - 1;
-      while (
-        k >= 0 &&
-        i - k <= 4 &&
-        !/\b(?:if|func)\b/.test(headerParts[0])
-      ) {
-        const prevCode = stripGoStringsAndComments(precedingLines[k], true).trim();
-        if (!prevCode || /[;{}]$/.test(prevCode)) {
-          break;
+          if (/\bif\b/.test(header) && matchesSkipGuardText(header)) {
+            return true;
+          }
+          if (VALID_SKIP_HELPER_FUNC_RE.test(header)) {
+            return true;
+          }
+          if (/^\s*func\b/.test(header)) {
+            return false;
+          }
+          braceDepth = 0;
         }
-        headerParts.unshift(prevCode);
-        k -= 1;
       }
-      const header = headerParts.join(" ");
-
-      if (/\bif\b/.test(header) && matchesSkipGuardText(header)) {
-        return true;
-      }
-      if (VALID_SKIP_HELPER_FUNC_RE.test(header)) {
-        return true;
-      }
-      if (/^\s*func\b/.test(header)) {
-        return false;
-      }
-      braceDepth = 0;
     }
   }
 
@@ -631,7 +691,7 @@ export function analyzeDiff(diffText, options = {}) {
             nolintHighlights.push(highlight);
           }
 
-          if (currentFile.endsWith("_test.go")) {
+          if (isGoTestFile(currentFile)) {
             const diskLines = getFileLines(currentFile);
             let precedingLines;
             if (Array.isArray(diskLines) && lineNum - 1 <= diskLines.length) {

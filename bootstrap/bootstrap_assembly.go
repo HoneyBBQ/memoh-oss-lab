@@ -184,8 +184,6 @@ func resolveCoreInfra(deps InfraDeps) coreInfra {
 	}
 	if deps.AdminRWPool != nil {
 		out.adminWriter = deps.AdminRWPool
-	} else if deps.Pool != nil {
-		out.adminWriter = deps.Pool
 	}
 	if deps.SystemReader != nil {
 		out.systemReader = deps.SystemReader

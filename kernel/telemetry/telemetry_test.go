@@ -232,7 +232,7 @@ func TestAllowlistExporterSanitizesSecretURLsQueriesAndParameterizedRoutes(t *te
 			attribute.Int64("pgx.rows_affected", 3),
 			attribute.String("user.name", "role_app_tenant"),
 			attribute.String("iam.method", "passkey"),
-			attribute.String("notifications.provider", "resend"),
+			attribute.String("notifications.provider", "webhook-provider"),
 			attribute.String("events.type", "iam.team.created.v1"),
 			attribute.String("ratelimit.bucket", "otp"),
 			attribute.String("ext.provider", "acme"),

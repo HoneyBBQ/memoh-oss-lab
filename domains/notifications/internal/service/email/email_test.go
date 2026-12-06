@@ -525,7 +525,7 @@ func TestRecordDeliveryFeedbackUpdatesStatusAndSuppressesViaAdminWriter(t *testi
 
 	// 1. DELIVERED updates status without creating suppression.
 	if err := svc.RecordDeliveryFeedback(t.Context(), notifspi.DeliveryFeedback{
-		Provider:          "resend",
+		Provider:          "webhook-provider",
 		ProviderMessageID: "msg-delivered",
 		RecipientEmail:    "ok@example.com",
 		Status:            public.DeliveryDelivered,
@@ -540,7 +540,7 @@ func TestRecordDeliveryFeedbackUpdatesStatusAndSuppressesViaAdminWriter(t *testi
 
 	// 2. Soft BOUNCED updates status and error_code without suppressing recipient.
 	if err := svc.RecordDeliveryFeedback(t.Context(), notifspi.DeliveryFeedback{
-		Provider:          "resend",
+		Provider:          "webhook-provider",
 		ProviderMessageID: "msg-soft-bounce",
 		RecipientEmail:    "soft@example.com",
 		Status:            public.DeliveryBounced,
@@ -557,7 +557,7 @@ func TestRecordDeliveryFeedbackUpdatesStatusAndSuppressesViaAdminWriter(t *testi
 
 	// 3. Hard BOUNCED updates status AND upserts HARD_BOUNCE suppression via RecipientHMAC.
 	if err := svc.RecordDeliveryFeedback(t.Context(), notifspi.DeliveryFeedback{
-		Provider:          "resend",
+		Provider:          "webhook-provider",
 		ProviderMessageID: "msg-hard-bounce",
 		RecipientEmail:    "Hard@Example.com",
 		Status:            public.DeliveryBounced,
@@ -576,7 +576,7 @@ func TestRecordDeliveryFeedbackUpdatesStatusAndSuppressesViaAdminWriter(t *testi
 
 	// 4. Hard BOUNCED with empty RecipientEmail updates delivery cleanly without creating a suppression row.
 	if err := svc.RecordDeliveryFeedback(t.Context(), notifspi.DeliveryFeedback{
-		Provider:          "resend",
+		Provider:          "webhook-provider",
 		ProviderMessageID: "msg-hard-bounce",
 		Status:            public.DeliveryBounced,
 		HardBounce:        true,
@@ -590,7 +590,7 @@ func TestRecordDeliveryFeedbackUpdatesStatusAndSuppressesViaAdminWriter(t *testi
 
 	// 5. COMPLAINED updates status AND upserts SPAM_COMPLAINT suppression.
 	if err := svc.RecordDeliveryFeedback(t.Context(), notifspi.DeliveryFeedback{
-		Provider:          "resend",
+		Provider:          "webhook-provider",
 		ProviderMessageID: "msg-complaint",
 		RecipientEmail:    "spam@example.com",
 		Status:            public.DeliveryComplained,
@@ -632,7 +632,7 @@ func TestRecordDeliveryFeedbackUpdatesStatusAndSuppressesViaAdminWriter(t *testi
 		Now:      func() time.Time { return now },
 	})
 	err := svcNoAdmin.RecordDeliveryFeedback(t.Context(), notifspi.DeliveryFeedback{
-		Provider:          "resend",
+		Provider:          "webhook-provider",
 		ProviderMessageID: "msg-delivered",
 		Status:            public.DeliveryDelivered,
 		OccurredAt:        now,
