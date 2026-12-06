@@ -111,11 +111,10 @@ func RunServers(
 	onDrain func(),
 	servers ...ManagedServer,
 ) error {
-	return RunServersWithPreShutdown(ctx, logger, onDrain, nil, servers...)
+	return runServersWithPreShutdown(ctx, logger, onDrain, nil, servers...)
 }
 
-// RunServersWithPreShutdown behaves like RunServers and runs beforeShutdown after DrainDelay and prior to srv.Shutdown.
-func RunServersWithPreShutdown(
+func runServersWithPreShutdown(
 	ctx context.Context,
 	logger *slog.Logger,
 	onDrain func(),

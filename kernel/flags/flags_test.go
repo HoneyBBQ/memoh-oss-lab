@@ -477,7 +477,7 @@ func TestConfigDefaultPrecedenceOverStaticRegistryDefaults(t *testing.T) {
 		},
 	)
 
-	// Empty DB snapshot: YAML/runtime defaults passed by caller MUST beat static registry defaults (P0-07).
+	// With an empty DB snapshot, caller-supplied runtime defaults must override static registry defaults.
 	store := flags.NewStoreWithRegistry(reg, nil, nil)
 	ctx := t.Context()
 

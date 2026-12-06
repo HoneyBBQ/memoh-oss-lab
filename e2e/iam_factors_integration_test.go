@@ -231,7 +231,7 @@ func testTOTP(t *testing.T, server *httptest.Server, pg *pgx.Conn, mail func() [
 	disabled, err := recoveryBrowser.DisableTOTP(ctx, harness.BrowserRequest(recoveryBrowser, &iamv1.DisableTOTPRequest{}))
 	harness.Must(t, disabled, err)
 	harness.AssertCount(t, pg.QueryRow(ctx, `SELECT count(*) FROM iam_totp_factors WHERE user_id=$1`, uid), 0)
-	// P0-14: Passkey remains enrolled from testPasskeyMFA, so unused recovery codes are preserved until no strong factor remains.
+	// Passkey remains enrolled from testPasskeyMFA, so unused recovery codes are preserved until no strong factor remains.
 	harness.AssertCount(t, pg.QueryRow(ctx, `SELECT count(*) FROM iam_recovery_codes WHERE user_id=$1 AND used_at IS NULL`, uid), 10)
 }
 

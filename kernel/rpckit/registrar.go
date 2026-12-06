@@ -102,19 +102,6 @@ func NewRegistrar(plane commonv1.Plane, interceptors ...connect.Interceptor) *Se
 	return reg
 }
 
-// MountService is a generic convenience helper binding a Connect handler implementation and constructor onto mux.
-func MountService[T any](
-	reg *ServiceRegistrar,
-	mux *http.ServeMux,
-	sd protoreflect.ServiceDescriptor,
-	svc T,
-	constructor func(T, ...connect.HandlerOption) (string, http.Handler),
-) {
-	reg.Mount(mux, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
-		return constructor(svc, opts...)
-	})
-}
-
 // Plane returns the physical listener plane enforced by this registrar.
 func (r *ServiceRegistrar) Plane() commonv1.Plane {
 	if r == nil {

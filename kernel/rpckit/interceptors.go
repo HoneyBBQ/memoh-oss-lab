@@ -83,11 +83,6 @@ func NewInternalServerInterceptor(sharedSecret config.Secret) connect.Intercepto
 	}
 }
 
-// NewServerInterceptor is an alias for NewInternalServerInterceptor.
-func NewServerInterceptor(sharedSecret config.Secret) connect.Interceptor {
-	return NewInternalServerInterceptor(sharedSecret)
-}
-
 func withInternalVerified(ctx context.Context) context.Context {
 	return context.WithValue(ctx, internalVerifiedKey{}, true)
 }

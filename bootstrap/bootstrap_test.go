@@ -770,7 +770,7 @@ func TestMergeExtensionsExternalFlagsRegistryAndAdminEdgeProxy(t *testing.T) {
 	cfg.Edge.AllowLocalPlainHTTP = true
 	cfg.IAM.AdminFrontendBaseURL = "https://admin.memoh.example"
 
-	// P1-11: External Flags / FlagRegistry must receive core IAM flags directly (not an orphaned registry).
+	// External Flags / FlagRegistry must receive core IAM flags directly.
 	extFlagReg := flags.NewRegistry()
 	extFlagStore := flags.NewStoreWithRegistry(extFlagReg, nil, nil)
 
@@ -834,7 +834,7 @@ func TestMergeExtensionsExternalFlagsRegistryAndAdminEdgeProxy(t *testing.T) {
 		t.Fatalf("AssembleWithExtension: %v", err)
 	}
 
-	// P0-07 + P1-11: Core IAM registration_mode flag must be in extFlagReg with YAML default "WAITLIST".
+	// Core IAM registration_mode flag must be registered in extFlagReg with YAML default "WAITLIST".
 	regDef, ok := extFlagReg.Lookup(iampub.FlagRegistrationMode)
 	if !ok || regDef.DefaultStringValue == nil || *regDef.DefaultStringValue != string(iampub.AdmissionWaitlist) {
 		t.Fatalf("expected external FlagRegistry to receive FlagRegistrationMode default WAITLIST, got %+v (ok=%v)", regDef, ok)
@@ -843,7 +843,7 @@ func TestMergeExtensionsExternalFlagsRegistryAndAdminEdgeProxy(t *testing.T) {
 		t.Fatalf("extFlagStore.String(registration_mode) = %q, want WAITLIST", got)
 	}
 
-	// P1-11: mergeExtensions must chain BOTH base and overlay callbacks instead of overwriting.
+	// mergeExtensions must chain both base and overlay callbacks in order.
 	for _, want := range []string{
 		"base.flags", "overlay.flags",
 		"base.events", "overlay.events",
@@ -855,7 +855,7 @@ func TestMergeExtensionsExternalFlagsRegistryAndAdminEdgeProxy(t *testing.T) {
 		}
 	}
 
-	// P1-11: adminEdge must inherit TrustedProxyCIDRs and AllowLocalPlainHTTP on :18081.
+	// Admin edge middleware must inherit TrustedProxyCIDRs and AllowLocalPlainHTTP on :18081.
 	servers := bootstrap.NewHTTPServers(cfg, asm, nil)
 	adminSrv := httptest.NewTestServer(t, servers.Admin.Handler)
 	adminSrv.Start()

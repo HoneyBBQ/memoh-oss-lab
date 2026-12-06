@@ -160,7 +160,7 @@ func (f federationFixture) testSocialLogin(t *testing.T) {
 	}
 	digest := crypto.SHA256Sum(mfaCookie.Value)
 	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_mfa_challenges WHERE user_id=$1 AND ticket_sha256=$2 AND primary_method='OAUTH'`, uid, digest[:]), 1)
-	// P0-14: auto-link must NOT bind the OAuth identity until MFA succeeds.
+	// Auto-link must not bind the OAuth identity until MFA succeeds.
 	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_oauth_identities WHERE user_id=$1 AND provider='apple' AND provider_subject='apple-auto-link'`, uid), 0)
 	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_sessions WHERE user_id=$1`, uid), 1)
 

@@ -69,7 +69,7 @@ func TestAuthorizeUnifiedStaffAndFailClosed(t *testing.T) {
 	}
 	_ = apperrtest.RequireCode(t, authctx.AuthorizeStaff(ctx, ""), authctx.CodeUnauthenticated)
 
-	// Staff with explicit StaffReadOnly + StaffWrite + domain staff permission succeeds uniformly (P0-16).
+	// Staff with explicit StaffReadOnly, StaffWrite, and domain staff permissions pass both Authorize and AuthorizeStaff.
 	staffWithPermsCtx := authctxtest.WithStaff(ctx, uuid.Nil(), "SUPERADMIN", authctx.StaffReadOnly, authctx.StaffWrite, "staff:iam:write")
 	for _, perm := range []authctx.Permission{authctx.StaffReadOnly, authctx.StaffWrite, "staff:iam:write"} {
 		if err := authctx.Authorize(staffWithPermsCtx, perm); err != nil {

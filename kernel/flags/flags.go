@@ -6,20 +6,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"uuid"
-
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
-	"go.opentelemetry.io/otel/trace"
-
-	"github.com/felinics/memoh/v2/kernel/authctx"
-	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
 const (
@@ -173,36 +165,9 @@ type ClientEvaluator interface {
 	EvaluateClientStringFlags(ctx context.Context) map[string]string
 }
 
-type snapshotData struct {
-	rules    map[string]Rule
-	segments map[string]Segment
-}
-
-// Store is the in-memory atomic snapshot holder backed by Platform DB + optional Redis Pub/Sub refresh.
-type Store struct {
-	registry *Registry
-	snapshot atomic.Pointer[snapshotData]
-	nowFn    func() time.Time
-}
-
 // NewRegistry creates an empty flag Definition registry.
 func NewRegistry() *Registry {
 	return &Registry{defs: make(map[string]Definition)}
-}
-
-// NewStore creates a flag Store initialized with initial rules (may be nil).
-func NewStore(initial []Rule) *Store {
-	return NewStoreWithRegistry(nil, initial, nil)
-}
-
-// NewStoreWithRegistry creates a flag Store bound to reg and initialized with rules and segments.
-func NewStoreWithRegistry(reg *Registry, initial []Rule, segments []Segment) *Store {
-	s := &Store{
-		registry: reg,
-		nowFn:    time.Now,
-	}
-	s.ReplaceSnapshot(initial, segments)
-	return s
 }
 
 // ValidateSegment validates segment key and membership fields.
@@ -217,16 +182,6 @@ func ValidateSegment(seg Segment) (Segment, error) {
 func SortedKeys(rules map[string]Rule) []string {
 	keys := make([]string, 0, len(rules))
 	for k := range rules {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
-}
-
-// SortedSegmentKeys returns segment keys sorted alphabetically.
-func SortedSegmentKeys(segments map[string]Segment) []string {
-	keys := make([]string, 0, len(segments))
-	for k := range segments {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
@@ -403,6 +358,28 @@ func (r *Registry) ValidateRule(rule Rule) (Rule, error) {
 	return normalized, nil
 }
 
+func validateDefinition(d Definition) error {
+	if !reFlagKey.MatchString(d.Key) {
+		return fmt.Errorf("%w: invalid key %q", ErrInvalidFlagRule, d.Key)
+	}
+	if !d.Kind.Valid() {
+		return fmt.Errorf("%w: key %q has invalid kind %q", ErrInvalidFlagRule, d.Key, d.Kind)
+	}
+	if !d.Scope.Valid() {
+		return fmt.Errorf("%w: key %q has invalid scope %q", ErrInvalidFlagRule, d.Key, d.Scope)
+	}
+	if d.DefaultRolloutPt > MaxRolloutBasisPoints {
+		return fmt.Errorf("%w: key %q rollout_basis_pt %d exceeds %d", ErrInvalidFlagRule, d.Key, d.DefaultRolloutPt, MaxRolloutBasisPoints)
+	}
+	if d.Scope == ScopeGlobal && d.DefaultRolloutPt != 0 && d.DefaultRolloutPt != MaxRolloutBasisPoints {
+		return fmt.Errorf("%w: global flag %q must use rollout_basis_pt 0 or %d", ErrInvalidFlagRule, d.Key, MaxRolloutBasisPoints)
+	}
+	if d.Kind == KindRelease && d.DefaultExpiresAfter <= 0 {
+		return fmt.Errorf("%w: release flag %q requires positive DefaultExpiresAfter", ErrInvalidFlagRule, d.Key)
+	}
+	return nil
+}
+
 func normalizeRuleDefaults(rule *Rule, def Definition) error {
 	if rule.Kind == "" {
 		rule.Kind = def.Kind
@@ -433,381 +410,4 @@ func validateNormalizedRule(rule Rule) error {
 		}
 	}
 	return nil
-}
-
-// SetNowFunc overrides the clock function used for RELEASE flag expiration checks (primarily for tests).
-func (s *Store) SetNowFunc(fn func() time.Time) {
-	if s == nil || fn == nil {
-		return
-	}
-	s.nowFn = fn
-}
-
-// Registry returns the optional Definition registry attached to s.
-func (s *Store) Registry() *Registry {
-	if s == nil {
-		return nil
-	}
-	return s.registry
-}
-
-// Replace atomically swaps the in-memory rule table while preserving existing segments.
-func (s *Store) Replace(rules []Rule) {
-	var existingSegments []Segment
-	if prev := s.snapshot.Load(); prev != nil && len(prev.segments) > 0 {
-		existingSegments = make([]Segment, 0, len(prev.segments))
-		for _, seg := range prev.segments {
-			existingSegments = append(existingSegments, seg)
-		}
-	}
-	s.ReplaceSnapshot(rules, existingSegments)
-}
-
-// ReplaceSnapshot atomically swaps both rules and segments in memory.
-func (s *Store) ReplaceSnapshot(rules []Rule, segments []Segment) {
-	ruleMap := make(map[string]Rule, len(rules))
-	for _, r := range rules {
-		ruleMap[r.Key] = cloneRule(r)
-	}
-	segMap := make(map[string]Segment, len(segments))
-	for _, seg := range segments {
-		segMap[seg.Key] = cloneSegment(seg)
-	}
-	s.snapshot.Store(&snapshotData{
-		rules:    ruleMap,
-		segments: segMap,
-	})
-}
-
-// Rules returns a deep-cloned snapshot of active rules for admin inspection.
-func (s *Store) Rules() map[string]Rule {
-	if s == nil {
-		return nil
-	}
-	ptr := s.snapshot.Load()
-	if ptr == nil {
-		return nil
-	}
-	out := make(map[string]Rule, len(ptr.rules))
-	for k, r := range ptr.rules {
-		out[k] = cloneRule(r)
-	}
-	return out
-}
-
-// Segments returns a deep-cloned snapshot of active segments for admin inspection.
-func (s *Store) Segments() map[string]Segment {
-	if s == nil {
-		return nil
-	}
-	ptr := s.snapshot.Load()
-	if ptr == nil {
-		return nil
-	}
-	out := make(map[string]Segment, len(ptr.segments))
-	for k, seg := range ptr.segments {
-		out[k] = cloneSegment(seg)
-	}
-	return out
-}
-
-// Bool evaluates key for teamID (supplemented by authctx user/team when present) and records telemetry.
-func (s *Store) Bool(ctx context.Context, key string, teamID uuid.UUID, defaultVal bool) bool {
-	evalCtx := resolveEvalContext(ctx, teamID)
-	return s.EvalBool(ctx, key, evalCtx, defaultVal)
-}
-
-// EvalBool evaluates key deterministically against the 4-tier rule hierarchy and records WideEvent + span events.
-func (s *Store) EvalBool(ctx context.Context, key string, evalCtx EvalContext, defaultVal bool) bool {
-	res := s.evalBool(key, evalCtx, defaultVal)
-	if we := telemetry.WideEventFromContext(ctx); we != nil {
-		we.RecordFlag(key, res)
-	}
-	if span := trace.SpanFromContext(ctx); span.IsRecording() {
-		span.AddEvent(eventFeatureFlagEvaluation, trace.WithAttributes(
-			semconv.FeatureFlagKey(key),
-			semconv.FeatureFlagResultValueKey.Bool(res),
-		))
-	}
-	return res
-}
-
-// String returns the hot string value for key, or registered/caller default when absent or expired.
-func (s *Store) String(ctx context.Context, key, defaultVal string) string {
-	value := s.resolveStringValue(key, defaultVal)
-	if span := trace.SpanFromContext(ctx); span.IsRecording() {
-		span.AddEvent(eventFeatureFlagEvaluation, trace.WithAttributes(
-			semconv.FeatureFlagKey(key),
-			semconv.FeatureFlagResultValueKey.String(value),
-		))
-	}
-	return value
-}
-
-// EvaluateClientFlags returns evaluated boolean results ONLY for client_visible=true non-expired flags.
-func (s *Store) EvaluateClientFlags(ctx context.Context) map[string]bool {
-	out := make(map[string]bool)
-	if s == nil {
-		return out
-	}
-	evalCtx := resolveEvalContext(ctx, uuid.Nil())
-	now := s.now()
-	snap := s.snapshot.Load()
-
-	candidates := s.clientVisibleCandidates(snap, now)
-	for key, rule := range candidates {
-		out[key] = evalRule(snap, key, rule, evalCtx, now)
-	}
-	return out
-}
-
-// EvaluateClientStringFlags returns hot string values ONLY for client_visible=true non-expired flags with a string value.
-func (s *Store) EvaluateClientStringFlags(_ context.Context) map[string]string {
-	out := make(map[string]string)
-	if s == nil {
-		return out
-	}
-	now := s.now()
-	snap := s.snapshot.Load()
-
-	candidates := s.clientVisibleCandidates(snap, now)
-	for key, rule := range candidates {
-		if rule.Enabled && rule.StringValue != nil {
-			out[key] = *rule.StringValue
-		}
-	}
-	return out
-}
-
-func validateDefinition(d Definition) error {
-	if !reFlagKey.MatchString(d.Key) {
-		return fmt.Errorf("%w: invalid key %q", ErrInvalidFlagRule, d.Key)
-	}
-	if !d.Kind.Valid() {
-		return fmt.Errorf("%w: key %q has invalid kind %q", ErrInvalidFlagRule, d.Key, d.Kind)
-	}
-	if !d.Scope.Valid() {
-		return fmt.Errorf("%w: key %q has invalid scope %q", ErrInvalidFlagRule, d.Key, d.Scope)
-	}
-	if d.DefaultRolloutPt > MaxRolloutBasisPoints {
-		return fmt.Errorf("%w: key %q rollout_basis_pt %d exceeds %d", ErrInvalidFlagRule, d.Key, d.DefaultRolloutPt, MaxRolloutBasisPoints)
-	}
-	if d.Scope == ScopeGlobal && d.DefaultRolloutPt != 0 && d.DefaultRolloutPt != MaxRolloutBasisPoints {
-		return fmt.Errorf("%w: global flag %q must use rollout_basis_pt 0 or %d", ErrInvalidFlagRule, d.Key, MaxRolloutBasisPoints)
-	}
-	if d.Kind == KindRelease && d.DefaultExpiresAfter <= 0 {
-		return fmt.Errorf("%w: release flag %q requires positive DefaultExpiresAfter", ErrInvalidFlagRule, d.Key)
-	}
-	return nil
-}
-
-func (s *Store) resolveStringValue(key, defaultVal string) string {
-	if s == nil {
-		return defaultVal
-	}
-	now := s.now()
-	if ptr := s.snapshot.Load(); ptr != nil {
-		if rule, ok := ptr.rules[key]; ok && !isRuleExpired(rule, now) && rule.StringValue != nil {
-			// Preserve backward compatibility for un-kinded test rules.
-			if rule.Enabled || rule.Kind == "" {
-				return *rule.StringValue
-			}
-		}
-	}
-	if defaultVal != "" {
-		return defaultVal
-	}
-	if s.registry != nil {
-		if def, ok := s.registry.Lookup(key); ok && def.DefaultStringValue != nil {
-			return *def.DefaultStringValue
-		}
-	}
-	return defaultVal
-}
-
-func (s *Store) clientVisibleCandidates(snap *snapshotData, now time.Time) map[string]Rule {
-	out := make(map[string]Rule)
-	if s.registry != nil {
-		for _, def := range s.registry.Definitions() {
-			if !def.ClientVisible {
-				continue
-			}
-			out[def.Key] = ruleFromDefinition(def)
-		}
-	}
-	if snap != nil {
-		for key, rule := range snap.rules {
-			if !rule.ClientVisible || isRuleExpired(rule, now) {
-				delete(out, key)
-				continue
-			}
-			out[key] = rule
-		}
-	}
-	return out
-}
-
-func (s *Store) now() time.Time {
-	if s != nil && s.nowFn != nil {
-		return s.nowFn().UTC()
-	}
-	return time.Now().UTC()
-}
-
-func (s *Store) evalBool(key string, evalCtx EvalContext, defaultVal bool) bool {
-	if s == nil {
-		return defaultVal
-	}
-	now := s.now()
-	snap := s.snapshot.Load()
-	if snap != nil {
-		if rule, ok := snap.rules[key]; ok {
-			return evalRule(snap, key, rule, evalCtx, now)
-		}
-	}
-	return defaultVal
-}
-
-func ruleFromDefinition(def Definition) Rule {
-	var sv *string
-	if def.DefaultStringValue != nil {
-		sv = new(*def.DefaultStringValue)
-	}
-	return Rule{
-		Key:            def.Key,
-		Kind:           def.Kind,
-		Scope:          def.Scope,
-		Enabled:        def.DefaultEnabled,
-		StringValue:    sv,
-		RolloutBasisPt: def.DefaultRolloutPt,
-		ClientVisible:  def.ClientVisible,
-		Description:    def.Description,
-	}
-}
-
-func isRuleExpired(rule Rule, now time.Time) bool {
-	return rule.Kind == KindRelease && rule.ExpiresAt != nil && !now.Before(*rule.ExpiresAt)
-}
-
-func evalRule(snap *snapshotData, key string, rule Rule, evalCtx EvalContext, now time.Time) bool {
-	if isRuleExpired(rule, now) || !rule.Enabled {
-		return false
-	}
-	if isBlockedByTier2(rule, evalCtx) {
-		return false
-	}
-	if isAllowedByTier3(snap, rule, evalCtx) {
-		return true
-	}
-	return evalRolloutTier4(key, rule, evalCtx)
-}
-
-func isBlockedByTier2(rule Rule, evalCtx EvalContext) bool {
-	if evalCtx.UserID != uuid.Nil() && slices.Contains(rule.BlockUserIDs, evalCtx.UserID) {
-		return true
-	}
-	return evalCtx.TeamID != uuid.Nil() && slices.Contains(rule.BlockTeamIDs, evalCtx.TeamID)
-}
-
-func isAllowedByTier3(snap *snapshotData, rule Rule, evalCtx EvalContext) bool {
-	if evalCtx.UserID != uuid.Nil() && slices.Contains(rule.AllowUserIDs, evalCtx.UserID) {
-		return true
-	}
-	if evalCtx.TeamID != uuid.Nil() && slices.Contains(rule.AllowTeamIDs, evalCtx.TeamID) {
-		return true
-	}
-	if snap == nil || len(rule.Segments) == 0 {
-		return false
-	}
-	for _, segKey := range rule.Segments {
-		seg, ok := snap.segments[segKey]
-		if !ok {
-			continue
-		}
-		if evalCtx.UserID != uuid.Nil() && slices.Contains(seg.UserIDs, evalCtx.UserID) {
-			return true
-		}
-		if evalCtx.TeamID != uuid.Nil() && slices.Contains(seg.TeamIDs, evalCtx.TeamID) {
-			return true
-		}
-	}
-	return false
-}
-
-func evalRolloutTier4(key string, rule Rule, evalCtx EvalContext) bool {
-	if rule.RolloutBasisPt >= MaxRolloutBasisPoints {
-		return true
-	}
-	if rule.RolloutBasisPt == 0 {
-		return false
-	}
-	var subjectID uuid.UUID
-	switch rule.Scope {
-	case ScopeGlobal:
-		return false
-	case ScopeUser:
-		subjectID = evalCtx.UserID
-	case ScopeTeam:
-		subjectID = evalCtx.TeamID
-	default:
-		subjectID = evalCtx.TeamID
-	}
-	if subjectID == uuid.Nil() {
-		return false
-	}
-	return bucketBasisPoints(key, subjectID) < rule.RolloutBasisPt
-}
-
-func resolveEvalContext(ctx context.Context, explicitTeamID uuid.UUID) EvalContext {
-	evalCtx := EvalContext{TeamID: explicitTeamID}
-	if ctx == nil {
-		return evalCtx
-	}
-	if ac, ok := authctx.FromContext(ctx); ok {
-		if evalCtx.TeamID == uuid.Nil() {
-			evalCtx.TeamID = ac.TeamID
-		}
-		if ac.CredentialKind != authctx.CredentialTeamAPIKey &&
-			(ac.Plane == authctx.PlaneCustomer || ac.Plane == authctx.PlaneMachine) {
-			evalCtx.UserID = ac.ActorID
-		}
-	}
-	return evalCtx
-}
-
-func bucketBasisPoints(flagKey string, subjectID uuid.UUID) uint16 {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(flagKey))
-	_, _ = h.Write([]byte{':'})
-	_, _ = h.Write(subjectID[:])
-	return uint16(h.Sum64() % uint64(MaxRolloutBasisPoints))
-}
-
-func cloneRule(r Rule) Rule {
-	cp := r
-	cp.Segments = slices.Clone(r.Segments)
-	cp.AllowTeamIDs = slices.Clone(r.AllowTeamIDs)
-	cp.BlockTeamIDs = slices.Clone(r.BlockTeamIDs)
-	cp.AllowUserIDs = slices.Clone(r.AllowUserIDs)
-	cp.BlockUserIDs = slices.Clone(r.BlockUserIDs)
-	if r.StringValue != nil {
-		cp.StringValue = new(*r.StringValue)
-	}
-	if r.ExpiresAt != nil {
-		cp.ExpiresAt = new(*r.ExpiresAt)
-	}
-	if r.UpdatedByStaffID != nil {
-		cp.UpdatedByStaffID = new(*r.UpdatedByStaffID)
-	}
-	return cp
-}
-
-func cloneSegment(seg Segment) Segment {
-	cp := seg
-	cp.TeamIDs = slices.Clone(seg.TeamIDs)
-	cp.UserIDs = slices.Clone(seg.UserIDs)
-	if seg.UpdatedByStaffID != nil {
-		cp.UpdatedByStaffID = new(*seg.UpdatedByStaffID)
-	}
-	return cp
 }

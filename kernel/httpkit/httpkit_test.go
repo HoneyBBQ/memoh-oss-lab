@@ -436,7 +436,7 @@ func TestRawHTTPAndRedirectEnforceUnifiedStaffAuthorization(t *testing.T) {
 		Permissions: []authctx.Permission{authctx.StaffReadOnly, authctx.StaffWrite},
 	}
 
-	// RegisterRawHTTP with StaffWrite (P0-16): rejects anonymous, customer, and read-only staff; permits StaffWrite.
+	// RegisterRawHTTP with StaffWrite rejects anonymous, customer, and read-only staff, and permits StaffWrite.
 	if code := send(http.MethodPost, "/admin/export", nil); code != http.StatusUnauthorized {
 		t.Fatalf("anonymous /admin/export = %d, want 401", code)
 	}

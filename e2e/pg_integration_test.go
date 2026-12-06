@@ -868,7 +868,7 @@ func assertStaffOpsLifelineAndInternalAccess(
 	staffToken := harness.IssueStaffSession(t, adminRWPool, "superadmin-pg@memoh.test", "SUPERADMIN")
 	adminNotifClient := notifadminv1connect.NewNotificationServiceClient(adminSrv.Client(), adminSrv.URL)
 
-	// --- Track B & C: :19090 AuthzService.ResolveAccess + WideEvent log ---
+	// Verify :19090 AuthzService.ResolveAccess and WideEvent logging.
 	var internalLogBuf bytes.Buffer
 	internalLogger := slog.New(slog.NewJSONHandler(&internalLogBuf, nil))
 	internalSrv := httptest.NewTestServer(t, httpkit.InternalEdgeMiddleware(asm.InternalRouter, internalLogger))
@@ -901,7 +901,7 @@ func assertStaffOpsLifelineAndInternalAccess(
 		t.Fatalf("expected confused-deputy denial for Key A on Team B, got %+v err=%v", crossResp, err)
 	}
 
-	// --- Track C: Staff IAM & Notifications Admin + SUSPENDED Team Lifeline ---
+	// Verify staff IAM & Notifications admin endpoints and SUSPENDED team lifeline.
 	getTeamResp, err := adminIAMClient.GetTeam(ctx, harness.StaffRequest(staffToken, &iamadminv1.GetTeamRequest{TeamId: teamB.Team.ID.String(), Reason: "inspect bravo team"}))
 	if err != nil || getTeamResp.Msg.GetTeam().GetId() != teamB.Team.ID.String() || len(getTeamResp.Msg.GetMembers()) != 1 {
 		t.Fatalf("TeamService.GetTeam failed: resp=%+v err=%v", getTeamResp, err)

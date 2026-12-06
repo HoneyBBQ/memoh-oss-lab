@@ -245,12 +245,10 @@ func BuildConnectErrorFromEnvelope(env apperr.Envelope) *connect.Error {
 
 // WriteError translates err into a canonical RFC 9457 ProblemDetail JSON response and sets Retry-After when applicable.
 func WriteError(ctx context.Context, w http.ResponseWriter, err error) {
-	WriteErrorWithStatus(ctx, w, err, 0)
+	writeErrorWithStatus(ctx, w, err, 0)
 }
 
-// WriteErrorWithStatus translates err into a canonical RFC 9457 ProblemDetail JSON response, allowing
-// protocol-level HTTP adapters (such as 405 Method Not Allowed) to supply an explicit HTTP status override.
-func WriteErrorWithStatus(ctx context.Context, w http.ResponseWriter, err error, overrideHTTPStatus int) {
+func writeErrorWithStatus(ctx context.Context, w http.ResponseWriter, err error, overrideHTTPStatus int) {
 	if err == nil {
 		return
 	}

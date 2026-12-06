@@ -318,7 +318,7 @@ func (rt *Router) writeMuxError(w http.ResponseWriter, r *http.Request, err erro
 		WriteConnectError(r.Context(), w, r, err, status)
 		return
 	}
-	WriteErrorWithStatus(r.Context(), w, err, status)
+	writeErrorWithStatus(r.Context(), w, err, status)
 }
 
 func (rt *Router) captureCeremonyCookies(ctx context.Context, r *http.Request) context.Context {
