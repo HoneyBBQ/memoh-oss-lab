@@ -12,6 +12,12 @@ When reporting, please include:
 - Step-by-step reproduction instructions, proof-of-concept payloads, or affected endpoints/RPCs.
 - Affected version or commit SHA and relevant deployment configuration (with secrets redacted).
 
+### Automated Scanner & AI-Generated Reports Policy
+
+- Every report must include a **verified, reproducible proof-of-concept (PoC)** and **confirmed affected file paths, symbols, or endpoints** tested against `main` or a tagged release.
+- Unverified automated scanner dumps or AI/LLM-generated vulnerability reports that lack a working reproduction against real code paths (for example, hallucinated endpoints, non-existent configuration flags, or speculative claims contradicted by existing defenses) will be closed without engagement. Repeated low-effort automated spam reports may result in repository blocks.
+- If you use AI tools while researching an issue, you must independently reproduce and verify the exploit path before reporting and disclose any automated tooling used.
+
 ### Response Targets
 
 - **Acknowledgement**: within 2 business days.

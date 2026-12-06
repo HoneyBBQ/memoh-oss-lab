@@ -1,18 +1,21 @@
 ## Summary
 
-<!-- Briefly describe what changed and why. Link related issues (e.g. Closes #123). -->
+<!-- Briefly describe the problem and what changed. Link related issues (e.g. Closes #123). -->
+
+## AI Assistance & Ownership
+
+<!-- Choose one value (plain text, do NOT use checkboxes): None | Partial (<tool>) | Agent-authored (<tool>).
+By submitting this PR, you confirm you understand every line changed and take full responsibility for review and maintenance. -->
+- **AI Assistance**: `None | Partial (<tool>) | Agent-authored (<tool>)`
+
+## Review Map
+
+<!-- Highlight the main decision files to review first and any migration/RLS/config/API impact. -->
+- **Start here**: `<path/to/key_file>`
 
 ## Verification
 
-<!-- List the commands run locally and their results. -->
-
-- [ ] Unit, boundary policy, and race-enabled tests pass (`GOWORK=off go test -race -count=1 ./...`)
-- [ ] Linters and migration checks pass (`golangci-lint`, `migrationlint`)
-- [ ] Generated artifacts are up to date (Protobuf, Web SDK, sqlc, config JSON schemas, email templates)
-
-## Checklist
-
-- [ ] Database migrations follow forward-only conventions, avoid cross-domain foreign keys, and enforce `ENABLE` + `FORCE ROW LEVEL SECURITY` on tenant tables (if applicable)
-- [ ] New configuration keys have safe fail-closed defaults and strict `Validate()` coverage (if applicable)
-- [ ] Documentation under `docs/` is updated in English for any behavior or configuration change (if applicable)
-- [ ] Commit messages follow Conventional Commits
+<!-- List exact commands run locally (e.g. mise run check) and observed outcomes. Include screenshots or EXPLAIN output when UI, email, or SQL/RLS changed. -->
+- **Verified at**: `<7-char HEAD SHA>`
+- **Executed**: `<commands + observed results>`
+- **Uncovered scope**: `<none | exact uncovered scope>`

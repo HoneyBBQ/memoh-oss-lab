@@ -154,6 +154,16 @@ Use `MEMOH_*_FILE` environment variables pointing to mounted secret files (e.g.,
 - **TLS 1.3 & Hybrid PQC**: Built with Go 1.27, outbound and inbound TLS 1.3 automatically negotiate `X25519MLKEM768` hybrid post-quantum key exchange with compatible peers while preserving interoperability with standard TLS 1.3 reverse proxies (Envoy, Nginx, Caddy).
 - **Graceful Shutdown**: On `SIGTERM`, `/readyz` flips immediately to drain reverse proxy traffic, active HTTP requests complete within the shutdown window, River workers finish in-flight jobs, and database/Redis pools close cleanly in reverse order.
 
+## Backup, Point-in-Time Recovery & Failed Migrations
+
+- **Authoritative State**: Back up your PostgreSQL 18 database (`public.*` tables including `iam_*`, `notif_*`, `sys_*`, `river_*`, and `goose_db_version`) and your S3/object storage bucket (if enabled). Redis holds ephemeral rate-limit, negative-cache, and ceremony state; do not restore Redis snapshots after a database rollback—flush Redis instead.
+- **Recommended Backup Baseline**: Enable continuous WAL archiving alongside encrypted daily physical snapshots (`pg_basebackup` or managed PostgreSQL snapshots) for point-in-time recovery (PITR). For small single-node instances, pair scheduled `pg_dump --format=custom` dumps with `pg_dumpall --globals-only` (capturing role definitions), and test restores periodically in an isolated environment.
+- **Point-in-Time Restore Checklist**:
+  1. Restore into a **fresh PostgreSQL 18 instance** rather than overwriting a live primary in place.
+  2. Re-verify all 6 `NOSUPERUSER NOBYPASSRLS` roles (`role_migrator`, `role_app_tenant`, `role_worker`, `role_admin_rw`, `role_admin_ro`, and `NOLOGIN` `role_system_ro` granted to `role_worker` `WITH INHERIT FALSE`) and confirm tenant tables still have `ENABLE` + `FORCE ROW LEVEL SECURITY`.
+  3. Before starting `memoh-oss`, inspect `public.river_job` for in-flight rows (`state IN ('available', 'running', 'retryable')`) to avoid unexpected re-delivery of historical emails, and flush Redis (`FLUSHALL`) so cached locators and negative caches cannot diverge from restored database state.
+- **Failed Migrations (Forward-Only)**: Production schema upgrades are strictly forward-only—never run `goose down`. Standard transactional migrations roll back atomically without leaving dirty version rows; if a `-- +goose NO TRANSACTION` migration (such as `CREATE INDEX CONCURRENTLY`) fails mid-way, query `pg_index WHERE NOT indisvalid`, drop any `INVALID` index as `role_migrator` (`DROP INDEX CONCURRENTLY IF EXISTS ...`), and re-run migrations.
+
 ## Next Steps
 
 - Configure sign-in methods, OAuth/OIDC, and staff roles in [Authentication & Access Control](authentication.md).

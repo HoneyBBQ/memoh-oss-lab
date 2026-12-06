@@ -20,6 +20,12 @@ Standalone open-source module (`github.com/felinics/memoh/v2`). Every `mise run`
 4. **Zero `if dev` & Zero Build Tags**: Never branch on environment names or add build tags to hide dev logic inside production packages (`kernel/`, `domains/`, `bootstrap/`, `cmd/memoh-oss/`). Keep all dev seeding/simulation strictly in `cmd/seed` and `tools/devsim` (enforced by `policy/boundary_scan_test.go` and `policy/binary_hygiene_test.go`).
 5. **Contracts & Docs Hygiene**: Annotate every ConnectRPC service/method with `memoh.common.v1.service_auth` / `method_auth`; avoid reserved keywords in proto package segments. Keep all source files and primary docs 100% English (only `README_CN.md` is localized) and keep `docs/` scoped to the 3 self-hosting guides (`docs/self-hosting.md`, `docs/authentication.md`, `docs/email-customization.md`).
 
+## Agent Execution Guardrails
+
+1. **3-Strike Stop & Escalate**: If the same gate or test fails 3 consecutive fix attempts, stop and report the root cause to a human. Never add bare `//nolint`, `//nolint:all`, unreasoned `eslint-disable`/`@ts-ignore`, non-`-short` bare `t.Skip(`, weaken assertions, or loosen `policy/` checks to turn CI green.
+2. **Commit & PR Hygiene**: Never write AI `Co-authored-by:` trailers or forge `Signed-off-by:`; use `Assisted-by: <tool>/<model>` only when recording tool provenance. PR titles must follow Conventional Commits (no `wip:`), and PR descriptions must keep zero template `- [ ]` checkboxes.
+3. **Maker-Checker Adversarial Review**: Before human review on migrations/RLS, auth/crypto, kernel boundaries, or CI/policy files, run a fresh-context adversarial review with only `git diff` and module contracts (no author rationale).
+
 ## Verification & Dev Commands (`mise`)
 
 ### L0 — Fast Inner Loop (No Docker)

@@ -9,10 +9,20 @@
 /domains/ @felinics/backend
 /e2e/ @felinics/backend
 /kernel/ @felinics/backend
-/policy/ @felinics/backend
+/policy/ @felinics/backend @felinics/maintainers
 /tools/ @felinics/backend
 /go.mod @felinics/backend
 /go.sum @felinics/backend
 /sqlc.yaml @felinics/backend
 /buf.yaml @felinics/backend
 /buf.gen.yaml @felinics/backend
+
+# Frontend workspace, documentation, deployment assets, and repository governance.
+/web/ @felinics/maintainers
+/docs/ @felinics/maintainers
+/deploy/ @felinics/maintainers
+/Dockerfile @felinics/maintainers
+/.github/ @felinics/maintainers
+/.githooks/ @felinics/maintainers
+/.golangci.yml @felinics/maintainers @felinics/backend
+/mise.toml @felinics/maintainers

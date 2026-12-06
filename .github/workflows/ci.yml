@@ -45,6 +45,31 @@ jobs:
           restore-keys: |
             oss-static-${{ runner.os }}-
 
+      - name: Validate PR title follows Conventional Commits
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -euo pipefail
+          pattern='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: .+'
+          if ! [[ "${PR_TITLE}" =~ ${pattern} ]]; then
+            echo "::error::PR title must follow Conventional Commits (and must not use 'wip:'): ${PR_TITLE}"
+            echo "Expected: <type>[(<scope>)][!]: <summary>"
+            echo "Allowed types: feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert"
+            exit 1
+          fi
+
+      - name: Run escape-hatch diff-guard on added PR lines
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          node .github/scripts/pr-diff-guard.mjs --base "${BASE_SHA}" --head HEAD
+
+      - name: Run GitHub governance script unit tests
+        run: node --test .github/scripts/*.test.mjs
+
       - name: Check Protobuf breaking changes against PR base
         if: github.event_name == 'pull_request'
         env:

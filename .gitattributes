@@ -18,10 +18,11 @@
 *.pdf binary
 
 # Mark generated artifacts so GitHub diffs collapse them by default.
-gen/** linguist-generated=true
+api/gen/** linguist-generated=true
 **/sqlcgen/** linguist-generated=true
-**/schema.gen.md linguist-generated=true
-**/schemas/*.schema.json linguist-generated=true
+**/*.gen.md linguist-generated=true
+deploy/configs/*.schema.json linguist-generated=true
+deploy/configs/schemas/*.schema.json linguist-generated=true
 **/templates/dist/** linguist-generated=true
 **/notifications/dist/** linguist-generated=true
 **/web/packages/*/src/gen/** linguist-generated=true

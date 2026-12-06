@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "${repo_root}"
+
+# 1. Block accidentally force-added local override or private key files.
+staged_files="$(git diff --cached --name-only --diff-filter=ACMR)"
+if [ -n "${staged_files}" ]; then
+  forbidden="$(printf '%s\n' "${staged_files}" | grep -E '(^|/)(mise\.local\.toml|\.env\.local|\.worktree\.env)$|\.local\.yaml$|\.(pem|key)$' || true)"
+  if [ -n "${forbidden}" ]; then
+    echo "pre-commit: refusing to commit local override or secret file(s):" >&2
+    printf '%s\n' "${forbidden}" | sed 's/^/  /' >&2
+    echo "Unstage them with: git reset HEAD <file>" >&2
+    exit 1
+  fi
+fi
+
+# 2. Scan staged diff for leaked secrets when gitleaks is installed.
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks_args=(protect --staged --no-banner)
+  if [ -f ".gitleaks.toml" ]; then
+    gitleaks_args+=(--config .gitleaks.toml)
+  fi
+  gitleaks "${gitleaks_args[@]}"
+fi
+
+# 3. Fast formatting check on staged Go files.
+staged_go=()
+while IFS= read -r -d '' file; do
+  staged_go+=("${file}")
+done < <(git diff --cached --name-only -z --diff-filter=ACMR -- '*.go')
+if [ "${#staged_go[@]}" -gt 0 ]; then
+  unformatted="$(gofmt -l "${staged_go[@]}")"
+  if [ -n "${unformatted}" ]; then
+    echo "pre-commit: unformatted Go file(s) detected:" >&2
+    printf '%s\n' "${unformatted}" | sed 's/^/  /' >&2
+    echo "Format them with: gofmt -w <file>" >&2
+    exit 1
+  fi
+fi
+
+# 4. Run incremental diff linter via mise when available and configured.
+if command -v mise >/dev/null 2>&1 && mise task info lint:diff >/dev/null 2>&1; then
+  GOWORK=off mise run lint:diff
+fi
