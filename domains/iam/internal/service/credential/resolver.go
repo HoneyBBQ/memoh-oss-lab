@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -298,10 +299,16 @@ func (s *Service) resolveTeamKey(ctx context.Context, in public.CredentialReques
 		Permissions:    domain.IntersectPermissions(s.policy.RolePermissions(public.RoleOwner), resolved.Key.Scopes),
 	}
 	if touchDue(resolved.Key.LastUsedAt, now) && s.lastUsed.allow(digest, now) {
-		_ = s.tx.WithinTeamTx(ctx, resolved.Key.TeamID.UUID(), nil, func(txCtx context.Context, tx db.Tx) error {
-			_, touchErr := s.teamAPIKeys.TouchTeamAPIKey(txCtx, tx, resolved.Key.TeamID, resolved.Key.ID, now, now.Add(-credentialTouchWindow))
-			return touchErr
-		})
+		if touchErr := s.tx.WithinTeamTx(ctx, resolved.Key.TeamID.UUID(), nil, func(txCtx context.Context, tx db.Tx) error {
+			_, err := s.teamAPIKeys.TouchTeamAPIKey(txCtx, tx, resolved.Key.TeamID, resolved.Key.ID, now, now.Add(-credentialTouchWindow))
+			return err
+		}); touchErr != nil && s.logger != nil {
+			s.logger.DebugContext(ctx, "credential_touch_team_api_key_failed",
+				slog.String("credential_id", resolved.Key.ID.String()),
+				slog.String("team_id", resolved.Key.TeamID.String()),
+				slog.String("error", touchErr.Error()),
+			)
+		}
 	}
 	return ac, false, nil
 }
@@ -449,13 +456,21 @@ func (s *Service) touchUserCredential(ctx context.Context, kind authctx.Credenti
 		_, err := s.pats.TouchPAT(execCtx, exec, userID, id, now, cutoff)
 		return err
 	}
+	var err error
 	if s.globalExec != nil {
-		_ = touch(ctx, s.globalExec)
-		return
+		err = touch(ctx, s.globalExec)
+	} else {
+		err = s.sessions.WithinGlobal(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
+			return touch(txCtx, tx)
+		})
 	}
-	_ = s.sessions.WithinGlobal(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
-		return touch(txCtx, tx)
-	})
+	if err != nil && s.logger != nil {
+		s.logger.DebugContext(ctx, "credential_touch_user_failed",
+			slog.String("credential_kind", string(kind)),
+			slog.String("credential_id", id.String()),
+			slog.String("error", err.Error()),
+		)
+	}
 }
 
 func touchDue(lastUsed *time.Time, now time.Time) bool {

@@ -3,12 +3,14 @@ package credential
 
 import (
 	"crypto/sha256"
+	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/felinics/memoh/v2/domains/iam/internal/metrics"
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
+	"github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/db"
 )
 
@@ -36,11 +38,12 @@ type Deps struct {
 	SessionRepo ports.SessionRepository
 	TeamAPIKeys ports.TeamAPIKeyRepository
 	PATs        ports.PATRepository
-	NegCache    ports.NegativeCache
+	NegCache    public.NegativeCache
 	Sessions    *shared.SessionHelper
 	Security    *shared.SecurityRecorder
 	Policy      *shared.Policy
 	Metrics     *metrics.Recorder
+	Logger      *slog.Logger
 	Clock       shared.Clock
 	Settings    shared.CustomerSettings
 }
@@ -56,11 +59,12 @@ type Service struct {
 	sessionRepo ports.SessionRepository
 	teamAPIKeys ports.TeamAPIKeyRepository
 	pats        ports.PATRepository
-	negCache    ports.NegativeCache
+	negCache    public.NegativeCache
 	sessions    *shared.SessionHelper
 	security    *shared.SecurityRecorder
 	policy      *shared.Policy
 	metrics     *metrics.Recorder
+	logger      *slog.Logger
 	clock       shared.Clock
 	settings    shared.CustomerSettings
 	lastUsed    credentialTouches
@@ -116,6 +120,7 @@ func New(d Deps) *Service {
 		security:    d.Security,
 		policy:      d.Policy,
 		metrics:     d.Metrics,
+		logger:      d.Logger,
 		clock:       d.Clock,
 		settings:    d.Settings,
 	}

@@ -97,10 +97,7 @@ type wiredServices struct {
 }
 
 // NegativeCache is a minimal short-lived negative-lookup cache for shedding invalid-credential DB traffic.
-type NegativeCache interface {
-	IsMissing(ctx context.Context, key string) bool
-	MarkMissing(ctx context.Context, key string, ttl time.Duration)
-}
+type NegativeCache = public.NegativeCache
 
 // Dependencies supplies explicit runtime collaborators for constructing the IAM module.
 type Dependencies struct {
@@ -295,7 +292,7 @@ func wireServices(w serviceWiringDeps) wiredServices {
 		Tx: w.infra.teamTx, GlobalTx: w.infra.globalTx, GlobalRead: w.infra.globalRead, GlobalExec: w.infra.globalExec,
 		Teams: w.repos.Teams, TeamMembers: w.repos.TeamMembers,
 		SessionRepo: w.repos.Sessions, TeamAPIKeys: w.repos.TeamAPIKeys, PATs: w.repos.PATs, NegCache: w.infra.negCache,
-		Sessions: w.sessions, Security: w.security, Policy: w.policy, Metrics: w.metrics, Clock: w.clock, Settings: w.custSettings,
+		Sessions: w.sessions, Security: w.security, Policy: w.policy, Metrics: w.metrics, Logger: w.deps.Logger, Clock: w.clock, Settings: w.custSettings,
 	})
 	identitySvc := identity.New(identity.Deps{
 		Tx: w.infra.teamTx, GlobalRead: w.infra.globalRead, GlobalExec: w.infra.globalExec,

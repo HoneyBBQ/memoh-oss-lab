@@ -103,7 +103,7 @@ func TestTryAdvisoryLockOnConnLifecycle(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		ran := false
 
-		acquired, err := tryAdvisoryLockOnConn(ctx, conn, "metrics.leader", func(context.Context) error {
+		acquired, err := tryAdvisoryLockOnConn(ctx, conn, "metrics.leader", nil, func(context.Context) error {
 			ran = true
 			conn.events = append(conn.events, "fn")
 			cancel() // simulate shutdown cancellation mid-callback
@@ -130,7 +130,7 @@ func TestTryAdvisoryLockOnConnLifecycle(t *testing.T) {
 		conn := &fakeAdvisoryConn{acquireResult: false}
 		ran := false
 
-		acquired, err := tryAdvisoryLockOnConn(t.Context(), conn, "metrics.leader", func(context.Context) error {
+		acquired, err := tryAdvisoryLockOnConn(t.Context(), conn, "metrics.leader", nil, func(context.Context) error {
 			ran = true
 			return nil
 		})
@@ -148,7 +148,7 @@ func TestTryAdvisoryLockOnConnLifecycle(t *testing.T) {
 		conn := &fakeAdvisoryConn{acquireResult: true}
 		boom := errors.New("poll failed")
 
-		acquired, err := tryAdvisoryLockOnConn(t.Context(), conn, "metrics.leader", func(context.Context) error {
+		acquired, err := tryAdvisoryLockOnConn(t.Context(), conn, "metrics.leader", nil, func(context.Context) error {
 			conn.events = append(conn.events, "fn")
 			return boom
 		})
@@ -167,7 +167,7 @@ func TestTryAdvisoryLockOnConnLifecycle(t *testing.T) {
 		var recovered any
 		func() {
 			defer func() { recovered = recover() }()
-			_, _ = tryAdvisoryLockOnConn(t.Context(), conn, "metrics.leader", func(context.Context) error {
+			_, _ = tryAdvisoryLockOnConn(t.Context(), conn, "metrics.leader", nil, func(context.Context) error {
 				conn.events = append(conn.events, "fn")
 				panic("poller crash")
 			})
@@ -184,7 +184,7 @@ func TestTryAdvisoryLockOnConnLifecycle(t *testing.T) {
 	t.Run("query_error_releases_without_unlock", func(t *testing.T) {
 		t.Parallel()
 		conn := &fakeAdvisoryConn{acquireErr: errors.New("conn broken")}
-		acquired, err := tryAdvisoryLockOnConn(t.Context(), conn, "metrics.leader", func(context.Context) error {
+		acquired, err := tryAdvisoryLockOnConn(t.Context(), conn, "metrics.leader", nil, func(context.Context) error {
 			t.Fatal("fn must not run when pg_try_advisory_lock errors")
 			return nil
 		})

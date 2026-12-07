@@ -5,12 +5,14 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
+	"log/slog"
 	"sync"
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
 
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
+	"github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/redis"
 )
 
@@ -21,11 +23,11 @@ const (
 )
 
 var (
-	_ ports.NegativeCache         = (*RedisNegativeCache)(nil)
+	_ public.NegativeCache        = (*RedisNegativeCache)(nil)
 	_ ports.PendingOAuthLinkStore = (*PendingOAuthLinkStore)(nil)
 )
 
-// RedisNegativeCache implements ports.NegativeCache on top of kernel/redis.
+// RedisNegativeCache implements public.NegativeCache on top of kernel/redis.
 type RedisNegativeCache struct {
 	client *redis.Client
 }
@@ -64,7 +66,11 @@ func (c *RedisNegativeCache) MarkMissing(ctx context.Context, key string, ttl ti
 	if c == nil || c.client == nil || c.client.Raw() == nil {
 		return
 	}
-	_ = c.client.Raw().SetNX(ctx, c.client.Key(key), negativeCacheSentinel, ttl).Err()
+	if err := c.client.Raw().SetNX(ctx, c.client.Key(key), negativeCacheSentinel, ttl).Err(); err != nil {
+		if logger := c.client.Logger(); logger != nil {
+			logger.DebugContext(ctx, "iam_negative_cache_mark_missing_failed", slog.String("error", err.Error()))
+		}
+	}
 }
 
 // NewPendingOAuthLinkStore creates a PendingOAuthLinkStore backed by client when non-nil.
@@ -159,7 +165,11 @@ func (s *PendingOAuthLinkStore) Delete(ctx context.Context, ticketDigest []byte)
 	}
 	key := pendingOAuthKey(ticketDigest)
 	if s.client != nil && s.client.Raw() != nil {
-		_ = s.client.Raw().Del(ctx, s.client.Key(key)).Err()
+		if err := s.client.Raw().Del(ctx, s.client.Key(key)).Err(); err != nil {
+			if logger := s.client.Logger(); logger != nil {
+				logger.DebugContext(ctx, "iam_pending_oauth_link_delete_failed", slog.String("error", err.Error()))
+			}
+		}
 		return
 	}
 	s.mu.Lock()

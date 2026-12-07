@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -54,13 +55,14 @@ func TryAdvisoryLock(
 	if err != nil {
 		return false, fmt.Errorf("db: acquire connection for advisory lock %q: %w", lockName, err)
 	}
-	return tryAdvisoryLockOnConn(ctx, conn, lockName, fn)
+	return tryAdvisoryLockOnConn(ctx, conn, lockName, pool.logger, fn)
 }
 
 func tryAdvisoryLockOnConn(
 	ctx context.Context,
 	conn advisoryLockConn,
 	lockName string,
+	logger *slog.Logger,
 	fn func(context.Context) error,
 ) (bool, error) {
 	defer conn.Release()
@@ -77,7 +79,12 @@ func tryAdvisoryLockOnConn(
 	defer func() {
 		unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), advisoryUnlockTimeout)
 		defer cancel()
-		_, _ = conn.Exec(unlockCtx, sqlAdvisoryUnlock, key)
+		if _, unlockErr := conn.Exec(unlockCtx, sqlAdvisoryUnlock, key); unlockErr != nil && logger != nil {
+			logger.WarnContext(unlockCtx, "db_advisory_unlock_failed",
+				slog.String("lock_name", lockName),
+				slog.String("error", unlockErr.Error()),
+			)
+		}
 	}()
 
 	return true, fn(ctx)

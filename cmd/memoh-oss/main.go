@@ -47,6 +47,7 @@ type ossRuntimeDeps struct {
 	readyChecks   []httpkit.ReadinessCheck
 	mp            metric.MeterProvider
 	tp            trace.TracerProvider
+	logger        *slog.Logger
 }
 
 func defaultOSSConfig() bootstrap.AllInOneConfig {
@@ -94,9 +95,11 @@ func runHealthcheck(ctx context.Context, cfgPath, explicitURL string, stderr io.
 	return 0
 }
 
-func (d *ossRuntimeDeps) Close() {
+func (d *ossRuntimeDeps) Close(ctx context.Context) {
 	if d.redisClient != nil {
-		_ = d.redisClient.Close()
+		if err := d.redisClient.Close(); err != nil && d.logger != nil {
+			d.logger.WarnContext(context.WithoutCancel(ctx), "oss_redis_close_failed", slog.String("error", err.Error()))
+		}
 	}
 	if d.workerPool != nil {
 		d.workerPool.Close()
@@ -141,7 +144,7 @@ func openOSSRuntimeDeps(ctx context.Context, cfg bootstrap.AllInOneConfig, logge
 		storage.WithTracerProvider(tp),
 	)
 	if err != nil {
-		deps.Close()
+		deps.Close(ctx)
 		return nil, err
 	}
 	deps.storageClient = storageClient
@@ -151,14 +154,14 @@ func openOSSRuntimeDeps(ctx context.Context, cfg bootstrap.AllInOneConfig, logge
 	cfg.Redis.TracerProvider = tp
 	redisClient, err := redis.Open(cfg.Redis)
 	if err != nil {
-		deps.Close()
+		deps.Close(ctx)
 		return nil, err
 	}
 	deps.redisClient = redisClient
 
 	enqueuer, err := jobs.NewEnqueuer(deps.pool)
 	if err != nil {
-		deps.Close()
+		deps.Close(ctx)
 		return nil, err
 	}
 	deps.enqueuer = enqueuer
@@ -173,7 +176,7 @@ func openOSSDBPools(
 	mp metric.MeterProvider,
 	tp trace.TracerProvider,
 ) (*ossRuntimeDeps, error) {
-	deps := &ossRuntimeDeps{mp: mp, tp: tp}
+	deps := &ossRuntimeDeps{mp: mp, tp: tp, logger: logger}
 	pool, err := openNamedPool(ctx, cfg.DB, "app", logger, mp, tp)
 	if err != nil {
 		return nil, err
@@ -183,21 +186,21 @@ func openOSSDBPools(
 	if !cfg.AdminDB.DSN.IsEmpty() {
 		deps.adminROPool, err = openNamedPool(ctx, cfg.AdminDB, "admin_ro", logger, mp, tp)
 		if err != nil {
-			deps.Close()
+			deps.Close(ctx)
 			return nil, err
 		}
 	}
 	if !cfg.AdminRWDB.DSN.IsEmpty() {
 		deps.adminRWPool, err = openNamedPool(ctx, cfg.AdminRWDB, "admin_rw", logger, mp, tp)
 		if err != nil {
-			deps.Close()
+			deps.Close(ctx)
 			return nil, err
 		}
 	}
 	if !cfg.WorkerDB.DSN.IsEmpty() {
 		deps.workerPool, err = openNamedPool(ctx, cfg.WorkerDB, "worker", logger, mp, tp)
 		if err != nil {
-			deps.Close()
+			deps.Close(ctx)
 			return nil, err
 		}
 	}
@@ -318,7 +321,7 @@ func runOSSWithTelemetry(
 	if err != nil {
 		return err
 	}
-	defer deps.Close()
+	defer deps.Close(ctx)
 
 	return serveOSSRuntime(ctx, stopSignals, cfg, logger, deps)
 }

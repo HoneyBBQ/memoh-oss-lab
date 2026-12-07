@@ -265,6 +265,14 @@ func (c *Client) Raw() goredis.UniversalClient {
 	return c.raw
 }
 
+// Logger returns the configured logger, or nil when unset.
+func (c *Client) Logger() *slog.Logger {
+	if c == nil {
+		return nil
+	}
+	return c.logger
+}
+
 // Key prefixes k with the configured deployment namespace.
 func (c *Client) Key(k string) string {
 	return c.prefix + k

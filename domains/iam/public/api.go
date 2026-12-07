@@ -48,6 +48,14 @@ type DirectoryReader interface {
 	SearchTeamsAdmin(ctx context.Context, query string, limit int32) ([]Team, error)
 }
 
+// NegativeCache is a minimal short-lived negative-lookup cache for shedding invalid-credential DB traffic.
+type NegativeCache interface {
+	// IsMissing reports whether key was recently cached as missing.
+	IsMissing(ctx context.Context, key string) bool
+	// MarkMissing records a short-lived missing-token sentinel for key until ttl expires.
+	MarkMissing(ctx context.Context, key string, ttl time.Duration)
+}
+
 // User represents a global customer principal stored in iam_users.
 type User struct {
 	// ID is the typed identifier of the customer user.

@@ -82,6 +82,7 @@ func MigrateSchema(ctx context.Context, migratorPool *pgxpool.Pool) error {
 	defer func() {
 		unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), riverMigrateUnlockTimeout)
 		defer cancel()
+		// Best-effort explicit unlock; migratorPool teardown also releases session advisory locks on disconnect.
 		_, _ = lockConn.Exec(unlockCtx, "SELECT pg_advisory_unlock($1)", lockID)
 	}()
 

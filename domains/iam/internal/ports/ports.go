@@ -239,12 +239,6 @@ type StateMetricsReader interface {
 	SampleStateMetrics(ctx context.Context, r db.GlobalReader) (StateMetricsSnapshot, error)
 }
 
-// NegativeCache is a minimal 2-method short-lived negative cache port for shedding invalid-token lookups.
-type NegativeCache interface {
-	IsMissing(ctx context.Context, key string) bool
-	MarkMissing(ctx context.Context, key string, ttl time.Duration)
-}
-
 // PendingOAuthLinkStore holds an OAuth identity link deferred until an active MFA challenge succeeds.
 type PendingOAuthLinkStore interface {
 	Save(ctx context.Context, ticketDigest []byte, link PendingOAuthLink, ttl time.Duration) error
