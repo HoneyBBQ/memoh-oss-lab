@@ -4,7 +4,7 @@ on:
   # Safe zero-PR-checkout pull_request_target: checks out only the trusted default branch
   # and inspects PR metadata/files strictly via the GitHub REST API (never PR head code).
   pull_request_target: # zizmor: ignore[dangerous-triggers]
-    types: [opened, edited, synchronize, reopened]
+    types: [opened, edited, synchronize, reopened, ready_for_review]
 
 permissions: {}
 
