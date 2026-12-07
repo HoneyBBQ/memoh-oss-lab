@@ -440,8 +440,6 @@ type ListDeliveriesParams struct {
 	Limit int32
 	// PageToken carries an opaque keyset pagination cursor.
 	PageToken string
-	// Reason optionally records the staff audit reason when filtering by RecipientEmail.
-	Reason string
 }
 
 // DeliveryPage carries a keyset-paginated slice of zero-PII notification delivery records.
@@ -466,8 +464,6 @@ type ListSuppressionsParams struct {
 	Limit int32
 	// PageToken carries an opaque keyset pagination cursor.
 	PageToken string
-	// Reason records the staff audit justification.
-	Reason string
 }
 
 // SuppressionPage carries a keyset-paginated slice of recipient suppression records.
@@ -490,8 +486,6 @@ type ListAnnouncementsParams struct {
 	Limit int32
 	// PageToken carries an opaque keyset pagination cursor.
 	PageToken string
-	// Reason records the staff audit justification.
-	Reason string
 }
 
 // AnnouncementPage carries a keyset-paginated slice of site-wide banner announcements.

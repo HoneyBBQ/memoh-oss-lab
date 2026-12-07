@@ -145,14 +145,20 @@ func TestAdminPaginatedListsAndTimeKeySuppressionCursor(t *testing.T) {
 		Now:           func() time.Time { return now },
 	})
 
-	// 1. Announcements pagination & lifecycle filter.
+	// 1. Announcements pagination, staff guard & lifecycle filter.
+	_, err := svc.ListAnnouncements(t.Context(), public.ListAnnouncementsParams{Limit: 1})
+	_ = apperrtest.RequireCode(t, err, authctx.CodeUnauthenticated)
+	_, err = svc.ListDeliveries(t.Context(), public.ListDeliveriesParams{Limit: 1})
+	_ = apperrtest.RequireCode(t, err, authctx.CodeUnauthenticated)
+	_, err = svc.ListSuppressions(t.Context(), public.ListSuppressionsParams{Limit: 1})
+	_ = apperrtest.RequireCode(t, err, authctx.CodeUnauthenticated)
+
 	enabled := true
 	annPage, err := svc.ListAnnouncements(staffCtx(t), public.ListAnnouncementsParams{
 		Severities:     []public.Severity{public.SeverityInfo},
 		Enabled:        &enabled,
 		LifecycleState: domain.LifecycleActive,
 		Limit:          1,
-		Reason:         "audit active announcements",
 	})
 	if err != nil || len(annPage.Items) != 1 || annPage.NextPageToken == "" {
 		t.Fatalf("unexpected annPage: %+v err=%v", annPage, err)
@@ -167,7 +173,6 @@ func TestAdminPaginatedListsAndTimeKeySuppressionCursor(t *testing.T) {
 	if _, rangeErr := svc.ListDeliveries(staffCtx(t), public.ListDeliveriesParams{
 		CreatedFrom: &from,
 		CreatedTo:   &to,
-		Reason:      "bad time range",
 	}); rangeErr == nil {
 		t.Fatal("expected error for invalid CreatedFrom >= CreatedTo")
 	}
@@ -178,7 +183,6 @@ func TestAdminPaginatedListsAndTimeKeySuppressionCursor(t *testing.T) {
 		RecipientEmail: "a@example.com",
 		ErrorCode:      "smtp.timeout",
 		Limit:          1,
-		Reason:         "inspect deliveries",
 	})
 	if err != nil || len(delivPage.Items) != 1 || delivPage.NextPageToken == "" {
 		t.Fatalf("unexpected delivPage: %+v err=%v", delivPage, err)
@@ -191,7 +195,6 @@ func TestAdminPaginatedListsAndTimeKeySuppressionCursor(t *testing.T) {
 	supPage, err := svc.ListSuppressions(staffCtx(t), public.ListSuppressionsParams{
 		SuppressionReasons: []public.SuppressionReason{public.SuppressionHardBounce},
 		Limit:              1,
-		Reason:             "inspect suppressions",
 	})
 	if err != nil || len(supPage.Items) != 1 || supPage.NextPageToken == "" {
 		t.Fatalf("unexpected supPage: %+v err=%v", supPage, err)
@@ -200,7 +203,6 @@ func TestAdminPaginatedListsAndTimeKeySuppressionCursor(t *testing.T) {
 	if _, p2Err := svc.ListSuppressions(staffCtx(t), public.ListSuppressionsParams{
 		PageToken: supPage.NextPageToken,
 		Limit:     1,
-		Reason:    "page 2 suppressions",
 	}); p2Err != nil {
 		t.Fatalf("page 2 ListSuppressions: %v", p2Err)
 	}
@@ -212,16 +214,15 @@ func TestAdminPaginatedListsAndTimeKeySuppressionCursor(t *testing.T) {
 	badHexTok := pagination.EncodeTimeKey(now, "not-valid-hex!!")
 	_, err = svc.ListSuppressions(staffCtx(t), public.ListSuppressionsParams{
 		PageToken: badHexTok,
-		Reason:    "bad cursor",
 	})
 	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidPageToken)
 
 	// Negative limits MUST fail with KindInvalidInput / pagination.CodeInvalidLimit on all admin list RPCs.
-	_, err = svc.ListAnnouncements(staffCtx(t), public.ListAnnouncementsParams{Limit: -1, Reason: "neg"})
+	_, err = svc.ListAnnouncements(staffCtx(t), public.ListAnnouncementsParams{Limit: -1})
 	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
-	_, err = svc.ListDeliveries(staffCtx(t), public.ListDeliveriesParams{Limit: -1, Reason: "neg"})
+	_, err = svc.ListDeliveries(staffCtx(t), public.ListDeliveriesParams{Limit: -1})
 	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
-	_, err = svc.ListSuppressions(staffCtx(t), public.ListSuppressionsParams{Limit: -1, Reason: "neg"})
+	_, err = svc.ListSuppressions(staffCtx(t), public.ListSuppressionsParams{Limit: -1})
 	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
 }
 
@@ -248,22 +249,22 @@ func TestListAnnouncementsLifecycleFiltersExcludeDisabledFromActiveAndSupportDis
 		Now:           func() time.Time { return now },
 	})
 
-	activePage, err := svc.ListAnnouncements(staffCtx(t), public.ListAnnouncementsParams{LifecycleState: domain.LifecycleActive, Reason: "check active"})
+	activePage, err := svc.ListAnnouncements(staffCtx(t), public.ListAnnouncementsParams{LifecycleState: domain.LifecycleActive})
 	if err != nil || len(activePage.Items) != 1 || activePage.Items[0].ID != activeEnabled.ID {
 		t.Fatalf("ACTIVE page = (%+v, %v), want only activeEnabled", activePage.Items, err)
 	}
 
-	disabledPage, err := svc.ListAnnouncements(staffCtx(t), public.ListAnnouncementsParams{LifecycleState: domain.LifecycleDisabled, Reason: "check disabled"})
+	disabledPage, err := svc.ListAnnouncements(staffCtx(t), public.ListAnnouncementsParams{LifecycleState: domain.LifecycleDisabled})
 	if err != nil || len(disabledPage.Items) != 2 || disabledPage.Items[0].ID != activeDisabled.ID || disabledPage.Items[1].ID != scheduledDisabled.ID {
 		t.Fatalf("DISABLED page = (%+v, %v), want only disabled rows", disabledPage.Items, err)
 	}
 
-	scheduledPage, err := svc.ListAnnouncements(staffCtx(t), public.ListAnnouncementsParams{LifecycleState: domain.LifecycleScheduled, Reason: "check scheduled"})
+	scheduledPage, err := svc.ListAnnouncements(staffCtx(t), public.ListAnnouncementsParams{LifecycleState: domain.LifecycleScheduled})
 	if err != nil || len(scheduledPage.Items) != 1 || scheduledPage.Items[0].ID != scheduledEnabled.ID {
 		t.Fatalf("SCHEDULED page = (%+v, %v), want only scheduledEnabled", scheduledPage.Items, err)
 	}
 
-	expiredPage, err := svc.ListAnnouncements(staffCtx(t), public.ListAnnouncementsParams{LifecycleState: domain.LifecycleExpired, Reason: "check expired"})
+	expiredPage, err := svc.ListAnnouncements(staffCtx(t), public.ListAnnouncementsParams{LifecycleState: domain.LifecycleExpired})
 	if err != nil || len(expiredPage.Items) != 1 || expiredPage.Items[0].ID != expiredEnabled.ID {
 		t.Fatalf("EXPIRED page = (%+v, %v), want only expiredEnabled", expiredPage.Items, err)
 	}
@@ -685,14 +686,16 @@ func TestAdminFailsClosedWhenStaffAuditorOrAdminPoolsUnconfigured(t *testing.T) 
 	_, err = noAuditor.DisableAnnouncement(ctx, public.NewAnnouncementID(), "audit missing test")
 	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
 
-	_, err = noAuditor.ListAnnouncements(ctx, public.ListAnnouncementsParams{Reason: "audit missing test"})
-	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
-
-	_, err = noAuditor.ListDeliveries(ctx, public.ListDeliveriesParams{Reason: "audit missing test"})
-	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
-
-	_, err = noAuditor.ListSuppressions(ctx, public.ListSuppressionsParams{Reason: "audit missing test"})
-	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
+	// Routine staff reads succeed without StaffAuditor (audited via edge WideEvent rather than WORM DB writes).
+	if _, listErr := noAuditor.ListAnnouncements(ctx, public.ListAnnouncementsParams{}); listErr != nil {
+		t.Fatalf("ListAnnouncements should not require StaffAuditor: %v", listErr)
+	}
+	if _, listErr := noAuditor.ListDeliveries(ctx, public.ListDeliveriesParams{}); listErr != nil {
+		t.Fatalf("ListDeliveries should not require StaffAuditor: %v", listErr)
+	}
+	if _, listErr := noAuditor.ListSuppressions(ctx, public.ListSuppressionsParams{}); listErr != nil {
+		t.Fatalf("ListSuppressions should not require StaffAuditor: %v", listErr)
+	}
 
 	_, err = noAuditor.DeleteSuppression(ctx, "bounced@example.com", "", "audit missing test")
 	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
@@ -720,11 +723,11 @@ func TestAdminFailsClosedWhenStaffAuditorOrAdminPoolsUnconfigured(t *testing.T) 
 		Now:           func() time.Time { return now },
 	})
 
-	_, err = noPools.ListAnnouncements(ctx, public.ListAnnouncementsParams{Reason: "missing read pool"})
+	_, err = noPools.ListAnnouncements(ctx, public.ListAnnouncementsParams{})
 	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
-	_, err = noPools.ListDeliveries(ctx, public.ListDeliveriesParams{Reason: "missing read pool"})
+	_, err = noPools.ListDeliveries(ctx, public.ListDeliveriesParams{})
 	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
-	_, err = noPools.ListSuppressions(ctx, public.ListSuppressionsParams{Reason: "missing read pool"})
+	_, err = noPools.ListSuppressions(ctx, public.ListSuppressionsParams{})
 	_ = apperrtest.RequireError(t, err, apperr.KindInternal, public.CodeStoreFailed)
 	_, err = noPools.CreateAnnouncement(ctx, public.CreateAnnouncementInput{
 		StaffActorID: staffActor,

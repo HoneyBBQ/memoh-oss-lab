@@ -15,7 +15,6 @@ message ListWaitlistEntriesRequest {
   google.protobuf.Timestamp created_to = 4;
   int32 limit = 5;
   string page_token = 6;
-  string reason = 7;
 }
 
 message ListWaitlistEntriesResponse {
@@ -53,7 +52,6 @@ message ListAuthSecurityEventsRequest {
   google.protobuf.Timestamp occurred_to = 9;
   int32 limit = 10;
   string page_token = 11;
-  string reason = 12;
 }
 
 message ListAuthSecurityEventsResponse {

@@ -34,7 +34,6 @@ type AuthSecurityEvent struct {
 type AdminGetUserInput struct {
 	UserID *public.UserID
 	Email  string
-	Reason string
 }
 
 // ResolveAccessInput configures an internal :9090 bearer verification check.
@@ -313,7 +312,6 @@ type AdminListUsersInput struct {
 	CreatedTo   *time.Time
 	Limit       int32
 	Cursor      string
-	Reason      string
 }
 
 // AdminListUsersResult returns one keyset-paginated page of users.
@@ -330,7 +328,6 @@ type AdminListTeamsInput struct {
 	CreatedTo   *time.Time
 	Limit       int32
 	Cursor      string
-	Reason      string
 }
 
 // AdminListTeamsResult returns one keyset-paginated page of teams.
@@ -352,7 +349,6 @@ type AdminListAuthSecurityEventsInput struct {
 	OccurredTo    *time.Time
 	Limit         int32
 	Cursor        string
-	Reason        string
 }
 
 // AdminListAuthSecurityEventsResult returns one keyset-paginated page of auth security events.
@@ -368,7 +364,6 @@ type AdminListStaffUsersInput struct {
 	Query    string
 	Limit    int32
 	Cursor   string
-	Reason   string
 }
 
 // AdminListStaffUsersResult returns one keyset-paginated page of staff users.

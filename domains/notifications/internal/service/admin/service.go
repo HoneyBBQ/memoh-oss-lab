@@ -21,7 +21,6 @@ const (
 	auditTargetNotifDeliveries    = "notif_deliveries"
 	auditTargetNotifSuppressions  = "notif_suppressions"
 	auditTargetWildcard           = "*"
-	auditMetaLimit                = "limit"
 
 	defaultSuppressionsPageSize int32 = 50
 	maxSuppressionsPageSize     int32 = 200

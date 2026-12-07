@@ -312,7 +312,7 @@ func verifyLiveSeededCredentials(t *testing.T, testDB *dbtest.TestDatabase, rep 
 	}
 
 	adminAuthClient := iamadminv1connect.NewAuthServiceClient(adminSrv.Client(), adminSrv.URL)
-	wlReq := connect.NewRequest(&iamadminv1.ListWaitlistEntriesRequest{Limit: 10, Reason: "seed live verification"})
+	wlReq := connect.NewRequest(&iamadminv1.ListWaitlistEntriesRequest{Limit: 10})
 	wlReq.Header().Set("Authorization", "Bearer "+rep.Credentials.SuperadminStaffToken)
 	wlResp, err := adminAuthClient.ListWaitlistEntries(t.Context(), wlReq)
 	if err != nil {
@@ -334,7 +334,7 @@ func verifyLiveSeededCredentials(t *testing.T, testDB *dbtest.TestDatabase, rep 
 	}
 
 	adminNotifClient := notificationsadminv1connect.NewNotificationServiceClient(adminSrv.Client(), adminSrv.URL)
-	delReq := connect.NewRequest(&notifadminv1.ListDeliveriesRequest{Limit: 10, Reason: "seed live verification"})
+	delReq := connect.NewRequest(&notifadminv1.ListDeliveriesRequest{Limit: 10})
 	delReq.Header().Set("Authorization", "Bearer "+rep.Credentials.OpsStaffToken)
 	delResp, err := adminNotifClient.ListDeliveries(t.Context(), delReq)
 	if err != nil {

@@ -42,7 +42,6 @@ type AdminListItemsInput struct {
 	Query     string
 	Limit     int32
 	PageToken string
-	Reason    string
 }
 
 // AdminListItemsPage carries one keyset-paginated slice of staff-visible items.

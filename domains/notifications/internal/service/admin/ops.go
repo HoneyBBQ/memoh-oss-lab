@@ -12,10 +12,14 @@ import (
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/pagination"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
-// ListDeliveries lists keyset-paginated zero-PII notification delivery logs on AdminReader under WithAdminAuditScope.
+// ListDeliveries lists keyset-paginated zero-PII notification delivery logs on AdminReader.
 func (s *Service) ListDeliveries(ctx context.Context, params public.ListDeliveriesParams) (public.DeliveryPage, error) {
+	if _, err := authctx.RequireStaff(ctx); err != nil {
+		return public.DeliveryPage{}, err
+	}
 	if s.store == nil || s.adminRead == nil {
 		return public.DeliveryPage{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "admin read-only database pool is not configured")
 	}
@@ -25,24 +29,8 @@ func (s *Service) ListDeliveries(ctx context.Context, params public.ListDeliveri
 		return public.DeliveryPage{}, err
 	}
 
-	var rows []public.DeliveryRecord
-	err = s.runAudited(ctx, authctx.AdminAuditInput{
-		Action:     "notifications.deliveries.list",
-		TargetType: auditTargetNotifDeliveries,
-		TargetID:   auditTargetWildcard,
-		Reason:     params.Reason,
-		Metadata: map[string]any{
-			"streams":      query.Streams,
-			"statuses":     query.Statuses,
-			"template_id":  query.TemplateID,
-			"error_code":   query.ErrorCode,
-			auditMetaLimit: limit,
-		},
-	}, func(scopedCtx context.Context) error {
-		var listErr error
-		rows, listErr = s.store.ListDeliveries(scopedCtx, s.adminRead, query)
-		return listErr
-	})
+	telemetry.RecordAdminReadTarget(ctx, auditTargetNotifDeliveries, auditTargetWildcard, "")
+	rows, err := s.store.ListDeliveries(ctx, s.adminRead, query)
 	if err != nil {
 		return public.DeliveryPage{}, err
 	}
@@ -59,8 +47,11 @@ func (s *Service) ListDeliveries(ctx context.Context, params public.ListDeliveri
 	}, nil
 }
 
-// ListSuppressions lists keyset-paginated zero-PII recipient suppression records on AdminReader under WithAdminAuditScope.
+// ListSuppressions lists keyset-paginated zero-PII recipient suppression records on AdminReader.
 func (s *Service) ListSuppressions(ctx context.Context, params public.ListSuppressionsParams) (public.SuppressionPage, error) {
+	if _, err := authctx.RequireStaff(ctx); err != nil {
+		return public.SuppressionPage{}, err
+	}
 	if s.store == nil || s.adminRead == nil {
 		return public.SuppressionPage{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "admin read-only database pool is not configured")
 	}
@@ -70,22 +61,8 @@ func (s *Service) ListSuppressions(ctx context.Context, params public.ListSuppre
 		return public.SuppressionPage{}, err
 	}
 
-	var rows []public.SuppressionRecord
-	err = s.runAudited(ctx, authctx.AdminAuditInput{
-		Action:     "notifications.suppressions.list",
-		TargetType: auditTargetNotifSuppressions,
-		TargetID:   auditTargetWildcard,
-		Reason:     params.Reason,
-		Metadata: map[string]any{
-			"filtered":     len(query.RecipientHMAC) > 0,
-			"reasons":      query.SuppressionReasons,
-			auditMetaLimit: limit,
-		},
-	}, func(scopedCtx context.Context) error {
-		var listErr error
-		rows, listErr = s.store.ListSuppressions(scopedCtx, s.adminRead, query)
-		return listErr
-	})
+	telemetry.RecordAdminReadTarget(ctx, auditTargetNotifSuppressions, auditTargetWildcard, "")
+	rows, err := s.store.ListSuppressions(ctx, s.adminRead, query)
 	if err != nil {
 		return public.SuppressionPage{}, err
 	}

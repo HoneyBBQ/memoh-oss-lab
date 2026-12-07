@@ -31,7 +31,6 @@ message ListAnnouncementsRequest {
   string lifecycle_state = 3;
   int32 limit = 4;
   string page_token = 5;
-  string reason = 6;
 }
 
 // ListAnnouncementsResponse returns site-wide announcements for staff management.
@@ -79,7 +78,6 @@ message ListDeliveriesRequest {
   google.protobuf.Timestamp created_to = 7;
   int32 limit = 8;
   string page_token = 9;
-  string reason = 10;
 }
 
 // ListDeliveriesResponse returns matching zero-PII notification delivery records.
@@ -96,7 +94,6 @@ message ListSuppressionsRequest {
   google.protobuf.Timestamp created_to = 4;
   int32 limit = 5;
   string page_token = 6;
-  string reason = 7;
 }
 
 // ListSuppressionsResponse returns matching recipient suppression entries.

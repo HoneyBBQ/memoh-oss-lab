@@ -32,7 +32,6 @@ type ListTeamsRequest struct {
 	CreatedTo     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=created_to,json=createdTo,proto3" json:"created_to,omitempty"`
 	Limit         int32                  `protobuf:"varint,5,opt,name=limit,proto3" json:"limit,omitempty"`
 	PageToken     string                 `protobuf:"bytes,6,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
-	Reason        string                 `protobuf:"bytes,7,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -109,13 +108,6 @@ func (x *ListTeamsRequest) GetPageToken() string {
 	return ""
 }
 
-func (x *ListTeamsRequest) GetReason() string {
-	if x != nil {
-		return x.Reason
-	}
-	return ""
-}
-
 type ListTeamsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Items         []*v1.Team             `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
@@ -171,7 +163,6 @@ func (x *ListTeamsResponse) GetNextPageToken() string {
 type GetTeamRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TeamId        string                 `protobuf:"bytes,1,opt,name=team_id,json=teamId,proto3" json:"team_id,omitempty"`
-	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -209,13 +200,6 @@ func (*GetTeamRequest) Descriptor() ([]byte, []int) {
 func (x *GetTeamRequest) GetTeamId() string {
 	if x != nil {
 		return x.TeamId
-	}
-	return ""
-}
-
-func (x *GetTeamRequest) GetReason() string {
-	if x != nil {
-		return x.Reason
 	}
 	return ""
 }
@@ -468,7 +452,7 @@ var File_memoh_iam_admin_v1_team_proto protoreflect.FileDescriptor
 
 const file_memoh_iam_admin_v1_team_proto_rawDesc = "" +
 	"\n" +
-	"\x1dmemoh/iam/admin/v1/team.proto\x12\x12memoh.iam.admin.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1dmemoh/common/v1/options.proto\x1a\x18memoh/iam/v1/types.proto\"\x8b\x02\n" +
+	"\x1dmemoh/iam/admin/v1/team.proto\x12\x12memoh.iam.admin.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1dmemoh/common/v1/options.proto\x1a\x18memoh/iam/v1/types.proto\"\xf3\x01\n" +
 	"\x10ListTeamsRequest\x12\x14\n" +
 	"\x05query\x18\x01 \x01(\tR\x05query\x12\x1a\n" +
 	"\bstatuses\x18\x02 \x03(\tR\bstatuses\x12=\n" +
@@ -477,14 +461,12 @@ const file_memoh_iam_admin_v1_team_proto_rawDesc = "" +
 	"created_to\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedTo\x12\x14\n" +
 	"\x05limit\x18\x05 \x01(\x05R\x05limit\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x06 \x01(\tR\tpageToken\x12\x16\n" +
-	"\x06reason\x18\a \x01(\tR\x06reason\"e\n" +
+	"page_token\x18\x06 \x01(\tR\tpageToken\"e\n" +
 	"\x11ListTeamsResponse\x12(\n" +
 	"\x05items\x18\x01 \x03(\v2\x12.memoh.iam.v1.TeamR\x05items\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"A\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\")\n" +
 	"\x0eGetTeamRequest\x12\x17\n" +
-	"\ateam_id\x18\x01 \x01(\tR\x06teamId\x12\x16\n" +
-	"\x06reason\x18\x02 \x01(\tR\x06reason\"m\n" +
+	"\ateam_id\x18\x01 \x01(\tR\x06teamId\"m\n" +
 	"\x0fGetTeamResponse\x12&\n" +
 	"\x04team\x18\x01 \x01(\v2\x12.memoh.iam.v1.TeamR\x04team\x122\n" +
 	"\amembers\x18\x02 \x03(\v2\x18.memoh.iam.v1.TeamMemberR\amembers\"E\n" +

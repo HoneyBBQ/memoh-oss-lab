@@ -202,7 +202,7 @@ func TestIAMConnectTransportRoundTrip(t *testing.T) {
 	}
 
 	// Staff memoh.iam.admin.v1.AccountService.ListUsers returns provisioned users and next_page_token.
-	listReq := connect.NewRequest(&iamadminv1.ListUsersRequest{Statuses: []string{"ACTIVE"}, Query: "ada", Limit: 10, PageToken: "u-1", Reason: "audit"})
+	listReq := connect.NewRequest(&iamadminv1.ListUsersRequest{Statuses: []string{"ACTIVE"}, Query: "ada", Limit: 10, PageToken: "u-1"})
 	listReq.Header().Set("Authorization", "Bearer staff-ro")
 	listResp, err := adminAccountClient.ListUsers(t.Context(), listReq)
 	if err != nil {
@@ -392,25 +392,25 @@ func TestAdminAndInternalIAMTransportRoundTrip(t *testing.T) {
 	internalClient := iamauthzv1connect.NewAuthzServiceClient(internalSrv.Client(), internalSrv.URL)
 
 	// GetUser rejects neither/both and accepts TypeID, raw UUID, or email.
-	_, getErr := adminAccountClient.GetUser(t.Context(), connect.NewRequest(&iamadminv1.GetUserRequest{Reason: "lookup"}))
+	_, getErr := adminAccountClient.GetUser(t.Context(), connect.NewRequest(&iamadminv1.GetUserRequest{}))
 	rpckittest.RequireCode(t, getErr, connect.CodeInvalidArgument, "")
-	_, getErr = adminAccountClient.GetUser(t.Context(), connect.NewRequest(&iamadminv1.GetUserRequest{UserId: userID.String(), Email: "alice@example.com", Reason: "lookup"}))
+	_, getErr = adminAccountClient.GetUser(t.Context(), connect.NewRequest(&iamadminv1.GetUserRequest{UserId: userID.String(), Email: "alice@example.com"}))
 	rpckittest.RequireCode(t, getErr, connect.CodeInvalidArgument, "")
-	gotUserByTypeID, err := adminAccountClient.GetUser(t.Context(), connect.NewRequest(&iamadminv1.GetUserRequest{UserId: userID.String(), Reason: "ticket #1"}))
+	gotUserByTypeID, err := adminAccountClient.GetUser(t.Context(), connect.NewRequest(&iamadminv1.GetUserRequest{UserId: userID.String()}))
 	if err != nil || gotUserByTypeID.Msg.GetUser().GetId() != userID.String() || stub.lastGetUserIn.UserID == nil || *stub.lastGetUserIn.UserID != userID {
 		t.Fatalf("GetUser by TypeID failed: resp=%+v err=%v", gotUserByTypeID, err)
 	}
-	gotUserByUUID, err := adminAccountClient.GetUser(t.Context(), connect.NewRequest(&iamadminv1.GetUserRequest{UserId: userID.UUID().String(), Reason: "ticket #2"}))
+	gotUserByUUID, err := adminAccountClient.GetUser(t.Context(), connect.NewRequest(&iamadminv1.GetUserRequest{UserId: userID.UUID().String()}))
 	if err != nil || gotUserByUUID.Msg.GetUser().GetId() != userID.String() || stub.lastGetUserIn.UserID == nil || *stub.lastGetUserIn.UserID != userID {
 		t.Fatalf("GetUser by raw UUID failed: resp=%+v err=%v", gotUserByUUID, err)
 	}
-	gotUserByEmail, err := adminAccountClient.GetUser(t.Context(), connect.NewRequest(&iamadminv1.GetUserRequest{Email: "alice@example.com", Reason: "ticket #3"}))
+	gotUserByEmail, err := adminAccountClient.GetUser(t.Context(), connect.NewRequest(&iamadminv1.GetUserRequest{Email: "alice@example.com"}))
 	if err != nil || gotUserByEmail.Msg.GetUser().GetEmail() != "alice@example.com" || stub.lastGetUserIn.Email != "alice@example.com" {
 		t.Fatalf("GetUser by email failed: resp=%+v err=%v", gotUserByEmail, err)
 	}
 
 	// memoh.iam.admin.v1.TeamService RPCs.
-	teamsResp, err := adminTeamClient.ListTeams(t.Context(), connect.NewRequest(&iamadminv1.ListTeamsRequest{Statuses: []string{"ACTIVE"}, Query: "ops", Limit: 25, PageToken: "t-1", Reason: "team search"}))
+	teamsResp, err := adminTeamClient.ListTeams(t.Context(), connect.NewRequest(&iamadminv1.ListTeamsRequest{Statuses: []string{"ACTIVE"}, Query: "ops", Limit: 25, PageToken: "t-1"}))
 	if err != nil || len(teamsResp.Msg.GetItems()) != 1 || teamsResp.Msg.GetNextPageToken() != "next-teams" || stub.lastListTeamsIn.Query != "ops" || stub.lastListTeamsIn.Cursor != "t-1" {
 		t.Fatalf("ListTeams failed: resp=%+v err=%v", teamsResp, err)
 	}
@@ -469,10 +469,10 @@ func TestAdminAndInternalIAMTransportRoundTrip(t *testing.T) {
 
 	// memoh.iam.admin.v1.StaffService directory & governance RPCs.
 	staffListResp, err := adminStaffClient.ListStaffUsers(t.Context(), connect.NewRequest(&iamadminv1.ListStaffUsersRequest{
-		Statuses: []string{"ACTIVE"}, Roles: []string{public.StaffOps}, Query: "ops", Limit: 50, PageToken: "s-1", Reason: "roster audit",
+		Statuses: []string{"ACTIVE"}, Roles: []string{public.StaffOps}, Query: "ops", Limit: 50, PageToken: "s-1",
 	}))
 	if err != nil || len(staffListResp.Msg.GetItems()) != 1 || staffListResp.Msg.GetItems()[0].GetId() != public.FormatStaffID(staffID) ||
-		staffListResp.Msg.GetNextPageToken() != "next-staff" || stub.lastListStaffIn.Reason != "roster audit" || stub.lastListStaffIn.Cursor != "s-1" {
+		staffListResp.Msg.GetNextPageToken() != "next-staff" || stub.lastListStaffIn.Cursor != "s-1" {
 		t.Fatalf("ListStaffUsers failed: resp=%+v err=%v", staffListResp, err)
 	}
 	// OPS denied 403 on UpdateStaffUserStatus.

@@ -23,6 +23,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/flags"
 	"github.com/felinics/memoh/v2/kernel/jobs/jobstest"
 	"github.com/felinics/memoh/v2/kernel/pagination"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
 type fakeItemRepo struct {
@@ -215,7 +216,7 @@ func TestHandleItemCreatedTx(t *testing.T) {
 	_ = apperrtest.RequireCode(t, err, public.CodeInvalidInput)
 }
 
-func TestListAdminItemsPaginationFilteringAndFailClosedAudit(t *testing.T) {
+func TestListAdminItemsPaginationFilteringAndStaffGuard(t *testing.T) {
 	t.Parallel()
 
 	teamA := uuid.NewV7()
@@ -230,16 +231,6 @@ func TestListAdminItemsPaginationFilteringAndFailClosedAudit(t *testing.T) {
 		},
 	}
 
-	unconfigured := item.New(item.Options{}, item.Dependencies{
-		AdminReader: dbtest.FakeGlobalReader(),
-		Repo:        repo,
-	})
-	_, err := unconfigured.ListAdminItems(t.Context(), ports.AdminListItemsInput{
-		Limit:  10,
-		Reason: "support review",
-	})
-	_ = apperrtest.RequireCode(t, err, public.CodeStoreFailed)
-
 	auditor := &authctxtest.FakeAdminAuditor{}
 	svc := item.New(item.Options{}, item.Dependencies{
 		AdminReader:  dbtest.FakeGlobalReader(),
@@ -247,22 +238,32 @@ func TestListAdminItemsPaginationFilteringAndFailClosedAudit(t *testing.T) {
 		StaffAuditor: auditor,
 	})
 
+	// Unauthenticated and non-staff principals fail closed.
+	_, err := svc.ListAdminItems(t.Context(), ports.AdminListItemsInput{Limit: 10})
+	_ = apperrtest.RequireCode(t, err, authctx.CodeUnauthenticated)
+
+	custCtx := authctxtest.WithCustomer(t.Context(), uuid.NewV7(), teamA, public.DefaultOwnerPermissions()...)
+	_, err = svc.ListAdminItems(custCtx, ports.AdminListItemsInput{Limit: 10})
+	_ = apperrtest.RequireCode(t, err, authctx.CodeStaffRequired)
+
+	staffCtx := authctxtest.WithStaff(t.Context(), uuid.NewV7(), string(authctx.StaffReadOnly), authctx.StaffReadOnly)
+
 	// Reject malformed team_id, page_token, and negative limit.
-	_, err = svc.ListAdminItems(t.Context(), ports.AdminListItemsInput{TeamID: "not-a-uuid", Reason: "audit review"})
+	_, err = svc.ListAdminItems(staffCtx, ports.AdminListItemsInput{TeamID: "not-a-uuid"})
 	_ = apperrtest.RequireCode(t, err, public.CodeInvalidInput)
 
-	_, err = svc.ListAdminItems(t.Context(), ports.AdminListItemsInput{PageToken: "corrupt-token", Reason: "audit review"})
+	_, err = svc.ListAdminItems(staffCtx, ports.AdminListItemsInput{PageToken: "corrupt-token"})
 	_ = apperrtest.RequireCode(t, err, pagination.CodeInvalidPageToken)
 
-	_, err = svc.ListAdminItems(t.Context(), ports.AdminListItemsInput{Limit: -5, Reason: "audit review"})
+	_, err = svc.ListAdminItems(staffCtx, ports.AdminListItemsInput{Limit: -5})
 	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
 
 	// Page 1: filter by teamA + escaped LIKE query + limit=2 (requests limit+1 = 3).
-	page1, err := svc.ListAdminItems(t.Context(), ports.AdminListItemsInput{
+	tracedCtx, we := telemetry.NewWideEvent(staffCtx)
+	page1, err := svc.ListAdminItems(tracedCtx, ports.AdminListItemsInput{
 		TeamID: teamA.String(),
 		Query:  "100%_Match",
 		Limit:  2,
-		Reason: "support review",
 	})
 	if err != nil {
 		t.Fatalf("page 1 ListAdminItems failed: %v", err)
@@ -281,12 +282,11 @@ func TestListAdminItemsPaginationFilteringAndFailClosedAudit(t *testing.T) {
 	}
 
 	// Page 2: resume with page1.NextPageToken -> returns final item and empty NextPageToken.
-	page2, err := svc.ListAdminItems(t.Context(), ports.AdminListItemsInput{
+	page2, err := svc.ListAdminItems(staffCtx, ports.AdminListItemsInput{
 		TeamID:    teamA.String(),
 		Query:     "100%_Match",
 		Limit:     2,
 		PageToken: page1.NextPageToken,
-		Reason:    "support review",
 	})
 	if err != nil {
 		t.Fatalf("page 2 ListAdminItems failed: %v", err)
@@ -294,9 +294,12 @@ func TestListAdminItemsPaginationFilteringAndFailClosedAudit(t *testing.T) {
 	if len(page2.Items) != 1 || page2.Items[0].Name != "100%_Match Gamma" || page2.NextPageToken != "" {
 		t.Fatalf("unexpected page 2: items=%+v next=%q", page2.Items, page2.NextPageToken)
 	}
-	inputs := auditor.Inputs()
-	if len(inputs) != 2 || inputs[0].TargetID != teamA.String() || inputs[0].Reason != "support review" {
-		t.Fatalf("unexpected audit inputs: %+v", inputs)
+	if len(auditor.Inputs()) != 0 {
+		t.Fatalf("expected 0 WORM staff audit writes for routine read, got %d", len(auditor.Inputs()))
+	}
+	attrs, _ := we.Snapshot()
+	if attrs["admin_target_team_id"] != teamA.String() || attrs["admin_target_type"] != "template_items" {
+		t.Fatalf("expected WideEvent admin target correlation attrs, got %+v", attrs)
 	}
 }
 

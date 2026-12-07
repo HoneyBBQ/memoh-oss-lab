@@ -316,7 +316,7 @@ func (s *stubTransportService) ListTeams(_ context.Context, in ports.AdminListTe
 	return ports.AdminListTeamsResult{Teams: out, NextCursor: "next-teams"}, nil
 }
 
-func (s *stubTransportService) GetTeam(_ context.Context, teamID public.TeamID, _ string) (public.Team, []public.TeamMember, error) {
+func (s *stubTransportService) GetTeam(_ context.Context, teamID public.TeamID) (public.Team, []public.TeamMember, error) {
 	tm, ok := s.teams[teamID]
 	if !ok {
 		return public.Team{}, nil, apperr.New(apperr.KindNotFound, public.CodeTeamNotFound, "team not found")

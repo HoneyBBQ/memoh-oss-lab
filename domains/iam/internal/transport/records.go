@@ -27,7 +27,6 @@ type adminCreatedFilterProto interface {
 	GetCreatedTo() *timestamppb.Timestamp
 	GetLimit() int32
 	GetPageToken() string
-	GetReason() string
 }
 
 type parsedAdminCreatedFilter struct {
@@ -37,7 +36,6 @@ type parsedAdminCreatedFilter struct {
 	createdTo   *time.Time
 	limit       int32
 	cursor      string
-	reason      string
 }
 
 func mapItems[S, T any](items []S, convert func(S) T) []T {
@@ -67,7 +65,6 @@ func parseAdminCreatedFilter(msg adminCreatedFilterProto) (parsedAdminCreatedFil
 		createdTo:   createdTo,
 		limit:       msg.GetLimit(),
 		cursor:      msg.GetPageToken(),
-		reason:      msg.GetReason(),
 	}, nil
 }
 

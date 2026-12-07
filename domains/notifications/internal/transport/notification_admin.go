@@ -60,7 +60,6 @@ func (a *adminHandler) ListAnnouncements(
 		LifecycleState: req.Msg.GetLifecycleState(),
 		Limit:          req.Msg.GetLimit(),
 		PageToken:      req.Msg.GetPageToken(),
-		Reason:         req.Msg.GetReason(),
 	})
 	if err != nil {
 		return nil, err
@@ -149,7 +148,6 @@ func (a *adminHandler) ListDeliveries(
 		CreatedTo:      optionalProtoTime(req.Msg.GetCreatedTo()),
 		Limit:          req.Msg.GetLimit(),
 		PageToken:      req.Msg.GetPageToken(),
-		Reason:         req.Msg.GetReason(),
 	})
 	if err != nil {
 		return nil, err
@@ -181,7 +179,6 @@ func (a *adminHandler) ListSuppressions(
 		CreatedTo:          optionalProtoTime(req.Msg.GetCreatedTo()),
 		Limit:              req.Msg.GetLimit(),
 		PageToken:          req.Msg.GetPageToken(),
-		Reason:             req.Msg.GetReason(),
 	})
 	if err != nil {
 		return nil, err

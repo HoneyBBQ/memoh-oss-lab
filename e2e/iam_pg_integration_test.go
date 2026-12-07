@@ -79,7 +79,7 @@ func assertIAMAdmissions(t *testing.T, srv *httptest.Server, staff harness.Staff
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
 
 	auth := harness.IssueStaffSession(t, adminRW, "ops-admissions@memoh.test", "OPS")
-	listed, err := staff.ListWaitlistEntries(ctx, harness.StaffRequest(auth, &iamadminv1.ListWaitlistEntriesRequest{Statuses: []string{string(iampub.WaitlistWaiting)}, Reason: "integration test waitlist inspection"}))
+	listed, err := staff.ListWaitlistEntries(ctx, harness.StaffRequest(auth, &iamadminv1.ListWaitlistEntriesRequest{Statuses: []string{string(iampub.WaitlistWaiting)}}))
 	entries := harness.Must(t, listed, err).GetItems()
 	if len(entries) != 1 || entries[0].GetEmail() != email {
 		t.Fatal("verified signup did not create the expected WAITING entry")

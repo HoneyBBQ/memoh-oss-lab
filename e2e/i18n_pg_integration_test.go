@@ -90,7 +90,6 @@ func TestI18nPostgres18RedisRiverSMTPIntegration(t *testing.T) {
 		staffHeader := harness.IssueStaffSession(t, app.Deps.AdminRWPool, "ops-i18n-waitlist@memoh.test", "OPS")
 		listed, err := app.Staff.ListWaitlistEntries(t.Context(), harness.StaffRequest(staffHeader, &iamadminv1.ListWaitlistEntriesRequest{
 			Statuses: []string{string(iampub.WaitlistWaiting)},
-			Reason:   "verify applicant locale",
 		}))
 		var entry *iamadminv1.WaitlistEntry
 		for _, item := range harness.Must(t, listed, err).GetItems() {

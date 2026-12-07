@@ -258,7 +258,6 @@ func TestScaffoldFromLiveTemplateInTempDir(t *testing.T) {
 		"string query = 2;",
 		"int32 limit = 3;",
 		"string page_token = 4;",
-		"string reason = 5;",
 		"message ListItemsResponse",
 		"repeated memoh.bot.v1.Item items = 1;",
 		"string next_page_token = 2;",

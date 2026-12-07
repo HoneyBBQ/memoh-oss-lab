@@ -236,12 +236,12 @@ func (f securityE2EFixture) testStaffGovernanceOIDCAndBreakGlass(t *testing.T) {
 	seniorAuth := harness.IssueStaffSession(t, f.adminRW, "sec-senior-gov@memoh.test", secSeniorGovRole)
 
 	// 1. GetStaffMe returns canonical stf_... ID, non-zero created_at/updated_at, and populated permissions[].
-	superMeResp, err := f.staff.GetStaffMe(ctx, harness.StaffRequest(superAuth, &iamadminv1.GetStaffMeRequest{Reason: secAuditReason}))
+	superMeResp, err := f.staff.GetStaffMe(ctx, harness.StaffRequest(superAuth, &iamadminv1.GetStaffMeRequest{}))
 	superMe := harness.Must(t, superMeResp, err)
 	assertCanonicalStaffProfile(t, superMe, iampub.StaffSuperadmin, string(iampub.PermStaffGovernanceWrite))
 	superStaffID := superMe.GetStaff().GetId()
 
-	opsMeResp, err := f.staff.GetStaffMe(ctx, harness.StaffRequest(opsAuth, &iamadminv1.GetStaffMeRequest{Reason: secAuditReason}))
+	opsMeResp, err := f.staff.GetStaffMe(ctx, harness.StaffRequest(opsAuth, &iamadminv1.GetStaffMeRequest{}))
 	opsMe := harness.Must(t, opsMeResp, err)
 	assertCanonicalStaffProfile(t, opsMe, iampub.StaffOps, string(iampub.PermStaffWrite))
 	if slices.Contains(opsMe.GetPermissions(), string(iampub.PermStaffGovernanceWrite)) {
@@ -334,7 +334,7 @@ func (f securityE2EFixture) testStaffGovernanceOIDCAndBreakGlass(t *testing.T) {
 		t.Fatalf("RevokeStaffSessions revoked = %d, want >= 1", count)
 	}
 	// Revoked staff session MUST immediately fail with CodeUnauthenticated.
-	_, err = f.staff.GetStaffMe(ctx, harness.StaffRequest(opsAuth, &iamadminv1.GetStaffMeRequest{Reason: secAuditReason}))
+	_, err = f.staff.GetStaffMe(ctx, harness.StaffRequest(opsAuth, &iamadminv1.GetStaffMeRequest{}))
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
 
 	disabledResp, err := f.staff.UpdateStaffUserStatus(ctx, harness.StaffRequest(superAuth, &iamadminv1.UpdateStaffUserStatusRequest{
@@ -358,7 +358,7 @@ func (f securityE2EFixture) testStaffGovernanceOIDCAndBreakGlass(t *testing.T) {
 		Subject: "sec-oidc-staff", Email: "sec-oidc-staff@memoh.test", Verified: true, Name: "OIDC Staff", Groups: []string{"ops", "support"},
 	})
 	oidcCookie := assertOAuthLogin(t, oidcRes, f.cfg.AdminFrontendBaseURL, iampub.StaffCookieName)
-	oidcMeResp, err := f.staff.GetStaffMe(ctx, harness.CookieRequest(oidcCookie, &iamadminv1.GetStaffMeRequest{Reason: secAuditReason}))
+	oidcMeResp, err := f.staff.GetStaffMe(ctx, harness.CookieRequest(oidcCookie, &iamadminv1.GetStaffMeRequest{}))
 	assertCanonicalStaffProfile(t, harness.Must(t, oidcMeResp, err), iampub.StaffOps, string(iampub.PermStaffWrite))
 
 	// 8. Break-Glass emergency login (invalid token rejected; valid token mints SUPERADMIN session).
@@ -383,7 +383,7 @@ func (f securityE2EFixture) testStaffGovernanceOIDCAndBreakGlass(t *testing.T) {
 	if bgCookie == nil || bgCookie.Value == "" || !bgCookie.Secure || !bgCookie.HttpOnly {
 		t.Fatalf("BreakGlassLogin over TLS did not set secure HttpOnly %s cookie", iampub.StaffCookieName)
 	}
-	bgMeResp, err := f.staff.GetStaffMe(ctx, harness.CookieRequest(bgCookie, &iamadminv1.GetStaffMeRequest{Reason: secAuditReason}))
+	bgMeResp, err := f.staff.GetStaffMe(ctx, harness.CookieRequest(bgCookie, &iamadminv1.GetStaffMeRequest{}))
 	assertCanonicalStaffProfile(t, harness.Must(t, bgMeResp, err), iampub.StaffSuperadmin, string(iampub.PermStaffGovernanceWrite))
 }
 
@@ -567,7 +567,7 @@ func (f securityE2EFixture) testCredentialsCSRFHygieneAndNotifications(t *testin
 	harness.AssertCode(t, err, connect.CodePermissionDenied, "")
 	_, err = machine.GetCurrentTeam(ctx, harness.MachineRequest(readPAT, teamB, &iamv1.GetCurrentTeamRequest{}))
 	harness.AssertCode(t, err, connect.CodePermissionDenied, "")
-	_, err = f.staff.GetStaffMe(ctx, harness.MachineRequest(readPAT, "", &iamadminv1.GetStaffMeRequest{Reason: secAuditReason}))
+	_, err = f.staff.GetStaffMe(ctx, harness.MachineRequest(readPAT, "", &iamadminv1.GetStaffMeRequest{}))
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
 
 	// 2. Suspending team or user IMMEDIATELY invalidates existing PATs.
@@ -614,7 +614,7 @@ func (f securityE2EFixture) testCredentialsCSRFHygieneAndNotifications(t *testin
 
 	// 6. Global \x00 wire hygiene -> CodeInvalidArgument (rpc.invalid_string), ZERO 500s.
 	_, err = f.staff.ListUsers(ctx, harness.StaffRequest(staffAuth, &iamadminv1.ListUsersRequest{
-		Query: "bad\x00query", Reason: secAuditReason,
+		Query: "bad\x00query",
 	}))
 	harness.AssertCode(t, err, connect.CodeInvalidArgument, rpckit.CodeInvalidString)
 	_, err = userB.UpdateMyProfile(ctx, harness.BrowserRequest(userB, &iamv1.UpdateMyProfileRequest{
@@ -770,7 +770,6 @@ func (f securityE2EFixture) assertNotificationsHardening(t *testing.T, staffAuth
 
 	listActiveResp, err := f.adminNotif.ListAnnouncements(ctx, harness.StaffRequest(staffAuth, &notificationsadminv1.ListAnnouncementsRequest{
 		LifecycleState: "ACTIVE",
-		Reason:         secAuditReason,
 	}))
 	activeIDs := announcementIDs(harness.Must(t, listActiveResp, err).GetItems())
 	if !slices.Contains(activeIDs, activeID) || slices.Contains(activeIDs, disabledID) {
@@ -779,7 +778,6 @@ func (f securityE2EFixture) assertNotificationsHardening(t *testing.T, staffAuth
 
 	listDisabledResp, err := f.adminNotif.ListAnnouncements(ctx, harness.StaffRequest(staffAuth, &notificationsadminv1.ListAnnouncementsRequest{
 		LifecycleState: "DISABLED",
-		Reason:         secAuditReason,
 	}))
 	disabledIDs := announcementIDs(harness.Must(t, listDisabledResp, err).GetItems())
 	if !slices.Contains(disabledIDs, disabledID) || slices.Contains(disabledIDs, activeID) {

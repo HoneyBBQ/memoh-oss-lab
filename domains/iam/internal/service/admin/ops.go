@@ -10,25 +10,25 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/pagination"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
-type auditedPageParams struct {
+type adminPageParams struct {
 	cursorTs *time.Time
 	cursorID *uuid.UUID
 	limit    int32
 }
 
-type auditedTimeUUIDListSpec[T, F any] struct {
-	limit       int32
-	cursor      string
-	timeFrom    *time.Time
-	timeTo      *time.Time
-	action      string
-	targetType  string
-	reason      string
-	buildFilter func(auditedPageParams) (F, error)
-	fetch       func(context.Context, F) ([]T, error)
-	cursorOf    func(T) (time.Time, uuid.UUID)
+type adminTimeUUIDListSpec[T, F any] struct {
+	limit        int32
+	cursor       string
+	timeFrom     *time.Time
+	timeTo       *time.Time
+	targetType   string
+	targetTeamID string
+	buildFilter  func(adminPageParams) (F, error)
+	fetch        func(context.Context, F) ([]T, error)
+	cursorOf     func(T) (time.Time, uuid.UUID)
 }
 
 type adminSearchFilter struct {
@@ -42,7 +42,7 @@ type adminSearchFilter struct {
 	limit       int32
 }
 
-type auditedSearchListSpec[T any] struct {
+type adminSearchListSpec[T any] struct {
 	rawStatuses       []string
 	normalizeStatuses func([]string) ([]string, error)
 	rawQuery          string
@@ -51,23 +51,19 @@ type auditedSearchListSpec[T any] struct {
 	createdTo         *time.Time
 	cursor            string
 	limit             int32
-	action            string
 	targetType        string
-	reason            string
 	fetch             func(context.Context, adminSearchFilter) ([]T, error)
 	cursorOf          func(T) (time.Time, uuid.UUID)
 }
 
-func runAuditedSearchList[T any](ctx context.Context, s *Service, spec auditedSearchListSpec[T]) ([]T, string, error) {
-	return runAuditedTimeUUIDList(ctx, s, auditedTimeUUIDListSpec[T, adminSearchFilter]{
+func runAdminSearchList[T any](ctx context.Context, s *Service, spec adminSearchListSpec[T]) ([]T, string, error) {
+	return runAdminTimeUUIDList(ctx, s, adminTimeUUIDListSpec[T, adminSearchFilter]{
 		limit:      spec.limit,
 		cursor:     spec.cursor,
 		timeFrom:   spec.createdFrom,
 		timeTo:     spec.createdTo,
-		action:     spec.action,
 		targetType: spec.targetType,
-		reason:     spec.reason,
-		buildFilter: func(page auditedPageParams) (adminSearchFilter, error) {
+		buildFilter: func(page adminPageParams) (adminSearchFilter, error) {
 			statuses, err := spec.normalizeStatuses(spec.rawStatuses)
 			if err != nil {
 				return adminSearchFilter{}, err
@@ -89,7 +85,10 @@ func runAuditedSearchList[T any](ctx context.Context, s *Service, spec auditedSe
 	})
 }
 
-func runAuditedTimeUUIDList[T, F any](ctx context.Context, s *Service, spec auditedTimeUUIDListSpec[T, F]) ([]T, string, error) {
+func runAdminTimeUUIDList[T, F any](ctx context.Context, s *Service, spec adminTimeUUIDListSpec[T, F]) ([]T, string, error) {
+	if _, err := authctx.RequireStaff(ctx); err != nil {
+		return nil, "", err
+	}
 	if err := s.requireAdminRead(); err != nil {
 		return nil, "", err
 	}
@@ -104,7 +103,7 @@ func runAuditedTimeUUIDList[T, F any](ctx context.Context, s *Service, spec audi
 	if err != nil {
 		return nil, "", err
 	}
-	filter, err := spec.buildFilter(auditedPageParams{
+	filter, err := spec.buildFilter(adminPageParams{
 		cursorTs: cursorTs,
 		cursorID: cursorID,
 		limit:    limit + 1,
@@ -112,18 +111,8 @@ func runAuditedTimeUUIDList[T, F any](ctx context.Context, s *Service, spec audi
 	if err != nil {
 		return nil, "", err
 	}
-	var rows []T
-	err = shared.RunAudited(ctx, s.auditor, authctx.AdminAuditInput{
-		Action:     spec.action,
-		TargetType: spec.targetType,
-		TargetID:   shared.AuditTargetWildcard,
-		Reason:     spec.reason,
-		Metadata:   map[string]any{shared.AuditMetaLimit: limit},
-	}, func(auditCtx context.Context) error {
-		var listErr error
-		rows, listErr = spec.fetch(auditCtx, filter)
-		return listErr
-	})
+	telemetry.RecordAdminReadTarget(ctx, spec.targetType, shared.AuditTargetWildcard, spec.targetTeamID)
+	rows, err := spec.fetch(ctx, filter)
 	if err != nil {
 		return nil, "", err
 	}

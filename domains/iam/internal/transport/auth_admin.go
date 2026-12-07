@@ -40,7 +40,6 @@ func (h *AdminAuthHandler) ListWaitlistEntries(
 		CreatedTo:   createdTo,
 		Limit:       req.Msg.GetLimit(),
 		PageToken:   req.Msg.GetPageToken(),
-		Reason:      req.Msg.GetReason(),
 	})
 	if err != nil {
 		return nil, err
@@ -100,7 +99,6 @@ func (h *AdminAuthHandler) ListAuthSecurityEvents(
 		OccurredTo:    occurredTo,
 		Limit:         req.Msg.GetLimit(),
 		Cursor:        req.Msg.GetPageToken(),
-		Reason:        req.Msg.GetReason(),
 	})
 	if err != nil {
 		return nil, err

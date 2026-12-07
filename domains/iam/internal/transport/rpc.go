@@ -176,7 +176,7 @@ type StaffAuthService interface {
 // AdminTeamService is the narrow admin team lifecycle contract used by AdminTeamHandler.
 type AdminTeamService interface {
 	ListTeams(ctx context.Context, in ports.AdminListTeamsInput) (ports.AdminListTeamsResult, error)
-	GetTeam(ctx context.Context, teamID public.TeamID, reason string) (public.Team, []public.TeamMember, error)
+	GetTeam(ctx context.Context, teamID public.TeamID) (public.Team, []public.TeamMember, error)
 	SuspendTeam(ctx context.Context, teamID public.TeamID, reason string) (public.Team, error)
 	UnsuspendTeam(ctx context.Context, teamID public.TeamID, reason string) (public.Team, error)
 }

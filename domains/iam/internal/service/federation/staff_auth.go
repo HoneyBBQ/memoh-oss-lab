@@ -18,6 +18,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
 const (
@@ -192,9 +193,13 @@ func (s *Service) ResolveStaffSession(ctx context.Context, token string) (authct
 
 // GetStaffMe returns the profile for the authenticated live staff session.
 func (s *Service) GetStaffMe(ctx context.Context, staffID, sessionID uuid.UUID) (public.StaffUser, error) {
+	if _, err := authctx.RequireStaff(ctx); err != nil {
+		return public.StaffUser{}, err
+	}
 	if staffID == uuid.Nil() || sessionID == uuid.Nil() {
 		return public.StaffUser{}, invalidStaffSession()
 	}
+	telemetry.RecordAdminReadTarget(ctx, shared.AuditTargetUpperStaffUser, staffID.String(), "")
 	var user public.StaffUser
 	err := s.readStaff(ctx, func(readCtx context.Context, r db.GlobalReader) error {
 		var readErr error

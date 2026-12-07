@@ -26,6 +26,9 @@ const (
 	logFieldDurationMs      = "duration_ms"
 	logFieldErrorHTTPStatus = "error_http_status"
 	logFieldFlags           = "flags"
+	logFieldAdminTargetType = "admin_target_type"
+	logFieldAdminTargetID   = "admin_target_id"
+	logFieldAdminTargetTeam = "admin_target_team_id"
 
 	microsecondsPerMillisecond = 1000.0
 	initialWideEventAttrsCap   = 8
@@ -165,6 +168,26 @@ func (w *WideEvent) Set(key string, val any) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.attrs[key] = val
+}
+
+// RecordAdminReadTarget attaches safe, non-PII target correlation attributes for staff-plane
+// reads onto the active WideEvent (no-op when no WideEvent is bound to ctx).
+func RecordAdminReadTarget(ctx context.Context, targetType, targetID, targetTeamID string) {
+	we := WideEventFromContext(ctx)
+	if we == nil {
+		return
+	}
+	we.mu.Lock()
+	defer we.mu.Unlock()
+	if targetType != "" {
+		we.attrs[logFieldAdminTargetType] = targetType
+	}
+	if targetID != "" {
+		we.attrs[logFieldAdminTargetID] = targetID
+	}
+	if targetTeamID != "" {
+		we.attrs[logFieldAdminTargetTeam] = targetTeamID
+	}
 }
 
 // RecordFlag records a feature flag evaluation on the current request's WideEvent for A/B analysis.

@@ -28,7 +28,7 @@ func (h *AdminTeamHandler) ListTeams(
 	}
 	res, err := h.svc.ListTeams(ctx, ports.AdminListTeamsInput{
 		Statuses: f.statuses, Query: f.query, CreatedFrom: f.createdFrom, CreatedTo: f.createdTo,
-		Limit: f.limit, Cursor: f.cursor, Reason: f.reason,
+		Limit: f.limit, Cursor: f.cursor,
 	})
 	if err != nil {
 		return nil, err
@@ -48,7 +48,7 @@ func (h *AdminTeamHandler) GetTeam(
 	if err != nil {
 		return nil, err
 	}
-	team, members, err := h.svc.GetTeam(ctx, teamID, req.Msg.GetReason())
+	team, members, err := h.svc.GetTeam(ctx, teamID)
 	if err != nil {
 		return nil, err
 	}

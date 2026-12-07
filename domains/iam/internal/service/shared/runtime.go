@@ -11,7 +11,6 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	notif "github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
-	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/flags"
@@ -170,14 +169,6 @@ func ResolveAdmissionMode(ctx context.Context, eval flags.Evaluator, configured 
 		}
 	}
 	return mode
-}
-
-// RunAudited executes fn inside a fail-closed staff admin audit scope.
-func RunAudited(ctx context.Context, auditor authctx.AdminAuditor, in authctx.AdminAuditInput, fn func(context.Context) error) error {
-	if auditor == nil {
-		return apperr.New(apperr.KindInternal, public.CodeStoreFailed, "staff auditor is not configured")
-	}
-	return auditor.WithAdminAuditScope(ctx, in, fn)
 }
 
 // HasCode reports whether err wraps an *apperr.Error with the given code.

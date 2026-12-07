@@ -27,15 +27,13 @@ func (s *Service) ListWaitlistEntries(ctx context.Context, in public.ListWaitlis
 	if in.Offset != 0 {
 		return public.ListWaitlistResult{}, domain.Invalid("offset pagination is not supported; use page_token")
 	}
-	items, next, err := runAuditedTimeUUIDList(ctx, s, auditedTimeUUIDListSpec[public.WaitlistEntry, ports.ListWaitlistFilter]{
+	items, next, err := runAdminTimeUUIDList(ctx, s, adminTimeUUIDListSpec[public.WaitlistEntry, ports.ListWaitlistFilter]{
 		limit:      in.Limit,
 		cursor:     in.PageToken,
 		timeFrom:   in.CreatedFrom,
 		timeTo:     in.CreatedTo,
-		action:     shared.AuditStaffWaitlistList,
 		targetType: shared.AuditTargetUpperWaitlistEntry,
-		reason:     in.Reason,
-		buildFilter: func(page auditedPageParams) (ports.ListWaitlistFilter, error) {
+		buildFilter: func(page adminPageParams) (ports.ListWaitlistFilter, error) {
 			statuses, err := normalizeWaitlistStatuses(in.Statuses, in.Status)
 			if err != nil {
 				return ports.ListWaitlistFilter{}, err
@@ -50,8 +48,8 @@ func (s *Service) ListWaitlistEntries(ctx context.Context, in public.ListWaitlis
 				Limit:       page.limit,
 			}, nil
 		},
-		fetch: func(auditCtx context.Context, filter ports.ListWaitlistFilter) ([]public.WaitlistEntry, error) {
-			return s.waitlist.ListWaitlistEntries(auditCtx, s.adminReader, filter)
+		fetch: func(readCtx context.Context, filter ports.ListWaitlistFilter) ([]public.WaitlistEntry, error) {
+			return s.waitlist.ListWaitlistEntries(readCtx, s.adminReader, filter)
 		},
 		cursorOf: waitlistCreatedCursor,
 	})
@@ -100,19 +98,22 @@ func (s *Service) ListAuthSecurityEvents(ctx context.Context, in ports.AdminList
 	if s.securityEvents == nil {
 		return ports.AdminListAuthSecurityEventsResult{}, shared.NotConfigured("security event repository")
 	}
-	items, next, err := runAuditedTimeUUIDList(ctx, s, auditedTimeUUIDListSpec[ports.AuthSecurityEvent, ports.ListAuthSecurityEventsFilter]{
-		limit:      in.Limit,
-		cursor:     in.Cursor,
-		timeFrom:   in.OccurredFrom,
-		timeTo:     in.OccurredTo,
-		action:     shared.AuditStaffSecurityEventsList,
-		targetType: shared.AuditTargetUpperSecEvents,
-		reason:     in.Reason,
-		buildFilter: func(page auditedPageParams) (ports.ListAuthSecurityEventsFilter, error) {
+	targetTeamID := ""
+	if in.ContextTeamID != nil && *in.ContextTeamID != uuid.Nil() {
+		targetTeamID = in.ContextTeamID.String()
+	}
+	items, next, err := runAdminTimeUUIDList(ctx, s, adminTimeUUIDListSpec[ports.AuthSecurityEvent, ports.ListAuthSecurityEventsFilter]{
+		limit:        in.Limit,
+		cursor:       in.Cursor,
+		timeFrom:     in.OccurredFrom,
+		timeTo:       in.OccurredTo,
+		targetType:   shared.AuditTargetUpperSecEvents,
+		targetTeamID: targetTeamID,
+		buildFilter: func(page adminPageParams) (ports.ListAuthSecurityEventsFilter, error) {
 			return buildAuthSecurityEventsFilter(in, page)
 		},
-		fetch: func(auditCtx context.Context, filter ports.ListAuthSecurityEventsFilter) ([]ports.AuthSecurityEvent, error) {
-			return s.securityEvents.ListAuthSecurityEvents(auditCtx, s.adminReader, filter)
+		fetch: func(readCtx context.Context, filter ports.ListAuthSecurityEventsFilter) ([]ports.AuthSecurityEvent, error) {
+			return s.securityEvents.ListAuthSecurityEvents(readCtx, s.adminReader, filter)
 		},
 		cursorOf: securityEventOccurredCursor,
 	})
@@ -174,7 +175,7 @@ func (s *Service) decideWaitlistEntryTx(
 	return entry, nil
 }
 
-func buildAuthSecurityEventsFilter(in ports.AdminListAuthSecurityEventsInput, page auditedPageParams) (ports.ListAuthSecurityEventsFilter, error) {
+func buildAuthSecurityEventsFilter(in ports.AdminListAuthSecurityEventsInput, page adminPageParams) (ports.ListAuthSecurityEventsFilter, error) {
 	actorType, err := normalizeActorType(in.ActorType)
 	if err != nil {
 		return ports.ListAuthSecurityEventsFilter{}, err

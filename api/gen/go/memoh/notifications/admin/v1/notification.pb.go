@@ -162,7 +162,6 @@ type ListAnnouncementsRequest struct {
 	LifecycleState string                 `protobuf:"bytes,3,opt,name=lifecycle_state,json=lifecycleState,proto3" json:"lifecycle_state,omitempty"`
 	Limit          int32                  `protobuf:"varint,4,opt,name=limit,proto3" json:"limit,omitempty"`
 	PageToken      string                 `protobuf:"bytes,5,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
-	Reason         string                 `protobuf:"bytes,6,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -228,13 +227,6 @@ func (x *ListAnnouncementsRequest) GetLimit() int32 {
 func (x *ListAnnouncementsRequest) GetPageToken() string {
 	if x != nil {
 		return x.PageToken
-	}
-	return ""
-}
-
-func (x *ListAnnouncementsRequest) GetReason() string {
-	if x != nil {
-		return x.Reason
 	}
 	return ""
 }
@@ -548,7 +540,6 @@ type ListDeliveriesRequest struct {
 	CreatedTo      *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=created_to,json=createdTo,proto3" json:"created_to,omitempty"`
 	Limit          int32                  `protobuf:"varint,8,opt,name=limit,proto3" json:"limit,omitempty"`
 	PageToken      string                 `protobuf:"bytes,9,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
-	Reason         string                 `protobuf:"bytes,10,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -646,13 +637,6 @@ func (x *ListDeliveriesRequest) GetPageToken() string {
 	return ""
 }
 
-func (x *ListDeliveriesRequest) GetReason() string {
-	if x != nil {
-		return x.Reason
-	}
-	return ""
-}
-
 // ListDeliveriesResponse returns matching zero-PII notification delivery records.
 type ListDeliveriesResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -715,7 +699,6 @@ type ListSuppressionsRequest struct {
 	CreatedTo          *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=created_to,json=createdTo,proto3" json:"created_to,omitempty"`
 	Limit              int32                  `protobuf:"varint,5,opt,name=limit,proto3" json:"limit,omitempty"`
 	PageToken          string                 `protobuf:"bytes,6,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
-	Reason             string                 `protobuf:"bytes,7,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -788,13 +771,6 @@ func (x *ListSuppressionsRequest) GetLimit() int32 {
 func (x *ListSuppressionsRequest) GetPageToken() string {
 	if x != nil {
 		return x.PageToken
-	}
-	return ""
-}
-
-func (x *ListSuppressionsRequest) GetReason() string {
-	if x != nil {
-		return x.Reason
 	}
 	return ""
 }
@@ -1146,7 +1122,7 @@ const file_memoh_notifications_admin_v1_notification_proto_rawDesc = "" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12G\n" +
 	"\x05value\x18\x02 \x01(\v21.memoh.notifications.v1.LocalizedAnnouncementTextR\x05value:\x028\x01\"f\n" +
 	"\x1aCreateAnnouncementResponse\x12H\n" +
-	"\fannouncement\x18\x01 \x01(\v2$.memoh.notifications.v1.AnnouncementR\fannouncement\"\xdb\x01\n" +
+	"\fannouncement\x18\x01 \x01(\v2$.memoh.notifications.v1.AnnouncementR\fannouncement\"\xc3\x01\n" +
 	"\x18ListAnnouncementsRequest\x12\x1e\n" +
 	"\n" +
 	"severities\x18\x01 \x03(\tR\n" +
@@ -1155,8 +1131,7 @@ const file_memoh_notifications_admin_v1_notification_proto_rawDesc = "" +
 	"\x0flifecycle_state\x18\x03 \x01(\tR\x0elifecycleState\x12\x14\n" +
 	"\x05limit\x18\x04 \x01(\x05R\x05limit\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x05 \x01(\tR\tpageToken\x12\x16\n" +
-	"\x06reason\x18\x06 \x01(\tR\x06reasonB\n" +
+	"page_token\x18\x05 \x01(\tR\tpageTokenB\n" +
 	"\n" +
 	"\b_enabled\"\x7f\n" +
 	"\x19ListAnnouncementsResponse\x12:\n" +
@@ -1181,7 +1156,7 @@ const file_memoh_notifications_admin_v1_notification_proto_rawDesc = "" +
 	"\x0fannouncement_id\x18\x01 \x01(\tR\x0eannouncementId\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\"g\n" +
 	"\x1bDisableAnnouncementResponse\x12H\n" +
-	"\fannouncement\x18\x01 \x01(\v2$.memoh.notifications.v1.AnnouncementR\fannouncement\"\xfd\x02\n" +
+	"\fannouncement\x18\x01 \x01(\v2$.memoh.notifications.v1.AnnouncementR\fannouncement\"\xe5\x02\n" +
 	"\x15ListDeliveriesRequest\x12\x18\n" +
 	"\astreams\x18\x01 \x03(\tR\astreams\x12\x1a\n" +
 	"\bstatuses\x18\x02 \x03(\tR\bstatuses\x12'\n" +
@@ -1195,12 +1170,10 @@ const file_memoh_notifications_admin_v1_notification_proto_rawDesc = "" +
 	"created_to\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedTo\x12\x14\n" +
 	"\x05limit\x18\b \x01(\x05R\x05limit\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\t \x01(\tR\tpageToken\x12\x16\n" +
-	"\x06reason\x18\n" +
-	" \x01(\tR\x06reason\"\x84\x01\n" +
+	"page_token\x18\t \x01(\tR\tpageToken\"\x84\x01\n" +
 	"\x16ListDeliveriesResponse\x12B\n" +
 	"\x05items\x18\x01 \x03(\v2,.memoh.notifications.admin.v1.DeliveryRecordR\x05items\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xba\x02\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xa2\x02\n" +
 	"\x17ListSuppressionsRequest\x12'\n" +
 	"\x0frecipient_email\x18\x01 \x01(\tR\x0erecipientEmail\x12/\n" +
 	"\x13suppression_reasons\x18\x02 \x03(\tR\x12suppressionReasons\x12=\n" +
@@ -1209,8 +1182,7 @@ const file_memoh_notifications_admin_v1_notification_proto_rawDesc = "" +
 	"created_to\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedTo\x12\x14\n" +
 	"\x05limit\x18\x05 \x01(\x05R\x05limit\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x06 \x01(\tR\tpageToken\x12\x16\n" +
-	"\x06reason\x18\a \x01(\tR\x06reason\"\x83\x01\n" +
+	"page_token\x18\x06 \x01(\tR\tpageToken\"\x83\x01\n" +
 	"\x18ListSuppressionsResponse\x12?\n" +
 	"\x05items\x18\x01 \x03(\v2).memoh.notifications.admin.v1.SuppressionR\x05items\x12&\n" +
 	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\x89\x01\n" +

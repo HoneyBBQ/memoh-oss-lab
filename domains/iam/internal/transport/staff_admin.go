@@ -100,7 +100,6 @@ func (h *AdminStaffHandler) ListStaffUsers(
 		Query:    req.Msg.GetQuery(),
 		Limit:    req.Msg.GetLimit(),
 		Cursor:   req.Msg.GetPageToken(),
-		Reason:   req.Msg.GetReason(),
 	})
 	if err != nil {
 		return nil, err

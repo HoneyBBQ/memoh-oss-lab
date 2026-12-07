@@ -15,7 +15,6 @@ message ListTeamsRequest {
   google.protobuf.Timestamp created_to = 4;
   int32 limit = 5;
   string page_token = 6;
-  string reason = 7;
 }
 
 message ListTeamsResponse {
@@ -25,7 +24,6 @@ message ListTeamsResponse {
 
 message GetTeamRequest {
   string team_id = 1;
-  string reason = 2;
 }
 
 message GetTeamResponse {

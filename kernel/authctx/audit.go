@@ -22,7 +22,7 @@ const (
 
 var _ TxAdminAuditor = defaultAdminAuditor{}
 
-// AdminAuditInput describes a staff-plane administrative read or mutation requiring fail-closed auditing.
+// AdminAuditInput describes a high-sensitivity staff read/export or staff mutation requiring fail-closed auditing.
 type AdminAuditInput struct {
 	// TargetTeamID optionally identifies the customer team affected by the staff action.
 	TargetTeamID *uuid.UUID
@@ -57,7 +57,7 @@ type AdminAuditReceipt struct {
 }
 
 // AdminAuditor enforces staff-plane authorization and reason validation (and durable persistence when backed by an audit overlay)
-// before cross-team reads or staff mutations execute.
+// before high-sensitivity staff reads/exports or staff mutations execute.
 type AdminAuditor interface {
 	// WithAdminAuditScope validates authorization and justification, records an audit event, and invokes fn with the scoped context.
 	WithAdminAuditScope(ctx context.Context, in AdminAuditInput, fn func(context.Context) error) error

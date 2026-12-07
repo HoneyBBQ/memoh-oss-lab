@@ -51,7 +51,7 @@ func (f *fakeService) ListAdminItems(_ context.Context, in ports.AdminListItemsI
 	}, nil
 }
 
-func TestHandlerListItemsForwardsPaginationFiltersAndReason(t *testing.T) {
+func TestHandlerListItemsForwardsPaginationFilters(t *testing.T) {
 	t.Parallel()
 
 	itemID := public.NewItemID()
@@ -85,27 +85,24 @@ func TestHandlerListItemsForwardsPaginationFiltersAndReason(t *testing.T) {
 
 	// Unauthenticated call fails closed.
 	_, err := client.ListItems(t.Context(), connect.NewRequest(&templateadminv1.ListItemsRequest{
-		Limit:  15,
-		Reason: "support inspection",
+		Limit: 15,
 	}))
 	rpckittest.RequireCode(t, err, connect.CodeUnauthenticated, "")
 
 	// Customer principal fails closed on staff RPC.
 	custReq := connect.NewRequest(&templateadminv1.ListItemsRequest{
-		Limit:  15,
-		Reason: "support inspection",
+		Limit: 15,
 	})
 	custReq.Header().Set(httpkit.HeaderAuthorization, "Bearer customer")
 	_, err = client.ListItems(t.Context(), custReq)
 	rpckittest.RequireCode(t, err, connect.CodePermissionDenied, "")
 
-	// Staff principal succeeds and forwards team_id, query, limit, page_token, reason.
+	// Staff principal succeeds and forwards team_id, query, limit, page_token without requiring an audit reason.
 	staffReq := connect.NewRequest(&templateadminv1.ListItemsRequest{
 		TeamId:    teamID.String(),
 		Query:     "Visible",
 		Limit:     15,
 		PageToken: "prev-cursor-token",
-		Reason:    "support inspection",
 	})
 	staffReq.Header().Set(httpkit.HeaderAuthorization, "Bearer staff")
 	rawResp, err := client.ListItems(t.Context(), staffReq)
@@ -115,7 +112,6 @@ func TestHandlerListItemsForwardsPaginationFiltersAndReason(t *testing.T) {
 		Query:     "Visible",
 		Limit:     15,
 		PageToken: "prev-cursor-token",
-		Reason:    "support inspection",
 	}
 	if svc.gotAdminInput != wantIn {
 		t.Fatalf("got forwarded input %+v, want %+v", svc.gotAdminInput, wantIn)

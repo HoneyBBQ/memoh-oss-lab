@@ -132,8 +132,6 @@ type ListWaitlistInput struct {
 	Offset int32
 	// PageToken carries an opaque keyset pagination cursor from a previous ListWaitlistResult.
 	PageToken string
-	// Reason records the mandatory staff audit justification for listing waitlist entries.
-	Reason string
 }
 
 // ListWaitlistResult carries a keyset-paginated page of waitlist entries.

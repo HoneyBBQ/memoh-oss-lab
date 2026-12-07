@@ -500,3 +500,25 @@ func TestWithinAuditedTeamTxAtomicityPreValidationAndFallback(t *testing.T) {
 		t.Fatalf("unexpected legacy team fallback state: scope=%d writeCalls=%+v", legacyAud.ScopeCalls(), legacyTxw.WriteCalls)
 	}
 }
+
+func TestRequireStaffEnforcesPlaneAndNonNilActor(t *testing.T) {
+	t.Parallel()
+
+	_, err := authctx.RequireStaff(t.Context())
+	_ = apperrtest.RequireError(t, err, apperr.KindUnauthenticated, authctx.CodeUnauthenticated)
+
+	custCtx := authctxtest.WithCustomer(t.Context(), uuid.NewV7(), uuid.NewV7())
+	_, err = authctx.RequireStaff(custCtx)
+	_ = apperrtest.RequireError(t, err, apperr.KindPermissionDenied, authctx.CodeStaffRequired)
+
+	nilActorStaff := authctx.WithContext(t.Context(), authctx.AuthContext{Plane: authctx.PlaneStaff})
+	_, err = authctx.RequireStaff(nilActorStaff)
+	_ = apperrtest.RequireError(t, err, apperr.KindPermissionDenied, authctx.CodeStaffRequired)
+
+	staffID := uuid.NewV7()
+	staffCtx := authctxtest.WithStaff(t.Context(), staffID, "OPS", authctx.StaffReadOnly)
+	ac, err := authctx.RequireStaff(staffCtx)
+	if err != nil || ac.ActorID != staffID || ac.Plane != authctx.PlaneStaff {
+		t.Fatalf("RequireStaff valid staff = (%+v, %v), want actor=%s", ac, err, staffID)
+	}
+}

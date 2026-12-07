@@ -145,28 +145,36 @@ func TestAdminFailClosedAuditorZeroPIIWaitlistEventAndPagination(t *testing.T) {
 		_ = apperrtest.RequireError(t, reasonErr, apperr.KindInvalidInput, authctx.CodeInvalidAuditReason)
 	}
 
-	// 3. ListWaitlistEntries rejects legacy Offset != 0 and supports keyset cursors.
-	_, err = svc.ListWaitlistEntries(t.Context(), public.ListWaitlistInput{Offset: 5, Reason: "audit"})
+	// 3. ListWaitlistEntries rejects unauthenticated/non-staff callers, legacy Offset != 0, and supports keyset cursors without WORM staff audit writes.
+	staffCtx := authctxtest.WithStaff(t.Context(), staffID, public.StaffOps, public.StaffPermissions(public.StaffOps)...)
+	_, err = svc.ListWaitlistEntries(t.Context(), public.ListWaitlistInput{Limit: 1})
+	_ = apperrtest.RequireCode(t, err, authctx.CodeUnauthenticated)
+	_, err = svc.ListWaitlistEntries(staffCtx, public.ListWaitlistInput{Offset: 5})
 	_ = apperrtest.RequireKind(t, err, apperr.KindInvalidInput)
-	wPage1, err := svc.ListWaitlistEntries(t.Context(), public.ListWaitlistInput{Limit: 1, Reason: "audit"})
+	wPage1, err := svc.ListWaitlistEntries(staffCtx, public.ListWaitlistInput{Limit: 1})
 	if err != nil || len(wPage1.Items) != 1 || wPage1.NextPageToken == "" {
 		t.Fatalf("ListWaitlistEntries page1 = (%d items, token=%q, err=%v)", len(wPage1.Items), wPage1.NextPageToken, err)
 	}
-	wPage2, err := svc.ListWaitlistEntries(t.Context(), public.ListWaitlistInput{Limit: 1, PageToken: wPage1.NextPageToken, Reason: "audit"})
+	wPage2, err := svc.ListWaitlistEntries(staffCtx, public.ListWaitlistInput{Limit: 1, PageToken: wPage1.NextPageToken})
 	if err != nil || len(wPage2.Items) != 1 || wPage2.NextPageToken != "" {
 		t.Fatalf("ListWaitlistEntries page2 = (%d items, token=%q, err=%v)", len(wPage2.Items), wPage2.NextPageToken, err)
 	}
 
-	// 4. ListUsers validates status enum, time range, and keyset cursor.
-	_, err = svc.ListUsers(t.Context(), ports.AdminListUsersInput{Statuses: []string{"INVALID"}, Reason: "audit"})
+	// 4. ListUsers validates staff identity, status enum, time range, and keyset cursor without WORM audit writes.
+	_, err = svc.ListUsers(t.Context(), ports.AdminListUsersInput{Limit: 1})
+	_ = apperrtest.RequireCode(t, err, authctx.CodeUnauthenticated)
+	_, err = svc.ListUsers(staffCtx, ports.AdminListUsersInput{Statuses: []string{"INVALID"}})
 	_ = apperrtest.RequireKind(t, err, apperr.KindInvalidInput)
-	uPage1, err := svc.ListUsers(t.Context(), ports.AdminListUsersInput{Limit: 1, Reason: "audit"})
+	uPage1, err := svc.ListUsers(staffCtx, ports.AdminListUsersInput{Limit: 1})
 	if err != nil || len(uPage1.Users) != 1 || uPage1.NextCursor == "" {
 		t.Fatalf("ListUsers page1 = (%d items, token=%q, err=%v)", len(uPage1.Users), uPage1.NextCursor, err)
 	}
-	uPage2, err := svc.ListUsers(t.Context(), ports.AdminListUsersInput{Limit: 1, Cursor: uPage1.NextCursor, Reason: "audit"})
+	uPage2, err := svc.ListUsers(staffCtx, ports.AdminListUsersInput{Limit: 1, Cursor: uPage1.NextCursor})
 	if err != nil || len(uPage2.Users) != 1 || uPage2.NextCursor != "" {
 		t.Fatalf("ListUsers page2 = (%d items, token=%q, err=%v)", len(uPage2.Users), uPage2.NextCursor, err)
+	}
+	if auditor.ScopeCalls() != 1 {
+		t.Fatalf("expected routine staff reads to emit 0 additional WORM audit records (total=1 from DecideWaitlistEntry), got %d", auditor.ScopeCalls())
 	}
 }
 
@@ -309,15 +317,15 @@ func TestStaffGovernancePrivilegeIsolationDominanceLastSuperadminAndNegativeLimi
 	}
 
 	// 9. Negative limit returns 400 (KindInvalidInput / pagination.invalid_limit) on all admin list endpoints.
-	_, err = svc.ListUsers(t.Context(), ports.AdminListUsersInput{Limit: -1, Reason: "audit"})
+	_, err = svc.ListUsers(super1Ctx, ports.AdminListUsersInput{Limit: -1})
 	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
-	_, err = svc.ListTeams(t.Context(), ports.AdminListTeamsInput{Limit: -5, Reason: "audit"})
+	_, err = svc.ListTeams(super1Ctx, ports.AdminListTeamsInput{Limit: -5})
 	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
-	_, err = svc.ListWaitlistEntries(t.Context(), public.ListWaitlistInput{Limit: -1, Reason: "audit"})
+	_, err = svc.ListWaitlistEntries(super1Ctx, public.ListWaitlistInput{Limit: -1})
 	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
-	_, err = svc.ListAuthSecurityEvents(t.Context(), ports.AdminListAuthSecurityEventsInput{Limit: -2, Reason: "audit"})
+	_, err = svc.ListAuthSecurityEvents(super1Ctx, ports.AdminListAuthSecurityEventsInput{Limit: -2})
 	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
-	_, err = svc.ListStaffUsers(t.Context(), ports.AdminListStaffUsersInput{Limit: -3, Reason: "audit"})
+	_, err = svc.ListStaffUsers(super1Ctx, ports.AdminListStaffUsersInput{Limit: -3})
 	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
 	_, err = svc.SearchTeamsAdmin(t.Context(), "acme", -1)
 	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidLimit)

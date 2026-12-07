@@ -137,7 +137,6 @@ func (x *BreakGlassLoginResponse) GetExpiresAt() *timestamppb.Timestamp {
 
 type GetStaffMeRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Reason        string                 `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -170,13 +169,6 @@ func (x *GetStaffMeRequest) ProtoReflect() protoreflect.Message {
 // Deprecated: Use GetStaffMeRequest.ProtoReflect.Descriptor instead.
 func (*GetStaffMeRequest) Descriptor() ([]byte, []int) {
 	return file_memoh_iam_admin_v1_staff_proto_rawDescGZIP(), []int{2}
-}
-
-func (x *GetStaffMeRequest) GetReason() string {
-	if x != nil {
-		return x.Reason
-	}
-	return ""
 }
 
 type GetStaffMeResponse struct {
@@ -233,7 +225,6 @@ func (x *GetStaffMeResponse) GetPermissions() []string {
 
 type StaffLogoutRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Reason        string                 `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -266,13 +257,6 @@ func (x *StaffLogoutRequest) ProtoReflect() protoreflect.Message {
 // Deprecated: Use StaffLogoutRequest.ProtoReflect.Descriptor instead.
 func (*StaffLogoutRequest) Descriptor() ([]byte, []int) {
 	return file_memoh_iam_admin_v1_staff_proto_rawDescGZIP(), []int{4}
-}
-
-func (x *StaffLogoutRequest) GetReason() string {
-	if x != nil {
-		return x.Reason
-	}
-	return ""
 }
 
 type StaffLogoutResponse struct {
@@ -318,7 +302,6 @@ type ListStaffUsersRequest struct {
 	Query         string                 `protobuf:"bytes,3,opt,name=query,proto3" json:"query,omitempty"`
 	Limit         int32                  `protobuf:"varint,4,opt,name=limit,proto3" json:"limit,omitempty"`
 	PageToken     string                 `protobuf:"bytes,5,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
-	Reason        string                 `protobuf:"bytes,6,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -384,13 +367,6 @@ func (x *ListStaffUsersRequest) GetLimit() int32 {
 func (x *ListStaffUsersRequest) GetPageToken() string {
 	if x != nil {
 		return x.PageToken
-	}
-	return ""
-}
-
-func (x *ListStaffUsersRequest) GetReason() string {
-	if x != nil {
-		return x.Reason
 	}
 	return ""
 }
@@ -891,23 +867,20 @@ const file_memoh_iam_admin_v1_staff_proto_rawDesc = "" +
 	"\x17BreakGlassLoginResponse\x123\n" +
 	"\x05staff\x18\x01 \x01(\v2\x1d.memoh.iam.admin.v1.StaffUserR\x05staff\x129\n" +
 	"\n" +
-	"expires_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"+\n" +
-	"\x11GetStaffMeRequest\x12\x16\n" +
-	"\x06reason\x18\x01 \x01(\tR\x06reason\"k\n" +
+	"expires_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\"\x13\n" +
+	"\x11GetStaffMeRequest\"k\n" +
 	"\x12GetStaffMeResponse\x123\n" +
 	"\x05staff\x18\x01 \x01(\v2\x1d.memoh.iam.admin.v1.StaffUserR\x05staff\x12 \n" +
-	"\vpermissions\x18\x02 \x03(\tR\vpermissions\",\n" +
-	"\x12StaffLogoutRequest\x12\x16\n" +
-	"\x06reason\x18\x01 \x01(\tR\x06reason\"\x15\n" +
-	"\x13StaffLogoutResponse\"\xac\x01\n" +
+	"\vpermissions\x18\x02 \x03(\tR\vpermissions\"\x14\n" +
+	"\x12StaffLogoutRequest\"\x15\n" +
+	"\x13StaffLogoutResponse\"\x94\x01\n" +
 	"\x15ListStaffUsersRequest\x12\x1a\n" +
 	"\bstatuses\x18\x01 \x03(\tR\bstatuses\x12\x14\n" +
 	"\x05roles\x18\x02 \x03(\tR\x05roles\x12\x14\n" +
 	"\x05query\x18\x03 \x01(\tR\x05query\x12\x14\n" +
 	"\x05limit\x18\x04 \x01(\x05R\x05limit\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x05 \x01(\tR\tpageToken\x12\x16\n" +
-	"\x06reason\x18\x06 \x01(\tR\x06reason\"u\n" +
+	"page_token\x18\x05 \x01(\tR\tpageToken\"u\n" +
 	"\x16ListStaffUsersResponse\x123\n" +
 	"\x05items\x18\x01 \x03(\v2\x1d.memoh.iam.admin.v1.StaffUserR\x05items\x12&\n" +
 	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xc1\x01\n" +

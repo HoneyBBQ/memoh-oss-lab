@@ -264,7 +264,7 @@ func verifySeededSuperadminMe(
 	if probeBearer == "" {
 		probeBearer = creds.opsBearer
 	}
-	req := connect.NewRequest(&iamadminv1.GetStaffMeRequest{Reason: secStaffAuditReason})
+	req := connect.NewRequest(&iamadminv1.GetStaffMeRequest{})
 	req.Header().Set(httpkit.HeaderAuthorization, "Bearer "+probeBearer)
 	resp, err := staff.GetStaffMe(ctx, req)
 	if err != nil {
@@ -289,7 +289,7 @@ func verifySeededOpsDenied(
 	opsBearer, targetStaffID string,
 	explicit bool,
 ) error {
-	meReq := connect.NewRequest(&iamadminv1.GetStaffMeRequest{Reason: secStaffAuditReason})
+	meReq := connect.NewRequest(&iamadminv1.GetStaffMeRequest{})
 	meReq.Header().Set(httpkit.HeaderAuthorization, "Bearer "+opsBearer)
 	meResp, err := staff.GetStaffMe(ctx, meReq)
 	if err != nil {

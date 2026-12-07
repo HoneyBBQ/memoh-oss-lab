@@ -456,7 +456,6 @@ func TestPublicAndAdminPaginatedRPCsAndOpenChannels(t *testing.T) {
 		LifecycleState: "ACTIVE",
 		Limit:          10,
 		PageToken:      "ann_cur",
-		Reason:         "audit",
 	}))
 	if err != nil || annAdminResp.Msg.GetNextPageToken() != "tok_next_ann" || adminStub.lastAnnParams.LifecycleState != "ACTIVE" {
 		t.Fatalf("unexpected ListAnnouncements: resp=%+v params=%+v err=%v", annAdminResp.Msg, adminStub.lastAnnParams, err)
@@ -470,7 +469,6 @@ func TestPublicAndAdminPaginatedRPCsAndOpenChannels(t *testing.T) {
 		CreatedTo:   timestamppb.New(now),
 		Limit:       20,
 		PageToken:   "del_cur",
-		Reason:      "audit",
 	}))
 	if err != nil || delivResp.Msg.GetNextPageToken() != "tok_next_deliv" || adminStub.lastDelivParams.ErrorCode != "smtp.timeout" {
 		t.Fatalf("unexpected ListDeliveries: resp=%+v params=%+v err=%v", delivResp.Msg, adminStub.lastDelivParams, err)
@@ -482,7 +480,6 @@ func TestPublicAndAdminPaginatedRPCsAndOpenChannels(t *testing.T) {
 		CreatedTo:          timestamppb.New(now),
 		Limit:              15,
 		PageToken:          "sup_cur",
-		Reason:             "audit",
 	}))
 	if err != nil || supResp.Msg.GetNextPageToken() != "tok_next_sup" || len(supResp.Msg.GetItems()) != 1 {
 		t.Fatalf("unexpected ListSuppressions: resp=%+v params=%+v err=%v", supResp.Msg, adminStub.lastSupParams, err)

@@ -36,13 +36,11 @@ func (s *Service) ListStaffUsers(ctx context.Context, in ports.AdminListStaffUse
 	if s.staff == nil {
 		return ports.AdminListStaffUsersResult{}, shared.NotConfigured("staff repository")
 	}
-	items, next, err := runAuditedTimeUUIDList(ctx, s, auditedTimeUUIDListSpec[public.StaffUser, ports.ListStaffUsersFilter]{
+	items, next, err := runAdminTimeUUIDList(ctx, s, adminTimeUUIDListSpec[public.StaffUser, ports.ListStaffUsersFilter]{
 		limit:      in.Limit,
 		cursor:     in.Cursor,
-		action:     shared.AuditStaffUsersDirectoryList,
 		targetType: shared.AuditTargetUpperStaffUser,
-		reason:     in.Reason,
-		buildFilter: func(page auditedPageParams) (ports.ListStaffUsersFilter, error) {
+		buildFilter: func(page adminPageParams) (ports.ListStaffUsersFilter, error) {
 			statuses, err := normalizeStaffStatuses(in.Statuses)
 			if err != nil {
 				return ports.ListStaffUsersFilter{}, err
@@ -62,8 +60,8 @@ func (s *Service) ListStaffUsers(ctx context.Context, in ports.AdminListStaffUse
 				Limit:     page.limit,
 			}, nil
 		},
-		fetch: func(auditCtx context.Context, filter ports.ListStaffUsersFilter) ([]public.StaffUser, error) {
-			return s.staff.ListStaffUsers(auditCtx, s.adminReader, filter)
+		fetch: func(readCtx context.Context, filter ports.ListStaffUsersFilter) ([]public.StaffUser, error) {
+			return s.staff.ListStaffUsers(readCtx, s.adminReader, filter)
 		},
 		cursorOf: staffCreatedCursor,
 	})

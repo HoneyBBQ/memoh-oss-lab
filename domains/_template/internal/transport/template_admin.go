@@ -27,7 +27,6 @@ func (h *adminHandler) ListItems(
 		Query:     req.Msg.GetQuery(),
 		Limit:     req.Msg.GetLimit(),
 		PageToken: req.Msg.GetPageToken(),
-		Reason:    req.Msg.GetReason(),
 	})
 	if err != nil {
 		return nil, err

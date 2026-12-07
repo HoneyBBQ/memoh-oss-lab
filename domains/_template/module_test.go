@@ -18,7 +18,6 @@ import (
 	"github.com/felinics/memoh/v2/domains/_template/public"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/authctx/authctxtest"
-	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/events"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/jobs"
@@ -138,15 +137,13 @@ func TestModuleContractPlanesAuthPaginationAndLifecycle(t *testing.T) {
 
 	// Unauthenticated admin call fails closed with CodeUnauthenticated.
 	_, err = adminClient.ListItems(t.Context(), connect.NewRequest(&templateadminv1.ListItemsRequest{
-		Limit:  10,
-		Reason: "audit check",
+		Limit: 10,
 	}))
 	rpckittest.RequireCode(t, err, connect.CodeUnauthenticated, "")
 
 	// Customer principal is rejected across planes with CodePermissionDenied.
 	customerAdminReq := connect.NewRequest(&templateadminv1.ListItemsRequest{
-		Limit:  10,
-		Reason: "audit check",
+		Limit: 10,
 	})
 	customerAdminReq.Header().Set(httpkit.HeaderAuthorization, "Bearer valid-owner")
 	_, err = adminClient.ListItems(t.Context(), customerAdminReq)
@@ -155,47 +152,23 @@ func TestModuleContractPlanesAuthPaginationAndLifecycle(t *testing.T) {
 	// Malformed pagination cursor and negative limit fail closed with CodeInvalidArgument.
 	badTokenReq := connect.NewRequest(&templateadminv1.ListItemsRequest{
 		PageToken: "not-valid-base64-cursor",
-		Reason:    "audit check",
 	})
 	badTokenReq.Header().Set(httpkit.HeaderAuthorization, "Bearer valid-staff")
 	_, err = adminClient.ListItems(t.Context(), badTokenReq)
 	rpckittest.RequireCode(t, err, connect.CodeInvalidArgument, pagination.CodeInvalidPageToken)
 
 	negLimitReq := connect.NewRequest(&templateadminv1.ListItemsRequest{
-		Limit:  -1,
-		Reason: "audit check",
+		Limit: -1,
 	})
 	negLimitReq.Header().Set(httpkit.HeaderAuthorization, "Bearer valid-staff")
 	_, err = adminClient.ListItems(t.Context(), negLimitReq)
 	rpckittest.RequireCode(t, err, connect.CodeInvalidArgument, pagination.CodeInvalidLimit)
-
-	// Missing audit reason fails closed via StaffAuditor when AdminReader is configured.
-	auditedMod := template.New(cfg, template.Dependencies{
-		AdminReader:  dbtest.FakeGlobalReader(),
-		AdminWriter:  dbtest.NewFakeTransactor(),
-		SystemReader: &dbtest.FakeSystemReadRunner{},
-		StaffAuditor: authctx.NewDefaultAdminAuditor(),
-	})
-	t.Cleanup(func() { _ = auditedMod.Close() })
-	auditedAdminSrv := rpckittest.NewEdgeServer(
-		t,
-		auditedMod.RegisterAdmin,
-		rpckittest.WithPlane(commonv1.Plane_PLANE_STAFF),
-		rpckittest.WithHeaderAuth(httpkit.HeaderAuthorization, principals),
-	)
-	auditedAdminClient := templateadminv1connect.NewTemplateServiceClient(auditedAdminSrv.Client(), auditedAdminSrv.URL())
-
-	noReasonReq := connect.NewRequest(&templateadminv1.ListItemsRequest{Limit: 10})
-	noReasonReq.Header().Set(httpkit.HeaderAuthorization, "Bearer valid-staff")
-	_, err = auditedAdminClient.ListItems(t.Context(), noReasonReq)
-	rpckittest.RequireCode(t, err, connect.CodeInvalidArgument, authctx.CodeInvalidAuditReason)
 
 	// Staff principal succeeds on memoh.template.admin.v1.TemplateService.ListItems with filter & pagination fields.
 	staffReq := connect.NewRequest(&templateadminv1.ListItemsRequest{
 		TeamId: teamID.String(),
 		Query:  "starter",
 		Limit:  10,
-		Reason: "audit check",
 	})
 	staffReq.Header().Set(httpkit.HeaderAuthorization, "Bearer valid-staff")
 	rawAdminResp, err := adminClient.ListItems(t.Context(), staffReq)

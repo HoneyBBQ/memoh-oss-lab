@@ -10,6 +10,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/pagination"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
 // CreateAnnouncement creates a bounded site-wide maintenance or release banner (zero inbox fanout)
@@ -46,8 +47,11 @@ func (s *Service) CreateAnnouncement(ctx context.Context, in public.CreateAnnoun
 }
 
 // ListAnnouncements returns a keyset-paginated, server-filtered page of site-wide announcements
-// under fail-closed WithAdminAuditScope.
+// on the isolated admin read-only pool.
 func (s *Service) ListAnnouncements(ctx context.Context, params public.ListAnnouncementsParams) (public.AnnouncementPage, error) {
+	if _, err := authctx.RequireStaff(ctx); err != nil {
+		return public.AnnouncementPage{}, err
+	}
 	if s.store == nil || s.adminRead == nil {
 		return public.AnnouncementPage{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "admin read-only database pool is not configured")
 	}
@@ -78,21 +82,8 @@ func (s *Service) ListAnnouncements(ctx context.Context, params public.ListAnnou
 		PageLimit:      limit + 1,
 	}
 
-	var rows []public.Announcement
-	err = s.runAudited(ctx, authctx.AdminAuditInput{
-		Action:     "notifications.announcements.list",
-		TargetType: auditTargetNotifAnnouncements,
-		TargetID:   auditTargetWildcard,
-		Reason:     params.Reason,
-		Metadata: map[string]any{
-			auditMetaLimit:    limit,
-			"lifecycle_state": lifecycle,
-		},
-	}, func(scopedCtx context.Context) error {
-		var listErr error
-		rows, listErr = s.store.ListAnnouncements(scopedCtx, s.adminRead, query)
-		return listErr
-	})
+	telemetry.RecordAdminReadTarget(ctx, auditTargetNotifAnnouncements, auditTargetWildcard, "")
+	rows, err := s.store.ListAnnouncements(ctx, s.adminRead, query)
 	if err != nil {
 		return public.AnnouncementPage{}, err
 	}

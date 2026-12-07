@@ -48,20 +48,20 @@ func TestListAuthSecurityEventsTypeIDAndUUIDParsingAndWaitlistFilters(t *testing
 	// Prefixed TypeIDs succeed.
 	if _, err := client.ListAuthSecurityEvents(t.Context(), connect.NewRequest(&iamadminv1.ListAuthSecurityEventsRequest{
 		ActorId: userID.String(), ContextTeamId: teamID.String(), Actions: []string{"iam.session.authenticated"}, Outcomes: []string{"success"},
-		Limit: 10, PageToken: "sec-1", Reason: "audit ticket #200",
+		Limit: 10, PageToken: "sec-1",
 	})); err != nil {
 		t.Fatalf("TypeID ListAuthSecurityEvents failed: %v", err)
 	}
 	if stub.lastSecIn.ActorID == nil || *stub.lastSecIn.ActorID != userID.UUID() ||
 		stub.lastSecIn.ContextTeamID == nil || *stub.lastSecIn.ContextTeamID != teamID.UUID() ||
-		stub.lastSecIn.Cursor != "sec-1" || stub.lastSecIn.Reason != "audit ticket #200" {
-		t.Fatalf("unexpected TypeID filter/reason: %+v", stub.lastSecIn)
+		stub.lastSecIn.Cursor != "sec-1" {
+		t.Fatalf("unexpected TypeID filter: %+v", stub.lastSecIn)
 	}
 
 	// Raw UUIDs also succeed (e.g. staff actor ID or raw team UUID).
 	staffUUID := uuid.NewV7()
 	if _, err := client.ListAuthSecurityEvents(t.Context(), connect.NewRequest(&iamadminv1.ListAuthSecurityEventsRequest{
-		ActorId: staffUUID.String(), ContextTeamId: teamID.UUID().String(), Limit: 5, Reason: "audit ticket #201",
+		ActorId: staffUUID.String(), ContextTeamId: teamID.UUID().String(), Limit: 5,
 	})); err != nil {
 		t.Fatalf("raw UUID ListAuthSecurityEvents failed: %v", err)
 	}
@@ -82,20 +82,20 @@ func TestListAuthSecurityEventsTypeIDAndUUIDParsingAndWaitlistFilters(t *testing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := client.ListAuthSecurityEvents(t.Context(), connect.NewRequest(&iamadminv1.ListAuthSecurityEventsRequest{
-				ActorId: tc.actorID, ContextTeamId: tc.teamID, Reason: "audit ticket #202",
+				ActorId: tc.actorID, ContextTeamId: tc.teamID,
 			}))
 			rpckittest.RequireCode(t, err, connect.CodeInvalidArgument, "")
 		})
 	}
 
-	// ListWaitlistEntries forwards statuses, query, page_token, limit, and reason verbatim.
+	// ListWaitlistEntries forwards statuses, query, page_token, and limit verbatim.
 	wlResp, err := client.ListWaitlistEntries(t.Context(), connect.NewRequest(&iamadminv1.ListWaitlistEntriesRequest{
-		Statuses: []string{"WAITING"}, Query: "ada", Limit: 20, PageToken: "wl-0", Reason: "waitlist triage #203",
+		Statuses: []string{"WAITING"}, Query: "ada", Limit: 20, PageToken: "wl-0",
 	}))
 	if err != nil {
 		t.Fatalf("ListWaitlistEntries failed: %v", err)
 	}
-	if wlResp.Msg.GetNextPageToken() != "wl-next" || stub.lastWaitlistIn.Reason != "waitlist triage #203" ||
+	if wlResp.Msg.GetNextPageToken() != "wl-next" ||
 		len(stub.lastWaitlistIn.Statuses) != 1 || stub.lastWaitlistIn.Statuses[0] != public.WaitlistWaiting ||
 		stub.lastWaitlistIn.Query != "ada" || stub.lastWaitlistIn.Limit != 20 || stub.lastWaitlistIn.PageToken != "wl-0" {
 		t.Fatalf("unexpected ListWaitlistInput/Response: in=%+v resp=%+v", stub.lastWaitlistIn, wlResp.Msg)

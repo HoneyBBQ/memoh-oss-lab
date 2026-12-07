@@ -12,6 +12,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
 // ListUsers returns a filtered, keyset-paginated page of customer users on the isolated staff plane.
@@ -19,7 +20,7 @@ func (s *Service) ListUsers(ctx context.Context, in ports.AdminListUsersInput) (
 	if s.users == nil {
 		return ports.AdminListUsersResult{}, shared.NotConfigured("user repository")
 	}
-	items, next, err := runAuditedSearchList(ctx, s, auditedSearchListSpec[public.User]{
+	items, next, err := runAdminSearchList(ctx, s, adminSearchListSpec[public.User]{
 		rawStatuses:       in.Statuses,
 		normalizeStatuses: normalizeUserStatuses,
 		rawQuery:          in.Query,
@@ -28,9 +29,7 @@ func (s *Service) ListUsers(ctx context.Context, in ports.AdminListUsersInput) (
 		createdTo:         in.CreatedTo,
 		cursor:            in.Cursor,
 		limit:             in.Limit,
-		action:            shared.AuditStaffUsersList,
 		targetType:        shared.AuditTargetUpperUser,
-		reason:            in.Reason,
 		fetch:             s.fetchAdminUsers,
 		cursorOf:          userCreatedCursor,
 	})
@@ -39,6 +38,9 @@ func (s *Service) ListUsers(ctx context.Context, in ports.AdminListUsersInput) (
 
 // GetUser fetches a single customer user by mutually exclusive user_id or email.
 func (s *Service) GetUser(ctx context.Context, in ports.AdminGetUserInput) (public.User, error) {
+	if _, err := authctx.RequireStaff(ctx); err != nil {
+		return public.User{}, err
+	}
 	if err := s.requireAdminRead(); err != nil {
 		return public.User{}, err
 	}
@@ -64,23 +66,11 @@ func (s *Service) GetUser(ctx context.Context, in ports.AdminGetUserInput) (publ
 		}
 		targetID = domain.MaskEmail(email)
 	}
-
-	var user public.User
-	err := shared.RunAudited(ctx, s.auditor, authctx.AdminAuditInput{
-		Action:     shared.AuditStaffUserGet,
-		TargetType: shared.AuditTargetUpperUser,
-		TargetID:   targetID,
-		Reason:     in.Reason,
-	}, func(auditCtx context.Context) error {
-		var getErr error
-		if hasID {
-			user, getErr = s.users.GetUserByID(auditCtx, s.adminReader, *in.UserID)
-		} else {
-			user, getErr = s.users.GetUserByNormalizedEmail(auditCtx, s.adminReader, email)
-		}
-		return getErr
-	})
-	return user, err
+	telemetry.RecordAdminReadTarget(ctx, shared.AuditTargetUpperUser, targetID, "")
+	if hasID {
+		return s.users.GetUserByID(ctx, s.adminReader, *in.UserID)
+	}
+	return s.users.GetUserByNormalizedEmail(ctx, s.adminReader, email)
 }
 
 // SuspendUser suspends an active customer account and revokes all active browser sessions on AdminWriter.

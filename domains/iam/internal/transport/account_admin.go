@@ -30,7 +30,7 @@ func (h *AdminAccountHandler) ListUsers(
 	}
 	res, err := h.svc.ListUsers(ctx, ports.AdminListUsersInput{
 		Statuses: f.statuses, Query: f.query, CreatedFrom: f.createdFrom, CreatedTo: f.createdTo,
-		Limit: f.limit, Cursor: f.cursor, Reason: f.reason,
+		Limit: f.limit, Cursor: f.cursor,
 	})
 	if err != nil {
 		return nil, err
@@ -62,7 +62,6 @@ func (h *AdminAccountHandler) GetUser(
 	user, err := h.svc.GetUser(ctx, ports.AdminGetUserInput{
 		UserID: userID,
 		Email:  rawEmail,
-		Reason: req.Msg.GetReason(),
 	})
 	if err != nil {
 		return nil, err

@@ -147,6 +147,18 @@ func RequireTeam(ctx context.Context) (AuthContext, error) {
 	return ac, nil
 }
 
+// RequireStaff enforces an authenticated PlaneStaff principal with a non-nil ActorID.
+func RequireStaff(ctx context.Context) (AuthContext, error) {
+	ac, ok := FromContext(ctx)
+	if !ok {
+		return AuthContext{}, apperr.New(apperr.KindUnauthenticated, CodeUnauthenticated, "authentication required")
+	}
+	if ac.Plane != PlaneStaff || ac.ActorID == uuid.Nil() {
+		return AuthContext{}, apperr.New(apperr.KindPermissionDenied, CodeStaffRequired, "staff principal is required")
+	}
+	return ac, nil
+}
+
 // AuthorizeStaff enforces an authenticated PlaneStaff principal and, when required is non-empty,
 // uniformly checks that required is a valid staff:* permission present in ac.Permissions.
 func AuthorizeStaff(ctx context.Context, required Permission) error {

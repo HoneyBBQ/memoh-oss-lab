@@ -22,6 +22,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/flags"
 	"github.com/felinics/memoh/v2/kernel/jobs"
 	"github.com/felinics/memoh/v2/kernel/pagination"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
 // FlagEnableTemplateWrites gates write operations for progressive rollout or emergency kill-switch.
@@ -30,7 +31,6 @@ const FlagEnableTemplateWrites = "template.writes_enabled"
 const (
 	defaultMaxItemsPerTeam = 100
 	telemetryScope         = "memoh.domain.template"
-	auditActionListItems   = "template.items.list"
 	auditActionCreateItem  = "template.items.create"
 	auditTargetTypeItems   = "template_items"
 )
@@ -195,32 +195,31 @@ func (s *Service) CreateAdminItem(ctx context.Context, in public.CreateItemInput
 	return created, nil
 }
 
-// ListAdminItems reads items across teams with keyset cursor pagination under fail-closed staff auditing.
+// ListAdminItems reads items across teams with keyset cursor pagination on the isolated staff read-only handle.
 func (s *Service) ListAdminItems(ctx context.Context, in ports.AdminListItemsInput) (ports.AdminListItemsPage, error) {
+	if _, err := authctx.RequireStaff(ctx); err != nil {
+		return ports.AdminListItemsPage{}, err
+	}
 	params, limit, err := buildAdminListParams(in)
 	if err != nil {
 		return ports.AdminListItemsPage{}, err
 	}
+	targetID := "*"
+	targetTeamID := ""
+	if params.TeamID != nil {
+		targetID = params.TeamID.String()
+		targetTeamID = targetID
+	}
+	telemetry.RecordAdminReadTarget(ctx, auditTargetTypeItems, targetID, targetTeamID)
 	if s.adminReader == nil || s.repo == nil {
 		return ports.AdminListItemsPage{Items: []public.Item{}}, nil
 	}
-	if s.staffAuditor == nil {
-		return ports.AdminListItemsPage{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "staff auditor is not configured")
-	}
 
-	var page ports.AdminListItemsPage
-	err = s.staffAuditor.WithAdminAuditScope(ctx, buildAdminListAuditInput(params.TeamID, limit, in.Reason), func(scopedCtx context.Context) error {
-		rows, listErr := s.repo.ListAdminItems(scopedCtx, s.adminReader, params)
-		if listErr != nil {
-			return listErr
-		}
-		page = buildAdminItemsPage(rows, limit)
-		return nil
-	})
+	rows, err := s.repo.ListAdminItems(ctx, s.adminReader, params)
 	if err != nil {
 		return ports.AdminListItemsPage{}, err
 	}
-	return page, nil
+	return buildAdminItemsPage(rows, limit), nil
 }
 
 // HandleItemCreatedTx processes template.item.created.v1 inside the team-scoped ACID inbox transaction managed by kernel/events.
@@ -333,21 +332,6 @@ func buildAdminListParams(in ports.AdminListItemsInput) (ports.ListAdminItemsPar
 		CursorID:  cursorID,
 		Limit:     limit + 1,
 	}, limit, nil
-}
-
-func buildAdminListAuditInput(teamID *uuid.UUID, limit int32, reason string) authctx.AdminAuditInput {
-	targetID := "*"
-	if teamID != nil {
-		targetID = teamID.String()
-	}
-	return authctx.AdminAuditInput{
-		TargetTeamID: teamID,
-		Action:       auditActionListItems,
-		TargetType:   auditTargetTypeItems,
-		TargetID:     targetID,
-		Reason:       strings.TrimSpace(reason),
-		Metadata:     map[string]any{"limit": limit},
-	}
 }
 
 func buildAdminItemsPage(rows []public.Item, limit int32) ports.AdminListItemsPage {

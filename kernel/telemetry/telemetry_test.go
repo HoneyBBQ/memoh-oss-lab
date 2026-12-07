@@ -962,3 +962,27 @@ func TestTraceLogHandlerInjectsWideEventAttrsWithoutDuplication(t *testing.T) {
 		t.Fatalf("WideEvent.Emit credential_kind = %v, want pat", rec3["credential_kind"])
 	}
 }
+
+func TestRecordAdminReadTargetPopulatesWideEventSafely(t *testing.T) {
+	t.Parallel()
+
+	// No-op when no WideEvent is bound.
+	telemetry.RecordAdminReadTarget(t.Context(), "TEAM", "tm_1", "tm_1")
+
+	ctx, we := telemetry.NewWideEvent(t.Context())
+	telemetry.RecordAdminReadTarget(ctx, "TEAM", "tm_123", "tm_123")
+	attrs, _ := we.Snapshot()
+	if attrs["admin_target_type"] != "TEAM" || attrs["admin_target_id"] != "tm_123" || attrs["admin_target_team_id"] != "tm_123" {
+		t.Fatalf("unexpected admin target attrs: %+v", attrs)
+	}
+
+	ctx2, we2 := telemetry.NewWideEvent(t.Context())
+	telemetry.RecordAdminReadTarget(ctx2, "USER", "*", "")
+	attrs2, _ := we2.Snapshot()
+	if attrs2["admin_target_type"] != "USER" || attrs2["admin_target_id"] != "*" {
+		t.Fatalf("unexpected wildcard admin target attrs: %+v", attrs2)
+	}
+	if _, exists := attrs2["admin_target_team_id"]; exists {
+		t.Fatalf("empty targetTeamID must not populate admin_target_team_id: %+v", attrs2)
+	}
+}

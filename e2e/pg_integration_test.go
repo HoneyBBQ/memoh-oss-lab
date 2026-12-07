@@ -595,7 +595,7 @@ func assertAdminROCrossTeamReadAndWriteDenial(
 	staffToken := harness.IssueStaffSession(t, adminRWPool, "readonly-pg@memoh.test", "READONLY")
 
 	// AccountService.ListUsers sees both User A and User B via role_admin_ro.
-	usersResp, err := adminIAMClient.ListUsers(ctx, harness.StaffRequest(staffToken, &iamadminv1.ListUsersRequest{Limit: 20, Reason: "verify cross-team admin read"}))
+	usersResp, err := adminIAMClient.ListUsers(ctx, harness.StaffRequest(staffToken, &iamadminv1.ListUsersRequest{Limit: 20}))
 	if err != nil {
 		t.Fatalf("AccountService.ListUsers failed: %v", err)
 	}
@@ -902,7 +902,7 @@ func assertStaffOpsLifelineAndInternalAccess(
 	}
 
 	// Verify staff IAM & Notifications admin endpoints and SUSPENDED team lifeline.
-	getTeamResp, err := adminIAMClient.GetTeam(ctx, harness.StaffRequest(staffToken, &iamadminv1.GetTeamRequest{TeamId: teamB.Team.ID.String(), Reason: "inspect bravo team"}))
+	getTeamResp, err := adminIAMClient.GetTeam(ctx, harness.StaffRequest(staffToken, &iamadminv1.GetTeamRequest{TeamId: teamB.Team.ID.String()}))
 	if err != nil || getTeamResp.Msg.GetTeam().GetId() != teamB.Team.ID.String() || len(getTeamResp.Msg.GetMembers()) != 1 {
 		t.Fatalf("TeamService.GetTeam failed: resp=%+v err=%v", getTeamResp, err)
 	}
@@ -940,7 +940,7 @@ func assertStaffOpsLifelineAndInternalAccess(
 	if _, revErr := adminIAMClient.RevokeUserSessions(ctx, harness.StaffRequest(staffToken, &iamadminv1.RevokeUserSessionsRequest{UserId: teamB.User.ID.String(), Reason: "routine session wipe"})); revErr != nil {
 		t.Fatalf("AccountService.RevokeUserSessions failed: %v", revErr)
 	}
-	secResp, err := adminIAMClient.ListAuthSecurityEvents(ctx, harness.StaffRequest(staffToken, &iamadminv1.ListAuthSecurityEventsRequest{Limit: 20, Reason: "audit security events"}))
+	secResp, err := adminIAMClient.ListAuthSecurityEvents(ctx, harness.StaffRequest(staffToken, &iamadminv1.ListAuthSecurityEventsRequest{Limit: 20}))
 	if err != nil || len(secResp.Msg.GetItems()) < 4 {
 		t.Fatalf("AuthService.ListAuthSecurityEvents failed: resp=%+v err=%v", secResp, err)
 	}
@@ -971,10 +971,10 @@ func assertStaffOpsLifelineAndInternalAccess(
 	if err != nil || disableResp.Msg.GetAnnouncement().GetEnabled() {
 		t.Fatalf("DisableAnnouncement failed: resp=%+v err=%v", disableResp, err)
 	}
-	if resp, err := adminNotifClient.ListAnnouncements(ctx, harness.StaffRequest(staffToken, &notifadminv1.ListAnnouncementsRequest{Limit: 10, Reason: "audit announcements"})); err != nil || len(resp.Msg.GetItems()) == 0 {
+	if resp, err := adminNotifClient.ListAnnouncements(ctx, harness.StaffRequest(staffToken, &notifadminv1.ListAnnouncementsRequest{Limit: 10})); err != nil || len(resp.Msg.GetItems()) == 0 {
 		t.Fatalf("ListAnnouncements failed: resp=%+v err=%v", resp, err)
 	}
-	if _, err := adminNotifClient.ListDeliveries(ctx, harness.StaffRequest(staffToken, &notifadminv1.ListDeliveriesRequest{Limit: 10, Reason: "audit delivery log"})); err != nil {
+	if _, err := adminNotifClient.ListDeliveries(ctx, harness.StaffRequest(staffToken, &notifadminv1.ListDeliveriesRequest{Limit: 10})); err != nil {
 		t.Fatalf("ListDeliveries failed: %v", err)
 	}
 }

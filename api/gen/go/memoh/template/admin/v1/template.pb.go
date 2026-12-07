@@ -30,7 +30,6 @@ type ListItemsRequest struct {
 	Query         string                 `protobuf:"bytes,2,opt,name=query,proto3" json:"query,omitempty"`
 	Limit         int32                  `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
 	PageToken     string                 `protobuf:"bytes,4,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
-	Reason        string                 `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -93,13 +92,6 @@ func (x *ListItemsRequest) GetPageToken() string {
 	return ""
 }
 
-func (x *ListItemsRequest) GetReason() string {
-	if x != nil {
-		return x.Reason
-	}
-	return ""
-}
-
 // ListItemsResponse returns template items across teams for staff inspection.
 type ListItemsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -157,14 +149,13 @@ var File_memoh_template_admin_v1_template_proto protoreflect.FileDescriptor
 
 const file_memoh_template_admin_v1_template_proto_rawDesc = "" +
 	"\n" +
-	"&memoh/template/admin/v1/template.proto\x12\x17memoh.template.admin.v1\x1a\x1dmemoh/common/v1/options.proto\x1a memoh/template/v1/template.proto\"\x8e\x01\n" +
+	"&memoh/template/admin/v1/template.proto\x12\x17memoh.template.admin.v1\x1a\x1dmemoh/common/v1/options.proto\x1a memoh/template/v1/template.proto\"v\n" +
 	"\x10ListItemsRequest\x12\x17\n" +
 	"\ateam_id\x18\x01 \x01(\tR\x06teamId\x12\x14\n" +
 	"\x05query\x18\x02 \x01(\tR\x05query\x12\x14\n" +
 	"\x05limit\x18\x03 \x01(\x05R\x05limit\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x04 \x01(\tR\tpageToken\x12\x16\n" +
-	"\x06reason\x18\x05 \x01(\tR\x06reason\"j\n" +
+	"page_token\x18\x04 \x01(\tR\tpageToken\"j\n" +
 	"\x11ListItemsResponse\x12-\n" +
 	"\x05items\x18\x01 \x03(\v2\x17.memoh.template.v1.ItemR\x05items\x12&\n" +
 	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\x94\x01\n" +

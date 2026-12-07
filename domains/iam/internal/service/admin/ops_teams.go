@@ -12,6 +12,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
 // ListTeams returns a filtered, keyset-paginated page of teams ordered by (updated_at DESC, id DESC).
@@ -19,7 +20,7 @@ func (s *Service) ListTeams(ctx context.Context, in ports.AdminListTeamsInput) (
 	if s.teams == nil {
 		return ports.AdminListTeamsResult{}, shared.NotConfigured("team repository")
 	}
-	items, next, err := runAuditedSearchList(ctx, s, auditedSearchListSpec[public.Team]{
+	items, next, err := runAdminSearchList(ctx, s, adminSearchListSpec[public.Team]{
 		rawStatuses:       in.Statuses,
 		normalizeStatuses: normalizeTeamStatuses,
 		rawQuery:          in.Query,
@@ -28,9 +29,7 @@ func (s *Service) ListTeams(ctx context.Context, in ports.AdminListTeamsInput) (
 		createdTo:         in.CreatedTo,
 		cursor:            in.Cursor,
 		limit:             in.Limit,
-		action:            shared.AuditStaffTeamsList,
 		targetType:        shared.AuditTargetUpperTeam,
-		reason:            in.Reason,
 		fetch:             s.fetchAdminTeams,
 		cursorOf:          teamUpdatedCursor,
 	})
@@ -38,7 +37,10 @@ func (s *Service) ListTeams(ctx context.Context, in ports.AdminListTeamsInput) (
 }
 
 // GetTeam inspects a team and its membership list on the isolated staff plane.
-func (s *Service) GetTeam(ctx context.Context, teamID public.TeamID, reason string) (public.Team, []public.TeamMember, error) {
+func (s *Service) GetTeam(ctx context.Context, teamID public.TeamID) (public.Team, []public.TeamMember, error) {
+	if _, err := authctx.RequireStaff(ctx); err != nil {
+		return public.Team{}, nil, err
+	}
 	if err := s.requireAdminRead(); err != nil {
 		return public.Team{}, nil, err
 	}
@@ -48,26 +50,16 @@ func (s *Service) GetTeam(ctx context.Context, teamID public.TeamID, reason stri
 	if teamID.IsZero() {
 		return public.Team{}, nil, domain.Invalid("team_id is required")
 	}
-	var (
-		team    public.Team
-		members []public.TeamMember
-	)
-	err := shared.RunAudited(ctx, s.auditor, authctx.AdminAuditInput{
-		Action:       shared.AuditStaffTeamGet,
-		TargetType:   shared.AuditTargetUpperTeam,
-		TargetID:     teamID.String(),
-		TargetTeamID: new(teamID.UUID()),
-		Reason:       reason,
-	}, func(auditCtx context.Context) error {
-		var getErr error
-		team, getErr = s.teams.GetTeamByIDGlobal(auditCtx, s.adminReader, teamID)
-		if getErr != nil {
-			return getErr
-		}
-		members, getErr = s.teamMembers.ListTeamMembersGlobal(auditCtx, s.adminReader, teamID)
-		return getErr
-	})
-	return team, members, err
+	telemetry.RecordAdminReadTarget(ctx, shared.AuditTargetUpperTeam, teamID.String(), teamID.String())
+	team, err := s.teams.GetTeamByIDGlobal(ctx, s.adminReader, teamID)
+	if err != nil {
+		return public.Team{}, nil, err
+	}
+	members, err := s.teamMembers.ListTeamMembersGlobal(ctx, s.adminReader, teamID)
+	if err != nil {
+		return public.Team{}, nil, err
+	}
+	return team, members, nil
 }
 
 // SuspendTeam transitions an active team to SUSPENDED using AdminWriter (role_admin_rw).
