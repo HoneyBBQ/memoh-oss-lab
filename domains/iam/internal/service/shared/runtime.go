@@ -80,6 +80,18 @@ func (g *RateGuard) LimitPublicRequest(ctx context.Context, operation, ip, email
 	return nil
 }
 
+// LimitPublicRequestWith enforces per-IP and optional per-email rate limits with an explicit limit and window.
+func (g *RateGuard) LimitPublicRequestWith(ctx context.Context, operation, ip, email string, limit int64, window time.Duration) error {
+	prefix := rateLimitKeyPrefix + operation
+	if err := g.AllowRate(ctx, prefix+rateLimitIPSuffix, domain.RateIPKey(ip), limit, window); err != nil {
+		return err
+	}
+	if email != "" {
+		return g.AllowRate(ctx, prefix+rateLimitEmailSuffix, email, limit, window)
+	}
+	return nil
+}
+
 // AllowBucket enforces limit within the default 10-minute public window.
 func (g *RateGuard) AllowBucket(ctx context.Context, prefix, subject string, limit int64) error {
 	return g.AllowRate(ctx, prefix, subject, limit, publicRateLimitWindow)
@@ -148,12 +160,13 @@ func (m *CriticalMailer) FlushDeferred(ctx context.Context, deferred []notif.Cri
 	if m == nil || m.critical == nil {
 		return NotConfigured("critical notification enqueuer")
 	}
+	var errs []error
 	for _, msg := range deferred {
 		if err := m.critical.EnqueueCritical(ctx, msg); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // ResolveAdmissionMode evaluates the live registration mode flag over the configured default.

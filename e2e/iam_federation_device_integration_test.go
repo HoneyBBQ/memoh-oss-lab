@@ -21,6 +21,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/e2e/harness"
+	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/flags"
@@ -520,15 +521,24 @@ func (f federationFixture) testBreakGlass(t *testing.T) {
 	}
 	const reason = "Authentik unavailable during incident response"
 	_, err := call(breakGlassToken, "no")
-	harness.AssertCode(t, err, connect.CodeInvalidArgument, iampub.CodeInvalidInput)
+	harness.AssertCode(t, err, connect.CodeInvalidArgument, authctx.CodeInvalidAuditReason)
 	_, err = call("incorrect", reason)
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeBreakGlassInvalid)
+	beforeAlertMail := len(f.mail())
 	login, err := call(breakGlassToken, reason)
 	out := harness.Must(t, login, err)
 	user := out.GetStaff()
-	if user.GetRole() != "SUPERADMIN" || !user.GetIsBreakGlass() || !out.GetExpiresAt().AsTime().After(time.Now().Add(30*time.Minute)) {
-		t.Fatal("break-glass must issue a live SUPERADMIN emergency session")
+	exp := out.GetExpiresAt().AsTime()
+	if user.GetRole() != "SUPERADMIN" || !user.GetIsBreakGlass() || !exp.After(time.Now().Add(30*time.Minute)) || exp.After(time.Now().Add(65*time.Minute)) {
+		t.Fatalf("break-glass must issue a live short-lived (1h) SUPERADMIN emergency session, got expires_at=%v", exp)
 	}
+	// Verify security.break_glass.v1 alert fan-out delivered to every configured break-glass mailbox.
+	reasonPattern := regexp.MustCompile("(" + regexp.QuoteMeta(reason) + ")")
+	harness.WaitMail(t, f.mail, beforeAlertMail, breakGlassEmail, reasonPattern)
+	harness.WaitMail(t, f.mail, beforeAlertMail, breakGlassOps, reasonPattern)
+	// 4th attempt within the 15-minute window must hit dedicated break-glass rate limit.
+	_, err = call(breakGlassToken, reason)
+	harness.AssertCode(t, err, connect.CodeResourceExhausted, iampub.CodeRateLimited)
 	staffUUID := staffUserUUID(t, user)
 	res := &http.Response{Header: login.Header()}
 	cookie := findCookie(res, iampub.LocalStaffCookieName)

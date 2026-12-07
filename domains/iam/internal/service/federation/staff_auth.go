@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 	"uuid"
 
 	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
@@ -14,6 +16,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
+	notif "github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/crypto"
@@ -22,11 +25,17 @@ import (
 )
 
 const (
-	rateLimitStaffOIDCStart  = "staff.oidc.start"
-	rateLimitStaffBreakGlass = "staff.break_glass"
-	breakGlassIssuer         = "break-glass"
-	defaultStaffSessionTTL   = 8 * time.Hour
-	minBreakGlassReasonLen   = 4
+	rateLimitStaffOIDCStart    = "staff.oidc.start"
+	rateLimitStaffBreakGlass   = "staff.break_glass"
+	breakGlassIssuer           = "break-glass"
+	defaultStaffSessionTTL     = 8 * time.Hour
+	breakGlassSessionTTL       = time.Hour
+	breakGlassRateLimit        = 3
+	breakGlassRateLimitWindow  = 15 * time.Minute
+	minBreakGlassReasonRunes   = 10
+	maxBreakGlassReasonRunes   = 500
+	breakGlassAlertTTL         = 24 * time.Hour
+	breakGlassAlertDedupPrefix = "break_glass:"
 )
 
 // StartStaffOIDC begins an isolated workforce OIDC ceremony under the neutral "oidc" provider.
@@ -109,12 +118,12 @@ func (s *Service) breakGlassLogin(ctx context.Context, in public.BreakGlassInput
 	if err != nil {
 		return public.StaffLogin{}, breakGlassInvalid()
 	}
-	if limitErr := s.rates.LimitPublicRequest(ctx, rateLimitStaffBreakGlass, in.ClientIP, email); limitErr != nil {
+	if limitErr := s.rates.LimitPublicRequestWith(ctx, rateLimitStaffBreakGlass, in.ClientIP, email, breakGlassRateLimit, breakGlassRateLimitWindow); limitErr != nil {
 		return public.StaffLogin{}, limitErr
 	}
-	reason := strings.TrimSpace(in.Reason)
-	if len(reason) < minBreakGlassReasonLen {
-		return public.StaffLogin{}, domain.Invalid("break-glass reason is required")
+	reason, err := validateBreakGlassReason(in.Reason)
+	if err != nil {
+		return public.StaffLogin{}, err
 	}
 	acct, matched := s.matchBreakGlassAccount(email, in.EmergencyToken)
 	if !matched {
@@ -131,28 +140,58 @@ func (s *Service) breakGlassLogin(ctx context.Context, in public.BreakGlassInput
 	if displayName == "" {
 		displayName = email
 	}
-	var login public.StaffLogin
+	var (
+		login    public.StaffLogin
+		deferred []notif.CriticalMessage
+	)
 	err = s.withinAdminWrite(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
-		now := s.clock.Now()
-		staff, upsertErr := s.staff.UpsertStaffUser(txCtx, tx, public.StaffUser{
-			ID:           uuid.NewV7(),
-			Email:        email,
-			DisplayName:  displayName,
-			Role:         public.StaffSuperadmin,
-			Status:       public.StaffStatusActive,
-			IsBreakGlass: true,
-		}, breakGlassIssuer, email, now)
-		if upsertErr != nil {
-			return upsertErr
-		}
-		if staff.Status != public.StaffStatusActive {
-			return apperr.New(apperr.KindPermissionDenied, public.CodeStaffInactive, "staff account is disabled")
-		}
-		var issueErr error
-		login, issueErr = s.issueStaffSessionTx(txCtx, tx, staff, true, in.LoginClient, shared.AuditStaffBreakGlassLogin, reason, now)
-		return issueErr
+		deferred = nil
+		var txErr error
+		login, txErr = s.completeBreakGlassLoginTx(txCtx, tx, email, displayName, reason, in.LoginClient, &deferred)
+		return txErr
 	})
-	return login, err
+	if err != nil {
+		return public.StaffLogin{}, err
+	}
+	if flushErr := s.mailer.FlushDeferred(ctx, deferred); flushErr != nil {
+		s.logger.ErrorContext(ctx, "staff_break_glass_alert_flush_failed",
+			slog.String("staff_id", public.FormatStaffID(login.Staff.ID)),
+			slog.String("error", flushErr.Error()),
+		)
+	}
+	return login, nil
+}
+
+func (s *Service) completeBreakGlassLoginTx(
+	ctx context.Context,
+	tx db.GlobalTx,
+	email, displayName, reason string,
+	client public.LoginClient,
+	deferred *[]notif.CriticalMessage,
+) (public.StaffLogin, error) {
+	now := s.clock.Now()
+	staff, err := s.staff.UpsertStaffUser(ctx, tx, public.StaffUser{
+		ID:           uuid.NewV7(),
+		Email:        email,
+		DisplayName:  displayName,
+		Role:         public.StaffSuperadmin,
+		Status:       public.StaffStatusActive,
+		IsBreakGlass: true,
+	}, breakGlassIssuer, email, now)
+	if err != nil {
+		return public.StaffLogin{}, err
+	}
+	if staff.Status != public.StaffStatusActive {
+		return public.StaffLogin{}, apperr.New(apperr.KindPermissionDenied, public.CodeStaffInactive, "staff account is disabled")
+	}
+	login, sessionID, err := s.issueStaffSessionTx(ctx, tx, staff, true, client, shared.AuditStaffBreakGlassLogin, reason, now)
+	if err != nil {
+		return public.StaffLogin{}, err
+	}
+	if err := s.enqueueBreakGlassAlertsTx(ctx, tx, staff, sessionID, email, reason, now, deferred); err != nil {
+		return public.StaffLogin{}, err
+	}
+	return login, nil
 }
 
 // ResolveStaffSession validates an isolated staff cookie credential on AdminWriter
@@ -199,7 +238,7 @@ func (s *Service) GetStaffMe(ctx context.Context, staffID, sessionID uuid.UUID) 
 	if staffID == uuid.Nil() || sessionID == uuid.Nil() {
 		return public.StaffUser{}, invalidStaffSession()
 	}
-	telemetry.RecordAdminReadTarget(ctx, shared.AuditTargetUpperStaffUser, staffID.String(), "")
+	telemetry.RecordAdminReadTarget(ctx, shared.AuditTargetUpperStaffUser, public.FormatStaffID(staffID), "")
 	var user public.StaffUser
 	err := s.readStaff(ctx, func(readCtx context.Context, r db.GlobalReader) error {
 		var readErr error
@@ -227,15 +266,18 @@ func (s *Service) issueStaffSessionTx(
 	client public.LoginClient,
 	auditAction, reason string,
 	now time.Time,
-) (public.StaffLogin, error) {
+) (public.StaffLogin, uuid.UUID, error) {
 	token, err := crypto.RandomBase62(public.SessionTokenLength)
 	if err != nil {
-		return public.StaffLogin{}, apperr.Wrap(err, apperr.KindInternal, public.CodeStoreFailed, "failed to generate staff session")
+		return public.StaffLogin{}, uuid.Nil(), apperr.Wrap(err, apperr.KindInternal, public.CodeStoreFailed, "failed to generate staff session")
 	}
 	digest := crypto.SHA256Sum(token)
 	ttl := s.settings.StaffSessionTTL
 	if ttl <= 0 {
 		ttl = defaultStaffSessionTTL
+	}
+	if isBreakGlass && ttl > breakGlassSessionTTL {
+		ttl = breakGlassSessionTTL
 	}
 	sess := ports.StaffSession{
 		ID:           uuid.NewV4(),
@@ -246,7 +288,7 @@ func (s *Service) issueStaffSessionTx(
 		ExpiresAt:    now.Add(ttl),
 	}
 	if err := s.staff.CreateStaffSession(ctx, tx, sess, digest[:]); err != nil {
-		return public.StaffLogin{}, err
+		return public.StaffLogin{}, uuid.Nil(), err
 	}
 	if err := s.security.RecordEvent(ctx, tx, ports.AuthSecurityEvent{
 		ID:               uuid.NewV7(),
@@ -261,9 +303,79 @@ func (s *Service) issueStaffSessionTx(
 		UserAgentSummary: sess.UserAgent,
 		Reason:           reason,
 	}); err != nil {
-		return public.StaffLogin{}, err
+		return public.StaffLogin{}, uuid.Nil(), err
 	}
-	return public.StaffLogin{Staff: staff, Token: token, ExpiresAt: sess.ExpiresAt}, nil
+	return public.StaffLogin{Staff: staff, Token: token, ExpiresAt: sess.ExpiresAt}, sess.ID, nil
+}
+
+func validateBreakGlassReason(raw string) (string, error) {
+	reason, err := authctx.RequireAuditReason(raw)
+	if err != nil {
+		return "", err
+	}
+	for _, r := range reason {
+		if unicode.IsControl(r) {
+			return "", apperr.New(apperr.KindInvalidInput, authctx.CodeInvalidAuditReason, "break-glass reason must not contain control characters")
+		}
+	}
+	n := utf8.RuneCountInString(reason)
+	if n < minBreakGlassReasonRunes || n > maxBreakGlassReasonRunes {
+		return "", apperr.New(apperr.KindInvalidInput, authctx.CodeInvalidAuditReason, "break-glass reason must be between 10 and 500 characters")
+	}
+	return reason, nil
+}
+
+func (s *Service) enqueueBreakGlassAlertsTx(
+	ctx context.Context,
+	tx db.GlobalTx,
+	staff public.StaffUser,
+	sessionID uuid.UUID,
+	loginEmail, reason string,
+	now time.Time,
+	deferred *[]notif.CriticalMessage,
+) error {
+	if s.mailer == nil || !s.mailer.Configured() {
+		s.logger.WarnContext(ctx, "staff_break_glass_alert_mailer_unconfigured",
+			slog.String("staff_id", public.FormatStaffID(staff.ID)),
+		)
+		return nil
+	}
+	locale := s.locale.DefaultLocale()
+	operatorID := public.FormatStaffID(staff.ID)
+	for _, addr := range s.breakGlassAlertRecipients(loginEmail) {
+		msg := notif.CriticalMessage{
+			DedupKey:  breakGlassAlertDedupPrefix + sessionID.String() + ":" + crypto.SHA256Hex(addr)[:16],
+			ToEmail:   addr,
+			Locale:    locale,
+			ExpiresAt: now.Add(breakGlassAlertTTL),
+			Payload:   notif.BreakGlassAlertPayload{OperatorID: operatorID, Reason: reason},
+		}
+		if err := s.mailer.EnqueueInTx(ctx, tx, msg, deferred); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) breakGlassAlertRecipients(loginEmail string) []string {
+	recipients := make([]string, 0, len(s.settings.BreakGlassAccounts)+1)
+	seen := make(map[string]struct{}, len(s.settings.BreakGlassAccounts)+1)
+	add := func(raw string) {
+		addr, err := domain.NormalizeIdentityEmail(raw)
+		if err != nil {
+			return
+		}
+		if _, exists := seen[addr]; exists {
+			return
+		}
+		seen[addr] = struct{}{}
+		recipients = append(recipients, addr)
+	}
+	for _, acct := range s.settings.BreakGlassAccounts {
+		add(acct.Email)
+	}
+	add(loginEmail)
+	return recipients
 }
 
 func (s *Service) resolveStaffRoleFromGroups(groups []string) public.StaffRole {
@@ -400,7 +512,7 @@ func (s *Service) syncStaffAndIssueSession(
 			return apperr.New(apperr.KindPermissionDenied, public.CodeStaffInactive, "staff account is disabled")
 		}
 		var issueErr error
-		login, issueErr = s.issueStaffSessionTx(txCtx, tx, staff, false, client, shared.AuditStaffOIDCLogin, "", now)
+		login, _, issueErr = s.issueStaffSessionTx(txCtx, tx, staff, false, client, shared.AuditStaffOIDCLogin, "", now)
 		return issueErr
 	})
 	return login, err

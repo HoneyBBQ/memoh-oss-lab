@@ -77,7 +77,6 @@ message ListItemsRequest {
   string query = 2;
   int32 limit = 3;
   string page_token = 4;
-  string reason = 5;
 }
 
 // ListItemsResponse returns template items across teams for staff inspection.

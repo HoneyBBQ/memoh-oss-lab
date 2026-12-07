@@ -58,6 +58,9 @@ func (s *Service) SendOperationalNotice(
 	ctx context.Context,
 	in public.SendOperationalNoticeInput,
 ) (public.SendOperationalNoticeResult, error) {
+	if _, err := authctx.RequireStaff(ctx); err != nil {
+		return public.SendOperationalNoticeResult{}, err
+	}
 	spec, err := s.validateOperationalNoticeInput(in)
 	if err != nil {
 		return public.SendOperationalNoticeResult{}, err

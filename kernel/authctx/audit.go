@@ -298,7 +298,10 @@ func runAuditedGlobalTx(
 
 func validateStaffAuditInput(ctx context.Context, in AdminAuditInput) (AuthContext, string, error) {
 	ac, ok := FromContext(ctx)
-	if !ok || ac.Plane != PlaneStaff || ac.ActorID == uuid.Nil() {
+	if !ok {
+		return AuthContext{}, "", apperr.New(apperr.KindUnauthenticated, CodeUnauthenticated, "authentication required")
+	}
+	if ac.Plane != PlaneStaff || ac.ActorID == uuid.Nil() {
 		return AuthContext{}, "", apperr.New(apperr.KindPermissionDenied, CodeStaffOnly, "staff identity required")
 	}
 	action := strings.TrimSpace(in.Action)

@@ -2,6 +2,7 @@ package federation_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"log/slog"
@@ -16,15 +17,58 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
+	notif "github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
+	"github.com/felinics/memoh/v2/kernel/jobs"
+	kredis "github.com/felinics/memoh/v2/kernel/redis"
 	"github.com/felinics/memoh/v2/kernel/redis/redistest"
 )
 
+type countingRateLimiter struct {
+	*redistest.FakeRateLimiter
+	counts  map[string]int64
+	limits  map[string]int64
+	windows map[string]time.Duration
+}
+
+type fakeCriticalDispatcher struct {
+	enqueued []notif.CriticalMessage
+}
+
 type supportRoleContributor struct{}
+
+func (c *countingRateLimiter) Allow(ctx context.Context, key string, limit int64, window time.Duration) (kredis.RateLimitResult, error) {
+	if c.counts == nil {
+		c.counts = make(map[string]int64)
+		c.limits = make(map[string]int64)
+		c.windows = make(map[string]time.Duration)
+	}
+	res, err := c.FakeRateLimiter.Allow(ctx, key, limit, window)
+	if err != nil || !res.Allowed {
+		return res, err
+	}
+	c.limits[key] = limit
+	c.windows[key] = window
+	c.counts[key]++
+	if c.counts[key] > limit {
+		return kredis.RateLimitResult{Allowed: false, Remaining: 0, RetryAfter: window}, nil
+	}
+	return kredis.RateLimitResult{Allowed: true, Remaining: limit - c.counts[key]}, nil
+}
+
+func (f *fakeCriticalDispatcher) EnqueueCritical(_ context.Context, msg notif.CriticalMessage) error {
+	f.enqueued = append(f.enqueued, msg)
+	return nil
+}
+
+func (f *fakeCriticalDispatcher) PrepareCritical(_ context.Context, msg notif.CriticalMessage) (jobs.BatchItem, error) {
+	f.enqueued = append(f.enqueued, msg)
+	return jobs.BatchItem{}, nil
+}
 
 func (supportRoleContributor) ExtraTeamPermissions(public.Role) []authctx.Permission { return nil }
 
@@ -54,7 +98,7 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 
 	adminWriter := dbtest.NewFakeTransactor()
 	customerTx := &dbtest.FakeGlobalTransactor{}
-	limiter := redistest.NewFakeRateLimiter(true)
+	limiter := &countingRateLimiter{FakeRateLimiter: redistest.NewFakeRateLimiter(true)}
 	clock := shared.NewClock(func() time.Time { return now })
 
 	// Custom customer provider "corp_sso" + neutral staff "oidc" provider registered via SPI!
@@ -122,8 +166,10 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 
 	bgSecret := "emergency-secret-token-123456"
 	bgDigest := sha256.Sum256([]byte(bgSecret))
+	bgBackupDigest := sha256.Sum256([]byte("backup-secret-token-654321"))
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	critMailer := &fakeCriticalDispatcher{}
 
 	svc := federation.New(federation.Deps{
 		AdminWriter:      adminWriter,
@@ -134,6 +180,7 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 		FactorSvc:        factorSvc,
 		Sessions:         sessions,
 		Security:         security,
+		Mailer:           shared.NewCriticalMailer(critMailer, nil),
 		Rates:            rates,
 		Policy:           policy,
 		Logger:           logger,
@@ -148,6 +195,7 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 			BreakGlassEnabled: true,
 			BreakGlassAccounts: []ports.BreakGlassAccount{
 				{Email: "breakglass@example.com", DisplayName: "Break Glass", TokenDigest: bgDigest},
+				{Email: "breakglass-backup@example.com", DisplayName: "Backup Break Glass", TokenDigest: bgBackupDigest},
 			},
 		},
 	})
@@ -213,7 +261,24 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 		t.Fatalf("custom staff SPI provider login failed: login=%+v consumed=%v err=%v", customStaffLogin, customStaffConsumed, err)
 	}
 
-	// 3. BreakGlassLogin emits structured WARN log ("staff_break_glass_login") and executes on AdminWriter.
+	// 3. BreakGlassLogin enforces >=10 rune reason (rejecting multibyte <10 runes and control chars),
+	// 15m/3x dedicated rate limit, 1h short session, WARN log, and security.break_glass.v1 alert fan-out.
+	_, ctrlErr := svc.BreakGlassLogin(t.Context(), public.BreakGlassInput{
+		Email:          "breakglass-backup@example.com",
+		EmergencyToken: bgSecret,
+		Reason:         "incident\n001",
+		ClientIP:       "198.51.100.6",
+	})
+	_ = apperrtest.RequireError(t, ctrlErr, apperr.KindInvalidInput, authctx.CodeInvalidAuditReason)
+	for _, badReason := range []string{"café-1234", "123456789"} {
+		_, badErr := svc.BreakGlassLogin(t.Context(), public.BreakGlassInput{
+			Email:          "breakglass@example.com",
+			EmergencyToken: bgSecret,
+			Reason:         badReason,
+			ClientIP:       "198.51.100.5",
+		})
+		_ = apperrtest.RequireError(t, badErr, apperr.KindInvalidInput, authctx.CodeInvalidAuditReason)
+	}
 	bgLogin, err := svc.BreakGlassLogin(t.Context(), public.BreakGlassInput{
 		Email:          "breakglass@example.com",
 		EmergencyToken: bgSecret,
@@ -223,8 +288,34 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 	if err != nil || bgLogin.Staff.Role != public.StaffSuperadmin {
 		t.Fatalf("BreakGlassLogin failed: %+v, %v", bgLogin, err)
 	}
+	if bgLogin.ExpiresAt.Sub(clock.Now()) != time.Hour {
+		t.Fatalf("BreakGlassLogin TTL = %v, want 1h cap (configured StaffSessionTTL=8h)", bgLogin.ExpiresAt.Sub(clock.Now()))
+	}
 	if !strings.Contains(logBuf.String(), `"msg":"staff_break_glass_login"`) || !strings.Contains(logBuf.String(), `"level":"WARN"`) {
 		t.Fatalf("expected WARN staff_break_glass_login log, got %s", logBuf.String())
+	}
+	if len(critMailer.enqueued) != 2 || critMailer.enqueued[0].ToEmail != "breakglass@example.com" || critMailer.enqueued[1].ToEmail != "breakglass-backup@example.com" {
+		t.Fatalf("expected security.break_glass.v1 fan-out to all 2 break-glass emails, got %+v", critMailer.enqueued)
+	}
+	if payload, ok := critMailer.enqueued[0].Payload.(notif.BreakGlassAlertPayload); !ok || payload.Reason != "incident-999" || payload.OperatorID != public.FormatStaffID(bgLogin.Staff.ID) {
+		t.Fatalf("unexpected BreakGlassAlertPayload: %#v", critMailer.enqueued[0].Payload)
+	}
+	// 4th attempt within 15m window must be rate-limited (3/15m dedicated bucket).
+	_, rlErr := svc.BreakGlassLogin(t.Context(), public.BreakGlassInput{
+		Email:          "breakglass@example.com",
+		EmergencyToken: bgSecret,
+		Reason:         "incident-999-retry",
+		ClientIP:       "198.51.100.5",
+	})
+	_ = apperrtest.RequireError(t, rlErr, apperr.KindRateLimited, public.CodeRateLimited)
+	var sawBGWindow bool
+	for k, w := range limiter.windows {
+		if strings.Contains(k, "staff.break_glass") && w == 15*time.Minute && limiter.limits[k] == 3 {
+			sawBGWindow = true
+		}
+	}
+	if !sawBGWindow {
+		t.Fatalf("expected dedicated 3/15m staff.break_glass rate-limit bucket, got limits=%+v windows=%+v", limiter.limits, limiter.windows)
 	}
 
 	// 3b. Raw provider.Exchange error maps to CodeOAuthInvalidIdentity (403), while existing *apperr.Error is preserved.

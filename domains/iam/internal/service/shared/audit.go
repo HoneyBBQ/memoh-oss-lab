@@ -69,7 +69,6 @@ const (
 	SecurityActorCustomer         = "customer"
 	SecurityActorAnonymous        = "anonymous"
 	SecurityActorStaff            = "staff"
-	SecurityActorUpperStaff       = "STAFF"
 	SecurityOutcomeSuccess        = "success"
 	SecurityOutcomeFailure        = "failure"
 	AuditTargetUser               = "user"
@@ -91,10 +90,8 @@ const (
 	AuditTargetUpperWaitlistEntry = "WAITLIST_ENTRY"
 	AuditTargetUpperSecEvents     = "AUTH_SECURITY_EVENTS"
 	AuditTargetWildcard           = "*"
-	AuditMetaLimit                = "limit"
 	AuditMetaStatus               = "status"
 	AuditMetaRole                 = "role"
-	AuditMetaRevokedSessions      = "revoked_sessions"
 )
 
 // SecurityRecorder persists append-only auth security events and emits zero-PII security alerts.

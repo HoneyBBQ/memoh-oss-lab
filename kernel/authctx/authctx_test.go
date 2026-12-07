@@ -306,7 +306,11 @@ func TestWithinAuditedGlobalTxAtomicityPreValidationAndFallback(t *testing.T) {
 		t.Fatalf("expected 0 DB tx attempts on nil dependencies, got %d", txw.globalAttempts)
 	}
 
-	// 2. Pre-validation rejects non-staff, short reason, and NUL text BEFORE opening a DB transaction.
+	// 2. Pre-validation rejects unauthenticated, non-staff, short reason, and NUL text BEFORE opening a DB transaction.
+	_ = apperrtest.RequireError(t, authctx.WithinAuditedGlobalTx(t.Context(), aud, txw, validIn, func(context.Context, db.GlobalTx) error {
+		t.Fatal("fn must not execute without auth context")
+		return nil
+	}), apperr.KindUnauthenticated, authctx.CodeUnauthenticated)
 	_ = apperrtest.RequireCode(t, authctx.WithinAuditedGlobalTx(custCtx, aud, txw, validIn, func(context.Context, db.GlobalTx) error {
 		t.Fatal("fn must not execute for non-staff")
 		return nil

@@ -35,6 +35,7 @@ type Deps struct {
 	IdentitySvc      *identity.Service
 	Sessions         *shared.SessionHelper
 	Security         *shared.SecurityRecorder
+	Mailer           *shared.CriticalMailer
 	Rates            *shared.RateGuard
 	Policy           *shared.Policy
 	Metrics          *metrics.Recorder
@@ -61,6 +62,7 @@ type Service struct {
 	identitySvc      *identity.Service
 	sessions         *shared.SessionHelper
 	security         *shared.SecurityRecorder
+	mailer           *shared.CriticalMailer
 	rates            *shared.RateGuard
 	policy           *shared.Policy
 	metrics          *metrics.Recorder
@@ -95,6 +97,7 @@ func New(d Deps) *Service {
 		identitySvc:      d.IdentitySvc,
 		sessions:         d.Sessions,
 		security:         d.Security,
+		mailer:           d.Mailer,
 		rates:            d.Rates,
 		policy:           d.Policy,
 		metrics:          d.Metrics,

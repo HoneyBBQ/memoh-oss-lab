@@ -50,7 +50,7 @@ func (s *Service) GetTeam(ctx context.Context, teamID public.TeamID) (public.Tea
 	if teamID.IsZero() {
 		return public.Team{}, nil, domain.Invalid("team_id is required")
 	}
-	telemetry.RecordAdminReadTarget(ctx, shared.AuditTargetUpperTeam, teamID.String(), teamID.String())
+	telemetry.RecordAdminReadTarget(ctx, shared.AuditTargetUpperTeam, teamID.String(), teamID.UUID().String())
 	team, err := s.teams.GetTeamByIDGlobal(ctx, s.adminReader, teamID)
 	if err != nil {
 		return public.Team{}, nil, err

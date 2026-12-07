@@ -123,7 +123,7 @@ type Dependencies struct {
 	Jobs jobs.Enqueuer
 	// Flags evaluates runtime feature flags and admission-mode overrides.
 	Flags flags.Evaluator
-	// StaffAuditor enforces fail-closed staff audit scopes on all admin RPCs.
+	// StaffAuditor enforces fail-closed staff audit scopes on Tier-1 staff mutations.
 	StaffAuditor authctx.AdminAuditor
 	// Redis supplies shared Redis connectivity for rate limiting, negative caching, and deferred OAuth MFA links.
 	Redis *redis.Client
@@ -310,7 +310,7 @@ func wireServices(w serviceWiringDeps) wiredServices {
 		AdminWriter: w.infra.adminWriter, Teams: w.repos.Teams, TeamMembers: w.repos.TeamMembers, Waitlist: w.repos.Waitlist,
 		OAuth: w.repos.OAuth, Staff: w.repos.Staff, DeviceAuth: w.repos.DeviceAuth,
 		Providers: w.providers, FactorSvc: factorSvc, CredSvc: credSvc, IdentitySvc: identitySvc,
-		Sessions: w.sessions, Security: w.security, Rates: w.rates, Policy: w.policy, Metrics: w.metrics,
+		Sessions: w.sessions, Security: w.security, Mailer: w.mailer, Rates: w.rates, Policy: w.policy, Metrics: w.metrics,
 		Locale: w.deps.LocaleMatcher, Logger: w.deps.Logger, Clock: w.clock, CustomerSettings: w.custSettings, Settings: w.fedSettings,
 	})
 	adminSvc := admin.New(admin.Deps{
