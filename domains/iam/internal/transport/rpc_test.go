@@ -246,8 +246,8 @@ func TestIAMAuthCookieFlagsAndTypedAdmissionOutcomes(t *testing.T) {
 					t.Fatalf("direct VerifyEmailOTP failed: %v", weErr)
 				}
 				attrs, _ := we.Snapshot()
-				if attrs["plane"] != string(authctx.PlaneCustomer) || attrs["actor_id"] != user.ID.String() || attrs["team_id"] != membership.Team.ID.String() {
-					t.Fatalf("wide event auth was not backfilled: %+v", attrs)
+				if attrs["plane"] != string(authctx.PlaneCustomer) || attrs["actor_id"] != user.ID.UUID().String() || attrs["team_id"] != membership.Team.ID.UUID().String() {
+					t.Fatalf("wide event auth was not backfilled with canonical UUIDs: %+v", attrs)
 				}
 			}
 
@@ -347,7 +347,7 @@ func TestAdminAndInternalIAMTransportRoundTrip(t *testing.T) {
 	}
 	h := transport.New(stub.services(nil), transport.Options{})
 
-	// Verify BreakGlassLogin backfills wide-event auth with canonical stf_... TypeID.
+	// Verify BreakGlassLogin backfills wide-event auth with canonical raw staff UUID while returning stf_... TypeID on the wire.
 	bgCtx, we := telemetry.NewWideEvent(httpkit.WithRequestMeta(t.Context(), httpkit.RequestMeta{LocalPlainHTTP: true}))
 	bgResp, err := h.AdminStaff.BreakGlassLogin(bgCtx, connect.NewRequest(&iamadminv1.BreakGlassLoginRequest{
 		Email: "bg@memoh.ai", EmergencyToken: "tok", Reason: "outage",
@@ -356,8 +356,8 @@ func TestAdminAndInternalIAMTransportRoundTrip(t *testing.T) {
 		t.Fatalf("BreakGlassLogin failed: resp=%+v err=%v", bgResp, err)
 	}
 	bgAttrs, _ := we.Snapshot()
-	if bgAttrs["plane"] != string(authctx.PlaneStaff) || bgAttrs["actor_id"] != public.FormatStaffID(staffID) {
-		t.Fatalf("BreakGlassLogin did not backfill wide-event auth: %+v", bgAttrs)
+	if bgAttrs["plane"] != string(authctx.PlaneStaff) || bgAttrs["actor_id"] != staffID.String() {
+		t.Fatalf("BreakGlassLogin did not backfill wide-event auth with canonical UUID: %+v", bgAttrs)
 	}
 
 	internalSecret := config.NewSecret("test-internal-secret")

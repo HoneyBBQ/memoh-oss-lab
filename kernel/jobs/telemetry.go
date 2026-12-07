@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"uuid"
 
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -75,6 +76,18 @@ type jobAttemptResult struct {
 type sqlStateError interface {
 	error
 	SQLState() string
+}
+
+type jobLogScope struct {
+	teamID string
+	userID string
+}
+
+type jobEncodedScope struct {
+	TeamID          string `json:"team_id"`
+	ScopeTeamID     string `json:"scope_team_id"`
+	UserID          string `json:"user_id"`
+	RecipientUserID string `json:"recipient_user_id"`
 }
 
 func newOTelWorkerMiddleware(mp metric.MeterProvider, tp trace.TracerProvider, logger *slog.Logger) *otelWorkerMiddleware {
@@ -176,11 +189,21 @@ func (m *otelWorkerMiddleware) finishAttempt(
 		}
 		recordJobSpanError(span, res.err, res.panicPCs)
 	}
-	m.logJobExecuted(spanCtx, job, outcome, res)
+	scope := extractJobLogScope(job, res.tags)
+	if scope.teamID != "" && span != nil && span.IsRecording() {
+		span.SetAttributes(attribute.String(telemetry.AttrTenantID, scope.teamID))
+	}
+	m.logJobExecuted(spanCtx, job, outcome, res, scope)
 	reportJobTelemetry(spanCtx, job, outcome, res)
 }
 
-func (m *otelWorkerMiddleware) logJobExecuted(ctx context.Context, job *rivertype.JobRow, outcome string, res jobAttemptResult) {
+func (m *otelWorkerMiddleware) logJobExecuted(
+	ctx context.Context,
+	job *rivertype.JobRow,
+	outcome string,
+	res jobAttemptResult,
+	scope jobLogScope,
+) {
 	if m.logger == nil || job == nil {
 		return
 	}
@@ -191,7 +214,7 @@ func (m *otelWorkerMiddleware) logJobExecuted(ctx context.Context, job *rivertyp
 	case outcomeRetried, outcomeSnoozed, outcomeCancelled:
 		lvl = slog.LevelWarn
 	}
-	attrs := make([]slog.Attr, 0, 8)
+	attrs := make([]slog.Attr, 0, 10)
 	attrs = append(attrs,
 		slog.String("job_kind", job.Kind),
 		slog.Int64("job_id", job.ID),
@@ -200,6 +223,12 @@ func (m *otelWorkerMiddleware) logJobExecuted(ctx context.Context, job *rivertyp
 		slog.Float64("duration_ms", res.durSeconds*millisecondsPerSecond),
 		slog.String("outcome", outcome),
 	)
+	if scope.teamID != "" {
+		attrs = append(attrs, slog.String("team_id", scope.teamID))
+	}
+	if scope.userID != "" {
+		attrs = append(attrs, slog.String("user_id", scope.userID))
+	}
 	if res.err != nil {
 		attrs = append(attrs, slog.String("error", res.err.Error()))
 		if sqlState := extractSQLState(res.err); sqlState != "" {
@@ -324,6 +353,40 @@ func recordJobSpanError(span trace.Span, err error, panicPCs []uintptr) {
 func extractSQLState(err error) string {
 	if pgErr, ok := errors.AsType[sqlStateError](err); ok {
 		return strings.TrimSpace(pgErr.SQLState())
+	}
+	return ""
+}
+
+func extractJobLogScope(job *rivertype.JobRow, tags map[string]string) jobLogScope {
+	var parsed jobEncodedScope
+	if job != nil && len(job.EncodedArgs) > 0 {
+		_ = json.Unmarshal(job.EncodedArgs, &parsed)
+	}
+	return jobLogScope{
+		teamID: firstNonNilUUID(
+			parsed.TeamID,
+			parsed.ScopeTeamID,
+			tags["team_id"],
+			tags[telemetry.AttrTenantID],
+		),
+		userID: firstNonNilUUID(
+			parsed.UserID,
+			parsed.RecipientUserID,
+			tags["user_id"],
+		),
+	}
+}
+
+func firstNonNilUUID(candidates ...string) string {
+	for _, raw := range candidates {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		parsed, err := uuid.Parse(trimmed)
+		if err == nil && parsed != uuid.Nil() {
+			return parsed.String()
+		}
 	}
 	return ""
 }

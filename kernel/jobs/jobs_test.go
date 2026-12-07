@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
@@ -565,4 +566,157 @@ func TestBuildRiverConfigInheritsRegistryLoggerAndLogsSQLState(t *testing.T) {
 	if !sawSpanSQLState {
 		t.Fatalf("expected pgx.sql_state=55P03 on job span, got %+v", spans[0].Attributes)
 	}
+}
+
+func TestOTelWorkerMiddlewareExtractsJobScopeTeamAndUserID(t *testing.T) {
+	t.Parallel()
+
+	prov := telemetrytest.NewProviders(t)
+	var logBuf bytes.Buffer
+	mw := newOTelWorkerMiddleware(prov.MeterProvider, prov.TracerProvider, telemetry.NewLogger(&logBuf, slog.LevelInfo))
+
+	teamA := uuid.NewV7()
+	teamB := uuid.NewV7()
+	userB := uuid.NewV7()
+	teamC := uuid.NewV7()
+	userC := uuid.NewV7()
+
+	cases := []struct {
+		name       string
+		job        *rivertype.JobRow
+		work       func(context.Context) error
+		wantTeamID string
+		wantUserID string
+	}{
+		{
+			name: "encoded_team_id",
+			job: &rivertype.JobRow{
+				ID:          101,
+				Kind:        "k.team_args",
+				Queue:       QueueDomainEvents,
+				Attempt:     1,
+				MaxAttempts: 3,
+				EncodedArgs: []byte(`{"team_id":"` + teamA.String() + `"}`),
+			},
+			work:       func(context.Context) error { return nil },
+			wantTeamID: teamA.String(),
+		},
+		{
+			name: "encoded_scope_team_and_recipient_user",
+			job: &rivertype.JobRow{
+				ID:          102,
+				Kind:        "k.email_args",
+				Queue:       QueueDomainEvents,
+				Attempt:     1,
+				MaxAttempts: 3,
+				EncodedArgs: []byte(`{"scope_team_id":"` + teamB.String() + `","recipient_user_id":"` + userB.String() + `"}`),
+			},
+			work:       func(context.Context) error { return nil },
+			wantTeamID: teamB.String(),
+			wantUserID: userB.String(),
+		},
+		{
+			name: "diagnostic_tag_fallback",
+			job: &rivertype.JobRow{
+				ID:          103,
+				Kind:        "k.webhook_tags",
+				Queue:       QueueDomainEvents,
+				Attempt:     1,
+				MaxAttempts: 3,
+				EncodedArgs: []byte(`{"inbox_id":"` + uuid.NewV7().String() + `"}`),
+			},
+			work: func(ctx context.Context) error {
+				telemetry.SetDiagnosticTags(ctx, map[string]string{
+					"team_id": teamC.String(),
+					"user_id": userC.String(),
+				})
+				return nil
+			},
+			wantTeamID: teamC.String(),
+			wantUserID: userC.String(),
+		},
+		{
+			name: "invalid_and_nil_uuids_ignored",
+			job: &rivertype.JobRow{
+				ID:          104,
+				Kind:        "k.invalid_ids",
+				Queue:       QueueDomainEvents,
+				Attempt:     1,
+				MaxAttempts: 3,
+				EncodedArgs: []byte(`{"team_id":"00000000-0000-0000-0000-000000000000","user_id":"not-a-uuid"}`),
+			},
+			work: func(ctx context.Context) error {
+				telemetry.SetDiagnosticTags(ctx, map[string]string{
+					"team_id": "tm_not_raw_uuid",
+				})
+				return nil
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		if err := mw.Work(t.Context(), tc.job, tc.work); err != nil {
+			t.Fatalf("%s: Work error = %v", tc.name, err)
+		}
+	}
+
+	logsByKind := decodeJobScopeLogs(t, logBuf.String())
+	spans := prov.Spans()
+	if len(spans) != len(cases) {
+		t.Fatalf("spans = %d, want %d", len(spans), len(cases))
+	}
+	for i, tc := range cases {
+		rec, ok := logsByKind[tc.job.Kind]
+		if !ok {
+			t.Fatalf("%s: missing river_job_executed log", tc.name)
+		}
+		if rec.TeamID != tc.wantTeamID || rec.UserID != tc.wantUserID {
+			t.Fatalf("%s: log scope = (team=%q user=%q), want (team=%q user=%q)", tc.name, rec.TeamID, rec.UserID, tc.wantTeamID, tc.wantUserID)
+		}
+		var gotSpanTenant string
+		for _, kv := range spans[i].Attributes {
+			if kv.Key == telemetry.AttrTenantID {
+				gotSpanTenant = kv.Value.AsString()
+			}
+		}
+		if gotSpanTenant != tc.wantTeamID {
+			t.Fatalf("%s: span tenant.id = %q, want %q", tc.name, gotSpanTenant, tc.wantTeamID)
+		}
+	}
+}
+
+func decodeJobScopeLogs(t *testing.T, raw string) map[string]struct {
+	JobKind string `json:"job_kind"`
+	TeamID  string `json:"team_id"`
+	UserID  string `json:"user_id"`
+} {
+	t.Helper()
+	type recType struct {
+		Msg     string `json:"msg"`
+		JobKind string `json:"job_kind"`
+		TeamID  string `json:"team_id"`
+		UserID  string `json:"user_id"`
+	}
+	out := make(map[string]struct {
+		JobKind string `json:"job_kind"`
+		TeamID  string `json:"team_id"`
+		UserID  string `json:"user_id"`
+	})
+	dec := jsontext.NewDecoder(strings.NewReader(raw))
+	for {
+		var rec recType
+		if err := json.UnmarshalDecode(dec, &rec); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatalf("decode log: %v", err)
+		}
+		if rec.Msg == "river_job_executed" {
+			out[rec.JobKind] = struct {
+				JobKind string `json:"job_kind"`
+				TeamID  string `json:"team_id"`
+				UserID  string `json:"user_id"`
+			}{JobKind: rec.JobKind, TeamID: rec.TeamID, UserID: rec.UserID}
+		}
+	}
+	return out
 }

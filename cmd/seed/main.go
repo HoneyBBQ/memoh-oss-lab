@@ -98,7 +98,6 @@ func runWithOptions(parent context.Context, opts seedOptions) error {
 
 	logger := seedlib.BuildLogger(opts.stderr, cfg.Telemetry, cfg.Env, cfg.CellID)
 	logger.InfoContext(ctx, "oss_seed_starting",
-		slog.String("env", cfg.Env),
 		slog.String("profile", string(opts.profile)),
 	)
 

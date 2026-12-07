@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
@@ -152,8 +153,7 @@ func (o *customerOAuthRoutes) applyOAuthOutcome(ctx context.Context, response ht
 	case out.Outcome == public.LoginWaitlistRequired || out.Outcome == public.LoginInviteRequired:
 		response.Location = base + o.options.waitlistPath() + oauthQueryOutcomePrefix + url.QueryEscape(string(out.Outcome))
 	case out.Outcome == public.LoginAuthenticated && public.IsSessionTokenShape(out.SessionToken):
-		activeTeamID := activeTeamIDFromLogin(out.LoginResult)
-		backfillWideEventAuth(ctx, authctx.PlaneCustomer, out.User.ID.String(), activeTeamID)
+		backfillWideEventAuth(ctx, authctx.PlaneCustomer, out.User.ID.UUID(), activeTeamUUIDFromLogin(out.LoginResult))
 		response.Location = base + out.ReturnTo
 		response.Cookies = append(response.Cookies, customerSessionCookies(ctx, o.options, out.SessionToken, out.Session.ExpiresAt)...)
 	default:
@@ -254,4 +254,14 @@ func activeTeamIDFromLogin(out public.LoginResult) string {
 		return out.Teams[0].Team.ID.String()
 	}
 	return ""
+}
+
+func activeTeamUUIDFromLogin(out public.LoginResult) uuid.UUID {
+	if out.Membership != nil {
+		return out.Membership.Team.ID.UUID()
+	}
+	if len(out.Teams) > 0 {
+		return out.Teams[0].Team.ID.UUID()
+	}
+	return uuid.Nil()
 }

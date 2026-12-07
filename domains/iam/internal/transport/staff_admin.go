@@ -49,7 +49,7 @@ func (h *AdminStaffHandler) BreakGlassLogin(ctx context.Context, req *connect.Re
 	if err != nil {
 		return nil, err
 	}
-	backfillWideEventAuth(ctx, authctx.PlaneStaff, public.FormatStaffID(out.Staff.ID), "")
+	backfillWideEventAuth(ctx, authctx.PlaneStaff, out.Staff.ID, uuid.Nil())
 	resp := connect.NewResponse(&iamadminv1.BreakGlassLoginResponse{
 		Staff:     toProtoStaff(out.Staff),
 		ExpiresAt: timestamppb.New(out.ExpiresAt),
@@ -246,7 +246,7 @@ func (h *AdminStaffHandler) registerStaffProvider(
 		if err != nil {
 			return response, err
 		}
-		backfillWideEventAuth(ctx, authctx.PlaneStaff, public.FormatStaffID(out.Staff.ID), "")
+		backfillWideEventAuth(ctx, authctx.PlaneStaff, out.Staff.ID, uuid.Nil())
 		response.Cookies = append(response.Cookies, staffSessionCookies(ctx, out.Token, out.ExpiresAt)...)
 		return response, nil
 	})

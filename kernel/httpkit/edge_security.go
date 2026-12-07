@@ -124,11 +124,14 @@ func authenticateEdgeRequest(
 	}
 	if ac.Plane != "" && ac.Plane != authctx.PlaneAnonymous {
 		ctx = authctx.WithContext(ctx, ac)
-		var teamIDStr string
+		var actorIDStr, teamIDStr string
+		if ac.ActorID != uuid.Nil() {
+			actorIDStr = ac.ActorID.String()
+		}
 		if ac.TeamID != uuid.Nil() {
 			teamIDStr = ac.TeamID.String()
 		}
-		we.SetAuth(string(ac.Plane), ac.ActorID.String(), teamIDStr)
+		we.SetAuth(string(ac.Plane), actorIDStr, teamIDStr)
 		if ac.CredentialKind != "" {
 			we.SetCredentialKind(string(ac.CredentialKind))
 		}

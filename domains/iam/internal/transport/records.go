@@ -304,10 +304,19 @@ func sensitiveResponse[T any](msg *T) *connect.Response[T] {
 	return noStore(msg)
 }
 
-func backfillWideEventAuth(ctx context.Context, plane authctx.Plane, actorID, teamID string) {
-	if we := telemetry.WideEventFromContext(ctx); we != nil {
-		we.SetAuth(string(plane), actorID, teamID)
+func backfillWideEventAuth(ctx context.Context, plane authctx.Plane, actorID, teamID uuid.UUID) {
+	we := telemetry.WideEventFromContext(ctx)
+	if we == nil {
+		return
 	}
+	var actorStr, teamStr string
+	if actorID != uuid.Nil() {
+		actorStr = actorID.String()
+	}
+	if teamID != uuid.Nil() {
+		teamStr = teamID.String()
+	}
+	we.SetAuth(string(plane), actorStr, teamStr)
 }
 
 func setCustomerSessionCookie(ctx context.Context, opts Options, headers http.Header, token string, expires time.Time) {

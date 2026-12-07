@@ -260,7 +260,6 @@ func run(cfgPath string) error {
 	slog.SetDefault(logger)
 
 	logger.InfoContext(ctx, "memoh_oss_starting",
-		slog.String("env", cfg.Env),
 		slog.String("version", buildinfo.ServiceVersion()),
 		slog.Bool("otlp_enabled", telRuntime.Enabled()),
 		slog.Bool("error_tracking_enabled", telRuntime.ErrorTrackingEnabled()),

@@ -297,7 +297,7 @@ func (h *AuthHandler) authenticatedLogin(ctx context.Context, headers http.Heade
 		return nil, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "invalid authenticated login result")
 	}
 	activeTeamID := activeTeamIDFromLogin(out)
-	backfillWideEventAuth(ctx, authctx.PlaneCustomer, out.User.ID.String(), activeTeamID)
+	backfillWideEventAuth(ctx, authctx.PlaneCustomer, out.User.ID.UUID(), activeTeamUUIDFromLogin(out))
 	msg := &iamv1.VerifyEmailOTPResponse{
 		Outcome:      iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED,
 		User:         toProtoUser(out.User),
