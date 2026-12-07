@@ -909,3 +909,122 @@ func TestPoolLogsWarnOnRLSViolationAndRetryExhaustion(t *testing.T) {
 		t.Fatalf("expected WARN log for db_tx_retry_exhausted, got: %s", logBuf.String())
 	}
 }
+
+func TestSQLCSpanNameAndDirectRLSViolationTracer(t *testing.T) {
+	t.Parallel()
+
+	memExp := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(memExp))
+	metricReader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(metricReader))
+	t.Cleanup(func() {
+		_ = tp.Shutdown(context.WithoutCancel(t.Context()))
+		_ = mp.Shutdown(context.WithoutCancel(t.Context()))
+	})
+
+	var logBuf bytes.Buffer
+	cfg := DefaultPoolConfig()
+	cfg.DSN = config.NewSecret("postgres://app_user:secret@127.0.0.1:5432/app_db?sslmode=disable")
+	cfg.PoolName = "app"
+	cfg.Logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	cfg.TracerProvider = tp
+	cfg.MeterProvider = mp
+
+	pCfg, inst, err := buildPgxPoolConfigWithMetrics(cfg)
+	if err != nil {
+		t.Fatalf("buildPgxPoolConfigWithMetrics failed: %v", err)
+	}
+
+	// 1. Valid sqlc query header appends query identifier to span name without leaking PII.
+	parentCtx, parentSpan := tp.Tracer("test").Start(t.Context(), "req")
+	qCtx := pCfg.ConnConfig.Tracer.TraceQueryStart(parentCtx, nil, pgx.TraceQueryStartData{
+		SQL:  "-- name: ListTeamItems :many\nSELECT id FROM items WHERE email = 'alice@example.com'",
+		Args: []any{"secret-value"},
+	})
+	pCfg.ConnConfig.Tracer.TraceQueryEnd(qCtx, nil, pgx.TraceQueryEndData{})
+
+	// 2. Invalid or untrusted comment text falls back to bare SQL verb.
+	badCtx := pCfg.ConnConfig.Tracer.TraceQueryStart(parentCtx, nil, pgx.TraceQueryStartData{
+		SQL: "-- name: bad;drop_table\nUPDATE items SET name = 'x'",
+	})
+	pCfg.ConnConfig.Tracer.TraceQueryEnd(badCtx, nil, pgx.TraceQueryEndData{})
+
+	// 3. Direct non-tx 42501 error is recorded by the pgx tracer.
+	rlsErr := &pgconn.PgError{
+		Code:      pgerrcode.InsufficientPrivilege,
+		TableName: "items",
+		Message:   "permission denied for table items",
+	}
+	directCtx := pCfg.ConnConfig.Tracer.TraceQueryStart(parentCtx, nil, pgx.TraceQueryStartData{SQL: "SELECT 1"})
+	pCfg.ConnConfig.Tracer.TraceQueryEnd(directCtx, nil, pgx.TraceQueryEndData{Err: rlsErr})
+
+	// 4. Inside a tracked tx context, tracer + withRetry deduplicate so 42501 is recorded once.
+	p := &Pool{
+		poolName:      inst.poolName,
+		logger:        cfg.Logger,
+		rlsViolations: inst.rlsViolations,
+	}
+	trackedCtx := withRLSRecordTracker(parentCtx)
+	if retryErr := p.withRetry(trackedCtx, 1, func() error {
+		txQCtx := pCfg.ConnConfig.Tracer.TraceQueryStart(trackedCtx, nil, pgx.TraceQueryStartData{SQL: "SELECT 1"})
+		pCfg.ConnConfig.Tracer.TraceQueryEnd(txQCtx, nil, pgx.TraceQueryEndData{Err: rlsErr})
+		return rlsErr
+	}); !errors.Is(retryErr, rlsErr) {
+		t.Fatalf("withRetry err = %v, want %v", retryErr, rlsErr)
+	}
+	parentSpan.End()
+
+	var sawSQLCSpan, sawFallbackSpan bool
+	for _, sp := range memExp.GetSpans() {
+		switch sp.Name {
+		case "SELECT ListTeamItems":
+			sawSQLCSpan = true
+		case "UPDATE":
+			sawFallbackSpan = true
+		}
+		for _, kv := range sp.Attributes {
+			if strings.Contains(kv.Value.String(), "alice@example.com") || strings.Contains(kv.Value.String(), "secret-value") {
+				t.Fatalf("PII leaked in span %q attr %s=%q", sp.Name, kv.Key, kv.Value.String())
+			}
+		}
+	}
+	if !sawSQLCSpan || !sawFallbackSpan {
+		t.Fatalf("expected sqlc span (%v) and fallback UPDATE span (%v)", sawSQLCSpan, sawFallbackSpan)
+	}
+
+	var rm metricdata.ResourceMetrics
+	if err := metricReader.Collect(t.Context(), &rm); err != nil {
+		t.Fatalf("Collect metrics: %v", err)
+	}
+	var rlsCount int64
+	var sawSelectMetricOp bool
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			switch m.Name {
+			case "db.rls.violations":
+				if sum, ok := m.Data.(metricdata.Sum[int64]); ok {
+					for _, dp := range sum.DataPoints {
+						rlsCount += dp.Value
+					}
+				}
+			case "db.client.operation.duration":
+				if hist, ok := m.Data.(metricdata.Histogram[float64]); ok {
+					for _, dp := range hist.DataPoints {
+						if op, ok := dp.Attributes.Value("db.operation.name"); ok && op.AsString() == "SELECT" {
+							sawSelectMetricOp = true
+						}
+					}
+				}
+			}
+		}
+	}
+	if rlsCount != 2 {
+		t.Fatalf("db.rls.violations = %d, want 2 (1 direct + 1 deduplicated tx)", rlsCount)
+	}
+	if !sawSelectMetricOp {
+		t.Fatal("expected db.client.operation.duration metric db.operation.name to remain low-cardinality SELECT")
+	}
+	if gotLogs := strings.Count(logBuf.String(), "db_rls_violation"); gotLogs != 2 {
+		t.Fatalf("db_rls_violation WARN log count = %d, want 2: %s", gotLogs, logBuf.String())
+	}
+}

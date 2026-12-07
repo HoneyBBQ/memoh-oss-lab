@@ -36,6 +36,7 @@ const (
 	messagingOpProcess             = "process"
 	attrRiverJobKind               = "messaging.river.job.kind"
 	attrOutcome                    = "outcome"
+	attrPgxSQLState                = "pgx.sql_state"
 	outcomeCompleted               = "completed"
 	outcomeRetried                 = "retried"
 	outcomeDiscarded               = "discarded"
@@ -69,6 +70,11 @@ type jobAttemptResult struct {
 	panicVal   any
 	panicPCs   []uintptr
 	tags       map[string]string
+}
+
+type sqlStateError interface {
+	error
+	SQLState() string
 }
 
 func newOTelWorkerMiddleware(mp metric.MeterProvider, tp trace.TracerProvider, logger *slog.Logger) *otelWorkerMiddleware {
@@ -185,7 +191,7 @@ func (m *otelWorkerMiddleware) logJobExecuted(ctx context.Context, job *rivertyp
 	case outcomeRetried, outcomeSnoozed, outcomeCancelled:
 		lvl = slog.LevelWarn
 	}
-	attrs := make([]slog.Attr, 0, 7)
+	attrs := make([]slog.Attr, 0, 8)
 	attrs = append(attrs,
 		slog.String("job_kind", job.Kind),
 		slog.Int64("job_id", job.ID),
@@ -196,6 +202,9 @@ func (m *otelWorkerMiddleware) logJobExecuted(ctx context.Context, job *rivertyp
 	)
 	if res.err != nil {
 		attrs = append(attrs, slog.String("error", res.err.Error()))
+		if sqlState := extractSQLState(res.err); sqlState != "" {
+			attrs = append(attrs, slog.String("sql_state", sqlState))
+		}
 	}
 	m.logger.LogAttrs(context.WithoutCancel(ctx), lvl, "river_job_executed", attrs...)
 }
@@ -305,8 +314,18 @@ func recordJobSpanError(span trace.Span, err error, panicPCs []uintptr) {
 			recOpts = append(recOpts, trace.WithAttributes(semconv.ExceptionStacktrace(stack)))
 		}
 	}
+	if sqlState := extractSQLState(err); sqlState != "" {
+		span.SetAttributes(attribute.String(attrPgxSQLState, sqlState))
+	}
 	span.RecordError(err, recOpts...)
 	span.SetStatus(codes.Error, err.Error())
+}
+
+func extractSQLState(err error) string {
+	if pgErr, ok := errors.AsType[sqlStateError](err); ok {
+		return strings.TrimSpace(pgErr.SQLState())
+	}
+	return ""
 }
 
 func reportJobTelemetry(ctx context.Context, job *rivertype.JobRow, outcome string, res jobAttemptResult) {

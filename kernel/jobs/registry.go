@@ -563,8 +563,11 @@ func buildRiverConfig(reg *Registry, cfg WorkerConfig) (*river.Config, error) {
 	if cfg.MeterProvider != nil {
 		reg.SetMeterProvider(cfg.MeterProvider)
 	}
-	if cfg.Logger != nil {
-		reg.SetLogger(cfg.Logger)
+	workerLogger := cfg.Logger
+	if workerLogger != nil {
+		reg.SetLogger(workerLogger)
+	} else {
+		workerLogger = reg.currentLogger()
 	}
 
 	reg.mu.RLock()
@@ -596,7 +599,7 @@ func buildRiverConfig(reg *Registry, cfg WorkerConfig) (*river.Config, error) {
 		Queues:                      qCfg,
 		Workers:                     workersBundle,
 		PeriodicJobs:                periodics,
-		Middleware:                  []rivertype.Middleware{newOTelWorkerMiddleware(cfg.MeterProvider, cfg.TracerProvider, cfg.Logger)},
+		Middleware:                  []rivertype.Middleware{newOTelWorkerMiddleware(cfg.MeterProvider, cfg.TracerProvider, workerLogger)},
 		ErrorHandler:                &riverErrorHandler{},
 		PollOnly:                    true, // Avoids session-pinned LISTEN/NOTIFY; compatible with cloud-managed transaction pooling.
 		FetchPollInterval:           cfg.FetchPollInterval,

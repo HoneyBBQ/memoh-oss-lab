@@ -21,6 +21,13 @@ import (
 	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
+type fakeSQLStateError struct {
+	code string
+}
+
+func (e fakeSQLStateError) Error() string    { return "lock not available (" + e.code + ")" }
+func (e fakeSQLStateError) SQLState() string { return e.code }
+
 func TestEdgeMiddlewarePanicRecoveryAndAbortPassthrough(t *testing.T) {
 	sink := telemetrytest.SetupErrorSink(t)
 	prov := telemetrytest.NewProviders(t)
@@ -144,6 +151,36 @@ func TestRecordErrorTelemetryDeduplicatesAndAttachesOriginStacktrace(t *testing.
 		t.Fatalf("unexpected tags: %+v", events[0].Tags)
 	}
 	assertSpanExceptionStacktrace(t, prov.Spans())
+}
+
+func TestRecordErrorTelemetryRecordsSQLStateOnWideEventAndSpan(t *testing.T) {
+	prov := telemetrytest.NewProviders(t)
+
+	spanCtx, span := prov.TracerProvider.Tracer("test").Start(t.Context(), "POST /rpc")
+	ctx, we := telemetry.NewWideEvent(spanCtx)
+
+	appErr := apperr.Wrap(fakeSQLStateError{code: "55P03"}, apperr.KindDependency, "store.lock_timeout", "busy")
+	env := apperr.Resolve(appErr, "req-lock", span.SpanContext().TraceID().String())
+	httpkit.RecordErrorTelemetry(ctx, env, appErr)
+	span.End()
+
+	attrs, _ := we.Snapshot()
+	if attrs["sql_state"] != "55P03" {
+		t.Fatalf("WideEvent sql_state = %v, want 55P03 (all=%v)", attrs["sql_state"], attrs)
+	}
+	spans := prov.Spans()
+	if len(spans) == 0 {
+		t.Fatal("expected recorded span")
+	}
+	var sawSQLState bool
+	for _, kv := range spans[0].Attributes {
+		if kv.Key == "pgx.sql_state" && kv.Value.AsString() == "55P03" {
+			sawSQLState = true
+		}
+	}
+	if !sawSQLState {
+		t.Fatalf("expected pgx.sql_state=55P03 on root span, got %+v", spans[0].Attributes)
+	}
 }
 
 func assertSpanExceptionStacktrace(t *testing.T, spans tracetest.SpanStubs) {

@@ -22,9 +22,11 @@ import (
 
 const (
 	wideFieldInternalError = "internal_error"
+	wideFieldSQLState      = "sql_state"
 	attrAppErrCode         = "apperr.code"
 	attrAppErrKind         = "apperr.kind"
 	attrAppErrRetryable    = "apperr.retryable"
+	attrPgxSQLState        = "pgx.sql_state"
 	problemTypeBlank       = "about:blank"
 	defaultProblemTitle    = "Request Failed"
 )
@@ -79,6 +81,11 @@ type wideEventCarrier interface {
 	wideEvent() *telemetry.WideEvent
 }
 
+type sqlStateError interface {
+	error
+	SQLState() string
+}
+
 // WriteJSON encodes payload as application/json with the given HTTP status code.
 func WriteJSON(w http.ResponseWriter, status int, payload any) {
 	encoded, err := json.Marshal(payload)
@@ -104,36 +111,51 @@ func ResolveAndRecordError(ctx context.Context, err error) apperr.Envelope {
 	return env
 }
 
-// RecordErrorTelemetry records error_code, internal_error, OTel span failure attributes,
-// and server error-tracking capture once per request without leaking internal causes.
+// RecordErrorTelemetry records error_code, internal_error, optional PostgreSQL sql_state,
+// OTel span failure attributes, and server error-tracking capture once per request without leaking internal causes.
 func RecordErrorTelemetry(ctx context.Context, env apperr.Envelope, cause error) {
+	sqlState := extractSQLState(cause)
 	if we := telemetry.WideEventFromContext(ctx); we != nil {
 		we.SetError(env.Code, env.Kind.String(), env.HTTPStatus)
 		if env.InternalError != "" {
 			we.Set(wideFieldInternalError, env.InternalError)
 		}
+		if sqlState != "" {
+			we.Set(wideFieldSQLState, sqlState)
+		}
 		if !we.TryMarkErrorRecorded() {
 			return
 		}
 	}
-	recordErrorSpan(ctx, env, cause)
+	recordErrorSpan(ctx, env, cause, sqlState)
 	captureRequestErrorTelemetry(ctx, env, cause)
 }
 
-func recordErrorSpan(ctx context.Context, env apperr.Envelope, cause error) {
+func recordErrorSpan(ctx context.Context, env apperr.Envelope, cause error, sqlState string) {
 	span := trace.SpanFromContext(ctx)
 	if !span.IsRecording() {
 		return
 	}
-	span.SetAttributes(
+	attrs := []attribute.KeyValue{
 		attribute.String(attrAppErrCode, env.Code),
 		attribute.String(attrAppErrKind, env.Kind.String()),
 		attribute.Bool(attrAppErrRetryable, env.Retryable),
-	)
+	}
+	if sqlState != "" {
+		attrs = append(attrs, attribute.String(attrPgxSQLState, sqlState))
+	}
+	span.SetAttributes(attrs...)
 	if env.HTTPStatus >= http.StatusInternalServerError || env.InternalError != "" {
 		recordSpanException(span, cause, env.InternalError)
 	}
 	span.SetStatus(codes.Error, env.Code)
+}
+
+func extractSQLState(err error) string {
+	if pgErr, ok := errors.AsType[sqlStateError](err); ok {
+		return strings.TrimSpace(pgErr.SQLState())
+	}
+	return ""
 }
 
 func recordSpanException(span trace.Span, cause error, internalErr string) {

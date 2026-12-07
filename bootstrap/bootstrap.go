@@ -130,6 +130,8 @@ type Assembly struct {
 	Site              *site.Module
 	IAM               *iam.Module
 	Notifications     *notifications.Module
+	meterProvider     metric.MeterProvider
+	tracerProvider    trace.TracerProvider
 }
 
 // WorkerAssembly holds the unified River worker registry and the underlying module container
@@ -195,6 +197,8 @@ func AssembleWithExtension(cfg APIConfig, deps InfraDeps, ext Extension) (*Assem
 		Site:              siteMod,
 		IAM:               core.iam,
 		Notifications:     core.notifications,
+		meterProvider:     deps.MeterProvider,
+		tracerProvider:    deps.TracerProvider,
 	}, nil
 }
 

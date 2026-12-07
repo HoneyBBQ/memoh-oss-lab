@@ -698,6 +698,11 @@ func TestExtendedLatencyBucketsAndGoRuntimeMetrics(t *testing.T) {
 		t.Fatalf("create custom histogram %s: %v", customInstrument, hErr)
 	}
 	customHist.Record(t.Context(), 2.5)
+	dbHist, hErr := meter.Float64Histogram("db.client.operation.duration")
+	if hErr != nil {
+		t.Fatalf("create db histogram: %v", hErr)
+	}
+	dbHist.Record(t.Context(), 12.0)
 
 	var rm metricdata.ResourceMetrics
 	if err := reader.Collect(t.Context(), &rm); err != nil {
@@ -706,7 +711,7 @@ func TestExtendedLatencyBucketsAndGoRuntimeMetrics(t *testing.T) {
 
 	seenExtended := make(map[string]bool)
 	seenSLA := make(map[string]bool)
-	var sawCustom, sawGoroutineMetric, sawScheduleDuration bool
+	var sawCustom, sawDBDuration, sawGoroutineMetric, sawScheduleDuration bool
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
 			switch m.Name {
@@ -714,6 +719,15 @@ func TestExtendedLatencyBucketsAndGoRuntimeMetrics(t *testing.T) {
 				sawGoroutineMetric = true
 			case "go.schedule.duration":
 				sawScheduleDuration = true
+			case "db.client.operation.duration":
+				histData, ok := m.Data.(metricdata.Histogram[float64])
+				if !ok || len(histData.DataPoints) == 0 {
+					t.Fatalf("expected Histogram data points for %s, got %T", m.Name, m.Data)
+				}
+				if !slices.Equal(histData.DataPoints[0].Bounds, telemetry.DBOperationDurationBuckets) {
+					t.Fatalf("%s bounds = %v, want %v", m.Name, histData.DataPoints[0].Bounds, telemetry.DBOperationDurationBuckets)
+				}
+				sawDBDuration = true
 			case customInstrument:
 				histData, ok := m.Data.(metricdata.Histogram[float64])
 				if !ok || len(histData.DataPoints) == 0 {
@@ -759,6 +773,9 @@ func TestExtendedLatencyBucketsAndGoRuntimeMetrics(t *testing.T) {
 	}
 	if !sawCustom {
 		t.Errorf("missing custom histogram view on %s", customInstrument)
+	}
+	if !sawDBDuration {
+		t.Error("missing DB 15s histogram view on db.client.operation.duration")
 	}
 	if !sawGoroutineMetric || !sawScheduleDuration {
 		t.Fatalf("expected go.goroutine.count (%v) and go.schedule.duration (%v)", sawGoroutineMetric, sawScheduleDuration)

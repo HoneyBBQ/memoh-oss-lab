@@ -1548,3 +1548,37 @@ func TestResolveCoreInfraDoesNotDowngradeAdminWriterToTenantPool(t *testing.T) {
 		t.Fatalf("CoreRuntime.AdminWriter = %v, want %p when AdminRWPool is provided", observedWithAdminRW.AdminWriter, adminRWPool)
 	}
 }
+
+func TestNewHTTPServersPropagatesAssemblyTelemetryProviders(t *testing.T) {
+	t.Parallel()
+
+	prov := telemetrytest.NewProviders(t)
+	cfg := bootstrap.DefaultAPIConfig()
+	cfg.Env = "test"
+	cfg.Edge.AllowLocalPlainHTTP = true
+
+	asm, err := bootstrap.Assemble(cfg, bootstrap.InfraDeps{
+		MeterProvider:  prov.MeterProvider,
+		TracerProvider: prov.TracerProvider,
+	})
+	if err != nil {
+		t.Fatalf("Assemble failed: %v", err)
+	}
+	t.Cleanup(func() { _ = asm.Close() })
+
+	servers := bootstrap.NewHTTPServers(cfg, asm, nil)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/memoh.site.v1.SiteService/GetSiteMeta", strings.NewReader("{}"))
+	req.Header.Set("Content-Type", "application/json")
+	servers.Public.Handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GetSiteMeta status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if len(prov.Spans()) == 0 {
+		t.Fatal("expected NewHTTPServers Public EdgeMiddleware to emit server span to Assembly TracerProvider")
+	}
+	if !prov.HasMetric(t, "http.server.request.duration") {
+		t.Fatal("expected NewHTTPServers Public EdgeMiddleware to emit http.server.request.duration to Assembly MeterProvider")
+	}
+}

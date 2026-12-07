@@ -24,9 +24,18 @@ import (
 	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
-type sampleJobArgs struct {
-	EventID string `json:"event_id"`
-}
+type (
+	sampleJobArgs struct {
+		EventID string `json:"event_id"`
+	}
+
+	stubSQLStateError struct {
+		code string
+	}
+)
+
+func (e stubSQLStateError) Error() string    { return "pg error " + e.code }
+func (e stubSQLStateError) SQLState() string { return e.code }
 
 func (sampleJobArgs) Kind() string { return "test.traced_job" }
 
@@ -504,5 +513,56 @@ func TestMigrateWithConfigValidationAndPoolConfig(t *testing.T) {
 	}
 	if err := poolCfg.Validate(); err != nil {
 		t.Fatalf("buildMigratorPoolConfig().Validate() failed: %v", err)
+	}
+}
+
+func TestBuildRiverConfigInheritsRegistryLoggerAndLogsSQLState(t *testing.T) {
+	t.Parallel()
+
+	prov := telemetrytest.NewProviders(t)
+	var logBuf bytes.Buffer
+	reg := NewRegistry()
+	reg.SetLogger(telemetry.NewLogger(&logBuf, slog.LevelInfo))
+	reg.DefineQueue(QueueDomainEvents, 2)
+	RegisterTask(reg, TaskSpec[sampleJobArgs]{
+		Timeout:  5 * time.Second,
+		Recovery: Recovery{Kind: RecoveryDisposable, Reason: "unit test inherited logger"},
+		Handle:   func(context.Context, Job[sampleJobArgs]) error { return nil },
+	})
+
+	cfg := DefaultWorkerConfig()
+	cfg.MeterProvider = prov.MeterProvider
+	cfg.TracerProvider = prov.TracerProvider
+	// Leave cfg.Logger nil to verify fallback to reg.SetLogger(...).
+	riverCfg, err := buildRiverConfig(reg, cfg)
+	if err != nil {
+		t.Fatalf("buildRiverConfig failed: %v", err)
+	}
+	mw, ok := riverCfg.Middleware[0].(*otelWorkerMiddleware)
+	if !ok {
+		t.Fatalf("unexpected middleware type %T", riverCfg.Middleware[0])
+	}
+
+	lockErr := stubSQLStateError{code: "55P03"}
+	jobRow := &rivertype.JobRow{ID: 77, Kind: "k.lock", Queue: QueueDomainEvents, Attempt: 1, MaxAttempts: 3}
+	if workErr := mw.Work(t.Context(), jobRow, func(context.Context) error { return lockErr }); !errors.Is(workErr, lockErr) {
+		t.Fatalf("Work err = %v, want %v", workErr, lockErr)
+	}
+
+	if !strings.Contains(logBuf.String(), `"msg":"river_job_executed"`) || !strings.Contains(logBuf.String(), `"sql_state":"55P03"`) {
+		t.Fatalf("expected river_job_executed log with sql_state=55P03 via inherited registry logger, got: %s", logBuf.String())
+	}
+	spans := prov.Spans()
+	if len(spans) == 0 {
+		t.Fatal("expected job consumer span")
+	}
+	var sawSpanSQLState bool
+	for _, kv := range spans[0].Attributes {
+		if kv.Key == "pgx.sql_state" && kv.Value.AsString() == "55P03" {
+			sawSpanSQLState = true
+		}
+	}
+	if !sawSpanSQLState {
+		t.Fatalf("expected pgx.sql_state=55P03 on job span, got %+v", spans[0].Attributes)
 	}
 }

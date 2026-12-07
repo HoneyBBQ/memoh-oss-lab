@@ -2,7 +2,6 @@ package db
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -11,7 +10,6 @@ import (
 	"time"
 
 	"github.com/exaring/otelpgx"
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -58,7 +56,7 @@ type Pool struct {
 
 // Open connects a pgxpool.Pool with all PoolConfig timeouts and OTel instrumentation wired.
 func Open(ctx context.Context, cfg PoolConfig) (*Pool, error) {
-	pCfg, err := buildPgxPoolConfig(cfg)
+	pCfg, inst, err := buildPgxPoolConfigWithMetrics(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -71,23 +69,15 @@ func Open(ctx context.Context, cfg PoolConfig) (*Pool, error) {
 		return nil, fmt.Errorf("db: create pool: %w", err)
 	}
 
-	poolLabel := resolvePoolName(cfg, pCfg.ConnConfig)
-	tp, mp := resolveProviders(cfg)
 	if !cfg.DisablePoolStats {
 		if statsErr := otelpgx.RecordStats(
 			pool,
-			otelpgx.WithStatsAttributes(semconv.DBClientConnectionPoolName(poolLabel)),
-			otelpgx.WithStatsMeterProvider(mp),
+			otelpgx.WithStatsAttributes(semconv.DBClientConnectionPoolName(inst.poolName)),
+			otelpgx.WithStatsMeterProvider(inst.mp),
 		); statsErr != nil {
 			pool.Close()
 			return nil, fmt.Errorf("db: record pool stats: %w", statsErr)
 		}
-	}
-
-	txRetries, rlsViolations, metricsErr := newDBMetrics(mp)
-	if metricsErr != nil {
-		pool.Close()
-		return nil, metricsErr
 	}
 
 	return &Pool{
@@ -95,11 +85,11 @@ func Open(ctx context.Context, cfg PoolConfig) (*Pool, error) {
 		pool:            pool,
 		gucSnap:         gucSnap,
 		rollbackTimeout: cfg.RollbackTimeout,
-		poolName:        poolLabel,
+		poolName:        inst.poolName,
 		logger:          cfg.Logger,
-		tracer:          tp.Tracer(dbScopeName),
-		txRetries:       txRetries,
-		rlsViolations:   rlsViolations,
+		tracer:          inst.tp.Tracer(dbScopeName),
+		txRetries:       inst.txRetries,
+		rlsViolations:   inst.rlsViolations,
 	}, nil
 }
 
@@ -248,24 +238,13 @@ func (p *Pool) recordTxRetry(ctx context.Context, sqlState, outcome string) {
 }
 
 func (p *Pool) checkRLSViolation(ctx context.Context, err error) {
-	if p == nil {
+	if p == nil || isRLSAlreadyRecorded(ctx) {
 		return
 	}
-	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == pgerrcode.InsufficientPrivilege {
-		if p.rlsViolations != nil {
-			p.rlsViolations.Add(
-				ctx,
-				1,
-				metric.WithAttributes(semconv.DBClientConnectionPoolName(p.effectivePoolName())),
-			)
-		}
-		if p.logger != nil {
-			p.logger.WarnContext(ctx, "db_rls_violation",
-				slog.String("pool", p.effectivePoolName()),
-				slog.String("sql_state", pgErr.Code),
-				slog.String("table", pgErr.TableName),
-				slog.String("message", pgErr.Message),
-			)
-		}
+	observer := rlsObserver{
+		poolName:      p.effectivePoolName(),
+		logger:        p.logger,
+		rlsViolations: p.rlsViolations,
 	}
+	observer.recordIfViolation(ctx, err)
 }

@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"connectrpc.com/grpcreflect"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
 	"github.com/felinics/memoh/v2/db/migrations"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
@@ -54,16 +55,17 @@ func NewHTTPServers(cfg APIConfig, asm *Assembly, logger *slog.Logger) HTTPServe
 		localeMatcher = asm.LocaleMatcher
 	}
 
+	otelOpts := edgeOTelOptions(asm)
 	pubEdge := cfg.Edge
 	pubEdge.LocaleMatcher = localeMatcher
-	publicHandler := httpkit.EdgeMiddleware(routerOrProbes(asm.PublicRouter), pubEdge, NewPublicAuthenticator(cfg, resolver), logger)
+	publicHandler := httpkit.EdgeMiddleware(routerOrProbes(asm.PublicRouter), pubEdge, NewPublicAuthenticator(cfg, resolver), logger, otelOpts...)
 
 	adminEdge := httpkit.DefaultEdgeConfig()
 	adminEdge.LocaleMatcher = localeMatcher
 	adminEdge.TrustedOrigins = adminTrustedOrigins(cfg.IAM.AdminFrontendBaseURL)
 	adminEdge.TrustedProxyCIDRs = slices.Clone(cfg.Edge.TrustedProxyCIDRs)
 	adminEdge.AllowLocalPlainHTTP = cfg.Edge.AllowLocalPlainHTTP
-	adminHandler := httpkit.EdgeMiddleware(routerOrProbes(asm.AdminRouter), adminEdge, NewAdminAuthenticator(cfg, staffResolver), logger)
+	adminHandler := httpkit.EdgeMiddleware(routerOrProbes(asm.AdminRouter), adminEdge, NewAdminAuthenticator(cfg, staffResolver), logger, otelOpts...)
 
 	pprofManaged, pprofHTTP := optionalPprofServer(cfg.Diagnostics)
 	return HTTPServers{
@@ -156,4 +158,18 @@ func adminTrustedOrigins(adminFrontendBaseURL string) []string {
 		return []string{origin}
 	}
 	return nil
+}
+
+func edgeOTelOptions(asm *Assembly) []otelhttp.Option {
+	if asm == nil {
+		return nil
+	}
+	var opts []otelhttp.Option
+	if asm.meterProvider != nil {
+		opts = append(opts, otelhttp.WithMeterProvider(asm.meterProvider))
+	}
+	if asm.tracerProvider != nil {
+		opts = append(opts, otelhttp.WithTracerProvider(asm.tracerProvider))
+	}
+	return opts
 }

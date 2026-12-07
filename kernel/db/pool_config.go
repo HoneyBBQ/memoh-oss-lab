@@ -1,15 +1,20 @@
 package db
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/exaring/otelpgx"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/metric"
@@ -40,6 +45,33 @@ const (
 	metricUnitRetry               = "{retry}"
 	metricUnitViolation           = "{violation}"
 	pgParamIdleInTxSessionTimeout = "idle_in_transaction_session_timeout"
+	sqlcNameCommentPrefix         = "-- name:"
+)
+
+var sqlcQueryNameRegex = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,127}$`)
+
+type (
+	rlsRecordedCtxKey struct{}
+	batchRLSCtxKey    struct{}
+
+	rlsObserver struct {
+		poolName      string
+		logger        *slog.Logger
+		rlsViolations metric.Int64Counter
+	}
+
+	rlsObservingTracer struct {
+		*otelpgx.Tracer
+		observer rlsObserver
+	}
+
+	dbPoolInstrumentation struct {
+		poolName      string
+		tp            trace.TracerProvider
+		mp            metric.MeterProvider
+		txRetries     metric.Int64Counter
+		rlsViolations metric.Int64Counter
+	}
 )
 
 // PoolConfig configures a PostgreSQL runtime connection pool compatible with direct RDS connections and managed transaction pooling.
@@ -158,12 +190,17 @@ func (c PoolConfig) validateTimeouts() []error {
 }
 
 func buildPgxPoolConfig(cfg PoolConfig) (*pgxpool.Config, error) {
+	pCfg, _, err := buildPgxPoolConfigWithMetrics(cfg)
+	return pCfg, err
+}
+
+func buildPgxPoolConfigWithMetrics(cfg PoolConfig) (*pgxpool.Config, dbPoolInstrumentation, error) {
 	if err := cfg.Validate(); err != nil {
-		return nil, err
+		return nil, dbPoolInstrumentation{}, err
 	}
 	pCfg, err := pgxpool.ParseConfig(cfg.DSN.ExposeSecret())
 	if err != nil {
-		return nil, fmt.Errorf("db: parse pool config: %w", err)
+		return nil, dbPoolInstrumentation{}, fmt.Errorf("db: parse pool config: %w", err)
 	}
 	pCfg.MaxConns = cfg.MaxConns
 	pCfg.MinConns = cfg.MinConns
@@ -183,17 +220,144 @@ func buildPgxPoolConfig(cfg PoolConfig) (*pgxpool.Config, error) {
 	pCfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeCacheDescribe
 	poolName := resolvePoolName(cfg, pCfg.ConnConfig)
 	tp, mp := resolveProviders(cfg)
-	// otelpgx defaults to trimmed SQL operation span names (e.g. "SELECT"); WithDisableSQLStatementInAttributes
-	// suppresses db.query.text and query parameters so PII/secrets never leak into trace spans.
-	pCfg.ConnConfig.Tracer = otelpgx.NewTracer(
+	txRetries, rlsViolations, metricsErr := newDBMetrics(mp)
+	if metricsErr != nil {
+		return nil, dbPoolInstrumentation{}, metricsErr
+	}
+	observer := rlsObserver{
+		poolName:      poolName,
+		logger:        cfg.Logger,
+		rlsViolations: rlsViolations,
+	}
+	// WithSpanNameFunc appends only validated sqlc "-- name: <Ident>" identifiers to the SQL verb while
+	// WithMetricOperationName keeps metric cardinality bounded to bare SQL verbs and
+	// WithDisableSQLStatementInAttributes suppresses db.query.text and query parameters so PII never leaks.
+	baseTracer := otelpgx.NewTracer(
 		otelpgx.WithDisableSQLStatementInAttributes(),
+		otelpgx.WithSpanNameFunc(sqlSpanName),
 		otelpgx.WithMetricOperationName(otelpgx.SQLOperationName),
 		otelpgx.WithTracerProvider(tp),
 		otelpgx.WithMeterProvider(mp),
 		otelpgx.WithTracerAttributes(semconv.DBClientConnectionPoolName(poolName)),
 		otelpgx.WithMeterAttributes(semconv.DBClientConnectionPoolName(poolName)),
 	)
-	return pCfg, nil
+	pCfg.ConnConfig.Tracer = &rlsObservingTracer{
+		Tracer:   baseTracer,
+		observer: observer,
+	}
+	return pCfg, dbPoolInstrumentation{
+		poolName:      poolName,
+		tp:            tp,
+		mp:            mp,
+		txRetries:     txRetries,
+		rlsViolations: rlsViolations,
+	}, nil
+}
+
+func sqlSpanName(stmt string) string {
+	op := otelpgx.SQLOperationName(context.Background(), stmt)
+	if queryName := extractSQLCQueryName(stmt); queryName != "" {
+		return op + " " + queryName
+	}
+	return op
+}
+
+func extractSQLCQueryName(stmt string) string {
+	trimmed := strings.TrimSpace(stmt)
+	rest, ok := strings.CutPrefix(trimmed, sqlcNameCommentPrefix)
+	if !ok {
+		return ""
+	}
+	firstLine, _, _ := strings.Cut(rest, "\n")
+	fields := strings.Fields(firstLine)
+	if len(fields) == 0 || !sqlcQueryNameRegex.MatchString(fields[0]) {
+		return ""
+	}
+	return fields[0]
+}
+
+func (o rlsObserver) recordIfViolation(ctx context.Context, err error) bool {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	if !ok || pgErr.Code != pgerrcode.InsufficientPrivilege {
+		return false
+	}
+	if o.rlsViolations != nil {
+		o.rlsViolations.Add(
+			ctx,
+			1,
+			metric.WithAttributes(semconv.DBClientConnectionPoolName(o.poolName)),
+		)
+	}
+	if o.logger != nil {
+		o.logger.WarnContext(ctx, "db_rls_violation",
+			slog.String("pool", o.poolName),
+			slog.String("sql_state", pgErr.Code),
+			slog.String("table", pgErr.TableName),
+			slog.String("message", pgErr.Message),
+		)
+	}
+	markRLSRecorded(ctx)
+	return true
+}
+
+func withRLSRecordTracker(ctx context.Context) context.Context {
+	return context.WithValue(ctx, rlsRecordedCtxKey{}, &atomic.Bool{})
+}
+
+func markRLSRecorded(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if recorded, ok := ctx.Value(rlsRecordedCtxKey{}).(*atomic.Bool); ok && recorded != nil {
+		recorded.Store(true)
+	}
+}
+
+func isRLSAlreadyRecorded(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	recorded, ok := ctx.Value(rlsRecordedCtxKey{}).(*atomic.Bool)
+	return ok && recorded != nil && recorded.Load()
+}
+
+func (t *rlsObservingTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	t.Tracer.TraceQueryEnd(ctx, conn, data)
+	if data.Err != nil {
+		t.observer.recordIfViolation(ctx, data.Err)
+	}
+}
+
+func (t *rlsObservingTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	batchCtx := context.WithValue(ctx, batchRLSCtxKey{}, &atomic.Bool{})
+	return t.Tracer.TraceBatchStart(batchCtx, conn, data)
+}
+
+func (t *rlsObservingTracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	t.Tracer.TraceBatchQuery(ctx, conn, data)
+	if data.Err != nil && t.observer.recordIfViolation(ctx, data.Err) {
+		if seen, ok := ctx.Value(batchRLSCtxKey{}).(*atomic.Bool); ok && seen != nil {
+			seen.Store(true)
+		}
+	}
+}
+
+func (t *rlsObservingTracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
+	t.Tracer.TraceBatchEnd(ctx, conn, data)
+	if data.Err == nil {
+		return
+	}
+	if seen, ok := ctx.Value(batchRLSCtxKey{}).(*atomic.Bool); ok && seen != nil && seen.Load() {
+		return
+	}
+	t.observer.recordIfViolation(ctx, data.Err)
+}
+
+func (t *rlsObservingTracer) TraceCopyFromEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceCopyFromEndData) {
+	t.Tracer.TraceCopyFromEnd(ctx, conn, data)
+	if data.Err != nil {
+		t.observer.recordIfViolation(ctx, data.Err)
+	}
 }
 
 func resolveProviders(cfg PoolConfig) (trace.TracerProvider, metric.MeterProvider) {

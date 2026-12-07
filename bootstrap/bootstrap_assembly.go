@@ -316,12 +316,40 @@ func newCoreWorkerRegistry(deps InfraDeps, subscribers *events.SubscriberRegistr
 	if deps.Logger != nil {
 		workers.SetLogger(deps.Logger)
 	}
+	if deps.MeterProvider != nil {
+		workers.SetMeterProvider(deps.MeterProvider)
+	}
 	stdQueues := jobs.RegisterStandardQueues(workers)
 
 	wCfg := jobs.DefaultWorkerConfig()
 	if deps.Worker != nil {
 		wCfg = *deps.Worker
 	}
+	configureSubscriberQueues(workers, subscribers, wCfg)
+
+	deliverTimeout := wCfg.EventDeliverTimeout
+	if deliverTimeout <= 0 {
+		deliverTimeout = events.DefaultDeliverTimeout
+	}
+	var transactor db.Transactor
+	if deps.WorkerPool != nil {
+		transactor = deps.WorkerPool
+	} else if deps.Pool != nil {
+		transactor = deps.Pool
+	}
+	events.RegisterDeliverTask(
+		workers,
+		stdQueues.DomainEvents,
+		transactor,
+		subscribers,
+		events.WithDeliverTimeout(deliverTimeout),
+		events.WithDeliverLogger(deps.Logger),
+		events.WithDeliverMeterProvider(deps.MeterProvider),
+	)
+	return workers
+}
+
+func configureSubscriberQueues(workers *jobs.Registry, subscribers *events.SubscriberRegistry, wCfg jobs.WorkerConfig) {
 	defaultWorkers := wCfg.DefaultQueueWorkers
 	if defaultWorkers < 1 {
 		defaultWorkers = jobs.DefaultWorkerConfig().DefaultQueueWorkers
@@ -341,26 +369,6 @@ func newCoreWorkerRegistry(deps InfraDeps, subscribers *events.SubscriberRegistr
 		workers.DefineQueue(q, qWorkers)
 		existingQueues[q] = qWorkers
 	}
-
-	deliverTimeout := wCfg.EventDeliverTimeout
-	if deliverTimeout <= 0 {
-		deliverTimeout = events.DefaultDeliverTimeout
-	}
-	var transactor db.Transactor
-	if deps.WorkerPool != nil {
-		transactor = deps.WorkerPool
-	} else if deps.Pool != nil {
-		transactor = deps.Pool
-	}
-	events.RegisterDeliverTask(
-		workers,
-		stdQueues.DomainEvents,
-		transactor,
-		subscribers,
-		events.WithDeliverTimeout(deliverTimeout),
-		events.WithDeliverLogger(deps.Logger),
-	)
-	return workers
 }
 
 func buildSiteModule(

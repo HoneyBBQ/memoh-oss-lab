@@ -316,10 +316,11 @@ func (p *Pool) withinScopedTx(
 	pgxOpts := toPgxTxOptions(spec.opts, spec.accessMode)
 	maxRetries := resolveMaxRetries(spec.opts)
 	snap := p.effectiveGUCSnapshot()
-	txCtx := markInTx(ctx)
+	trackedCtx := withRLSRecordTracker(ctx)
+	txCtx := markInTx(trackedCtx)
 
-	err := p.withRetry(ctx, maxRetries, func() error {
-		return p.runTxAttempt(ctx, pgxOpts, func(pgxTx pgx.Tx) error {
+	err := p.withRetry(trackedCtx, maxRetries, func() error {
+		return p.runTxAttempt(trackedCtx, pgxOpts, func(pgxTx pgx.Tx) error {
 			if _, setupErr := execScopeSetup(txCtx, pgxTx, snap, spec.teamID, spec.globalTx, spec.actorID); setupErr != nil {
 				return fmt.Errorf("db: %s: %w", spec.setupLabel, setupErr)
 			}

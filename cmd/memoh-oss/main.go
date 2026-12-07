@@ -126,10 +126,10 @@ func (d *ossRuntimeDeps) systemReader() db.SystemReadRunner {
 	return nil
 }
 
-func openOSSRuntimeDeps(ctx context.Context, cfg bootstrap.AllInOneConfig, telRuntime *telemetry.Runtime) (*ossRuntimeDeps, error) {
+func openOSSRuntimeDeps(ctx context.Context, cfg bootstrap.AllInOneConfig, logger *slog.Logger, telRuntime *telemetry.Runtime) (*ossRuntimeDeps, error) {
 	mp := telRuntime.MeterProvider()
 	tp := telRuntime.TracerProvider()
-	deps, err := openOSSDBPools(ctx, cfg, mp, tp)
+	deps, err := openOSSDBPools(ctx, cfg, logger, mp, tp)
 	if err != nil {
 		return nil, err
 	}
@@ -146,6 +146,7 @@ func openOSSRuntimeDeps(ctx context.Context, cfg bootstrap.AllInOneConfig, telRu
 	}
 	deps.storageClient = storageClient
 
+	cfg.Redis.Logger = logger
 	cfg.Redis.MeterProvider = mp
 	cfg.Redis.TracerProvider = tp
 	redisClient, err := redis.Open(cfg.Redis)
@@ -168,32 +169,33 @@ func openOSSRuntimeDeps(ctx context.Context, cfg bootstrap.AllInOneConfig, telRu
 func openOSSDBPools(
 	ctx context.Context,
 	cfg bootstrap.AllInOneConfig,
+	logger *slog.Logger,
 	mp metric.MeterProvider,
 	tp trace.TracerProvider,
 ) (*ossRuntimeDeps, error) {
 	deps := &ossRuntimeDeps{mp: mp, tp: tp}
-	pool, err := openNamedPool(ctx, cfg.DB, "app", mp, tp)
+	pool, err := openNamedPool(ctx, cfg.DB, "app", logger, mp, tp)
 	if err != nil {
 		return nil, err
 	}
 	deps.pool = pool
 
 	if !cfg.AdminDB.DSN.IsEmpty() {
-		deps.adminROPool, err = openNamedPool(ctx, cfg.AdminDB, "admin_ro", mp, tp)
+		deps.adminROPool, err = openNamedPool(ctx, cfg.AdminDB, "admin_ro", logger, mp, tp)
 		if err != nil {
 			deps.Close()
 			return nil, err
 		}
 	}
 	if !cfg.AdminRWDB.DSN.IsEmpty() {
-		deps.adminRWPool, err = openNamedPool(ctx, cfg.AdminRWDB, "admin_rw", mp, tp)
+		deps.adminRWPool, err = openNamedPool(ctx, cfg.AdminRWDB, "admin_rw", logger, mp, tp)
 		if err != nil {
 			deps.Close()
 			return nil, err
 		}
 	}
 	if !cfg.WorkerDB.DSN.IsEmpty() {
-		deps.workerPool, err = openNamedPool(ctx, cfg.WorkerDB, "worker", mp, tp)
+		deps.workerPool, err = openNamedPool(ctx, cfg.WorkerDB, "worker", logger, mp, tp)
 		if err != nil {
 			deps.Close()
 			return nil, err
@@ -206,11 +208,15 @@ func openNamedPool(
 	ctx context.Context,
 	cfg db.PoolConfig,
 	defaultName string,
+	logger *slog.Logger,
 	mp metric.MeterProvider,
 	tp trace.TracerProvider,
 ) (*db.Pool, error) {
 	if strings.TrimSpace(cfg.PoolName) == "" {
 		cfg.PoolName = defaultName
+	}
+	if logger != nil {
+		cfg.Logger = logger
 	}
 	cfg.MeterProvider = mp
 	cfg.TracerProvider = tp
@@ -303,7 +309,7 @@ func runOSSWithTelemetry(
 		return migErr
 	}
 
-	deps, err := openOSSRuntimeDeps(ctx, cfg, telRuntime)
+	deps, err := openOSSRuntimeDeps(ctx, cfg, logger, telRuntime)
 	if err != nil {
 		return err
 	}
@@ -313,6 +319,7 @@ func runOSSWithTelemetry(
 }
 
 func serveOSSRuntime(ctx context.Context, cfg bootstrap.AllInOneConfig, logger *slog.Logger, deps *ossRuntimeDeps) error {
+	cfg.Worker.Logger = logger
 	cfg.Worker.MeterProvider = deps.mp
 	cfg.Worker.TracerProvider = deps.tp
 	apiCfg := cfg.ToAPIConfig()

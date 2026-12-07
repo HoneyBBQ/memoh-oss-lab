@@ -58,6 +58,13 @@ var SLADurationBuckets = []float64{
 	14400, 28800, 43200, 86400, 172800, 604800,
 }
 
+// DBOperationDurationBuckets defines explicit histogram bucket boundaries (in seconds) from 1ms to 15s
+// matching the PostgreSQL pool statement_timeout guardrail while keeping sub-10ms query resolution.
+var DBOperationDurationBuckets = []float64{
+	0.001, 0.005, 0.01, 0.025, 0.05, 0.1,
+	0.25, 0.5, 1, 2.5, 5, 10, 15,
+}
+
 var defaultExtendedLatencyInstruments = []string{
 	"http.server.request.duration",
 	"http.client.request.duration",
@@ -677,10 +684,11 @@ func initMeterProvider(
 }
 
 func buildExtendedLatencyViews(extraViews []histogramViewSpec) []sdkmetric.View {
-	views := make([]sdkmetric.View, 0, len(defaultExtendedLatencyInstruments)+len(extraViews))
+	views := make([]sdkmetric.View, 0, len(defaultExtendedLatencyInstruments)+len(extraViews)+1)
 	for _, name := range defaultExtendedLatencyInstruments {
 		views = append(views, buildHistogramBucketView(name, ExtendedLatencyBuckets))
 	}
+	views = append(views, buildHistogramBucketView("db.client.operation.duration", DBOperationDurationBuckets))
 	for _, spec := range extraViews {
 		views = append(views, buildHistogramBucketView(spec.name, spec.bounds))
 	}
