@@ -30,10 +30,10 @@ import (
 )
 
 const (
-	serviceName       = "memoh-oss"
-	envPrefix         = "MEMOH_"
-	publicHTTPAddrEnv = envPrefix + "PUBLIC_HTTP__ADDR"
-	shutdownTimeout   = 15 * time.Second
+	serviceName              = "memoh-oss"
+	envPrefix                = "MEMOH_"
+	publicHTTPAddrEnv        = envPrefix + "PUBLIC_HTTP__ADDR"
+	telemetryShutdownTimeout = 5 * time.Second
 )
 
 type ossRuntimeDeps struct {
@@ -254,10 +254,15 @@ func run(cfgPath string) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = telRuntime.Shutdown(context.WithoutCancel(ctx)) }()
-
 	logger := buildProcessLogger(telRuntime.Logger(), cfg.Env, cfg.CellID)
 	slog.SetDefault(logger)
+	defer func() {
+		sCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), telemetryShutdownTimeout)
+		defer cancel()
+		if shutErr := telRuntime.Shutdown(sCtx); shutErr != nil {
+			logger.WarnContext(sCtx, "telemetry_shutdown_failed", slog.String("error", shutErr.Error()))
+		}
+	}()
 
 	logger.InfoContext(ctx, "memoh_oss_starting",
 		slog.String("version", buildinfo.ServiceVersion()),
@@ -265,7 +270,7 @@ func run(cfgPath string) error {
 		slog.Bool("error_tracking_enabled", telRuntime.ErrorTrackingEnabled()),
 	)
 
-	if runErr := runOSSWithTelemetry(ctx, cfg, logger, telRuntime); runErr != nil {
+	if runErr := runOSSWithTelemetry(ctx, stop, cfg, logger, telRuntime); runErr != nil {
 		if !errors.Is(runErr, context.Canceled) {
 			telRuntime.CaptureFatalError(ctx, runErr)
 		}
@@ -299,6 +304,7 @@ func buildProcessLogger(base *slog.Logger, env, cellID string) *slog.Logger {
 
 func runOSSWithTelemetry(
 	ctx context.Context,
+	stopSignals func(),
 	cfg bootstrap.AllInOneConfig,
 	logger *slog.Logger,
 	telRuntime *telemetry.Runtime,
@@ -314,10 +320,10 @@ func runOSSWithTelemetry(
 	}
 	defer deps.Close()
 
-	return serveOSSRuntime(ctx, cfg, logger, deps)
+	return serveOSSRuntime(ctx, stopSignals, cfg, logger, deps)
 }
 
-func serveOSSRuntime(ctx context.Context, cfg bootstrap.AllInOneConfig, logger *slog.Logger, deps *ossRuntimeDeps) error {
+func serveOSSRuntime(ctx context.Context, stopSignals func(), cfg bootstrap.AllInOneConfig, logger *slog.Logger, deps *ossRuntimeDeps) error {
 	cfg.Worker.Logger = logger
 	cfg.Worker.MeterProvider = deps.mp
 	cfg.Worker.TracerProvider = deps.tp
@@ -327,16 +333,24 @@ func serveOSSRuntime(ctx context.Context, cfg bootstrap.AllInOneConfig, logger *
 	if err != nil {
 		return err
 	}
-	defer func() { _ = asm.Close() }()
+	defer func() {
+		if closeErr := asm.Close(); closeErr != nil {
+			logger.WarnContext(context.WithoutCancel(ctx), "oss_assembly_close_failed", slog.String("error", closeErr.Error()))
+		}
+	}()
 
 	//nolint:contextcheck // AssembleWorkers wires synchronous module constructors that do not accept a request context.
 	workerAsm, err := assembleOSSWorkerAssembly(cfg, logger, deps)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = workerAsm.Close() }()
+	defer func() {
+		if closeErr := workerAsm.Close(); closeErr != nil {
+			logger.WarnContext(context.WithoutCancel(ctx), "oss_worker_assembly_close_failed", slog.String("error", closeErr.Error()))
+		}
+	}()
 
-	bgCtx, cancelBG := context.WithCancel(ctx)
+	bgCtx, cancelBG := context.WithCancel(context.WithoutCancel(ctx))
 	var bgWG sync.WaitGroup
 	startOSSBackgroundCollectors(bgCtx, &bgWG, asm, workerAsm.Registry, deps, logger)
 
@@ -346,18 +360,61 @@ func serveOSSRuntime(ctx context.Context, cfg bootstrap.AllInOneConfig, logger *
 		bgWG.Wait()
 		return err
 	}
+	logger.InfoContext(ctx, "worker_client_started")
+
+	return runOSSServers(ctx, stopSignals, apiCfg, asm, workerClient, func() {
+		cancelBG()
+		bgWG.Wait()
+	}, logger)
+}
+
+func runOSSServers(
+	ctx context.Context,
+	stopSignals func(),
+	apiCfg bootstrap.APIConfig,
+	asm *bootstrap.Assembly,
+	workerClient *jobs.Client,
+	stopBG func(),
+	logger *slog.Logger,
+) error {
+	var (
+		drainOnce     sync.Once
+		workerStopErr error
+		workerDone    = make(chan struct{})
+	)
+	startWorkerDrain := func() {
+		drainOnce.Do(func() {
+			logCtx := context.WithoutCancel(ctx)
+			logger.InfoContext(logCtx, "worker_draining")
+			go func() {
+				defer close(workerDone)
+				started := time.Now()
+				workerStopErr = workerClient.Stop(logCtx)
+				durMS := time.Since(started).Milliseconds()
+				if workerStopErr != nil {
+					logger.WarnContext(logCtx, "worker_drained",
+						slog.Int64("duration_ms", durMS),
+						slog.String("error", workerStopErr.Error()),
+					)
+					return
+				}
+				logger.InfoContext(logCtx, "worker_drained", slog.Int64("duration_ms", durMS))
+			}()
+		})
+	}
 
 	servers := bootstrap.NewHTTPServers(apiCfg, asm, logger)
-	httpErr := servers.StartAndServe(ctx, logger, nil)
-	cancelBG()
-	bgWG.Wait()
+	httpErr := servers.StartAndServe(ctx, logger, func() {
+		if stopSignals != nil {
+			stopSignals()
+		}
+		startWorkerDrain()
+	})
 
-	stopCtx, cancelStop := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
-	defer cancelStop()
-	return errors.Join(
-		httpErr,
-		workerClient.Stop(stopCtx),
-	)
+	startWorkerDrain()
+	<-workerDone
+	stopBG()
+	return errors.Join(httpErr, workerStopErr)
 }
 
 func assembleOSSAPIAssembly(

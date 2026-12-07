@@ -111,7 +111,20 @@ func RunServers(
 	onDrain func(),
 	servers ...ManagedServer,
 ) error {
-	return runServersWithPreShutdown(ctx, logger, onDrain, nil, servers...)
+	return RunServersWithPreShutdown(ctx, logger, onDrain, nil, servers...)
+}
+
+// RunServersWithPreShutdown behaves like RunServers, additionally running beforeShutdown after DrainDelay
+// and before calling Server.Shutdown on each managed server. This allows callers such as worker processes
+// to drain background workloads while keeping liveness/readiness probes responsive (with /readyz returning 503).
+func RunServersWithPreShutdown(
+	ctx context.Context,
+	logger *slog.Logger,
+	onDrain func(),
+	beforeShutdown func(),
+	servers ...ManagedServer,
+) error {
+	return runServersWithPreShutdown(ctx, logger, onDrain, beforeShutdown, servers...)
 }
 
 func runServersWithPreShutdown(
@@ -211,6 +224,15 @@ func shutdownManagedServers(ctx context.Context, logger *slog.Logger, runErr err
 			sCtx, cancel := context.WithTimeout(logCtx, timeout)
 			defer cancel()
 			if err := entry.Server.Shutdown(sCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				// Force-close lingering connections (e.g. stalled streaming/SSE handlers) so they do not
+				// keep executing against DB/Redis pools that are about to be closed after RunServers returns.
+				_ = entry.Server.Close()
+				if logger != nil {
+					logger.WarnContext(logCtx, "http_server_force_closed",
+						slog.String("server", entry.Name),
+						slog.String("error", err.Error()),
+					)
+				}
 				mu.Lock()
 				shutdownErrs = append(shutdownErrs, fmt.Errorf("shutdown %s: %w", entry.Name, err))
 				mu.Unlock()

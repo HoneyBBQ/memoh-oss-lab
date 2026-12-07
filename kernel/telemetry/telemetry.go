@@ -41,6 +41,7 @@ const (
 	logFieldServiceInstanceID    = "service_instance_id"
 	logFieldServiceVersion       = "service_version"
 	logAttrOTLPEndpoint          = "telemetry_otlp_endpoint"
+	defaultShutdownTimeout       = 5 * time.Second
 )
 
 // ExtendedLatencyBuckets defines explicit histogram bucket boundaries (in seconds) up to 300s (5m)
@@ -348,9 +349,18 @@ func (r *Runtime) MeterProvider() metric.MeterProvider {
 }
 
 // Shutdown flushes and shuts down OpenTelemetry providers and error tracking cleanly during process exit.
+// When ctx has no deadline, a bounded 5s default timeout is applied so an unreachable collector cannot stall exit.
 func (r *Runtime) Shutdown(ctx context.Context) error {
 	if r == nil {
 		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultShutdownTimeout)
+		defer cancel()
 	}
 	var errs []error
 	if r.tracerProvider != nil {
