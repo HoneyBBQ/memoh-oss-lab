@@ -18,7 +18,7 @@ const defaultAuthorizeOrigin = "https://idp.example.com"
 
 var (
 	_ ports.PendingOAuthLinkStore = (*MemPendingOAuthLinks)(nil)
-	_ ports.NegativeCache         = (*FakeNegativeCache)(nil)
+	_ public.NegativeCache        = (*FakeNegativeCache)(nil)
 	_ ports.WebAuthnProvider      = (*FakeWebAuthnProvider)(nil)
 	_ iamspi.IdentityProvider     = (*StubIdentityProvider)(nil)
 	_ notif.DefaultDispatcher     = (*FakeDefaultMailer)(nil)
