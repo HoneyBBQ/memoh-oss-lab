@@ -19,12 +19,13 @@ import (
 	"github.com/felinics/memoh/v2/kernel/flags"
 	"github.com/felinics/memoh/v2/kernel/i18n"
 	"github.com/felinics/memoh/v2/kernel/jobs"
+	"github.com/felinics/memoh/v2/kernel/pagination"
 )
 
 const (
 	metricTeamActionCreate = "create"
-	defaultTeamListLimit   = 50
-	maxTeamListLimit       = 200
+	defaultTeamListLimit   = pagination.DefaultLimit
+	maxTeamListLimit       = pagination.MaxLimit
 )
 
 // Deps bundles the narrow dependencies required by the team service.
@@ -256,7 +257,7 @@ func normalizeTeamStatusFilter(statuses []public.TeamStatus) ([]string, error) {
 	for _, st := range statuses {
 		val := public.TeamStatus(strings.ToUpper(strings.TrimSpace(string(st))))
 		switch val {
-		case public.TeamActive, public.TeamSuspended, public.TeamPendingDeletion, public.TeamDeleted:
+		case public.TeamActive, public.TeamSuspended, public.TeamPendingDeletion:
 			if !slices.Contains(out, string(val)) {
 				out = append(out, string(val))
 			}

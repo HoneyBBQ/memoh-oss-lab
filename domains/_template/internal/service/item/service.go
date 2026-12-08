@@ -317,7 +317,7 @@ func buildAdminListParams(in ports.AdminListItemsInput) (ports.ListAdminItemsPar
 		}
 		teamIDPtr = &parsed
 	}
-	cursorTS, cursorID, err := pagination.DecodeTimeUUID(strings.TrimSpace(in.PageToken))
+	cursorTS, cursorID, err := pagination.DecodeTimeUUID(in.PageToken)
 	if err != nil {
 		return ports.ListAdminItemsParams{}, 0, err
 	}

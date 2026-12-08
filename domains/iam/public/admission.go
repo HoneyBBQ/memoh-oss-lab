@@ -130,10 +130,8 @@ type UpdateMyProfileInput struct {
 	Locale *string
 }
 
-// ListWaitlistInput selects a bounded staff page. Empty status/statuses select all entries.
+// ListWaitlistInput selects a bounded staff page. Empty statuses select all entries.
 type ListWaitlistInput struct {
-	// Status filters waitlist entries by a single review state when non-empty.
-	Status WaitlistStatus
 	// Statuses filters waitlist entries by one or more review states when non-empty.
 	Statuses []WaitlistStatus
 	// Query optionally filters waitlist entries by email or display-name substring.
@@ -144,8 +142,6 @@ type ListWaitlistInput struct {
 	CreatedTo *time.Time
 	// Limit caps the number of returned rows.
 	Limit int32
-	// Offset skips the leading Offset rows for legacy offset pagination.
-	Offset int32
 	// PageToken carries an opaque keyset pagination cursor from a previous ListWaitlistResult.
 	PageToken string
 }

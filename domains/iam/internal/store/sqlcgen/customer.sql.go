@@ -360,8 +360,8 @@ WHERE ($1::text = '' OR actor_type = $1::text)
   AND ($3::uuid IS NULL OR context_team_id = $3::uuid)
   AND (COALESCE(cardinality($4::text[]), 0) = 0 OR action = ANY($4::text[]))
   AND (COALESCE(cardinality($5::text[]), 0) = 0 OR outcome = ANY($5::text[]))
-  AND ($6::text = '' OR target_type = $6::text)
-  AND ($7::text = '' OR target_id = $7::text)
+  AND ($6::text = '' OR lower(target_type) = lower($6::text))
+  AND (COALESCE(cardinality($7::text[]), 0) = 0 OR target_id = ANY($7::text[]))
   AND ($8::timestamptz IS NULL OR occurred_at >= $8::timestamptz)
   AND ($9::timestamptz IS NULL OR occurred_at < $9::timestamptz)
   AND (
@@ -379,7 +379,7 @@ type ListAuthSecurityEventsParams struct {
 	Actions       []string
 	Outcomes      []string
 	TargetType    string
-	TargetID      string
+	TargetIds     []string
 	OccurredFrom  *time.Time
 	OccurredTo    *time.Time
 	CursorTs      *time.Time
@@ -395,7 +395,7 @@ func (q *Queries) ListAuthSecurityEvents(ctx context.Context, db DBTX, arg ListA
 		arg.Actions,
 		arg.Outcomes,
 		arg.TargetType,
-		arg.TargetID,
+		arg.TargetIds,
 		arg.OccurredFrom,
 		arg.OccurredTo,
 		arg.CursorTs,

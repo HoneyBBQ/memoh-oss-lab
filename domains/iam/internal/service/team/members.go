@@ -39,20 +39,14 @@ func (s *Service) ListTeamMembers(ctx context.Context, in public.ListTeamMembers
 	if err != nil {
 		return public.ListTeamMembersResult{}, err
 	}
-	var cursorTs *time.Time
-	var cursorUserID *uuid.UUID
-	if strings.TrimSpace(in.PageToken) != "" {
-		ts, uid, decErr := pagination.DecodeTimeUUID(in.PageToken)
-		if decErr != nil {
-			return public.ListTeamMembersResult{}, decErr
-		}
-		cursorTs = ts
-		cursorUserID = uid
+	cursorTs, cursorUserID, err := pagination.DecodeTimeUUID(in.PageToken)
+	if err != nil {
+		return public.ListTeamMembersResult{}, err
 	}
 	filter := ports.ListTeamMembersFilter{
 		TeamID:       in.TeamID,
 		Roles:        roleStrings,
-		QueryLike:    pagination.EscapeLike(in.Query),
+		QueryLike:    pagination.EscapeLike(strings.TrimSpace(in.Query)),
 		CursorTs:     cursorTs,
 		CursorUserID: cursorUserID,
 		Limit:        limit + 1,

@@ -73,6 +73,43 @@ func (s *Service) GetUser(ctx context.Context, in ports.AdminGetUserInput) (publ
 	return s.users.GetUserByNormalizedEmail(ctx, s.adminReader, email)
 }
 
+// ListUserTeams returns a filtered, keyset-paginated page of team memberships for userID on the isolated staff plane.
+func (s *Service) ListUserTeams(ctx context.Context, in ports.AdminListUserTeamsInput) (ports.AdminListUserTeamsResult, error) {
+	if s.users == nil || s.teamMembers == nil {
+		return ports.AdminListUserTeamsResult{}, shared.NotConfigured("user and team repositories")
+	}
+	if in.UserID.IsZero() {
+		return ports.AdminListUserTeamsResult{}, domain.Invalid("user_id is required")
+	}
+	items, next, err := runAdminTimeUUIDList(ctx, s, adminTimeUUIDListSpec[public.Membership, ports.ListUserMembershipsAdminFilter]{
+		limit:      in.Limit,
+		cursor:     in.PageToken,
+		targetType: shared.AuditTargetUpperUser,
+		targetID:   in.UserID.String(),
+		buildFilter: func(page adminPageParams) (ports.ListUserMembershipsAdminFilter, error) {
+			statuses, err := normalizeTeamStatuses(in.Statuses)
+			if err != nil {
+				return ports.ListUserMembershipsAdminFilter{}, err
+			}
+			return ports.ListUserMembershipsAdminFilter{
+				UserID:       in.UserID,
+				Statuses:     statuses,
+				CursorTs:     page.cursorTs,
+				CursorTeamID: page.cursorID,
+				Limit:        page.limit,
+			}, nil
+		},
+		fetch: func(readCtx context.Context, filter ports.ListUserMembershipsAdminFilter) ([]public.Membership, error) {
+			if _, getErr := s.users.GetUserByID(readCtx, s.adminReader, in.UserID); getErr != nil {
+				return nil, getErr
+			}
+			return s.teamMembers.ListUserMembershipsAdminPaginated(readCtx, s.adminReader, filter)
+		},
+		cursorOf: userMembershipJoinedCursor,
+	})
+	return ports.AdminListUserTeamsResult{Items: items, NextPageToken: next}, err
+}
+
 // SuspendUser suspends an active customer account and revokes all active browser sessions on AdminWriter.
 func (s *Service) SuspendUser(ctx context.Context, userID public.UserID, reason string) (public.User, int32, error) {
 	if s.users == nil || s.sessionRepo == nil {
@@ -239,4 +276,8 @@ func normalizeUserStatuses(raw []string) ([]string, error) {
 
 func userCreatedCursor(u public.User) (time.Time, uuid.UUID) {
 	return u.CreatedAt, u.ID.UUID()
+}
+
+func userMembershipJoinedCursor(m public.Membership) (time.Time, uuid.UUID) {
+	return m.Member.JoinedAt, m.Team.ID.UUID()
 }

@@ -147,7 +147,8 @@ func TestModuleRegistersConnectProceduresFlagsWorkersGUCsAndExtractsErrors(t *te
 	}
 	adminAccountRules := map[string]expectedRule{
 		"ListUsers": reqRule(authctx.StaffReadOnly), "GetUser": reqRule(authctx.StaffReadOnly),
-		"SuspendUser": reqRule(public.PermStaffWrite), "UnsuspendUser": reqRule(public.PermStaffWrite),
+		"ListUserTeams": reqRule(authctx.StaffReadOnly),
+		"SuspendUser":   reqRule(public.PermStaffWrite), "UnsuspendUser": reqRule(public.PermStaffWrite),
 		"RevokeUserSessions": reqRule(public.PermStaffWrite),
 	}
 	adminAuthRules := map[string]expectedRule{
@@ -162,7 +163,8 @@ func TestModuleRegistersConnectProceduresFlagsWorkersGUCsAndExtractsErrors(t *te
 	}
 	adminTeamRules := map[string]expectedRule{
 		"ListTeams": reqRule(authctx.StaffReadOnly), "GetTeam": reqRule(authctx.StaffReadOnly),
-		"SuspendTeam": reqRule(public.PermStaffWrite), "UnsuspendTeam": reqRule(public.PermStaffWrite),
+		"ListTeamMembers": reqRule(authctx.StaffReadOnly),
+		"SuspendTeam":     reqRule(public.PermStaffWrite), "UnsuspendTeam": reqRule(public.PermStaffWrite),
 	}
 	internalRules := map[string]expectedRule{
 		"ResolveAccess": reqRule(""),

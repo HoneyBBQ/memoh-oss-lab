@@ -671,6 +671,80 @@ func (q *Queries) ListUserMemberships(ctx context.Context, db DBTX, arg ListUser
 	return items, nil
 }
 
+const listUserMembershipsAdminPaginated = `-- name: ListUserMembershipsAdminPaginated :many
+SELECT m.team_id, m.user_id, m.role, m.joined_at, t.id, t.slug, t.display_name, t.status, t.delete_after, t.created_by, t.created_at, t.updated_at,
+       u.email AS user_email, u.display_name AS user_display_name, u.status AS user_status
+FROM iam_team_members AS m
+JOIN iam_teams AS t ON t.id = m.team_id
+JOIN iam_users AS u ON u.id = m.user_id
+WHERE m.user_id = $1
+  AND (COALESCE(cardinality($2::text[]), 0) = 0 OR t.status = ANY($2::text[]))
+  AND (
+    $3::timestamptz IS NULL
+    OR (m.joined_at, m.team_id) > ($3::timestamptz, $4::uuid)
+  )
+ORDER BY m.joined_at ASC, m.team_id ASC
+LIMIT $5
+`
+
+type ListUserMembershipsAdminPaginatedParams struct {
+	UserID       uuid.UUID
+	Statuses     []string
+	CursorTs     *time.Time
+	CursorTeamID *uuid.UUID
+	PageLimit    int32
+}
+
+type ListUserMembershipsAdminPaginatedRow struct {
+	IamTeamMember   IamTeamMember
+	IamTeam         IamTeam
+	UserEmail       string
+	UserDisplayName string
+	UserStatus      string
+}
+
+func (q *Queries) ListUserMembershipsAdminPaginated(ctx context.Context, db DBTX, arg ListUserMembershipsAdminPaginatedParams) ([]ListUserMembershipsAdminPaginatedRow, error) {
+	rows, err := db.Query(ctx, listUserMembershipsAdminPaginated,
+		arg.UserID,
+		arg.Statuses,
+		arg.CursorTs,
+		arg.CursorTeamID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListUserMembershipsAdminPaginatedRow{}
+	for rows.Next() {
+		var i ListUserMembershipsAdminPaginatedRow
+		if err := rows.Scan(
+			&i.IamTeamMember.TeamID,
+			&i.IamTeamMember.UserID,
+			&i.IamTeamMember.Role,
+			&i.IamTeamMember.JoinedAt,
+			&i.IamTeam.ID,
+			&i.IamTeam.Slug,
+			&i.IamTeam.DisplayName,
+			&i.IamTeam.Status,
+			&i.IamTeam.DeleteAfter,
+			&i.IamTeam.CreatedBy,
+			&i.IamTeam.CreatedAt,
+			&i.IamTeam.UpdatedAt,
+			&i.UserEmail,
+			&i.UserDisplayName,
+			&i.UserStatus,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUsersByIDs = `-- name: ListUsersByIDs :many
 SELECT id, email, email_normalized, display_name, status, locale, created_at, updated_at FROM iam_users WHERE id = ANY($1::uuid[])
 `

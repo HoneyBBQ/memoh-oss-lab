@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	defaultAdminListLimit = int32(50)
-	maxAdminListLimit     = int32(200)
+	defaultAdminListLimit = pagination.DefaultLimit
+	maxAdminListLimit     = pagination.MaxLimit
 )
 
 // Deps bundles the dependencies required by the admin service.

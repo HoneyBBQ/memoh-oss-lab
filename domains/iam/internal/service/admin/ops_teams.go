@@ -12,6 +12,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/pagination"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
@@ -36,30 +37,67 @@ func (s *Service) ListTeams(ctx context.Context, in ports.AdminListTeamsInput) (
 	return ports.AdminListTeamsResult{Teams: items, NextCursor: next}, err
 }
 
-// GetTeam inspects a team and its membership list on the isolated staff plane.
-func (s *Service) GetTeam(ctx context.Context, teamID public.TeamID) (public.Team, []public.TeamMember, error) {
+// GetTeam inspects a team on the isolated staff plane.
+func (s *Service) GetTeam(ctx context.Context, teamID public.TeamID) (public.Team, error) {
 	if _, err := authctx.RequireStaff(ctx); err != nil {
-		return public.Team{}, nil, err
+		return public.Team{}, err
 	}
 	if err := s.requireAdminRead(); err != nil {
-		return public.Team{}, nil, err
+		return public.Team{}, err
 	}
-	if s.teams == nil || s.teamMembers == nil {
-		return public.Team{}, nil, shared.NotConfigured("team repository")
+	if s.teams == nil {
+		return public.Team{}, shared.NotConfigured("team repository")
 	}
 	if teamID.IsZero() {
-		return public.Team{}, nil, domain.Invalid("team_id is required")
+		return public.Team{}, domain.Invalid("team_id is required")
 	}
 	telemetry.RecordAdminReadTarget(ctx, shared.AuditTargetUpperTeam, teamID.String(), teamID.UUID().String())
-	team, err := s.teams.GetTeamByIDGlobal(ctx, s.adminReader, teamID)
-	if err != nil {
-		return public.Team{}, nil, err
+	return s.teams.GetTeamByIDGlobal(ctx, s.adminReader, teamID)
+}
+
+// ListTeamMembers returns a filtered, keyset-paginated page of members for a team on the isolated staff plane.
+func (s *Service) ListTeamMembers(ctx context.Context, in ports.AdminListTeamMembersInput) (ports.AdminListTeamMembersResult, error) {
+	if s.teams == nil || s.teamMembers == nil {
+		return ports.AdminListTeamMembersResult{}, shared.NotConfigured("team repository")
 	}
-	members, err := s.teamMembers.ListTeamMembersGlobal(ctx, s.adminReader, teamID)
-	if err != nil {
-		return public.Team{}, nil, err
+	if in.TeamID.IsZero() {
+		return ports.AdminListTeamMembersResult{}, domain.Invalid("team_id is required")
 	}
-	return team, members, nil
+	items, next, err := runAdminTimeUUIDList(ctx, s, adminTimeUUIDListSpec[public.TeamMember, ports.ListTeamMembersFilter]{
+		limit:        in.Limit,
+		cursor:       in.PageToken,
+		targetType:   shared.AuditTargetUpperTeam,
+		targetID:     in.TeamID.String(),
+		targetTeamID: in.TeamID.UUID().String(),
+		buildFilter: func(page adminPageParams) (ports.ListTeamMembersFilter, error) {
+			roles, err := normalizeFilterList(in.Roles, func(r public.Role) (string, error) {
+				v := public.Role(strings.ToUpper(strings.TrimSpace(string(r))))
+				if !v.Valid() {
+					return "", domain.Invalid("invalid role filter")
+				}
+				return string(v), nil
+			})
+			if err != nil {
+				return ports.ListTeamMembersFilter{}, err
+			}
+			return ports.ListTeamMembersFilter{
+				TeamID:       in.TeamID,
+				Roles:        roles,
+				QueryLike:    pagination.EscapeLike(strings.TrimSpace(in.Query)),
+				CursorTs:     page.cursorTs,
+				CursorUserID: page.cursorID,
+				Limit:        page.limit,
+			}, nil
+		},
+		fetch: func(readCtx context.Context, filter ports.ListTeamMembersFilter) ([]public.TeamMember, error) {
+			if _, getErr := s.teams.GetTeamByIDGlobal(readCtx, s.adminReader, in.TeamID); getErr != nil {
+				return nil, getErr
+			}
+			return s.teamMembers.ListTeamMembersPaginatedGlobal(readCtx, s.adminReader, filter)
+		},
+		cursorOf: teamMemberJoinedCursor,
+	})
+	return ports.AdminListTeamMembersResult{Items: items, NextPageToken: next}, err
 }
 
 // SuspendTeam transitions an active team to SUSPENDED using AdminWriter (role_admin_rw).
@@ -156,4 +194,8 @@ func normalizeTeamStatuses(raw []string) ([]string, error) {
 
 func teamUpdatedCursor(t public.Team) (time.Time, uuid.UUID) {
 	return t.UpdatedAt, t.ID.UUID()
+}
+
+func teamMemberJoinedCursor(m public.TeamMember) (time.Time, uuid.UUID) {
+	return m.JoinedAt, m.UserID.UUID()
 }

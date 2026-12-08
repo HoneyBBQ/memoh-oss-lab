@@ -251,6 +251,107 @@ func TestSortCursorRoundTripAndSortMismatch(t *testing.T) {
 	}
 }
 
+func TestTimeKeysCursor(t *testing.T) {
+	t.Parallel()
+
+	ts, keys, err := pagination.DecodeTimeKeys("", 3)
+	if err != nil || ts != nil || keys != nil {
+		t.Fatalf("DecodeTimeKeys(empty) = (%v, %v, %v), want (nil, nil, nil)", ts, keys, err)
+	}
+
+	wantTS := time.Date(2026, 12, 3, 12, 0, 0, 123000, time.UTC)
+	wantKeys := []string{"fp_abc|1", "ADMIN", ""}
+	tok := pagination.EncodeTimeKeys(wantTS, wantKeys...)
+	gotTS, gotKeys, err := pagination.DecodeTimeKeys(tok, 3)
+	if err != nil {
+		t.Fatalf("DecodeTimeKeys failed: %v", err)
+	}
+	if gotTS == nil || !gotTS.Equal(wantTS) || !slices.Equal(gotKeys, wantKeys) {
+		t.Fatalf("DecodeTimeKeys = (%v, %v), want (%v, %v)", gotTS, gotKeys, wantTS, wantKeys)
+	}
+
+	// Wrong arity, wrong kind, whitespace, and malformed tokens must fail.
+	_, _, err = pagination.DecodeTimeKeys(tok, 2)
+	assertInvalidPageToken(t, err)
+	_, _, err = pagination.DecodeTimeKeys(tok, 0)
+	assertInvalidPageToken(t, err)
+	for _, bad := range []string{" ", "not-b64", pagination.EncodeTimeKey(wantTS, "k")} {
+		_, _, decErr := pagination.DecodeTimeKeys(bad, 3)
+		assertInvalidPageToken(t, decErr)
+	}
+}
+
+func TestKeyCursor(t *testing.T) {
+	t.Parallel()
+
+	key, err := pagination.DecodeKey("")
+	if err != nil || key != "" {
+		t.Fatalf("DecodeKey(empty) = (%q, %v), want (\"\", nil)", key, err)
+	}
+
+	tok := pagination.EncodeKey("feature.alpha.enabled")
+	got, err := pagination.DecodeKey(tok)
+	if err != nil || got != "feature.alpha.enabled" {
+		t.Fatalf("DecodeKey = (%q, %v), want (%q, nil)", got, err, "feature.alpha.enabled")
+	}
+
+	for _, bad := range []string{" ", "not-b64", pagination.EncodeKey(""), pagination.EncodeInt(1)} {
+		_, decErr := pagination.DecodeKey(bad)
+		assertInvalidPageToken(t, decErr)
+	}
+}
+
+func TestIntCursor(t *testing.T) {
+	t.Parallel()
+
+	v, ok, err := pagination.DecodeInt("")
+	if err != nil || ok || v != 0 {
+		t.Fatalf("DecodeInt(empty) = (%d, %v, %v), want (0, false, nil)", v, ok, err)
+	}
+
+	for _, want := range []int64{0, 1, 42, -5} {
+		tok := pagination.EncodeInt(want)
+		got, hasCursor, decErr := pagination.DecodeInt(tok)
+		if decErr != nil || !hasCursor || got != want {
+			t.Fatalf("DecodeInt(%d) = (%d, %v, %v), want (%d, true, nil)", want, got, hasCursor, decErr, want)
+		}
+	}
+
+	missingVal := base64.RawURLEncoding.EncodeToString([]byte(`{"v":1,"k":"i"}`))
+	for _, bad := range []string{" ", "not-b64", missingVal, pagination.EncodeKey("42")} {
+		_, _, decErr := pagination.DecodeInt(bad)
+		assertInvalidPageToken(t, decErr)
+	}
+}
+
+func TestBoolTimeUUIDCursor(t *testing.T) {
+	t.Parallel()
+
+	f, ts, id, err := pagination.DecodeBoolTimeUUID("")
+	if err != nil || f != nil || ts != nil || id != nil {
+		t.Fatalf("DecodeBoolTimeUUID(empty) = (%v, %v, %v, %v), want all nil", f, ts, id, err)
+	}
+
+	wantTS := time.Date(2026, 12, 3, 12, 0, 0, 456000, time.UTC)
+	wantID := uuid.NewV7()
+	for _, wantFlag := range []bool{true, false} {
+		tok := pagination.EncodeBoolTimeUUID(wantFlag, wantTS, wantID)
+		gotFlag, gotTS, gotID, decErr := pagination.DecodeBoolTimeUUID(tok)
+		if decErr != nil {
+			t.Fatalf("DecodeBoolTimeUUID(%v) failed: %v", wantFlag, decErr)
+		}
+		if gotFlag == nil || *gotFlag != wantFlag || gotTS == nil || !gotTS.Equal(wantTS) || gotID == nil || *gotID != wantID {
+			t.Fatalf("DecodeBoolTimeUUID = (%v, %v, %v), want (%v, %v, %v)", gotFlag, gotTS, gotID, wantFlag, wantTS, wantID)
+		}
+	}
+
+	missingFlag := base64.RawURLEncoding.EncodeToString([]byte(`{"v":1,"k":"btu","t":"2026-12-03T12:00:00Z","i":"` + wantID.String() + `"}`))
+	for _, bad := range []string{" ", "not-b64", missingFlag, pagination.EncodeTimeUUID(wantTS, wantID)} {
+		_, _, _, decErr := pagination.DecodeBoolTimeUUID(bad)
+		assertInvalidPageToken(t, decErr)
+	}
+}
+
 func TestTrimPage(t *testing.T) {
 	t.Parallel()
 

@@ -7,7 +7,7 @@ import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 import { file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
 import { file_memoh_common_v1_options } from "../../../common/v1/options_pb.js";
-import type { User } from "../../v1/types_pb.js";
+import type { TeamMembership, User } from "../../v1/types_pb.js";
 import { file_memoh_iam_v1_types } from "../../v1/types_pb.js";
 import type { Message } from "@bufbuild/protobuf";
 
@@ -15,7 +15,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file memoh/iam/admin/v1/account.proto.
  */
 export const file_memoh_iam_admin_v1_account: GenFile = /*@__PURE__*/
-  fileDesc("CiBtZW1vaC9pYW0vYWRtaW4vdjEvYWNjb3VudC5wcm90bxISbWVtb2guaWFtLmFkbWluLnYxIrgBChBMaXN0VXNlcnNSZXF1ZXN0Eg0KBXF1ZXJ5GAEgASgJEhAKCHN0YXR1c2VzGAIgAygJEjAKDGNyZWF0ZWRfZnJvbRgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLgoKY3JlYXRlZF90bxgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASDQoFbGltaXQYBSABKAUSEgoKcGFnZV90b2tlbhgGIAEoCSJPChFMaXN0VXNlcnNSZXNwb25zZRIhCgVpdGVtcxgBIAMoCzISLm1lbW9oLmlhbS52MS5Vc2VyEhcKD25leHRfcGFnZV90b2tlbhgCIAEoCSIwCg5HZXRVc2VyUmVxdWVzdBIPCgd1c2VyX2lkGAEgASgJEg0KBWVtYWlsGAIgASgJIjMKD0dldFVzZXJSZXNwb25zZRIgCgR1c2VyGAEgASgLMhIubWVtb2guaWFtLnYxLlVzZXIiNQoSU3VzcGVuZFVzZXJSZXF1ZXN0Eg8KB3VzZXJfaWQYASABKAkSDgoGcmVhc29uGAIgASgJIlEKE1N1c3BlbmRVc2VyUmVzcG9uc2USIAoEdXNlchgBIAEoCzISLm1lbW9oLmlhbS52MS5Vc2VyEhgKEHJldm9rZWRfc2Vzc2lvbnMYAiABKAUiNwoUVW5zdXNwZW5kVXNlclJlcXVlc3QSDwoHdXNlcl9pZBgBIAEoCRIOCgZyZWFzb24YAiABKAkiOQoVVW5zdXNwZW5kVXNlclJlc3BvbnNlEiAKBHVzZXIYASABKAsyEi5tZW1vaC5pYW0udjEuVXNlciI8ChlSZXZva2VVc2VyU2Vzc2lvbnNSZXF1ZXN0Eg8KB3VzZXJfaWQYASABKAkSDgoGcmVhc29uGAIgASgJIjYKGlJldm9rZVVzZXJTZXNzaW9uc1Jlc3BvbnNlEhgKEHJldm9rZWRfc2Vzc2lvbnMYASABKAUy+wQKDkFjY291bnRTZXJ2aWNlEm8KCUxpc3RVc2VycxIkLm1lbW9oLmlhbS5hZG1pbi52MS5MaXN0VXNlcnNSZXF1ZXN0GiUubWVtb2guaWFtLmFkbWluLnYxLkxpc3RVc2Vyc1Jlc3BvbnNlIhWQAgGKtRgOCAIiCnN0YWZmOnJlYWQSaQoHR2V0VXNlchIiLm1lbW9oLmlhbS5hZG1pbi52MS5HZXRVc2VyUmVxdWVzdBojLm1lbW9oLmlhbS5hZG1pbi52MS5HZXRVc2VyUmVzcG9uc2UiFZACAYq1GA4IAiIKc3RhZmY6cmVhZBJ3CgtTdXNwZW5kVXNlchImLm1lbW9oLmlhbS5hZG1pbi52MS5TdXNwZW5kVXNlclJlcXVlc3QaJy5tZW1vaC5pYW0uYWRtaW4udjEuU3VzcGVuZFVzZXJSZXNwb25zZSIXirUYEwgCIg9zdGFmZjppYW06d3JpdGUSfQoNVW5zdXNwZW5kVXNlchIoLm1lbW9oLmlhbS5hZG1pbi52MS5VbnN1c3BlbmRVc2VyUmVxdWVzdBopLm1lbW9oLmlhbS5hZG1pbi52MS5VbnN1c3BlbmRVc2VyUmVzcG9uc2UiF4q1GBMIAiIPc3RhZmY6aWFtOndyaXRlEowBChJSZXZva2VVc2VyU2Vzc2lvbnMSLS5tZW1vaC5pYW0uYWRtaW4udjEuUmV2b2tlVXNlclNlc3Npb25zUmVxdWVzdBouLm1lbW9oLmlhbS5hZG1pbi52MS5SZXZva2VVc2VyU2Vzc2lvbnNSZXNwb25zZSIXirUYEwgCIg9zdGFmZjppYW06d3JpdGUaBoq1GAIIAkJHWkVnaXRodWIuY29tL2ZlbGluaWNzL21lbW9oL3YyL2FwaS9nZW4vZ28vbWVtb2gvaWFtL2FkbWluL3YxO2lhbWFkbWludjFiBnByb3RvMw", [file_google_protobuf_timestamp, file_memoh_common_v1_options, file_memoh_iam_v1_types]);
+  fileDesc("CiBtZW1vaC9pYW0vYWRtaW4vdjEvYWNjb3VudC5wcm90bxISbWVtb2guaWFtLmFkbWluLnYxIrgBChBMaXN0VXNlcnNSZXF1ZXN0Eg0KBXF1ZXJ5GAEgASgJEhAKCHN0YXR1c2VzGAIgAygJEjAKDGNyZWF0ZWRfZnJvbRgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLgoKY3JlYXRlZF90bxgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASDQoFbGltaXQYBSABKAUSEgoKcGFnZV90b2tlbhgGIAEoCSJPChFMaXN0VXNlcnNSZXNwb25zZRIhCgVpdGVtcxgBIAMoCzISLm1lbW9oLmlhbS52MS5Vc2VyEhcKD25leHRfcGFnZV90b2tlbhgCIAEoCSIwCg5HZXRVc2VyUmVxdWVzdBIPCgd1c2VyX2lkGAEgASgJEg0KBWVtYWlsGAIgASgJIjMKD0dldFVzZXJSZXNwb25zZRIgCgR1c2VyGAEgASgLMhIubWVtb2guaWFtLnYxLlVzZXIiXAoUTGlzdFVzZXJUZWFtc1JlcXVlc3QSDwoHdXNlcl9pZBgBIAEoCRIQCghzdGF0dXNlcxgCIAMoCRINCgVsaW1pdBgDIAEoBRISCgpwYWdlX3Rva2VuGAQgASgJIl0KFUxpc3RVc2VyVGVhbXNSZXNwb25zZRIrCgVpdGVtcxgBIAMoCzIcLm1lbW9oLmlhbS52MS5UZWFtTWVtYmVyc2hpcBIXCg9uZXh0X3BhZ2VfdG9rZW4YAiABKAkiNQoSU3VzcGVuZFVzZXJSZXF1ZXN0Eg8KB3VzZXJfaWQYASABKAkSDgoGcmVhc29uGAIgASgJIlEKE1N1c3BlbmRVc2VyUmVzcG9uc2USIAoEdXNlchgBIAEoCzISLm1lbW9oLmlhbS52MS5Vc2VyEhgKEHJldm9rZWRfc2Vzc2lvbnMYAiABKAUiNwoUVW5zdXNwZW5kVXNlclJlcXVlc3QSDwoHdXNlcl9pZBgBIAEoCRIOCgZyZWFzb24YAiABKAkiOQoVVW5zdXNwZW5kVXNlclJlc3BvbnNlEiAKBHVzZXIYASABKAsyEi5tZW1vaC5pYW0udjEuVXNlciI8ChlSZXZva2VVc2VyU2Vzc2lvbnNSZXF1ZXN0Eg8KB3VzZXJfaWQYASABKAkSDgoGcmVhc29uGAIgASgJIjYKGlJldm9rZVVzZXJTZXNzaW9uc1Jlc3BvbnNlEhgKEHJldm9rZWRfc2Vzc2lvbnMYASABKAUy+AUKDkFjY291bnRTZXJ2aWNlEm8KCUxpc3RVc2VycxIkLm1lbW9oLmlhbS5hZG1pbi52MS5MaXN0VXNlcnNSZXF1ZXN0GiUubWVtb2guaWFtLmFkbWluLnYxLkxpc3RVc2Vyc1Jlc3BvbnNlIhWQAgGKtRgOCAIiCnN0YWZmOnJlYWQSaQoHR2V0VXNlchIiLm1lbW9oLmlhbS5hZG1pbi52MS5HZXRVc2VyUmVxdWVzdBojLm1lbW9oLmlhbS5hZG1pbi52MS5HZXRVc2VyUmVzcG9uc2UiFZACAYq1GA4IAiIKc3RhZmY6cmVhZBJ7Cg1MaXN0VXNlclRlYW1zEigubWVtb2guaWFtLmFkbWluLnYxLkxpc3RVc2VyVGVhbXNSZXF1ZXN0GikubWVtb2guaWFtLmFkbWluLnYxLkxpc3RVc2VyVGVhbXNSZXNwb25zZSIVkAIBirUYDggCIgpzdGFmZjpyZWFkEncKC1N1c3BlbmRVc2VyEiYubWVtb2guaWFtLmFkbWluLnYxLlN1c3BlbmRVc2VyUmVxdWVzdBonLm1lbW9oLmlhbS5hZG1pbi52MS5TdXNwZW5kVXNlclJlc3BvbnNlIheKtRgTCAIiD3N0YWZmOmlhbTp3cml0ZRJ9Cg1VbnN1c3BlbmRVc2VyEigubWVtb2guaWFtLmFkbWluLnYxLlVuc3VzcGVuZFVzZXJSZXF1ZXN0GikubWVtb2guaWFtLmFkbWluLnYxLlVuc3VzcGVuZFVzZXJSZXNwb25zZSIXirUYEwgCIg9zdGFmZjppYW06d3JpdGUSjAEKElJldm9rZVVzZXJTZXNzaW9ucxItLm1lbW9oLmlhbS5hZG1pbi52MS5SZXZva2VVc2VyU2Vzc2lvbnNSZXF1ZXN0Gi4ubWVtb2guaWFtLmFkbWluLnYxLlJldm9rZVVzZXJTZXNzaW9uc1Jlc3BvbnNlIheKtRgTCAIiD3N0YWZmOmlhbTp3cml0ZRoGirUYAggCQkdaRWdpdGh1Yi5jb20vZmVsaW5pY3MvbWVtb2gvdjIvYXBpL2dlbi9nby9tZW1vaC9pYW0vYWRtaW4vdjE7aWFtYWRtaW52MWIGcHJvdG8z", [file_google_protobuf_timestamp, file_memoh_common_v1_options, file_memoh_iam_v1_types]);
 
 /**
  * @generated from message memoh.iam.admin.v1.ListUsersRequest
@@ -121,6 +121,60 @@ export const GetUserResponseSchema: GenMessage<GetUserResponse> = /*@__PURE__*/
   messageDesc(file_memoh_iam_admin_v1_account, 3);
 
 /**
+ * @generated from message memoh.iam.admin.v1.ListUserTeamsRequest
+ */
+export type ListUserTeamsRequest = Message<"memoh.iam.admin.v1.ListUserTeamsRequest"> & {
+  /**
+   * @generated from field: string user_id = 1;
+   */
+  userId: string;
+
+  /**
+   * @generated from field: repeated string statuses = 2;
+   */
+  statuses: string[];
+
+  /**
+   * @generated from field: int32 limit = 3;
+   */
+  limit: number;
+
+  /**
+   * @generated from field: string page_token = 4;
+   */
+  pageToken: string;
+};
+
+/**
+ * Describes the message memoh.iam.admin.v1.ListUserTeamsRequest.
+ * Use `create(ListUserTeamsRequestSchema)` to create a new message.
+ */
+export const ListUserTeamsRequestSchema: GenMessage<ListUserTeamsRequest> = /*@__PURE__*/
+  messageDesc(file_memoh_iam_admin_v1_account, 4);
+
+/**
+ * @generated from message memoh.iam.admin.v1.ListUserTeamsResponse
+ */
+export type ListUserTeamsResponse = Message<"memoh.iam.admin.v1.ListUserTeamsResponse"> & {
+  /**
+   * @generated from field: repeated memoh.iam.v1.TeamMembership items = 1;
+   */
+  items: TeamMembership[];
+
+  /**
+   * @generated from field: string next_page_token = 2;
+   */
+  nextPageToken: string;
+};
+
+/**
+ * Describes the message memoh.iam.admin.v1.ListUserTeamsResponse.
+ * Use `create(ListUserTeamsResponseSchema)` to create a new message.
+ */
+export const ListUserTeamsResponseSchema: GenMessage<ListUserTeamsResponse> = /*@__PURE__*/
+  messageDesc(file_memoh_iam_admin_v1_account, 5);
+
+/**
  * @generated from message memoh.iam.admin.v1.SuspendUserRequest
  */
 export type SuspendUserRequest = Message<"memoh.iam.admin.v1.SuspendUserRequest"> & {
@@ -140,7 +194,7 @@ export type SuspendUserRequest = Message<"memoh.iam.admin.v1.SuspendUserRequest"
  * Use `create(SuspendUserRequestSchema)` to create a new message.
  */
 export const SuspendUserRequestSchema: GenMessage<SuspendUserRequest> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_admin_v1_account, 4);
+  messageDesc(file_memoh_iam_admin_v1_account, 6);
 
 /**
  * @generated from message memoh.iam.admin.v1.SuspendUserResponse
@@ -162,7 +216,7 @@ export type SuspendUserResponse = Message<"memoh.iam.admin.v1.SuspendUserRespons
  * Use `create(SuspendUserResponseSchema)` to create a new message.
  */
 export const SuspendUserResponseSchema: GenMessage<SuspendUserResponse> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_admin_v1_account, 5);
+  messageDesc(file_memoh_iam_admin_v1_account, 7);
 
 /**
  * @generated from message memoh.iam.admin.v1.UnsuspendUserRequest
@@ -184,7 +238,7 @@ export type UnsuspendUserRequest = Message<"memoh.iam.admin.v1.UnsuspendUserRequ
  * Use `create(UnsuspendUserRequestSchema)` to create a new message.
  */
 export const UnsuspendUserRequestSchema: GenMessage<UnsuspendUserRequest> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_admin_v1_account, 6);
+  messageDesc(file_memoh_iam_admin_v1_account, 8);
 
 /**
  * @generated from message memoh.iam.admin.v1.UnsuspendUserResponse
@@ -201,7 +255,7 @@ export type UnsuspendUserResponse = Message<"memoh.iam.admin.v1.UnsuspendUserRes
  * Use `create(UnsuspendUserResponseSchema)` to create a new message.
  */
 export const UnsuspendUserResponseSchema: GenMessage<UnsuspendUserResponse> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_admin_v1_account, 7);
+  messageDesc(file_memoh_iam_admin_v1_account, 9);
 
 /**
  * @generated from message memoh.iam.admin.v1.RevokeUserSessionsRequest
@@ -223,7 +277,7 @@ export type RevokeUserSessionsRequest = Message<"memoh.iam.admin.v1.RevokeUserSe
  * Use `create(RevokeUserSessionsRequestSchema)` to create a new message.
  */
 export const RevokeUserSessionsRequestSchema: GenMessage<RevokeUserSessionsRequest> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_admin_v1_account, 8);
+  messageDesc(file_memoh_iam_admin_v1_account, 10);
 
 /**
  * @generated from message memoh.iam.admin.v1.RevokeUserSessionsResponse
@@ -240,7 +294,7 @@ export type RevokeUserSessionsResponse = Message<"memoh.iam.admin.v1.RevokeUserS
  * Use `create(RevokeUserSessionsResponseSchema)` to create a new message.
  */
 export const RevokeUserSessionsResponseSchema: GenMessage<RevokeUserSessionsResponse> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_admin_v1_account, 9);
+  messageDesc(file_memoh_iam_admin_v1_account, 11);
 
 /**
  * AccountService exposes staff-plane customer account inspection, suspension, and session revocation RPCs.
@@ -267,6 +321,16 @@ export const AccountService: GenService<{
     methodKind: "unary";
     input: typeof GetUserRequestSchema;
     output: typeof GetUserResponseSchema;
+  },
+  /**
+   * ListUserTeams lists keyset-paginated team memberships for a customer user on the isolated staff plane.
+   *
+   * @generated from rpc memoh.iam.admin.v1.AccountService.ListUserTeams
+   */
+  listUserTeams: {
+    methodKind: "unary";
+    input: typeof ListUserTeamsRequestSchema;
+    output: typeof ListUserTeamsResponseSchema;
   },
   /**
    * SuspendUser suspends a customer account and revokes all active customer sessions.

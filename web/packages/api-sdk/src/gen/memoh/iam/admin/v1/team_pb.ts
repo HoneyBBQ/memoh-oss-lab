@@ -15,7 +15,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file memoh/iam/admin/v1/team.proto.
  */
 export const file_memoh_iam_admin_v1_team: GenFile = /*@__PURE__*/
-  fileDesc("Ch1tZW1vaC9pYW0vYWRtaW4vdjEvdGVhbS5wcm90bxISbWVtb2guaWFtLmFkbWluLnYxIrgBChBMaXN0VGVhbXNSZXF1ZXN0Eg0KBXF1ZXJ5GAEgASgJEhAKCHN0YXR1c2VzGAIgAygJEjAKDGNyZWF0ZWRfZnJvbRgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLgoKY3JlYXRlZF90bxgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASDQoFbGltaXQYBSABKAUSEgoKcGFnZV90b2tlbhgGIAEoCSJPChFMaXN0VGVhbXNSZXNwb25zZRIhCgVpdGVtcxgBIAMoCzISLm1lbW9oLmlhbS52MS5UZWFtEhcKD25leHRfcGFnZV90b2tlbhgCIAEoCSIhCg5HZXRUZWFtUmVxdWVzdBIPCgd0ZWFtX2lkGAEgASgJIl4KD0dldFRlYW1SZXNwb25zZRIgCgR0ZWFtGAEgASgLMhIubWVtb2guaWFtLnYxLlRlYW0SKQoHbWVtYmVycxgCIAMoCzIYLm1lbW9oLmlhbS52MS5UZWFtTWVtYmVyIjUKElN1c3BlbmRUZWFtUmVxdWVzdBIPCgd0ZWFtX2lkGAEgASgJEg4KBnJlYXNvbhgCIAEoCSI3ChNTdXNwZW5kVGVhbVJlc3BvbnNlEiAKBHRlYW0YASABKAsyEi5tZW1vaC5pYW0udjEuVGVhbSI3ChRVbnN1c3BlbmRUZWFtUmVxdWVzdBIPCgd0ZWFtX2lkGAEgASgJEg4KBnJlYXNvbhgCIAEoCSI5ChVVbnN1c3BlbmRUZWFtUmVzcG9uc2USIAoEdGVhbRgBIAEoCzISLm1lbW9oLmlhbS52MS5UZWFtMukDCgtUZWFtU2VydmljZRJvCglMaXN0VGVhbXMSJC5tZW1vaC5pYW0uYWRtaW4udjEuTGlzdFRlYW1zUmVxdWVzdBolLm1lbW9oLmlhbS5hZG1pbi52MS5MaXN0VGVhbXNSZXNwb25zZSIVkAIBirUYDggCIgpzdGFmZjpyZWFkEmkKB0dldFRlYW0SIi5tZW1vaC5pYW0uYWRtaW4udjEuR2V0VGVhbVJlcXVlc3QaIy5tZW1vaC5pYW0uYWRtaW4udjEuR2V0VGVhbVJlc3BvbnNlIhWQAgGKtRgOCAIiCnN0YWZmOnJlYWQSdwoLU3VzcGVuZFRlYW0SJi5tZW1vaC5pYW0uYWRtaW4udjEuU3VzcGVuZFRlYW1SZXF1ZXN0GicubWVtb2guaWFtLmFkbWluLnYxLlN1c3BlbmRUZWFtUmVzcG9uc2UiF4q1GBMIAiIPc3RhZmY6aWFtOndyaXRlEn0KDVVuc3VzcGVuZFRlYW0SKC5tZW1vaC5pYW0uYWRtaW4udjEuVW5zdXNwZW5kVGVhbVJlcXVlc3QaKS5tZW1vaC5pYW0uYWRtaW4udjEuVW5zdXNwZW5kVGVhbVJlc3BvbnNlIheKtRgTCAIiD3N0YWZmOmlhbTp3cml0ZRoGirUYAggCQkdaRWdpdGh1Yi5jb20vZmVsaW5pY3MvbWVtb2gvdjIvYXBpL2dlbi9nby9tZW1vaC9pYW0vYWRtaW4vdjE7aWFtYWRtaW52MWIGcHJvdG8z", [file_google_protobuf_timestamp, file_memoh_common_v1_options, file_memoh_iam_v1_types]);
+  fileDesc("Ch1tZW1vaC9pYW0vYWRtaW4vdjEvdGVhbS5wcm90bxISbWVtb2guaWFtLmFkbWluLnYxIrgBChBMaXN0VGVhbXNSZXF1ZXN0Eg0KBXF1ZXJ5GAEgASgJEhAKCHN0YXR1c2VzGAIgAygJEjAKDGNyZWF0ZWRfZnJvbRgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLgoKY3JlYXRlZF90bxgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASDQoFbGltaXQYBSABKAUSEgoKcGFnZV90b2tlbhgGIAEoCSJPChFMaXN0VGVhbXNSZXNwb25zZRIhCgVpdGVtcxgBIAMoCzISLm1lbW9oLmlhbS52MS5UZWFtEhcKD25leHRfcGFnZV90b2tlbhgCIAEoCSIhCg5HZXRUZWFtUmVxdWVzdBIPCgd0ZWFtX2lkGAEgASgJIjMKD0dldFRlYW1SZXNwb25zZRIgCgR0ZWFtGAEgASgLMhIubWVtb2guaWFtLnYxLlRlYW0iagoWTGlzdFRlYW1NZW1iZXJzUmVxdWVzdBIPCgd0ZWFtX2lkGAEgASgJEg0KBXJvbGVzGAIgAygJEg0KBXF1ZXJ5GAMgASgJEg0KBWxpbWl0GAQgASgFEhIKCnBhZ2VfdG9rZW4YBSABKAkiWwoXTGlzdFRlYW1NZW1iZXJzUmVzcG9uc2USJwoFaXRlbXMYASADKAsyGC5tZW1vaC5pYW0udjEuVGVhbU1lbWJlchIXCg9uZXh0X3BhZ2VfdG9rZW4YAiABKAkiNQoSU3VzcGVuZFRlYW1SZXF1ZXN0Eg8KB3RlYW1faWQYASABKAkSDgoGcmVhc29uGAIgASgJIjcKE1N1c3BlbmRUZWFtUmVzcG9uc2USIAoEdGVhbRgBIAEoCzISLm1lbW9oLmlhbS52MS5UZWFtIjcKFFVuc3VzcGVuZFRlYW1SZXF1ZXN0Eg8KB3RlYW1faWQYASABKAkSDgoGcmVhc29uGAIgASgJIjkKFVVuc3VzcGVuZFRlYW1SZXNwb25zZRIgCgR0ZWFtGAEgASgLMhIubWVtb2guaWFtLnYxLlRlYW0y7QQKC1RlYW1TZXJ2aWNlEm8KCUxpc3RUZWFtcxIkLm1lbW9oLmlhbS5hZG1pbi52MS5MaXN0VGVhbXNSZXF1ZXN0GiUubWVtb2guaWFtLmFkbWluLnYxLkxpc3RUZWFtc1Jlc3BvbnNlIhWQAgGKtRgOCAIiCnN0YWZmOnJlYWQSaQoHR2V0VGVhbRIiLm1lbW9oLmlhbS5hZG1pbi52MS5HZXRUZWFtUmVxdWVzdBojLm1lbW9oLmlhbS5hZG1pbi52MS5HZXRUZWFtUmVzcG9uc2UiFZACAYq1GA4IAiIKc3RhZmY6cmVhZBKBAQoPTGlzdFRlYW1NZW1iZXJzEioubWVtb2guaWFtLmFkbWluLnYxLkxpc3RUZWFtTWVtYmVyc1JlcXVlc3QaKy5tZW1vaC5pYW0uYWRtaW4udjEuTGlzdFRlYW1NZW1iZXJzUmVzcG9uc2UiFZACAYq1GA4IAiIKc3RhZmY6cmVhZBJ3CgtTdXNwZW5kVGVhbRImLm1lbW9oLmlhbS5hZG1pbi52MS5TdXNwZW5kVGVhbVJlcXVlc3QaJy5tZW1vaC5pYW0uYWRtaW4udjEuU3VzcGVuZFRlYW1SZXNwb25zZSIXirUYEwgCIg9zdGFmZjppYW06d3JpdGUSfQoNVW5zdXNwZW5kVGVhbRIoLm1lbW9oLmlhbS5hZG1pbi52MS5VbnN1c3BlbmRUZWFtUmVxdWVzdBopLm1lbW9oLmlhbS5hZG1pbi52MS5VbnN1c3BlbmRUZWFtUmVzcG9uc2UiF4q1GBMIAiIPc3RhZmY6aWFtOndyaXRlGgaKtRgCCAJCR1pFZ2l0aHViLmNvbS9mZWxpbmljcy9tZW1vaC92Mi9hcGkvZ2VuL2dvL21lbW9oL2lhbS9hZG1pbi92MTtpYW1hZG1pbnYxYgZwcm90bzM", [file_google_protobuf_timestamp, file_memoh_common_v1_options, file_memoh_iam_v1_types]);
 
 /**
  * @generated from message memoh.iam.admin.v1.ListTeamsRequest
@@ -106,11 +106,6 @@ export type GetTeamResponse = Message<"memoh.iam.admin.v1.GetTeamResponse"> & {
    * @generated from field: memoh.iam.v1.Team team = 1;
    */
   team?: Team | undefined;
-
-  /**
-   * @generated from field: repeated memoh.iam.v1.TeamMember members = 2;
-   */
-  members: TeamMember[];
 };
 
 /**
@@ -119,6 +114,65 @@ export type GetTeamResponse = Message<"memoh.iam.admin.v1.GetTeamResponse"> & {
  */
 export const GetTeamResponseSchema: GenMessage<GetTeamResponse> = /*@__PURE__*/
   messageDesc(file_memoh_iam_admin_v1_team, 3);
+
+/**
+ * @generated from message memoh.iam.admin.v1.ListTeamMembersRequest
+ */
+export type ListTeamMembersRequest = Message<"memoh.iam.admin.v1.ListTeamMembersRequest"> & {
+  /**
+   * @generated from field: string team_id = 1;
+   */
+  teamId: string;
+
+  /**
+   * @generated from field: repeated string roles = 2;
+   */
+  roles: string[];
+
+  /**
+   * @generated from field: string query = 3;
+   */
+  query: string;
+
+  /**
+   * @generated from field: int32 limit = 4;
+   */
+  limit: number;
+
+  /**
+   * @generated from field: string page_token = 5;
+   */
+  pageToken: string;
+};
+
+/**
+ * Describes the message memoh.iam.admin.v1.ListTeamMembersRequest.
+ * Use `create(ListTeamMembersRequestSchema)` to create a new message.
+ */
+export const ListTeamMembersRequestSchema: GenMessage<ListTeamMembersRequest> = /*@__PURE__*/
+  messageDesc(file_memoh_iam_admin_v1_team, 4);
+
+/**
+ * @generated from message memoh.iam.admin.v1.ListTeamMembersResponse
+ */
+export type ListTeamMembersResponse = Message<"memoh.iam.admin.v1.ListTeamMembersResponse"> & {
+  /**
+   * @generated from field: repeated memoh.iam.v1.TeamMember items = 1;
+   */
+  items: TeamMember[];
+
+  /**
+   * @generated from field: string next_page_token = 2;
+   */
+  nextPageToken: string;
+};
+
+/**
+ * Describes the message memoh.iam.admin.v1.ListTeamMembersResponse.
+ * Use `create(ListTeamMembersResponseSchema)` to create a new message.
+ */
+export const ListTeamMembersResponseSchema: GenMessage<ListTeamMembersResponse> = /*@__PURE__*/
+  messageDesc(file_memoh_iam_admin_v1_team, 5);
 
 /**
  * @generated from message memoh.iam.admin.v1.SuspendTeamRequest
@@ -140,7 +194,7 @@ export type SuspendTeamRequest = Message<"memoh.iam.admin.v1.SuspendTeamRequest"
  * Use `create(SuspendTeamRequestSchema)` to create a new message.
  */
 export const SuspendTeamRequestSchema: GenMessage<SuspendTeamRequest> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_admin_v1_team, 4);
+  messageDesc(file_memoh_iam_admin_v1_team, 6);
 
 /**
  * @generated from message memoh.iam.admin.v1.SuspendTeamResponse
@@ -157,7 +211,7 @@ export type SuspendTeamResponse = Message<"memoh.iam.admin.v1.SuspendTeamRespons
  * Use `create(SuspendTeamResponseSchema)` to create a new message.
  */
 export const SuspendTeamResponseSchema: GenMessage<SuspendTeamResponse> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_admin_v1_team, 5);
+  messageDesc(file_memoh_iam_admin_v1_team, 7);
 
 /**
  * @generated from message memoh.iam.admin.v1.UnsuspendTeamRequest
@@ -179,7 +233,7 @@ export type UnsuspendTeamRequest = Message<"memoh.iam.admin.v1.UnsuspendTeamRequ
  * Use `create(UnsuspendTeamRequestSchema)` to create a new message.
  */
 export const UnsuspendTeamRequestSchema: GenMessage<UnsuspendTeamRequest> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_admin_v1_team, 6);
+  messageDesc(file_memoh_iam_admin_v1_team, 8);
 
 /**
  * @generated from message memoh.iam.admin.v1.UnsuspendTeamResponse
@@ -196,7 +250,7 @@ export type UnsuspendTeamResponse = Message<"memoh.iam.admin.v1.UnsuspendTeamRes
  * Use `create(UnsuspendTeamResponseSchema)` to create a new message.
  */
 export const UnsuspendTeamResponseSchema: GenMessage<UnsuspendTeamResponse> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_admin_v1_team, 7);
+  messageDesc(file_memoh_iam_admin_v1_team, 9);
 
 /**
  * TeamService exposes staff-plane team directory inspection and suspension lifecycle RPCs.
@@ -215,7 +269,7 @@ export const TeamService: GenService<{
     output: typeof ListTeamsResponseSchema;
   },
   /**
-   * GetTeam inspects a team and its members on the isolated staff plane.
+   * GetTeam inspects a team on the isolated staff plane.
    *
    * @generated from rpc memoh.iam.admin.v1.TeamService.GetTeam
    */
@@ -223,6 +277,16 @@ export const TeamService: GenService<{
     methodKind: "unary";
     input: typeof GetTeamRequestSchema;
     output: typeof GetTeamResponseSchema;
+  },
+  /**
+   * ListTeamMembers lists filtered, keyset-paginated members of a team on the isolated staff plane.
+   *
+   * @generated from rpc memoh.iam.admin.v1.TeamService.ListTeamMembers
+   */
+  listTeamMembers: {
+    methodKind: "unary";
+    input: typeof ListTeamMembersRequestSchema;
+    output: typeof ListTeamMembersResponseSchema;
   },
   /**
    * SuspendTeam suspends an active team and evicts active team API keys.

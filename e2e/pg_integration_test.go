@@ -895,8 +895,12 @@ func assertStaffOpsLifelineAndInternalAccess(
 
 	// Verify staff IAM & Notifications admin endpoints and SUSPENDED team lifeline.
 	getTeamResp, err := adminIAMClient.GetTeam(ctx, harness.StaffRequest(staffToken, &iamadminv1.GetTeamRequest{TeamId: teamB.Team.ID.String()}))
-	if err != nil || getTeamResp.Msg.GetTeam().GetId() != teamB.Team.ID.String() || len(getTeamResp.Msg.GetMembers()) != 1 {
+	if err != nil || getTeamResp.Msg.GetTeam().GetId() != teamB.Team.ID.String() {
 		t.Fatalf("TeamService.GetTeam failed: resp=%+v err=%v", getTeamResp, err)
+	}
+	listMembersResp, err := adminIAMClient.ListTeamMembers(ctx, harness.StaffRequest(staffToken, &iamadminv1.ListTeamMembersRequest{TeamId: teamB.Team.ID.String(), Limit: 10}))
+	if err != nil || len(listMembersResp.Msg.GetItems()) != 1 {
+		t.Fatalf("TeamService.ListTeamMembers failed: resp=%+v err=%v", listMembersResp, err)
 	}
 
 	suspTeamResp, err := adminIAMClient.SuspendTeam(ctx, harness.StaffRequest(staffToken, &iamadminv1.SuspendTeamRequest{TeamId: teamB.Team.ID.String(), Reason: "chargeback hold"}))

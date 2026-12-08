@@ -3,6 +3,8 @@ package iamtest
 import (
 	"bytes"
 	"context"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 	"uuid"
@@ -250,7 +252,7 @@ func (r *SecurityEventRepo) ListAuthSecurityEvents(_ context.Context, _ db.Globa
 	defer r.mu.Unlock()
 	var out []ports.AuthSecurityEvent
 	for _, evt := range r.events {
-		if filter.CursorTs != nil && !evt.OccurredAt.Before(*filter.CursorTs) {
+		if !matchesSecurityEventFilter(evt, filter) {
 			continue
 		}
 		out = append(out, evt)
@@ -259,6 +261,25 @@ func (r *SecurityEventRepo) ListAuthSecurityEvents(_ context.Context, _ db.Globa
 		}
 	}
 	return out, nil
+}
+
+func matchesSecurityEventFilter(evt ports.AuthSecurityEvent, filter ports.ListAuthSecurityEventsFilter) bool {
+	if filter.ActorType != "" && evt.ActorType != filter.ActorType {
+		return false
+	}
+	if len(filter.Actions) > 0 && !slices.Contains(filter.Actions, evt.Action) {
+		return false
+	}
+	if len(filter.Outcomes) > 0 && !slices.Contains(filter.Outcomes, evt.Outcome) {
+		return false
+	}
+	if filter.TargetType != "" && !strings.EqualFold(evt.TargetType, filter.TargetType) {
+		return false
+	}
+	if len(filter.TargetIDs) > 0 && !slices.Contains(filter.TargetIDs, evt.TargetID) {
+		return false
+	}
+	return filter.CursorTs == nil || evt.OccurredAt.Before(*filter.CursorTs)
 }
 
 func (r *PasskeyRepo) Seed(keys ...ports.Passkey) {

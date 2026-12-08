@@ -77,6 +77,7 @@ const (
 	SecurityActorSystem           = "system"
 	SecurityOutcomeSuccess        = "success"
 	SecurityOutcomeFailure        = "failure"
+	SecurityOutcomeDenied         = "denied"
 	AuditTargetUser               = "user"
 	AuditTargetTeam               = "team"
 	AuditTargetSession            = "session"

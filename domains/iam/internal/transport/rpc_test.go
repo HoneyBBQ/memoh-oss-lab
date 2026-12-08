@@ -415,11 +415,20 @@ func TestAdminAndInternalIAMTransportRoundTrip(t *testing.T) {
 		t.Fatalf("ListTeams failed: resp=%+v err=%v", teamsResp, err)
 	}
 	getResp, err := adminTeamClient.GetTeam(t.Context(), connect.NewRequest(&iamadminv1.GetTeamRequest{TeamId: teamID.String()}))
-	if err != nil || len(getResp.Msg.GetMembers()) != 1 ||
-		getResp.Msg.GetMembers()[0].GetEmail() != "alice@example.com" ||
-		getResp.Msg.GetMembers()[0].GetDisplayName() != "Alice" ||
-		getResp.Msg.GetMembers()[0].GetUserStatus() != string(public.UserActive) {
+	if err != nil || getResp.Msg.GetTeam().GetId() != teamID.String() {
 		t.Fatalf("GetTeam failed: resp=%+v err=%v", getResp, err)
+	}
+	memResp, err := adminTeamClient.ListTeamMembers(t.Context(), connect.NewRequest(&iamadminv1.ListTeamMembersRequest{TeamId: teamID.String(), Limit: 10}))
+	if err != nil || len(memResp.Msg.GetItems()) != 1 ||
+		memResp.Msg.GetItems()[0].GetEmail() != "alice@example.com" ||
+		memResp.Msg.GetItems()[0].GetDisplayName() != "Alice" ||
+		memResp.Msg.GetItems()[0].GetUserStatus() != string(public.UserActive) ||
+		memResp.Msg.GetNextPageToken() != "next-members" {
+		t.Fatalf("ListTeamMembers failed: resp=%+v err=%v", memResp, err)
+	}
+	userTeamsResp, err := adminAccountClient.ListUserTeams(t.Context(), connect.NewRequest(&iamadminv1.ListUserTeamsRequest{UserId: userID.String(), Limit: 10}))
+	if err != nil || len(userTeamsResp.Msg.GetItems()) != 1 || userTeamsResp.Msg.GetNextPageToken() != "next-user-teams" {
+		t.Fatalf("ListUserTeams failed: resp=%+v err=%v", userTeamsResp, err)
 	}
 	suspResp, err := adminTeamClient.SuspendTeam(t.Context(), connect.NewRequest(&iamadminv1.SuspendTeamRequest{TeamId: teamID.String(), Reason: "policy breach"}))
 	if err != nil || suspResp.Msg.GetTeam().GetStatus() != string(public.TeamSuspended) {

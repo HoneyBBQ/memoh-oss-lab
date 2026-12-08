@@ -174,20 +174,16 @@ func (s *Service) ListInvitations(ctx context.Context, in public.ListTeamInvitat
 	if err != nil {
 		return public.ListTeamInvitationsResult{}, err
 	}
-	var cursorTs *time.Time
-	var cursorID *uuid.UUID
-	if strings.TrimSpace(in.PageToken) != "" {
-		ts, id, decErr := pagination.DecodeTimeUUID(in.PageToken)
-		if decErr != nil {
-			return public.ListTeamInvitationsResult{}, decErr
-		}
-		cursorTs = ts
-		cursorID = id
+	cursorTs, cursorID, err := pagination.DecodeTimeUUID(in.PageToken)
+	if err != nil {
+		return public.ListTeamInvitationsResult{}, err
 	}
+	now := s.clock.Now()
 	filter := ports.ListTeamInvitationsFilter{
 		TeamID:    in.TeamID,
 		Statuses:  statuses,
-		QueryLike: pagination.EscapeLike(in.Query),
+		Now:       now,
+		QueryLike: pagination.EscapeLike(strings.TrimSpace(in.Query)),
 		CursorTs:  cursorTs,
 		CursorID:  cursorID,
 		Limit:     limit + 1,
@@ -206,6 +202,9 @@ func (s *Service) ListInvitations(ctx context.Context, in public.ListTeamInvitat
 		return public.ListTeamInvitationsResult{}, err
 	}
 	items, hasMore := pagination.TrimPage(rows, limit)
+	for i := range items {
+		items[i].Status = domain.RehydrateInvitation(items[i]).EffectiveStatus(now)
+	}
 	var nextCursor string
 	if hasMore && len(items) > 0 {
 		last := items[len(items)-1]

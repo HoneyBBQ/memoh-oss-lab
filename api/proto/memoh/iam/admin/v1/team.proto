@@ -28,7 +28,19 @@ message GetTeamRequest {
 
 message GetTeamResponse {
   memoh.iam.v1.Team team = 1;
-  repeated memoh.iam.v1.TeamMember members = 2;
+}
+
+message ListTeamMembersRequest {
+  string team_id = 1;
+  repeated string roles = 2;
+  string query = 3;
+  int32 limit = 4;
+  string page_token = 5;
+}
+
+message ListTeamMembersResponse {
+  repeated memoh.iam.v1.TeamMember items = 1;
+  string next_page_token = 2;
 }
 
 message SuspendTeamRequest {
@@ -62,8 +74,17 @@ service TeamService {
     };
   }
 
-  // GetTeam inspects a team and its members on the isolated staff plane.
+  // GetTeam inspects a team on the isolated staff plane.
   rpc GetTeam(GetTeamRequest) returns (GetTeamResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:read"
+    };
+  }
+
+  // ListTeamMembers lists filtered, keyset-paginated members of a team on the isolated staff plane.
+  rpc ListTeamMembers(ListTeamMembersRequest) returns (ListTeamMembersResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (memoh.common.v1.method_auth) = {
       auth: AUTH_REQUIREMENT_REQUIRED

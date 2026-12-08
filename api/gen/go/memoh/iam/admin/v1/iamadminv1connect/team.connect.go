@@ -37,6 +37,9 @@ const (
 	TeamServiceListTeamsProcedure = "/memoh.iam.admin.v1.TeamService/ListTeams"
 	// TeamServiceGetTeamProcedure is the fully-qualified name of the TeamService's GetTeam RPC.
 	TeamServiceGetTeamProcedure = "/memoh.iam.admin.v1.TeamService/GetTeam"
+	// TeamServiceListTeamMembersProcedure is the fully-qualified name of the TeamService's
+	// ListTeamMembers RPC.
+	TeamServiceListTeamMembersProcedure = "/memoh.iam.admin.v1.TeamService/ListTeamMembers"
 	// TeamServiceSuspendTeamProcedure is the fully-qualified name of the TeamService's SuspendTeam RPC.
 	TeamServiceSuspendTeamProcedure = "/memoh.iam.admin.v1.TeamService/SuspendTeam"
 	// TeamServiceUnsuspendTeamProcedure is the fully-qualified name of the TeamService's UnsuspendTeam
@@ -48,8 +51,10 @@ const (
 type TeamServiceClient interface {
 	// ListTeams searches active/suspended teams on the isolated staff plane.
 	ListTeams(context.Context, *connect.Request[v1.ListTeamsRequest]) (*connect.Response[v1.ListTeamsResponse], error)
-	// GetTeam inspects a team and its members on the isolated staff plane.
+	// GetTeam inspects a team on the isolated staff plane.
 	GetTeam(context.Context, *connect.Request[v1.GetTeamRequest]) (*connect.Response[v1.GetTeamResponse], error)
+	// ListTeamMembers lists filtered, keyset-paginated members of a team on the isolated staff plane.
+	ListTeamMembers(context.Context, *connect.Request[v1.ListTeamMembersRequest]) (*connect.Response[v1.ListTeamMembersResponse], error)
 	// SuspendTeam suspends an active team and evicts active team API keys.
 	SuspendTeam(context.Context, *connect.Request[v1.SuspendTeamRequest]) (*connect.Response[v1.SuspendTeamResponse], error)
 	// UnsuspendTeam restores a suspended team back to ACTIVE.
@@ -81,6 +86,13 @@ func NewTeamServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
 			connect.WithClientOptions(opts...),
 		),
+		listTeamMembers: connect.NewClient[v1.ListTeamMembersRequest, v1.ListTeamMembersResponse](
+			httpClient,
+			baseURL+TeamServiceListTeamMembersProcedure,
+			connect.WithSchema(teamServiceMethods.ByName("ListTeamMembers")),
+			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
+			connect.WithClientOptions(opts...),
+		),
 		suspendTeam: connect.NewClient[v1.SuspendTeamRequest, v1.SuspendTeamResponse](
 			httpClient,
 			baseURL+TeamServiceSuspendTeamProcedure,
@@ -98,10 +110,11 @@ func NewTeamServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 
 // teamServiceClient implements TeamServiceClient.
 type teamServiceClient struct {
-	listTeams     *connect.Client[v1.ListTeamsRequest, v1.ListTeamsResponse]
-	getTeam       *connect.Client[v1.GetTeamRequest, v1.GetTeamResponse]
-	suspendTeam   *connect.Client[v1.SuspendTeamRequest, v1.SuspendTeamResponse]
-	unsuspendTeam *connect.Client[v1.UnsuspendTeamRequest, v1.UnsuspendTeamResponse]
+	listTeams       *connect.Client[v1.ListTeamsRequest, v1.ListTeamsResponse]
+	getTeam         *connect.Client[v1.GetTeamRequest, v1.GetTeamResponse]
+	listTeamMembers *connect.Client[v1.ListTeamMembersRequest, v1.ListTeamMembersResponse]
+	suspendTeam     *connect.Client[v1.SuspendTeamRequest, v1.SuspendTeamResponse]
+	unsuspendTeam   *connect.Client[v1.UnsuspendTeamRequest, v1.UnsuspendTeamResponse]
 }
 
 // ListTeams calls memoh.iam.admin.v1.TeamService.ListTeams.
@@ -112,6 +125,11 @@ func (c *teamServiceClient) ListTeams(ctx context.Context, req *connect.Request[
 // GetTeam calls memoh.iam.admin.v1.TeamService.GetTeam.
 func (c *teamServiceClient) GetTeam(ctx context.Context, req *connect.Request[v1.GetTeamRequest]) (*connect.Response[v1.GetTeamResponse], error) {
 	return c.getTeam.CallUnary(ctx, req)
+}
+
+// ListTeamMembers calls memoh.iam.admin.v1.TeamService.ListTeamMembers.
+func (c *teamServiceClient) ListTeamMembers(ctx context.Context, req *connect.Request[v1.ListTeamMembersRequest]) (*connect.Response[v1.ListTeamMembersResponse], error) {
+	return c.listTeamMembers.CallUnary(ctx, req)
 }
 
 // SuspendTeam calls memoh.iam.admin.v1.TeamService.SuspendTeam.
@@ -128,8 +146,10 @@ func (c *teamServiceClient) UnsuspendTeam(ctx context.Context, req *connect.Requ
 type TeamServiceHandler interface {
 	// ListTeams searches active/suspended teams on the isolated staff plane.
 	ListTeams(context.Context, *connect.Request[v1.ListTeamsRequest]) (*connect.Response[v1.ListTeamsResponse], error)
-	// GetTeam inspects a team and its members on the isolated staff plane.
+	// GetTeam inspects a team on the isolated staff plane.
 	GetTeam(context.Context, *connect.Request[v1.GetTeamRequest]) (*connect.Response[v1.GetTeamResponse], error)
+	// ListTeamMembers lists filtered, keyset-paginated members of a team on the isolated staff plane.
+	ListTeamMembers(context.Context, *connect.Request[v1.ListTeamMembersRequest]) (*connect.Response[v1.ListTeamMembersResponse], error)
 	// SuspendTeam suspends an active team and evicts active team API keys.
 	SuspendTeam(context.Context, *connect.Request[v1.SuspendTeamRequest]) (*connect.Response[v1.SuspendTeamResponse], error)
 	// UnsuspendTeam restores a suspended team back to ACTIVE.
@@ -157,6 +177,13 @@ func NewTeamServiceHandler(svc TeamServiceHandler, opts ...connect.HandlerOption
 		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
 		connect.WithHandlerOptions(opts...),
 	)
+	teamServiceListTeamMembersHandler := connect.NewUnaryHandler(
+		TeamServiceListTeamMembersProcedure,
+		svc.ListTeamMembers,
+		connect.WithSchema(teamServiceMethods.ByName("ListTeamMembers")),
+		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
+		connect.WithHandlerOptions(opts...),
+	)
 	teamServiceSuspendTeamHandler := connect.NewUnaryHandler(
 		TeamServiceSuspendTeamProcedure,
 		svc.SuspendTeam,
@@ -175,6 +202,8 @@ func NewTeamServiceHandler(svc TeamServiceHandler, opts ...connect.HandlerOption
 			teamServiceListTeamsHandler.ServeHTTP(w, r)
 		case TeamServiceGetTeamProcedure:
 			teamServiceGetTeamHandler.ServeHTTP(w, r)
+		case TeamServiceListTeamMembersProcedure:
+			teamServiceListTeamMembersHandler.ServeHTTP(w, r)
 		case TeamServiceSuspendTeamProcedure:
 			teamServiceSuspendTeamHandler.ServeHTTP(w, r)
 		case TeamServiceUnsuspendTeamProcedure:
@@ -194,6 +223,10 @@ func (UnimplementedTeamServiceHandler) ListTeams(context.Context, *connect.Reque
 
 func (UnimplementedTeamServiceHandler) GetTeam(context.Context, *connect.Request[v1.GetTeamRequest]) (*connect.Response[v1.GetTeamResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.admin.v1.TeamService.GetTeam is not implemented"))
+}
+
+func (UnimplementedTeamServiceHandler) ListTeamMembers(context.Context, *connect.Request[v1.ListTeamMembersRequest]) (*connect.Response[v1.ListTeamMembersResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.admin.v1.TeamService.ListTeamMembers is not implemented"))
 }
 
 func (UnimplementedTeamServiceHandler) SuspendTeam(context.Context, *connect.Request[v1.SuspendTeamRequest]) (*connect.Response[v1.SuspendTeamResponse], error) {

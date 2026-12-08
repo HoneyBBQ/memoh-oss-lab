@@ -71,6 +71,30 @@ func (h *AdminAccountHandler) GetUser(
 	}), nil
 }
 
+// ListUserTeams lists keyset-paginated team memberships for a customer user on the isolated staff plane.
+func (h *AdminAccountHandler) ListUserTeams(
+	ctx context.Context,
+	req *connect.Request[iamadminv1.ListUserTeamsRequest],
+) (*connect.Response[iamadminv1.ListUserTeamsResponse], error) {
+	userID, err := parseUserIDParam(req.Msg.GetUserId())
+	if err != nil {
+		return nil, err
+	}
+	res, err := h.svc.ListUserTeams(ctx, ports.AdminListUserTeamsInput{
+		UserID:    userID,
+		Statuses:  req.Msg.GetStatuses(),
+		Limit:     req.Msg.GetLimit(),
+		PageToken: req.Msg.GetPageToken(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&iamadminv1.ListUserTeamsResponse{
+		Items:         mapItems(res.Items, toProtoMembership),
+		NextPageToken: res.NextPageToken,
+	}), nil
+}
+
 // SuspendUser suspends an active customer account and revokes all active sessions.
 func (h *AdminAccountHandler) SuspendUser(
 	ctx context.Context,

@@ -146,11 +146,11 @@ func TestAdminFailClosedAuditorZeroPIIWaitlistEventAndPagination(t *testing.T) {
 		_ = apperrtest.RequireError(t, reasonErr, apperr.KindInvalidInput, authctx.CodeInvalidAuditReason)
 	}
 
-	// 3. ListWaitlistEntries rejects unauthenticated/non-staff callers, legacy Offset != 0, and supports keyset cursors without WORM staff audit writes.
+	// 3. ListWaitlistEntries rejects unauthenticated/non-staff callers, whitespace page_token, and supports keyset cursors without WORM staff audit writes.
 	staffCtx := authctxtest.WithStaff(t.Context(), staffID, public.StaffOps, public.StaffPermissions(public.StaffOps)...)
 	_, err = svc.ListWaitlistEntries(t.Context(), public.ListWaitlistInput{Limit: 1})
 	_ = apperrtest.RequireCode(t, err, authctx.CodeUnauthenticated)
-	_, err = svc.ListWaitlistEntries(staffCtx, public.ListWaitlistInput{Offset: 5})
+	_, err = svc.ListWaitlistEntries(staffCtx, public.ListWaitlistInput{PageToken: "   "})
 	_ = apperrtest.RequireKind(t, err, apperr.KindInvalidInput)
 	wPage1, err := svc.ListWaitlistEntries(staffCtx, public.ListWaitlistInput{Limit: 1})
 	if err != nil || len(wPage1.Items) != 1 || wPage1.NextPageToken == "" {
@@ -504,5 +504,85 @@ func TestNoviceOSSUserDirectoryFallbackPreservesStaffAndTeamIsolation(t *testing
 	}
 	if _, teamErr := svc.SearchTeamsAdmin(ctx, "workspace", 10); teamErr == nil || !strings.Contains(teamErr.Error(), "not configured") {
 		t.Fatalf("expected SearchTeamsAdmin not configured, got err=%v", teamErr)
+	}
+}
+
+func TestAdminPaginationAndFilterHardening(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	st := iamtest.NewMemStore()
+	u1 := iamtest.NewTestUser(func(u *public.User) {
+		u.Email, u.EmailNormalized, u.DisplayName = "a@example.com", "a@example.com", "Alice"
+	})
+	u2 := iamtest.NewTestUser(func(u *public.User) {
+		u.Email, u.EmailNormalized, u.DisplayName = "b@example.com", "b@example.com", "Bob"
+	})
+	st.Users.Seed(u1, u2)
+	tm1 := public.Team{ID: public.NewTeamID(), Slug: "t1", DisplayName: "Team 1", CreatedBy: u1.ID, Status: public.TeamActive, CreatedAt: now, UpdatedAt: now}
+	tm2 := public.Team{ID: public.NewTeamID(), Slug: "t2", DisplayName: "Team 2", CreatedBy: u1.ID, Status: public.TeamActive, CreatedAt: now.Add(time.Minute), UpdatedAt: now.Add(time.Minute)}
+	st.Teams.SeedTeam(tm1)
+	st.Teams.SeedMember(public.TeamMember{TeamID: tm1.ID, UserID: u1.ID, Role: public.RoleOwner, JoinedAt: now, Email: u1.Email, DisplayName: u1.DisplayName, UserStatus: u1.Status})
+	st.Teams.SeedMember(public.TeamMember{TeamID: tm1.ID, UserID: u2.ID, Role: public.RoleMember, JoinedAt: now.Add(time.Second), Email: u2.Email, DisplayName: u2.DisplayName, UserStatus: u2.Status})
+	st.Teams.SeedTeam(tm2)
+	st.Teams.SeedMember(public.TeamMember{TeamID: tm2.ID, UserID: u1.ID, Role: public.RoleOwner, JoinedAt: now.Add(2 * time.Second), Email: u1.Email, DisplayName: u1.DisplayName, UserStatus: u1.Status})
+	st.Waitlist.Seed(public.WaitlistEntry{ID: uuid.NewV7(), EmailNormalized: "w@example.com", DisplayName: "Waiter", Status: public.WaitlistWaiting, CreatedAt: now, UpdatedAt: now})
+	_ = st.SecurityEvents.InsertAuthSecurityEvent(t.Context(), nil, ports.AuthSecurityEvent{
+		ID: uuid.NewV7(), OccurredAt: now, ActorType: "customer", Action: "iam.user.login", TargetType: "user", TargetID: u1.ID.UUID().String(), Outcome: "denied",
+	})
+
+	svc := admin.New(admin.Deps{
+		AdminReader:    dbtest.FakeGlobalReader(),
+		Users:          st.Users,
+		SecurityEvents: st.SecurityEvents,
+		Teams:          st.Teams,
+		TeamMembers:    st.Teams,
+		Waitlist:       st.Waitlist,
+		Clock:          shared.NewClock(func() time.Time { return now }),
+	})
+	staffCtx := authctxtest.WithStaff(t.Context(), uuid.NewV7(), public.StaffOps, public.StaffPermissions(public.StaffOps)...)
+
+	// ListTeamMembers paginates across 2 pages and rejects unknown team.
+	m1, err := svc.ListTeamMembers(staffCtx, ports.AdminListTeamMembersInput{TeamID: tm1.ID, Limit: 1})
+	if err != nil || len(m1.Items) != 1 || m1.NextPageToken == "" {
+		t.Fatalf("ListTeamMembers p1 = (%d, %q, %v)", len(m1.Items), m1.NextPageToken, err)
+	}
+	m2, err := svc.ListTeamMembers(staffCtx, ports.AdminListTeamMembersInput{TeamID: tm1.ID, Limit: 1, PageToken: m1.NextPageToken})
+	if err != nil || len(m2.Items) != 1 || m2.NextPageToken != "" || m2.Items[0].UserID == m1.Items[0].UserID {
+		t.Fatalf("ListTeamMembers p2 = (%+v, %v)", m2, err)
+	}
+	_, err = svc.ListTeamMembers(staffCtx, ports.AdminListTeamMembersInput{TeamID: public.NewTeamID(), Limit: 10})
+	_ = apperrtest.RequireCode(t, err, public.CodeTeamNotFound)
+
+	// ListUserTeams paginates across 2 pages and rejects unknown user.
+	ut1, err := svc.ListUserTeams(staffCtx, ports.AdminListUserTeamsInput{UserID: u1.ID, Limit: 1})
+	if err != nil || len(ut1.Items) != 1 || ut1.NextPageToken == "" {
+		t.Fatalf("ListUserTeams p1 = (%d, %q, %v)", len(ut1.Items), ut1.NextPageToken, err)
+	}
+	ut2, err := svc.ListUserTeams(staffCtx, ports.AdminListUserTeamsInput{UserID: u1.ID, Limit: 1, PageToken: ut1.NextPageToken})
+	if err != nil || len(ut2.Items) != 1 || ut2.NextPageToken != "" || ut2.Items[0].Team.ID == ut1.Items[0].Team.ID {
+		t.Fatalf("ListUserTeams p2 = (%+v, %v)", ut2, err)
+	}
+	_, err = svc.ListUserTeams(staffCtx, ports.AdminListUserTeamsInput{UserID: public.NewUserID(), Limit: 10})
+	_ = apperrtest.RequireCode(t, err, public.CodeUserNotFound)
+
+	// ListAuthSecurityEvents accepts "denied", matches bare UUID rows via usr_* TargetID, and rejects blank actions / whitespace cursor.
+	secRes, err := svc.ListAuthSecurityEvents(staffCtx, ports.AdminListAuthSecurityEventsInput{
+		Outcomes:   []string{"denied"},
+		TargetType: "USER",
+		TargetID:   u1.ID.String(),
+	})
+	if err != nil || len(secRes.Events) != 1 || secRes.Events[0].Outcome != "denied" {
+		t.Fatalf("ListAuthSecurityEvents(denied + usr_ target_id) = (%+v, %v)", secRes, err)
+	}
+	_, err = svc.ListAuthSecurityEvents(staffCtx, ports.AdminListAuthSecurityEventsInput{Actions: []string{""}})
+	_ = apperrtest.RequireKind(t, err, apperr.KindInvalidInput)
+	_, err = svc.ListAuthSecurityEvents(staffCtx, ports.AdminListAuthSecurityEventsInput{Cursor: "   "})
+	_ = apperrtest.RequireKind(t, err, apperr.KindInvalidInput)
+
+	// ListWaitlistEntries trims whitespace-only query.
+	wlRes, err := svc.ListWaitlistEntries(staffCtx, public.ListWaitlistInput{Query: "   "})
+	if err != nil || len(wlRes.Items) != 1 {
+		t.Fatalf("ListWaitlistEntries(whitespace query) = (%+v, %v)", wlRes, err)
 	}
 }

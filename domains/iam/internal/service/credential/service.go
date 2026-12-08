@@ -12,13 +12,14 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/pagination"
 )
 
 const (
 	credentialTouchWindow = time.Minute
 	credentialTouchLimit  = 4096
-	defaultCredListLimit  = 50
-	maxCredListLimit      = 200
+	defaultCredListLimit  = pagination.DefaultLimit
+	maxCredListLimit      = pagination.MaxLimit
 )
 
 type credentialTouches struct {

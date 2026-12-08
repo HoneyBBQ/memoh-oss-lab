@@ -31,6 +31,18 @@ message GetUserResponse {
   memoh.iam.v1.User user = 1;
 }
 
+message ListUserTeamsRequest {
+  string user_id = 1;
+  repeated string statuses = 2;
+  int32 limit = 3;
+  string page_token = 4;
+}
+
+message ListUserTeamsResponse {
+  repeated memoh.iam.v1.TeamMembership items = 1;
+  string next_page_token = 2;
+}
+
 message SuspendUserRequest {
   string user_id = 1;
   string reason = 2;
@@ -74,6 +86,15 @@ service AccountService {
 
   // GetUser looks up a single customer identity by user_id or email on the isolated staff plane.
   rpc GetUser(GetUserRequest) returns (GetUserResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:read"
+    };
+  }
+
+  // ListUserTeams lists keyset-paginated team memberships for a customer user on the isolated staff plane.
+  rpc ListUserTeams(ListUserTeamsRequest) returns (ListUserTeamsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (memoh.common.v1.method_auth) = {
       auth: AUTH_REQUIREMENT_REQUIRED

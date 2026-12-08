@@ -89,22 +89,16 @@ func (s *Service) ListTeamAPIKeys(ctx context.Context, in public.ListTeamAPIKeys
 	if env != "" && !public.ValidEnvironment(env) {
 		return public.ListTeamAPIKeysResult{}, domain.Invalid("invalid environment filter")
 	}
-	var cursorTs *time.Time
-	var cursorID *uuid.UUID
-	if strings.TrimSpace(in.PageToken) != "" {
-		ts, id, decErr := pagination.DecodeTimeUUID(in.PageToken)
-		if decErr != nil {
-			return public.ListTeamAPIKeysResult{}, decErr
-		}
-		cursorTs = ts
-		cursorID = id
+	cursorTs, cursorID, err := pagination.DecodeTimeUUID(in.PageToken)
+	if err != nil {
+		return public.ListTeamAPIKeysResult{}, err
 	}
 	filter := ports.ListTeamAPIKeysFilter{
 		TeamID:      in.TeamID,
 		Statuses:    statuses,
 		Now:         s.clock.Now(),
 		Environment: env,
-		QueryLike:   pagination.EscapeLike(in.Query),
+		QueryLike:   pagination.EscapeLike(strings.TrimSpace(in.Query)),
 		CursorTs:    cursorTs,
 		CursorID:    cursorID,
 		Limit:       limit + 1,
@@ -558,15 +552,9 @@ func (s *Service) buildPATListFilter(in public.ListPersonalAccessTokensInput, li
 		}
 		scopedTeam = new(in.ScopedTeamID.UUID())
 	}
-	var cursorTs *time.Time
-	var cursorID *uuid.UUID
-	if strings.TrimSpace(in.PageToken) != "" {
-		ts, id, decErr := pagination.DecodeTimeUUID(in.PageToken)
-		if decErr != nil {
-			return ports.ListPATsFilter{}, decErr
-		}
-		cursorTs = ts
-		cursorID = id
+	cursorTs, cursorID, err := pagination.DecodeTimeUUID(in.PageToken)
+	if err != nil {
+		return ports.ListPATsFilter{}, err
 	}
 	return ports.ListPATsFilter{
 		UserID:       in.UserID,
@@ -574,7 +562,7 @@ func (s *Service) buildPATListFilter(in public.ListPersonalAccessTokensInput, li
 		Now:          s.clock.Now(),
 		Environment:  env,
 		ScopedTeamID: scopedTeam,
-		QueryLike:    pagination.EscapeLike(in.Query),
+		QueryLike:    pagination.EscapeLike(strings.TrimSpace(in.Query)),
 		CursorTs:     cursorTs,
 		CursorID:     cursorID,
 		Limit:        limit + 1,

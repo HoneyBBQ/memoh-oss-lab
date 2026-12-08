@@ -241,6 +241,10 @@ func (r *TeamRepo) ListTeamMembersPaginated(_ context.Context, _ db.Reader, filt
 	return out, nil
 }
 
+func (r *TeamRepo) ListTeamMembersPaginatedGlobal(ctx context.Context, _ db.GlobalReader, filter ports.ListTeamMembersFilter) ([]public.TeamMember, error) {
+	return r.ListTeamMembersPaginated(ctx, nil, filter)
+}
+
 func (r *TeamRepo) ListTeamMembersGlobal(ctx context.Context, _ db.GlobalReader, teamID public.TeamID) ([]public.TeamMember, error) {
 	return r.ListTeamMembers(ctx, nil, teamID)
 }
@@ -298,6 +302,50 @@ func (r *TeamRepo) ListUserMemberships(_ context.Context, _ db.GlobalReader, use
 		}
 	}
 	return out, nil
+}
+
+func (r *TeamRepo) ListUserMembershipsAdminPaginated(_ context.Context, _ db.GlobalReader, filter ports.ListUserMembershipsAdminFilter) ([]public.Membership, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []public.Membership
+	for _, tid := range r.order {
+		team := r.teams[tid]
+		if len(filter.Statuses) > 0 && !slices.Contains(filter.Statuses, string(team.Status)) {
+			continue
+		}
+		for _, m := range r.members[tid] {
+			if m.UserID == filter.UserID {
+				out = append(out, public.Membership{Team: team, Member: m})
+			}
+		}
+	}
+	sortMembershipsByJoinedAt(out)
+	return sliceMembershipsAfterCursor(out, filter.CursorTs, filter.CursorTeamID, filter.Limit), nil
+}
+
+func sortMembershipsByJoinedAt(items []public.Membership) {
+	slices.SortFunc(items, func(a, b public.Membership) int {
+		if cmp := a.Member.JoinedAt.Compare(b.Member.JoinedAt); cmp != 0 {
+			return cmp
+		}
+		return strings.Compare(a.Team.ID.UUID().String(), b.Team.ID.UUID().String())
+	})
+}
+
+func sliceMembershipsAfterCursor(items []public.Membership, cursorTS *time.Time, cursorTeamID *uuid.UUID, limit int32) []public.Membership {
+	var paged []public.Membership
+	for _, item := range items {
+		if cursorTS != nil && cursorTeamID != nil &&
+			(item.Member.JoinedAt.Before(*cursorTS) ||
+				(item.Member.JoinedAt.Equal(*cursorTS) && item.Team.ID.UUID().String() <= cursorTeamID.String())) {
+			continue
+		}
+		paged = append(paged, item)
+		if limit > 0 && int32Len(len(paged)) >= limit {
+			break
+		}
+	}
+	return paged
 }
 
 func (r *TeamRepo) ListOwnedActiveTeamIDsInTx(_ context.Context, _ db.Reader, userID public.UserID, ownerRoles []string) ([]public.TeamID, error) {
@@ -448,7 +496,7 @@ func (r *InvitationRepo) ListTeamInvitations(_ context.Context, _ db.Reader, fil
 	defer r.mu.Unlock()
 	var out []public.TeamInvitation
 	for _, inv := range r.items {
-		if inv.TeamID == filter.TeamID {
+		if matchesInvitationFilter(inv, filter) {
 			out = append(out, inv)
 		}
 	}
@@ -456,6 +504,27 @@ func (r *InvitationRepo) ListTeamInvitations(_ context.Context, _ db.Reader, fil
 		out = out[:filter.Limit]
 	}
 	return out, nil
+}
+
+func matchesInvitationFilter(inv public.TeamInvitation, filter ports.ListTeamInvitationsFilter) bool {
+	if inv.TeamID != filter.TeamID {
+		return false
+	}
+	effStatus := inv.Status
+	if effStatus == public.InvitationPending && !filter.Now.IsZero() && !inv.ExpiresAt.After(filter.Now) {
+		effStatus = public.InvitationExpired
+	}
+	if len(filter.Statuses) > 0 && !slices.Contains(filter.Statuses, string(effStatus)) {
+		return false
+	}
+	if filter.QueryLike != "" && !strings.Contains(strings.ToLower(inv.EmailNormalized), strings.ToLower(filter.QueryLike)) {
+		return false
+	}
+	if filter.CursorTs != nil && filter.CursorID != nil &&
+		(inv.CreatedAt.After(*filter.CursorTs) || (inv.CreatedAt.Equal(*filter.CursorTs) && inv.ID.String() >= filter.CursorID.String())) {
+		return false
+	}
+	return true
 }
 
 func (r *WaitlistRepo) Seed(entries ...public.WaitlistEntry) {

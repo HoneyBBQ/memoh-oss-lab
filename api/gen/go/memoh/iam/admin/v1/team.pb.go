@@ -207,7 +207,6 @@ func (x *GetTeamRequest) GetTeamId() string {
 type GetTeamResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Team          *v1.Team               `protobuf:"bytes,1,opt,name=team,proto3" json:"team,omitempty"`
-	Members       []*v1.TeamMember       `protobuf:"bytes,2,rep,name=members,proto3" json:"members,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -249,11 +248,132 @@ func (x *GetTeamResponse) GetTeam() *v1.Team {
 	return nil
 }
 
-func (x *GetTeamResponse) GetMembers() []*v1.TeamMember {
+type ListTeamMembersRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TeamId        string                 `protobuf:"bytes,1,opt,name=team_id,json=teamId,proto3" json:"team_id,omitempty"`
+	Roles         []string               `protobuf:"bytes,2,rep,name=roles,proto3" json:"roles,omitempty"`
+	Query         string                 `protobuf:"bytes,3,opt,name=query,proto3" json:"query,omitempty"`
+	Limit         int32                  `protobuf:"varint,4,opt,name=limit,proto3" json:"limit,omitempty"`
+	PageToken     string                 `protobuf:"bytes,5,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListTeamMembersRequest) Reset() {
+	*x = ListTeamMembersRequest{}
+	mi := &file_memoh_iam_admin_v1_team_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListTeamMembersRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListTeamMembersRequest) ProtoMessage() {}
+
+func (x *ListTeamMembersRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memoh_iam_admin_v1_team_proto_msgTypes[4]
 	if x != nil {
-		return x.Members
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListTeamMembersRequest.ProtoReflect.Descriptor instead.
+func (*ListTeamMembersRequest) Descriptor() ([]byte, []int) {
+	return file_memoh_iam_admin_v1_team_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *ListTeamMembersRequest) GetTeamId() string {
+	if x != nil {
+		return x.TeamId
+	}
+	return ""
+}
+
+func (x *ListTeamMembersRequest) GetRoles() []string {
+	if x != nil {
+		return x.Roles
 	}
 	return nil
+}
+
+func (x *ListTeamMembersRequest) GetQuery() string {
+	if x != nil {
+		return x.Query
+	}
+	return ""
+}
+
+func (x *ListTeamMembersRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *ListTeamMembersRequest) GetPageToken() string {
+	if x != nil {
+		return x.PageToken
+	}
+	return ""
+}
+
+type ListTeamMembersResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Items         []*v1.TeamMember       `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
+	NextPageToken string                 `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListTeamMembersResponse) Reset() {
+	*x = ListTeamMembersResponse{}
+	mi := &file_memoh_iam_admin_v1_team_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListTeamMembersResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListTeamMembersResponse) ProtoMessage() {}
+
+func (x *ListTeamMembersResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_memoh_iam_admin_v1_team_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListTeamMembersResponse.ProtoReflect.Descriptor instead.
+func (*ListTeamMembersResponse) Descriptor() ([]byte, []int) {
+	return file_memoh_iam_admin_v1_team_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *ListTeamMembersResponse) GetItems() []*v1.TeamMember {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
+func (x *ListTeamMembersResponse) GetNextPageToken() string {
+	if x != nil {
+		return x.NextPageToken
+	}
+	return ""
 }
 
 type SuspendTeamRequest struct {
@@ -266,7 +386,7 @@ type SuspendTeamRequest struct {
 
 func (x *SuspendTeamRequest) Reset() {
 	*x = SuspendTeamRequest{}
-	mi := &file_memoh_iam_admin_v1_team_proto_msgTypes[4]
+	mi := &file_memoh_iam_admin_v1_team_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -278,7 +398,7 @@ func (x *SuspendTeamRequest) String() string {
 func (*SuspendTeamRequest) ProtoMessage() {}
 
 func (x *SuspendTeamRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_admin_v1_team_proto_msgTypes[4]
+	mi := &file_memoh_iam_admin_v1_team_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -291,7 +411,7 @@ func (x *SuspendTeamRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SuspendTeamRequest.ProtoReflect.Descriptor instead.
 func (*SuspendTeamRequest) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_admin_v1_team_proto_rawDescGZIP(), []int{4}
+	return file_memoh_iam_admin_v1_team_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *SuspendTeamRequest) GetTeamId() string {
@@ -317,7 +437,7 @@ type SuspendTeamResponse struct {
 
 func (x *SuspendTeamResponse) Reset() {
 	*x = SuspendTeamResponse{}
-	mi := &file_memoh_iam_admin_v1_team_proto_msgTypes[5]
+	mi := &file_memoh_iam_admin_v1_team_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -329,7 +449,7 @@ func (x *SuspendTeamResponse) String() string {
 func (*SuspendTeamResponse) ProtoMessage() {}
 
 func (x *SuspendTeamResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_admin_v1_team_proto_msgTypes[5]
+	mi := &file_memoh_iam_admin_v1_team_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -342,7 +462,7 @@ func (x *SuspendTeamResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SuspendTeamResponse.ProtoReflect.Descriptor instead.
 func (*SuspendTeamResponse) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_admin_v1_team_proto_rawDescGZIP(), []int{5}
+	return file_memoh_iam_admin_v1_team_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *SuspendTeamResponse) GetTeam() *v1.Team {
@@ -362,7 +482,7 @@ type UnsuspendTeamRequest struct {
 
 func (x *UnsuspendTeamRequest) Reset() {
 	*x = UnsuspendTeamRequest{}
-	mi := &file_memoh_iam_admin_v1_team_proto_msgTypes[6]
+	mi := &file_memoh_iam_admin_v1_team_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -374,7 +494,7 @@ func (x *UnsuspendTeamRequest) String() string {
 func (*UnsuspendTeamRequest) ProtoMessage() {}
 
 func (x *UnsuspendTeamRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_admin_v1_team_proto_msgTypes[6]
+	mi := &file_memoh_iam_admin_v1_team_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -387,7 +507,7 @@ func (x *UnsuspendTeamRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnsuspendTeamRequest.ProtoReflect.Descriptor instead.
 func (*UnsuspendTeamRequest) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_admin_v1_team_proto_rawDescGZIP(), []int{6}
+	return file_memoh_iam_admin_v1_team_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *UnsuspendTeamRequest) GetTeamId() string {
@@ -413,7 +533,7 @@ type UnsuspendTeamResponse struct {
 
 func (x *UnsuspendTeamResponse) Reset() {
 	*x = UnsuspendTeamResponse{}
-	mi := &file_memoh_iam_admin_v1_team_proto_msgTypes[7]
+	mi := &file_memoh_iam_admin_v1_team_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -425,7 +545,7 @@ func (x *UnsuspendTeamResponse) String() string {
 func (*UnsuspendTeamResponse) ProtoMessage() {}
 
 func (x *UnsuspendTeamResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_admin_v1_team_proto_msgTypes[7]
+	mi := &file_memoh_iam_admin_v1_team_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -438,7 +558,7 @@ func (x *UnsuspendTeamResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnsuspendTeamResponse.ProtoReflect.Descriptor instead.
 func (*UnsuspendTeamResponse) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_admin_v1_team_proto_rawDescGZIP(), []int{7}
+	return file_memoh_iam_admin_v1_team_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *UnsuspendTeamResponse) GetTeam() *v1.Team {
@@ -466,10 +586,19 @@ const file_memoh_iam_admin_v1_team_proto_rawDesc = "" +
 	"\x05items\x18\x01 \x03(\v2\x12.memoh.iam.v1.TeamR\x05items\x12&\n" +
 	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\")\n" +
 	"\x0eGetTeamRequest\x12\x17\n" +
-	"\ateam_id\x18\x01 \x01(\tR\x06teamId\"m\n" +
+	"\ateam_id\x18\x01 \x01(\tR\x06teamId\"9\n" +
 	"\x0fGetTeamResponse\x12&\n" +
-	"\x04team\x18\x01 \x01(\v2\x12.memoh.iam.v1.TeamR\x04team\x122\n" +
-	"\amembers\x18\x02 \x03(\v2\x18.memoh.iam.v1.TeamMemberR\amembers\"E\n" +
+	"\x04team\x18\x01 \x01(\v2\x12.memoh.iam.v1.TeamR\x04team\"\x92\x01\n" +
+	"\x16ListTeamMembersRequest\x12\x17\n" +
+	"\ateam_id\x18\x01 \x01(\tR\x06teamId\x12\x14\n" +
+	"\x05roles\x18\x02 \x03(\tR\x05roles\x12\x14\n" +
+	"\x05query\x18\x03 \x01(\tR\x05query\x12\x14\n" +
+	"\x05limit\x18\x04 \x01(\x05R\x05limit\x12\x1d\n" +
+	"\n" +
+	"page_token\x18\x05 \x01(\tR\tpageToken\"q\n" +
+	"\x17ListTeamMembersResponse\x12.\n" +
+	"\x05items\x18\x01 \x03(\v2\x18.memoh.iam.v1.TeamMemberR\x05items\x12&\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"E\n" +
 	"\x12SuspendTeamRequest\x12\x17\n" +
 	"\ateam_id\x18\x01 \x01(\tR\x06teamId\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\"=\n" +
@@ -479,11 +608,13 @@ const file_memoh_iam_admin_v1_team_proto_rawDesc = "" +
 	"\ateam_id\x18\x01 \x01(\tR\x06teamId\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\"?\n" +
 	"\x15UnsuspendTeamResponse\x12&\n" +
-	"\x04team\x18\x01 \x01(\v2\x12.memoh.iam.v1.TeamR\x04team2\xe9\x03\n" +
+	"\x04team\x18\x01 \x01(\v2\x12.memoh.iam.v1.TeamR\x04team2\xed\x04\n" +
 	"\vTeamService\x12o\n" +
 	"\tListTeams\x12$.memoh.iam.admin.v1.ListTeamsRequest\x1a%.memoh.iam.admin.v1.ListTeamsResponse\"\x15\x8a\xb5\x18\x0e\b\x02\"\n" +
 	"staff:read\x90\x02\x01\x12i\n" +
 	"\aGetTeam\x12\".memoh.iam.admin.v1.GetTeamRequest\x1a#.memoh.iam.admin.v1.GetTeamResponse\"\x15\x8a\xb5\x18\x0e\b\x02\"\n" +
+	"staff:read\x90\x02\x01\x12\x81\x01\n" +
+	"\x0fListTeamMembers\x12*.memoh.iam.admin.v1.ListTeamMembersRequest\x1a+.memoh.iam.admin.v1.ListTeamMembersResponse\"\x15\x8a\xb5\x18\x0e\b\x02\"\n" +
 	"staff:read\x90\x02\x01\x12w\n" +
 	"\vSuspendTeam\x12&.memoh.iam.admin.v1.SuspendTeamRequest\x1a'.memoh.iam.admin.v1.SuspendTeamResponse\"\x17\x8a\xb5\x18\x13\b\x02\"\x0fstaff:iam:write\x12}\n" +
 	"\rUnsuspendTeam\x12(.memoh.iam.admin.v1.UnsuspendTeamRequest\x1a).memoh.iam.admin.v1.UnsuspendTeamResponse\"\x17\x8a\xb5\x18\x13\b\x02\"\x0fstaff:iam:write\x1a\x06\x8a\xb5\x18\x02\b\x02BGZEgithub.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1;iamadminv1b\x06proto3"
@@ -500,38 +631,42 @@ func file_memoh_iam_admin_v1_team_proto_rawDescGZIP() []byte {
 	return file_memoh_iam_admin_v1_team_proto_rawDescData
 }
 
-var file_memoh_iam_admin_v1_team_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_memoh_iam_admin_v1_team_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_memoh_iam_admin_v1_team_proto_goTypes = []any{
-	(*ListTeamsRequest)(nil),      // 0: memoh.iam.admin.v1.ListTeamsRequest
-	(*ListTeamsResponse)(nil),     // 1: memoh.iam.admin.v1.ListTeamsResponse
-	(*GetTeamRequest)(nil),        // 2: memoh.iam.admin.v1.GetTeamRequest
-	(*GetTeamResponse)(nil),       // 3: memoh.iam.admin.v1.GetTeamResponse
-	(*SuspendTeamRequest)(nil),    // 4: memoh.iam.admin.v1.SuspendTeamRequest
-	(*SuspendTeamResponse)(nil),   // 5: memoh.iam.admin.v1.SuspendTeamResponse
-	(*UnsuspendTeamRequest)(nil),  // 6: memoh.iam.admin.v1.UnsuspendTeamRequest
-	(*UnsuspendTeamResponse)(nil), // 7: memoh.iam.admin.v1.UnsuspendTeamResponse
-	(*timestamppb.Timestamp)(nil), // 8: google.protobuf.Timestamp
-	(*v1.Team)(nil),               // 9: memoh.iam.v1.Team
-	(*v1.TeamMember)(nil),         // 10: memoh.iam.v1.TeamMember
+	(*ListTeamsRequest)(nil),        // 0: memoh.iam.admin.v1.ListTeamsRequest
+	(*ListTeamsResponse)(nil),       // 1: memoh.iam.admin.v1.ListTeamsResponse
+	(*GetTeamRequest)(nil),          // 2: memoh.iam.admin.v1.GetTeamRequest
+	(*GetTeamResponse)(nil),         // 3: memoh.iam.admin.v1.GetTeamResponse
+	(*ListTeamMembersRequest)(nil),  // 4: memoh.iam.admin.v1.ListTeamMembersRequest
+	(*ListTeamMembersResponse)(nil), // 5: memoh.iam.admin.v1.ListTeamMembersResponse
+	(*SuspendTeamRequest)(nil),      // 6: memoh.iam.admin.v1.SuspendTeamRequest
+	(*SuspendTeamResponse)(nil),     // 7: memoh.iam.admin.v1.SuspendTeamResponse
+	(*UnsuspendTeamRequest)(nil),    // 8: memoh.iam.admin.v1.UnsuspendTeamRequest
+	(*UnsuspendTeamResponse)(nil),   // 9: memoh.iam.admin.v1.UnsuspendTeamResponse
+	(*timestamppb.Timestamp)(nil),   // 10: google.protobuf.Timestamp
+	(*v1.Team)(nil),                 // 11: memoh.iam.v1.Team
+	(*v1.TeamMember)(nil),           // 12: memoh.iam.v1.TeamMember
 }
 var file_memoh_iam_admin_v1_team_proto_depIdxs = []int32{
-	8,  // 0: memoh.iam.admin.v1.ListTeamsRequest.created_from:type_name -> google.protobuf.Timestamp
-	8,  // 1: memoh.iam.admin.v1.ListTeamsRequest.created_to:type_name -> google.protobuf.Timestamp
-	9,  // 2: memoh.iam.admin.v1.ListTeamsResponse.items:type_name -> memoh.iam.v1.Team
-	9,  // 3: memoh.iam.admin.v1.GetTeamResponse.team:type_name -> memoh.iam.v1.Team
-	10, // 4: memoh.iam.admin.v1.GetTeamResponse.members:type_name -> memoh.iam.v1.TeamMember
-	9,  // 5: memoh.iam.admin.v1.SuspendTeamResponse.team:type_name -> memoh.iam.v1.Team
-	9,  // 6: memoh.iam.admin.v1.UnsuspendTeamResponse.team:type_name -> memoh.iam.v1.Team
+	10, // 0: memoh.iam.admin.v1.ListTeamsRequest.created_from:type_name -> google.protobuf.Timestamp
+	10, // 1: memoh.iam.admin.v1.ListTeamsRequest.created_to:type_name -> google.protobuf.Timestamp
+	11, // 2: memoh.iam.admin.v1.ListTeamsResponse.items:type_name -> memoh.iam.v1.Team
+	11, // 3: memoh.iam.admin.v1.GetTeamResponse.team:type_name -> memoh.iam.v1.Team
+	12, // 4: memoh.iam.admin.v1.ListTeamMembersResponse.items:type_name -> memoh.iam.v1.TeamMember
+	11, // 5: memoh.iam.admin.v1.SuspendTeamResponse.team:type_name -> memoh.iam.v1.Team
+	11, // 6: memoh.iam.admin.v1.UnsuspendTeamResponse.team:type_name -> memoh.iam.v1.Team
 	0,  // 7: memoh.iam.admin.v1.TeamService.ListTeams:input_type -> memoh.iam.admin.v1.ListTeamsRequest
 	2,  // 8: memoh.iam.admin.v1.TeamService.GetTeam:input_type -> memoh.iam.admin.v1.GetTeamRequest
-	4,  // 9: memoh.iam.admin.v1.TeamService.SuspendTeam:input_type -> memoh.iam.admin.v1.SuspendTeamRequest
-	6,  // 10: memoh.iam.admin.v1.TeamService.UnsuspendTeam:input_type -> memoh.iam.admin.v1.UnsuspendTeamRequest
-	1,  // 11: memoh.iam.admin.v1.TeamService.ListTeams:output_type -> memoh.iam.admin.v1.ListTeamsResponse
-	3,  // 12: memoh.iam.admin.v1.TeamService.GetTeam:output_type -> memoh.iam.admin.v1.GetTeamResponse
-	5,  // 13: memoh.iam.admin.v1.TeamService.SuspendTeam:output_type -> memoh.iam.admin.v1.SuspendTeamResponse
-	7,  // 14: memoh.iam.admin.v1.TeamService.UnsuspendTeam:output_type -> memoh.iam.admin.v1.UnsuspendTeamResponse
-	11, // [11:15] is the sub-list for method output_type
-	7,  // [7:11] is the sub-list for method input_type
+	4,  // 9: memoh.iam.admin.v1.TeamService.ListTeamMembers:input_type -> memoh.iam.admin.v1.ListTeamMembersRequest
+	6,  // 10: memoh.iam.admin.v1.TeamService.SuspendTeam:input_type -> memoh.iam.admin.v1.SuspendTeamRequest
+	8,  // 11: memoh.iam.admin.v1.TeamService.UnsuspendTeam:input_type -> memoh.iam.admin.v1.UnsuspendTeamRequest
+	1,  // 12: memoh.iam.admin.v1.TeamService.ListTeams:output_type -> memoh.iam.admin.v1.ListTeamsResponse
+	3,  // 13: memoh.iam.admin.v1.TeamService.GetTeam:output_type -> memoh.iam.admin.v1.GetTeamResponse
+	5,  // 14: memoh.iam.admin.v1.TeamService.ListTeamMembers:output_type -> memoh.iam.admin.v1.ListTeamMembersResponse
+	7,  // 15: memoh.iam.admin.v1.TeamService.SuspendTeam:output_type -> memoh.iam.admin.v1.SuspendTeamResponse
+	9,  // 16: memoh.iam.admin.v1.TeamService.UnsuspendTeam:output_type -> memoh.iam.admin.v1.UnsuspendTeamResponse
+	12, // [12:17] is the sub-list for method output_type
+	7,  // [7:12] is the sub-list for method input_type
 	7,  // [7:7] is the sub-list for extension type_name
 	7,  // [7:7] is the sub-list for extension extendee
 	0,  // [0:7] is the sub-list for field type_name
@@ -548,7 +683,7 @@ func file_memoh_iam_admin_v1_team_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_memoh_iam_admin_v1_team_proto_rawDesc), len(file_memoh_iam_admin_v1_team_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   8,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

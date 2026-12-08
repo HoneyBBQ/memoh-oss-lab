@@ -25,10 +25,14 @@ const (
 	// CodeInvalidTimeRange is the canonical apperr code returned when a half-open [from, to) time window is invalid.
 	CodeInvalidTimeRange = "pagination.invalid_time_range"
 
-	cursorVersion        = 1
-	cursorKindTimeUUID   = "tu"
-	cursorKindTimeKey    = "tk"
-	cursorKindSortCursor = "sc"
+	cursorVersion          = 1
+	cursorKindTimeUUID     = "tu"
+	cursorKindTimeKey      = "tk"
+	cursorKindTimeKeys     = "tks"
+	cursorKindKey          = "k"
+	cursorKindInt          = "i"
+	cursorKindBoolTimeUUID = "btu"
+	cursorKindSortCursor   = "sc"
 )
 
 var likeEscaper = strings.NewReplacer(
@@ -50,6 +54,33 @@ type (
 		K   string `json:"k"`
 		TS  string `json:"t"`
 		Key string `json:"s"`
+	}
+
+	timeKeysCursor struct {
+		V    int      `json:"v"`
+		K    string   `json:"k"`
+		TS   string   `json:"t"`
+		Keys []string `json:"ks"`
+	}
+
+	keyCursor struct {
+		V   int    `json:"v"`
+		K   string `json:"k"`
+		Key string `json:"s"`
+	}
+
+	intCursor struct {
+		V     int    `json:"v"`
+		K     string `json:"k"`
+		Value *int64 `json:"n"`
+	}
+
+	boolTimeUUIDCursor struct {
+		V    int    `json:"v"`
+		K    string `json:"k"`
+		Flag *bool  `json:"f"`
+		TS   string `json:"t"`
+		ID   string `json:"i"`
 	}
 
 	sortCursor struct {
@@ -168,6 +199,129 @@ func DecodeTimeKey(token string) (*time.Time, string, error) {
 	}
 	utcTS := ts.UTC()
 	return &utcTS, cur.Key, nil
+}
+
+// EncodeTimeKeys encodes a (timestamp, string-tuple) keyset cursor into an opaque unpadded base64url page token.
+func EncodeTimeKeys(ts time.Time, keys ...string) string {
+	copied := make([]string, len(keys))
+	copy(copied, keys)
+	return encodeCursor(timeKeysCursor{
+		V:    cursorVersion,
+		K:    cursorKindTimeKeys,
+		TS:   ts.UTC().Format(time.RFC3339Nano),
+		Keys: copied,
+	})
+}
+
+// DecodeTimeKeys decodes an opaque (timestamp, string-tuple) keyset cursor token with exact tuple arity expectedLen.
+// An empty token returns (nil, nil, nil). Malformed tokens or mismatched arity return apperr.KindInvalidInput.
+func DecodeTimeKeys(token string, expectedLen int) (*time.Time, []string, error) {
+	if token == "" {
+		return nil, nil, nil
+	}
+	if expectedLen <= 0 {
+		return nil, nil, invalidPageTokenError("invalid page token")
+	}
+	var cur timeKeysCursor
+	if err := decodeCursor(token, &cur); err != nil {
+		return nil, nil, invalidPageTokenError("invalid page token")
+	}
+	if cur.V != cursorVersion || cur.K != cursorKindTimeKeys || cur.TS == "" || len(cur.Keys) != expectedLen {
+		return nil, nil, invalidPageTokenError("invalid page token")
+	}
+	ts, err := time.Parse(time.RFC3339Nano, cur.TS)
+	if err != nil {
+		return nil, nil, invalidPageTokenError("invalid page token")
+	}
+	utcTS := ts.UTC()
+	return &utcTS, cur.Keys, nil
+}
+
+// EncodeKey encodes a single non-empty string keyset cursor into an opaque unpadded base64url page token.
+func EncodeKey(key string) string {
+	return encodeCursor(keyCursor{
+		V:   cursorVersion,
+		K:   cursorKindKey,
+		Key: key,
+	})
+}
+
+// DecodeKey decodes an opaque single-string keyset cursor token.
+// An empty token returns ("", nil). Malformed or empty-key tokens return apperr.KindInvalidInput.
+func DecodeKey(token string) (string, error) {
+	if token == "" {
+		return "", nil
+	}
+	var cur keyCursor
+	if err := decodeCursor(token, &cur); err != nil {
+		return "", invalidPageTokenError("invalid page token")
+	}
+	if cur.V != cursorVersion || cur.K != cursorKindKey || cur.Key == "" {
+		return "", invalidPageTokenError("invalid page token")
+	}
+	return cur.Key, nil
+}
+
+// EncodeInt encodes a single integer keyset cursor into an opaque unpadded base64url page token.
+func EncodeInt(value int64) string {
+	return encodeCursor(intCursor{
+		V:     cursorVersion,
+		K:     cursorKindInt,
+		Value: new(value),
+	})
+}
+
+// DecodeInt decodes an opaque integer keyset cursor token.
+// An empty token returns (0, false, nil). Malformed tokens return apperr.KindInvalidInput.
+func DecodeInt(token string) (int64, bool, error) {
+	if token == "" {
+		return 0, false, nil
+	}
+	var cur intCursor
+	if err := decodeCursor(token, &cur); err != nil {
+		return 0, false, invalidPageTokenError("invalid page token")
+	}
+	if cur.V != cursorVersion || cur.K != cursorKindInt || cur.Value == nil {
+		return 0, false, invalidPageTokenError("invalid page token")
+	}
+	return *cur.Value, true, nil
+}
+
+// EncodeBoolTimeUUID encodes a (bool, timestamp, uuid) keyset cursor into an opaque unpadded base64url page token.
+func EncodeBoolTimeUUID(flag bool, ts time.Time, id uuid.UUID) string {
+	return encodeCursor(boolTimeUUIDCursor{
+		V:    cursorVersion,
+		K:    cursorKindBoolTimeUUID,
+		Flag: new(flag),
+		TS:   ts.UTC().Format(time.RFC3339Nano),
+		ID:   id.String(),
+	})
+}
+
+// DecodeBoolTimeUUID decodes an opaque (bool, timestamp, uuid) keyset cursor token.
+// An empty token returns zero-pointer values with a nil error. Malformed tokens return apperr.KindInvalidInput.
+func DecodeBoolTimeUUID(token string) (*bool, *time.Time, *uuid.UUID, error) {
+	if token == "" {
+		return nil, nil, nil, nil
+	}
+	var cur boolTimeUUIDCursor
+	if err := decodeCursor(token, &cur); err != nil {
+		return nil, nil, nil, invalidPageTokenError("invalid page token")
+	}
+	if cur.V != cursorVersion || cur.K != cursorKindBoolTimeUUID || cur.Flag == nil || cur.TS == "" || cur.ID == "" {
+		return nil, nil, nil, invalidPageTokenError("invalid page token")
+	}
+	ts, err := time.Parse(time.RFC3339Nano, cur.TS)
+	if err != nil {
+		return nil, nil, nil, invalidPageTokenError("invalid page token")
+	}
+	id, err := uuid.Parse(cur.ID)
+	if err != nil {
+		return nil, nil, nil, invalidPageTokenError("invalid page token")
+	}
+	flag := *cur.Flag
+	utcTS := ts.UTC()
+	return &flag, &utcTS, &id, nil
 }
 
 // EncodeSortCursor encodes a multi-sort keyset cursor bound to sortBy into an opaque unpadded base64url page token.

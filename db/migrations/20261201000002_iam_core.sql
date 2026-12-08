@@ -45,7 +45,10 @@ CREATE TABLE iam_team_members (
     PRIMARY KEY (team_id, user_id)
 );
 
-CREATE INDEX idx_iam_team_members_user_id ON iam_team_members (user_id);
+CREATE INDEX idx_iam_team_members_team_joined
+    ON iam_team_members (team_id, joined_at ASC, user_id ASC);
+CREATE INDEX idx_iam_team_members_user_joined
+    ON iam_team_members (user_id, joined_at ASC, team_id ASC);
 
 ALTER TABLE iam_teams ENABLE ROW LEVEL SECURITY;
 ALTER TABLE iam_teams FORCE ROW LEVEL SECURITY;

@@ -38,6 +38,9 @@ const (
 	AccountServiceListUsersProcedure = "/memoh.iam.admin.v1.AccountService/ListUsers"
 	// AccountServiceGetUserProcedure is the fully-qualified name of the AccountService's GetUser RPC.
 	AccountServiceGetUserProcedure = "/memoh.iam.admin.v1.AccountService/GetUser"
+	// AccountServiceListUserTeamsProcedure is the fully-qualified name of the AccountService's
+	// ListUserTeams RPC.
+	AccountServiceListUserTeamsProcedure = "/memoh.iam.admin.v1.AccountService/ListUserTeams"
 	// AccountServiceSuspendUserProcedure is the fully-qualified name of the AccountService's
 	// SuspendUser RPC.
 	AccountServiceSuspendUserProcedure = "/memoh.iam.admin.v1.AccountService/SuspendUser"
@@ -55,6 +58,8 @@ type AccountServiceClient interface {
 	ListUsers(context.Context, *connect.Request[v1.ListUsersRequest]) (*connect.Response[v1.ListUsersResponse], error)
 	// GetUser looks up a single customer identity by user_id or email on the isolated staff plane.
 	GetUser(context.Context, *connect.Request[v1.GetUserRequest]) (*connect.Response[v1.GetUserResponse], error)
+	// ListUserTeams lists keyset-paginated team memberships for a customer user on the isolated staff plane.
+	ListUserTeams(context.Context, *connect.Request[v1.ListUserTeamsRequest]) (*connect.Response[v1.ListUserTeamsResponse], error)
 	// SuspendUser suspends a customer account and revokes all active customer sessions.
 	SuspendUser(context.Context, *connect.Request[v1.SuspendUserRequest]) (*connect.Response[v1.SuspendUserResponse], error)
 	// UnsuspendUser restores a suspended customer account back to ACTIVE.
@@ -88,6 +93,13 @@ func NewAccountServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
 			connect.WithClientOptions(opts...),
 		),
+		listUserTeams: connect.NewClient[v1.ListUserTeamsRequest, v1.ListUserTeamsResponse](
+			httpClient,
+			baseURL+AccountServiceListUserTeamsProcedure,
+			connect.WithSchema(accountServiceMethods.ByName("ListUserTeams")),
+			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
+			connect.WithClientOptions(opts...),
+		),
 		suspendUser: connect.NewClient[v1.SuspendUserRequest, v1.SuspendUserResponse](
 			httpClient,
 			baseURL+AccountServiceSuspendUserProcedure,
@@ -113,6 +125,7 @@ func NewAccountServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 type accountServiceClient struct {
 	listUsers          *connect.Client[v1.ListUsersRequest, v1.ListUsersResponse]
 	getUser            *connect.Client[v1.GetUserRequest, v1.GetUserResponse]
+	listUserTeams      *connect.Client[v1.ListUserTeamsRequest, v1.ListUserTeamsResponse]
 	suspendUser        *connect.Client[v1.SuspendUserRequest, v1.SuspendUserResponse]
 	unsuspendUser      *connect.Client[v1.UnsuspendUserRequest, v1.UnsuspendUserResponse]
 	revokeUserSessions *connect.Client[v1.RevokeUserSessionsRequest, v1.RevokeUserSessionsResponse]
@@ -126,6 +139,11 @@ func (c *accountServiceClient) ListUsers(ctx context.Context, req *connect.Reque
 // GetUser calls memoh.iam.admin.v1.AccountService.GetUser.
 func (c *accountServiceClient) GetUser(ctx context.Context, req *connect.Request[v1.GetUserRequest]) (*connect.Response[v1.GetUserResponse], error) {
 	return c.getUser.CallUnary(ctx, req)
+}
+
+// ListUserTeams calls memoh.iam.admin.v1.AccountService.ListUserTeams.
+func (c *accountServiceClient) ListUserTeams(ctx context.Context, req *connect.Request[v1.ListUserTeamsRequest]) (*connect.Response[v1.ListUserTeamsResponse], error) {
+	return c.listUserTeams.CallUnary(ctx, req)
 }
 
 // SuspendUser calls memoh.iam.admin.v1.AccountService.SuspendUser.
@@ -149,6 +167,8 @@ type AccountServiceHandler interface {
 	ListUsers(context.Context, *connect.Request[v1.ListUsersRequest]) (*connect.Response[v1.ListUsersResponse], error)
 	// GetUser looks up a single customer identity by user_id or email on the isolated staff plane.
 	GetUser(context.Context, *connect.Request[v1.GetUserRequest]) (*connect.Response[v1.GetUserResponse], error)
+	// ListUserTeams lists keyset-paginated team memberships for a customer user on the isolated staff plane.
+	ListUserTeams(context.Context, *connect.Request[v1.ListUserTeamsRequest]) (*connect.Response[v1.ListUserTeamsResponse], error)
 	// SuspendUser suspends a customer account and revokes all active customer sessions.
 	SuspendUser(context.Context, *connect.Request[v1.SuspendUserRequest]) (*connect.Response[v1.SuspendUserResponse], error)
 	// UnsuspendUser restores a suspended customer account back to ACTIVE.
@@ -178,6 +198,13 @@ func NewAccountServiceHandler(svc AccountServiceHandler, opts ...connect.Handler
 		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
 		connect.WithHandlerOptions(opts...),
 	)
+	accountServiceListUserTeamsHandler := connect.NewUnaryHandler(
+		AccountServiceListUserTeamsProcedure,
+		svc.ListUserTeams,
+		connect.WithSchema(accountServiceMethods.ByName("ListUserTeams")),
+		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
+		connect.WithHandlerOptions(opts...),
+	)
 	accountServiceSuspendUserHandler := connect.NewUnaryHandler(
 		AccountServiceSuspendUserProcedure,
 		svc.SuspendUser,
@@ -202,6 +229,8 @@ func NewAccountServiceHandler(svc AccountServiceHandler, opts ...connect.Handler
 			accountServiceListUsersHandler.ServeHTTP(w, r)
 		case AccountServiceGetUserProcedure:
 			accountServiceGetUserHandler.ServeHTTP(w, r)
+		case AccountServiceListUserTeamsProcedure:
+			accountServiceListUserTeamsHandler.ServeHTTP(w, r)
 		case AccountServiceSuspendUserProcedure:
 			accountServiceSuspendUserHandler.ServeHTTP(w, r)
 		case AccountServiceUnsuspendUserProcedure:
@@ -223,6 +252,10 @@ func (UnimplementedAccountServiceHandler) ListUsers(context.Context, *connect.Re
 
 func (UnimplementedAccountServiceHandler) GetUser(context.Context, *connect.Request[v1.GetUserRequest]) (*connect.Response[v1.GetUserResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.admin.v1.AccountService.GetUser is not implemented"))
+}
+
+func (UnimplementedAccountServiceHandler) ListUserTeams(context.Context, *connect.Request[v1.ListUserTeamsRequest]) (*connect.Response[v1.ListUserTeamsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.admin.v1.AccountService.ListUserTeams is not implemented"))
 }
 
 func (UnimplementedAccountServiceHandler) SuspendUser(context.Context, *connect.Request[v1.SuspendUserRequest]) (*connect.Response[v1.SuspendUserResponse], error) {

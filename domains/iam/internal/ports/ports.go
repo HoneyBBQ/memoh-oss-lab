@@ -88,11 +88,13 @@ type TeamMemberRepository interface {
 	GetTeamMember(ctx context.Context, r db.Reader, teamID public.TeamID, userID public.UserID) (public.TeamMember, error)
 	ListTeamMembers(ctx context.Context, r db.Reader, teamID public.TeamID) ([]public.TeamMember, error)
 	ListTeamMembersPaginated(ctx context.Context, r db.Reader, filter ListTeamMembersFilter) ([]public.TeamMember, error)
+	ListTeamMembersPaginatedGlobal(ctx context.Context, r db.GlobalReader, filter ListTeamMembersFilter) ([]public.TeamMember, error)
 	ListTeamMembersGlobal(ctx context.Context, r db.GlobalReader, teamID public.TeamID) ([]public.TeamMember, error)
 	CountTeamMembersByRole(ctx context.Context, r db.Reader, teamID public.TeamID, role public.Role) (int64, error)
 	UpdateTeamMemberRole(ctx context.Context, tx db.Tx, teamID public.TeamID, userID public.UserID, role public.Role) (public.TeamMember, error)
 	DeleteTeamMember(ctx context.Context, tx db.Tx, teamID public.TeamID, userID public.UserID) (public.TeamMember, error)
 	ListUserMemberships(ctx context.Context, r db.GlobalReader, userID public.UserID, statuses []string) ([]public.Membership, error)
+	ListUserMembershipsAdminPaginated(ctx context.Context, r db.GlobalReader, filter ListUserMembershipsAdminFilter) ([]public.Membership, error)
 	ListOwnedActiveTeamIDsInTx(ctx context.Context, r db.Reader, userID public.UserID, ownerRoles []string) ([]public.TeamID, error)
 }
 

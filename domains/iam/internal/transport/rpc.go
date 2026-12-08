@@ -145,6 +145,7 @@ type CredentialService interface {
 type AdminAccountService interface {
 	ListUsers(ctx context.Context, in ports.AdminListUsersInput) (ports.AdminListUsersResult, error)
 	GetUser(ctx context.Context, in ports.AdminGetUserInput) (public.User, error)
+	ListUserTeams(ctx context.Context, in ports.AdminListUserTeamsInput) (ports.AdminListUserTeamsResult, error)
 	SuspendUser(ctx context.Context, userID public.UserID, reason string) (public.User, int32, error)
 	UnsuspendUser(ctx context.Context, userID public.UserID, reason string) (public.User, error)
 	RevokeUserSessions(ctx context.Context, userID public.UserID, reason string) (int32, error)
@@ -179,7 +180,8 @@ type StaffAuthService interface {
 // AdminTeamService is the narrow admin team lifecycle contract used by AdminTeamHandler.
 type AdminTeamService interface {
 	ListTeams(ctx context.Context, in ports.AdminListTeamsInput) (ports.AdminListTeamsResult, error)
-	GetTeam(ctx context.Context, teamID public.TeamID) (public.Team, []public.TeamMember, error)
+	GetTeam(ctx context.Context, teamID public.TeamID) (public.Team, error)
+	ListTeamMembers(ctx context.Context, in ports.AdminListTeamMembersInput) (ports.AdminListTeamMembersResult, error)
 	SuspendTeam(ctx context.Context, teamID public.TeamID, reason string) (public.Team, error)
 	UnsuspendTeam(ctx context.Context, teamID public.TeamID, reason string) (public.Team, error)
 }

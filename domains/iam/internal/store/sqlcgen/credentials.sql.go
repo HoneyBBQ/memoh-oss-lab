@@ -760,22 +760,31 @@ SELECT id, team_id, email_normalized, role, invited_by_user_id, status, expires_
        accepted_by_user_id, accepted_at, created_at
 FROM iam_team_invitations
 WHERE team_id = $1
-  AND (COALESCE(cardinality($2::text[]), 0) = 0 OR status = ANY($2::text[]))
   AND (
-    $3::text = ''
-    OR lower(email_normalized) LIKE '%' || lower($3::text) || '%' ESCAPE '\'
+    COALESCE(cardinality($2::text[]), 0) = 0
+    OR (
+      CASE
+        WHEN status = 'PENDING' AND expires_at <= $3::timestamptz THEN 'EXPIRED'
+        ELSE status
+      END
+    ) = ANY($2::text[])
   )
   AND (
-    $4::timestamptz IS NULL
-    OR (created_at, id) < ($4::timestamptz, $5::uuid)
+    $4::text = ''
+    OR lower(email_normalized) LIKE '%' || lower($4::text) || '%' ESCAPE '\'
+  )
+  AND (
+    $5::timestamptz IS NULL
+    OR (created_at, id) < ($5::timestamptz, $6::uuid)
   )
 ORDER BY created_at DESC, id DESC
-LIMIT $6
+LIMIT $7
 `
 
 type ListTeamInvitationsParams struct {
 	TeamID    uuid.UUID
 	Statuses  []string
+	Now       time.Time
 	QueryLike string
 	CursorTs  *time.Time
 	CursorID  *uuid.UUID
@@ -799,6 +808,7 @@ func (q *Queries) ListTeamInvitations(ctx context.Context, db DBTX, arg ListTeam
 	rows, err := db.Query(ctx, listTeamInvitations,
 		arg.TeamID,
 		arg.Statuses,
+		arg.Now,
 		arg.QueryLike,
 		arg.CursorTs,
 		arg.CursorID,

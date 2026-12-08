@@ -7,6 +7,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/pagination"
@@ -25,6 +26,7 @@ type adminTimeUUIDListSpec[T, F any] struct {
 	timeFrom     *time.Time
 	timeTo       *time.Time
 	targetType   string
+	targetID     string
 	targetTeamID string
 	buildFilter  func(adminPageParams) (F, error)
 	fetch        func(context.Context, F) ([]T, error)
@@ -111,7 +113,11 @@ func runAdminTimeUUIDList[T, F any](ctx context.Context, s *Service, spec adminT
 	if err != nil {
 		return nil, "", err
 	}
-	telemetry.RecordAdminReadTarget(ctx, spec.targetType, shared.AuditTargetWildcard, spec.targetTeamID)
+	targetID := spec.targetID
+	if targetID == "" {
+		targetID = shared.AuditTargetWildcard
+	}
+	telemetry.RecordAdminReadTarget(ctx, spec.targetType, targetID, spec.targetTeamID)
 	rows, err := spec.fetch(ctx, filter)
 	if err != nil {
 		return nil, "", err
@@ -126,9 +132,6 @@ func runAdminTimeUUIDList[T, F any](ctx context.Context, s *Service, spec adminT
 }
 
 func decodeCursor(token string) (*time.Time, *uuid.UUID, error) {
-	if strings.TrimSpace(token) == "" {
-		return nil, nil, nil
-	}
 	return pagination.DecodeTimeUUID(token)
 }
 
@@ -149,17 +152,14 @@ func normalizeFilterList[In any](raw []In, normalize func(In) (string, error)) (
 	return out, nil
 }
 
-func normalizeNonEmptyTrimmed(raw []string) []string {
-	if len(raw) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(raw))
-	for _, item := range raw {
-		if trimmed := strings.TrimSpace(item); trimmed != "" && !slices.Contains(out, trimmed) {
-			out = append(out, trimmed)
+func normalizeRequiredTrimmedList(raw []string, errMsg string) ([]string, error) {
+	return normalizeFilterList(raw, func(item string) (string, error) {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			return "", domain.Invalid(errMsg)
 		}
-	}
-	return out
+		return trimmed, nil
+	})
 }
 
 func parseOptionalUUID(raw string, parse func(string) (uuid.UUID, error)) *uuid.UUID {

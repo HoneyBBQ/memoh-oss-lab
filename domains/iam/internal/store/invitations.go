@@ -115,6 +115,7 @@ func (s *Store) ListTeamInvitations(ctx context.Context, r db.Reader, filter por
 	rows, err := s.q.ListTeamInvitations(ctx, raw.UnwrapReader(r), sqlcgen.ListTeamInvitationsParams{
 		TeamID:    filter.TeamID.UUID(),
 		Statuses:  filter.Statuses,
+		Now:       filter.Now,
 		QueryLike: filter.QueryLike,
 		CursorTs:  filter.CursorTs,
 		CursorID:  filter.CursorID,

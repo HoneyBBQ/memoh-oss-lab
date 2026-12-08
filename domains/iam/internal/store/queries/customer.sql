@@ -135,8 +135,8 @@ WHERE (sqlc.arg(actor_type)::text = '' OR actor_type = sqlc.arg(actor_type)::tex
   AND (sqlc.narg(context_team_id)::uuid IS NULL OR context_team_id = sqlc.narg(context_team_id)::uuid)
   AND (COALESCE(cardinality(sqlc.arg(actions)::text[]), 0) = 0 OR action = ANY(sqlc.arg(actions)::text[]))
   AND (COALESCE(cardinality(sqlc.arg(outcomes)::text[]), 0) = 0 OR outcome = ANY(sqlc.arg(outcomes)::text[]))
-  AND (sqlc.arg(target_type)::text = '' OR target_type = sqlc.arg(target_type)::text)
-  AND (sqlc.arg(target_id)::text = '' OR target_id = sqlc.arg(target_id)::text)
+  AND (sqlc.arg(target_type)::text = '' OR lower(target_type) = lower(sqlc.arg(target_type)::text))
+  AND (COALESCE(cardinality(sqlc.arg(target_ids)::text[]), 0) = 0 OR target_id = ANY(sqlc.arg(target_ids)::text[]))
   AND (sqlc.narg(occurred_from)::timestamptz IS NULL OR occurred_at >= sqlc.narg(occurred_from)::timestamptz)
   AND (sqlc.narg(occurred_to)::timestamptz IS NULL OR occurred_at < sqlc.narg(occurred_to)::timestamptz)
   AND (

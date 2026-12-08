@@ -256,6 +256,126 @@ func (x *GetUserResponse) GetUser() *v1.User {
 	return nil
 }
 
+type ListUserTeamsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UserId        string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	Statuses      []string               `protobuf:"bytes,2,rep,name=statuses,proto3" json:"statuses,omitempty"`
+	Limit         int32                  `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
+	PageToken     string                 `protobuf:"bytes,4,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListUserTeamsRequest) Reset() {
+	*x = ListUserTeamsRequest{}
+	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListUserTeamsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListUserTeamsRequest) ProtoMessage() {}
+
+func (x *ListUserTeamsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListUserTeamsRequest.ProtoReflect.Descriptor instead.
+func (*ListUserTeamsRequest) Descriptor() ([]byte, []int) {
+	return file_memoh_iam_admin_v1_account_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *ListUserTeamsRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *ListUserTeamsRequest) GetStatuses() []string {
+	if x != nil {
+		return x.Statuses
+	}
+	return nil
+}
+
+func (x *ListUserTeamsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+func (x *ListUserTeamsRequest) GetPageToken() string {
+	if x != nil {
+		return x.PageToken
+	}
+	return ""
+}
+
+type ListUserTeamsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Items         []*v1.TeamMembership   `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
+	NextPageToken string                 `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListUserTeamsResponse) Reset() {
+	*x = ListUserTeamsResponse{}
+	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListUserTeamsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListUserTeamsResponse) ProtoMessage() {}
+
+func (x *ListUserTeamsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListUserTeamsResponse.ProtoReflect.Descriptor instead.
+func (*ListUserTeamsResponse) Descriptor() ([]byte, []int) {
+	return file_memoh_iam_admin_v1_account_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *ListUserTeamsResponse) GetItems() []*v1.TeamMembership {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
+func (x *ListUserTeamsResponse) GetNextPageToken() string {
+	if x != nil {
+		return x.NextPageToken
+	}
+	return ""
+}
+
 type SuspendUserRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	UserId        string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
@@ -266,7 +386,7 @@ type SuspendUserRequest struct {
 
 func (x *SuspendUserRequest) Reset() {
 	*x = SuspendUserRequest{}
-	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[4]
+	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -278,7 +398,7 @@ func (x *SuspendUserRequest) String() string {
 func (*SuspendUserRequest) ProtoMessage() {}
 
 func (x *SuspendUserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[4]
+	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -291,7 +411,7 @@ func (x *SuspendUserRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SuspendUserRequest.ProtoReflect.Descriptor instead.
 func (*SuspendUserRequest) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_admin_v1_account_proto_rawDescGZIP(), []int{4}
+	return file_memoh_iam_admin_v1_account_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *SuspendUserRequest) GetUserId() string {
@@ -318,7 +438,7 @@ type SuspendUserResponse struct {
 
 func (x *SuspendUserResponse) Reset() {
 	*x = SuspendUserResponse{}
-	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[5]
+	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -330,7 +450,7 @@ func (x *SuspendUserResponse) String() string {
 func (*SuspendUserResponse) ProtoMessage() {}
 
 func (x *SuspendUserResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[5]
+	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -343,7 +463,7 @@ func (x *SuspendUserResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SuspendUserResponse.ProtoReflect.Descriptor instead.
 func (*SuspendUserResponse) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_admin_v1_account_proto_rawDescGZIP(), []int{5}
+	return file_memoh_iam_admin_v1_account_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *SuspendUserResponse) GetUser() *v1.User {
@@ -370,7 +490,7 @@ type UnsuspendUserRequest struct {
 
 func (x *UnsuspendUserRequest) Reset() {
 	*x = UnsuspendUserRequest{}
-	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[6]
+	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -382,7 +502,7 @@ func (x *UnsuspendUserRequest) String() string {
 func (*UnsuspendUserRequest) ProtoMessage() {}
 
 func (x *UnsuspendUserRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[6]
+	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -395,7 +515,7 @@ func (x *UnsuspendUserRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnsuspendUserRequest.ProtoReflect.Descriptor instead.
 func (*UnsuspendUserRequest) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_admin_v1_account_proto_rawDescGZIP(), []int{6}
+	return file_memoh_iam_admin_v1_account_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *UnsuspendUserRequest) GetUserId() string {
@@ -421,7 +541,7 @@ type UnsuspendUserResponse struct {
 
 func (x *UnsuspendUserResponse) Reset() {
 	*x = UnsuspendUserResponse{}
-	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[7]
+	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -433,7 +553,7 @@ func (x *UnsuspendUserResponse) String() string {
 func (*UnsuspendUserResponse) ProtoMessage() {}
 
 func (x *UnsuspendUserResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[7]
+	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -446,7 +566,7 @@ func (x *UnsuspendUserResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnsuspendUserResponse.ProtoReflect.Descriptor instead.
 func (*UnsuspendUserResponse) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_admin_v1_account_proto_rawDescGZIP(), []int{7}
+	return file_memoh_iam_admin_v1_account_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *UnsuspendUserResponse) GetUser() *v1.User {
@@ -466,7 +586,7 @@ type RevokeUserSessionsRequest struct {
 
 func (x *RevokeUserSessionsRequest) Reset() {
 	*x = RevokeUserSessionsRequest{}
-	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[8]
+	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -478,7 +598,7 @@ func (x *RevokeUserSessionsRequest) String() string {
 func (*RevokeUserSessionsRequest) ProtoMessage() {}
 
 func (x *RevokeUserSessionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[8]
+	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -491,7 +611,7 @@ func (x *RevokeUserSessionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeUserSessionsRequest.ProtoReflect.Descriptor instead.
 func (*RevokeUserSessionsRequest) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_admin_v1_account_proto_rawDescGZIP(), []int{8}
+	return file_memoh_iam_admin_v1_account_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *RevokeUserSessionsRequest) GetUserId() string {
@@ -517,7 +637,7 @@ type RevokeUserSessionsResponse struct {
 
 func (x *RevokeUserSessionsResponse) Reset() {
 	*x = RevokeUserSessionsResponse{}
-	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[9]
+	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -529,7 +649,7 @@ func (x *RevokeUserSessionsResponse) String() string {
 func (*RevokeUserSessionsResponse) ProtoMessage() {}
 
 func (x *RevokeUserSessionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[9]
+	mi := &file_memoh_iam_admin_v1_account_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -542,7 +662,7 @@ func (x *RevokeUserSessionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeUserSessionsResponse.ProtoReflect.Descriptor instead.
 func (*RevokeUserSessionsResponse) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_admin_v1_account_proto_rawDescGZIP(), []int{9}
+	return file_memoh_iam_admin_v1_account_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *RevokeUserSessionsResponse) GetRevokedSessions() int32 {
@@ -573,7 +693,16 @@ const file_memoh_iam_admin_v1_account_proto_rawDesc = "" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x14\n" +
 	"\x05email\x18\x02 \x01(\tR\x05email\"9\n" +
 	"\x0fGetUserResponse\x12&\n" +
-	"\x04user\x18\x01 \x01(\v2\x12.memoh.iam.v1.UserR\x04user\"E\n" +
+	"\x04user\x18\x01 \x01(\v2\x12.memoh.iam.v1.UserR\x04user\"\x80\x01\n" +
+	"\x14ListUserTeamsRequest\x12\x17\n" +
+	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1a\n" +
+	"\bstatuses\x18\x02 \x03(\tR\bstatuses\x12\x14\n" +
+	"\x05limit\x18\x03 \x01(\x05R\x05limit\x12\x1d\n" +
+	"\n" +
+	"page_token\x18\x04 \x01(\tR\tpageToken\"s\n" +
+	"\x15ListUserTeamsResponse\x122\n" +
+	"\x05items\x18\x01 \x03(\v2\x1c.memoh.iam.v1.TeamMembershipR\x05items\x12&\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"E\n" +
 	"\x12SuspendUserRequest\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\"h\n" +
@@ -589,11 +718,13 @@ const file_memoh_iam_admin_v1_account_proto_rawDesc = "" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\"G\n" +
 	"\x1aRevokeUserSessionsResponse\x12)\n" +
-	"\x10revoked_sessions\x18\x01 \x01(\x05R\x0frevokedSessions2\xfb\x04\n" +
+	"\x10revoked_sessions\x18\x01 \x01(\x05R\x0frevokedSessions2\xf8\x05\n" +
 	"\x0eAccountService\x12o\n" +
 	"\tListUsers\x12$.memoh.iam.admin.v1.ListUsersRequest\x1a%.memoh.iam.admin.v1.ListUsersResponse\"\x15\x8a\xb5\x18\x0e\b\x02\"\n" +
 	"staff:read\x90\x02\x01\x12i\n" +
 	"\aGetUser\x12\".memoh.iam.admin.v1.GetUserRequest\x1a#.memoh.iam.admin.v1.GetUserResponse\"\x15\x8a\xb5\x18\x0e\b\x02\"\n" +
+	"staff:read\x90\x02\x01\x12{\n" +
+	"\rListUserTeams\x12(.memoh.iam.admin.v1.ListUserTeamsRequest\x1a).memoh.iam.admin.v1.ListUserTeamsResponse\"\x15\x8a\xb5\x18\x0e\b\x02\"\n" +
 	"staff:read\x90\x02\x01\x12w\n" +
 	"\vSuspendUser\x12&.memoh.iam.admin.v1.SuspendUserRequest\x1a'.memoh.iam.admin.v1.SuspendUserResponse\"\x17\x8a\xb5\x18\x13\b\x02\"\x0fstaff:iam:write\x12}\n" +
 	"\rUnsuspendUser\x12(.memoh.iam.admin.v1.UnsuspendUserRequest\x1a).memoh.iam.admin.v1.UnsuspendUserResponse\"\x17\x8a\xb5\x18\x13\b\x02\"\x0fstaff:iam:write\x12\x8c\x01\n" +
@@ -611,43 +742,49 @@ func file_memoh_iam_admin_v1_account_proto_rawDescGZIP() []byte {
 	return file_memoh_iam_admin_v1_account_proto_rawDescData
 }
 
-var file_memoh_iam_admin_v1_account_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_memoh_iam_admin_v1_account_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_memoh_iam_admin_v1_account_proto_goTypes = []any{
 	(*ListUsersRequest)(nil),           // 0: memoh.iam.admin.v1.ListUsersRequest
 	(*ListUsersResponse)(nil),          // 1: memoh.iam.admin.v1.ListUsersResponse
 	(*GetUserRequest)(nil),             // 2: memoh.iam.admin.v1.GetUserRequest
 	(*GetUserResponse)(nil),            // 3: memoh.iam.admin.v1.GetUserResponse
-	(*SuspendUserRequest)(nil),         // 4: memoh.iam.admin.v1.SuspendUserRequest
-	(*SuspendUserResponse)(nil),        // 5: memoh.iam.admin.v1.SuspendUserResponse
-	(*UnsuspendUserRequest)(nil),       // 6: memoh.iam.admin.v1.UnsuspendUserRequest
-	(*UnsuspendUserResponse)(nil),      // 7: memoh.iam.admin.v1.UnsuspendUserResponse
-	(*RevokeUserSessionsRequest)(nil),  // 8: memoh.iam.admin.v1.RevokeUserSessionsRequest
-	(*RevokeUserSessionsResponse)(nil), // 9: memoh.iam.admin.v1.RevokeUserSessionsResponse
-	(*timestamppb.Timestamp)(nil),      // 10: google.protobuf.Timestamp
-	(*v1.User)(nil),                    // 11: memoh.iam.v1.User
+	(*ListUserTeamsRequest)(nil),       // 4: memoh.iam.admin.v1.ListUserTeamsRequest
+	(*ListUserTeamsResponse)(nil),      // 5: memoh.iam.admin.v1.ListUserTeamsResponse
+	(*SuspendUserRequest)(nil),         // 6: memoh.iam.admin.v1.SuspendUserRequest
+	(*SuspendUserResponse)(nil),        // 7: memoh.iam.admin.v1.SuspendUserResponse
+	(*UnsuspendUserRequest)(nil),       // 8: memoh.iam.admin.v1.UnsuspendUserRequest
+	(*UnsuspendUserResponse)(nil),      // 9: memoh.iam.admin.v1.UnsuspendUserResponse
+	(*RevokeUserSessionsRequest)(nil),  // 10: memoh.iam.admin.v1.RevokeUserSessionsRequest
+	(*RevokeUserSessionsResponse)(nil), // 11: memoh.iam.admin.v1.RevokeUserSessionsResponse
+	(*timestamppb.Timestamp)(nil),      // 12: google.protobuf.Timestamp
+	(*v1.User)(nil),                    // 13: memoh.iam.v1.User
+	(*v1.TeamMembership)(nil),          // 14: memoh.iam.v1.TeamMembership
 }
 var file_memoh_iam_admin_v1_account_proto_depIdxs = []int32{
-	10, // 0: memoh.iam.admin.v1.ListUsersRequest.created_from:type_name -> google.protobuf.Timestamp
-	10, // 1: memoh.iam.admin.v1.ListUsersRequest.created_to:type_name -> google.protobuf.Timestamp
-	11, // 2: memoh.iam.admin.v1.ListUsersResponse.items:type_name -> memoh.iam.v1.User
-	11, // 3: memoh.iam.admin.v1.GetUserResponse.user:type_name -> memoh.iam.v1.User
-	11, // 4: memoh.iam.admin.v1.SuspendUserResponse.user:type_name -> memoh.iam.v1.User
-	11, // 5: memoh.iam.admin.v1.UnsuspendUserResponse.user:type_name -> memoh.iam.v1.User
-	0,  // 6: memoh.iam.admin.v1.AccountService.ListUsers:input_type -> memoh.iam.admin.v1.ListUsersRequest
-	2,  // 7: memoh.iam.admin.v1.AccountService.GetUser:input_type -> memoh.iam.admin.v1.GetUserRequest
-	4,  // 8: memoh.iam.admin.v1.AccountService.SuspendUser:input_type -> memoh.iam.admin.v1.SuspendUserRequest
-	6,  // 9: memoh.iam.admin.v1.AccountService.UnsuspendUser:input_type -> memoh.iam.admin.v1.UnsuspendUserRequest
-	8,  // 10: memoh.iam.admin.v1.AccountService.RevokeUserSessions:input_type -> memoh.iam.admin.v1.RevokeUserSessionsRequest
-	1,  // 11: memoh.iam.admin.v1.AccountService.ListUsers:output_type -> memoh.iam.admin.v1.ListUsersResponse
-	3,  // 12: memoh.iam.admin.v1.AccountService.GetUser:output_type -> memoh.iam.admin.v1.GetUserResponse
-	5,  // 13: memoh.iam.admin.v1.AccountService.SuspendUser:output_type -> memoh.iam.admin.v1.SuspendUserResponse
-	7,  // 14: memoh.iam.admin.v1.AccountService.UnsuspendUser:output_type -> memoh.iam.admin.v1.UnsuspendUserResponse
-	9,  // 15: memoh.iam.admin.v1.AccountService.RevokeUserSessions:output_type -> memoh.iam.admin.v1.RevokeUserSessionsResponse
-	11, // [11:16] is the sub-list for method output_type
-	6,  // [6:11] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	12, // 0: memoh.iam.admin.v1.ListUsersRequest.created_from:type_name -> google.protobuf.Timestamp
+	12, // 1: memoh.iam.admin.v1.ListUsersRequest.created_to:type_name -> google.protobuf.Timestamp
+	13, // 2: memoh.iam.admin.v1.ListUsersResponse.items:type_name -> memoh.iam.v1.User
+	13, // 3: memoh.iam.admin.v1.GetUserResponse.user:type_name -> memoh.iam.v1.User
+	14, // 4: memoh.iam.admin.v1.ListUserTeamsResponse.items:type_name -> memoh.iam.v1.TeamMembership
+	13, // 5: memoh.iam.admin.v1.SuspendUserResponse.user:type_name -> memoh.iam.v1.User
+	13, // 6: memoh.iam.admin.v1.UnsuspendUserResponse.user:type_name -> memoh.iam.v1.User
+	0,  // 7: memoh.iam.admin.v1.AccountService.ListUsers:input_type -> memoh.iam.admin.v1.ListUsersRequest
+	2,  // 8: memoh.iam.admin.v1.AccountService.GetUser:input_type -> memoh.iam.admin.v1.GetUserRequest
+	4,  // 9: memoh.iam.admin.v1.AccountService.ListUserTeams:input_type -> memoh.iam.admin.v1.ListUserTeamsRequest
+	6,  // 10: memoh.iam.admin.v1.AccountService.SuspendUser:input_type -> memoh.iam.admin.v1.SuspendUserRequest
+	8,  // 11: memoh.iam.admin.v1.AccountService.UnsuspendUser:input_type -> memoh.iam.admin.v1.UnsuspendUserRequest
+	10, // 12: memoh.iam.admin.v1.AccountService.RevokeUserSessions:input_type -> memoh.iam.admin.v1.RevokeUserSessionsRequest
+	1,  // 13: memoh.iam.admin.v1.AccountService.ListUsers:output_type -> memoh.iam.admin.v1.ListUsersResponse
+	3,  // 14: memoh.iam.admin.v1.AccountService.GetUser:output_type -> memoh.iam.admin.v1.GetUserResponse
+	5,  // 15: memoh.iam.admin.v1.AccountService.ListUserTeams:output_type -> memoh.iam.admin.v1.ListUserTeamsResponse
+	7,  // 16: memoh.iam.admin.v1.AccountService.SuspendUser:output_type -> memoh.iam.admin.v1.SuspendUserResponse
+	9,  // 17: memoh.iam.admin.v1.AccountService.UnsuspendUser:output_type -> memoh.iam.admin.v1.UnsuspendUserResponse
+	11, // 18: memoh.iam.admin.v1.AccountService.RevokeUserSessions:output_type -> memoh.iam.admin.v1.RevokeUserSessionsResponse
+	13, // [13:19] is the sub-list for method output_type
+	7,  // [7:13] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_memoh_iam_admin_v1_account_proto_init() }
@@ -661,7 +798,7 @@ func file_memoh_iam_admin_v1_account_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_memoh_iam_admin_v1_account_proto_rawDesc), len(file_memoh_iam_admin_v1_account_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

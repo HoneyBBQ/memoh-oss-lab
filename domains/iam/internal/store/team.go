@@ -51,6 +51,34 @@ func (s *Store) ListUserMemberships(ctx context.Context, r db.GlobalReader, user
 	return out, nil
 }
 
+// ListUserMembershipsAdminPaginated returns a keyset-paginated page of team memberships for userID on a global admin reader.
+func (s *Store) ListUserMembershipsAdminPaginated(ctx context.Context, r db.GlobalReader, filter ports.ListUserMembershipsAdminFilter) ([]public.Membership, error) {
+	rows, err := s.q.ListUserMembershipsAdminPaginated(ctx, raw.UnwrapGlobalReader(r), sqlcgen.ListUserMembershipsAdminPaginatedParams{
+		UserID:       filter.UserID.UUID(),
+		Statuses:     filter.Statuses,
+		CursorTs:     filter.CursorTs,
+		CursorTeamID: filter.CursorTeamID,
+		PageLimit:    filter.Limit,
+	})
+	if err != nil {
+		return nil, storeError(err, "failed to list user memberships")
+	}
+	out := make([]public.Membership, 0, len(rows))
+	for _, row := range rows {
+		member := toDomainHydratedMember(
+			row.IamTeamMember.TeamID,
+			row.IamTeamMember.UserID,
+			row.IamTeamMember.Role,
+			row.IamTeamMember.JoinedAt,
+			row.UserEmail,
+			row.UserDisplayName,
+			row.UserStatus,
+		)
+		out = append(out, public.Membership{Team: toDomainTeam(row.IamTeam), Member: member})
+	}
+	return out, nil
+}
+
 // ListOwnedActiveTeamIDsInTx returns all non-deleted team IDs owned by userID inside an active
 // transaction whose caller has established app.actor_id via db.WithActorScope.
 func (s *Store) ListOwnedActiveTeamIDsInTx(
@@ -78,7 +106,16 @@ func (s *Store) ListOwnedActiveTeamIDsInTx(
 
 // ListTeamMembersPaginated returns a keyset-paginated, filtered page of team members inside a FORCE RLS read tx.
 func (s *Store) ListTeamMembersPaginated(ctx context.Context, r db.Reader, filter ports.ListTeamMembersFilter) ([]public.TeamMember, error) {
-	rows, err := s.q.ListTeamMembersPaginated(ctx, raw.UnwrapReader(r), sqlcgen.ListTeamMembersPaginatedParams{
+	return s.listTeamMembersPaginated(ctx, raw.UnwrapReader(r), filter)
+}
+
+// ListTeamMembersPaginatedGlobal returns a keyset-paginated, filtered page of team members on a global admin reader.
+func (s *Store) ListTeamMembersPaginatedGlobal(ctx context.Context, r db.GlobalReader, filter ports.ListTeamMembersFilter) ([]public.TeamMember, error) {
+	return s.listTeamMembersPaginated(ctx, raw.UnwrapGlobalReader(r), filter)
+}
+
+func (s *Store) listTeamMembersPaginated(ctx context.Context, dbtx sqlcgen.DBTX, filter ports.ListTeamMembersFilter) ([]public.TeamMember, error) {
+	rows, err := s.q.ListTeamMembersPaginated(ctx, dbtx, sqlcgen.ListTeamMembersPaginatedParams{
 		TeamID:       filter.TeamID.UUID(),
 		Roles:        filter.Roles,
 		QueryLike:    filter.QueryLike,

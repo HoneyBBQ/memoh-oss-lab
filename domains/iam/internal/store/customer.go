@@ -281,7 +281,7 @@ func (s *Store) ListAuthSecurityEvents(ctx context.Context, r db.GlobalReader, f
 		Actions:       filter.Actions,
 		Outcomes:      filter.Outcomes,
 		TargetType:    filter.TargetType,
-		TargetID:      filter.TargetID,
+		TargetIds:     filter.TargetIDs,
 		OccurredFrom:  filter.OccurredFrom,
 		OccurredTo:    filter.OccurredTo,
 		CursorTs:      filter.CursorTs,

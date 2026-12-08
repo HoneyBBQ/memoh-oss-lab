@@ -86,6 +86,10 @@ type stubTransportService struct {
 	waitlistDecider  uuid.UUID
 }
 
+type stubAdminTeamService struct {
+	*stubTransportService
+}
+
 func (s *stubTransportService) VerifyEmailOTP(_ context.Context, _ public.VerifyEmailOTPInput) (public.LoginResult, error) {
 	return s.loginResult, nil
 }
@@ -351,6 +355,20 @@ func (s *stubTransportService) GetUser(_ context.Context, in ports.AdminGetUserI
 	return public.User{}, apperr.New(apperr.KindNotFound, public.CodeUserNotFound, "user not found")
 }
 
+func (s *stubTransportService) ListUserTeams(_ context.Context, in ports.AdminListUserTeamsInput) (ports.AdminListUserTeamsResult, error) {
+	out := make([]public.Membership, 0, len(s.teams))
+	for _, tm := range s.teams {
+		out = append(out, public.Membership{
+			Team: tm,
+			Member: public.TeamMember{
+				TeamID: tm.ID, UserID: in.UserID, Role: public.RoleOwner,
+				Email: "alice@example.com", DisplayName: "Alice", UserStatus: public.UserActive,
+			},
+		})
+	}
+	return ports.AdminListUserTeamsResult{Items: out, NextPageToken: "next-user-teams"}, nil
+}
+
 func (s *stubTransportService) SuspendUser(_ context.Context, userID public.UserID, _ string) (public.User, int32, error) {
 	return public.User{ID: userID, Status: public.UserSuspended, CreatedAt: time.Now().UTC()}, 2, nil
 }
@@ -372,15 +390,26 @@ func (s *stubTransportService) ListTeams(_ context.Context, in ports.AdminListTe
 	return ports.AdminListTeamsResult{Teams: out, NextCursor: "next-teams"}, nil
 }
 
-func (s *stubTransportService) GetTeam(_ context.Context, teamID public.TeamID) (public.Team, []public.TeamMember, error) {
+func (s *stubTransportService) GetTeam(_ context.Context, teamID public.TeamID) (public.Team, error) {
 	tm, ok := s.teams[teamID]
 	if !ok {
-		return public.Team{}, nil, apperr.New(apperr.KindNotFound, public.CodeTeamNotFound, "team not found")
+		return public.Team{}, apperr.New(apperr.KindNotFound, public.CodeTeamNotFound, "team not found")
 	}
-	return tm, []public.TeamMember{{
-		TeamID: teamID, UserID: tm.CreatedBy, Role: public.RoleOwner,
-		Email: "alice@example.com", DisplayName: "Alice", UserStatus: public.UserActive,
-	}}, nil
+	return tm, nil
+}
+
+func (s stubAdminTeamService) ListTeamMembers(_ context.Context, in ports.AdminListTeamMembersInput) (ports.AdminListTeamMembersResult, error) {
+	tm, ok := s.teams[in.TeamID]
+	if !ok {
+		return ports.AdminListTeamMembersResult{}, apperr.New(apperr.KindNotFound, public.CodeTeamNotFound, "team not found")
+	}
+	return ports.AdminListTeamMembersResult{
+		Items: []public.TeamMember{{
+			TeamID: in.TeamID, UserID: tm.CreatedBy, Role: public.RoleOwner,
+			Email: "alice@example.com", DisplayName: "Alice", UserStatus: public.UserActive,
+		}},
+		NextPageToken: "next-members",
+	}, nil
 }
 
 func (s *stubTransportService) SuspendTeam(_ context.Context, teamID public.TeamID, _ string) (public.Team, error) {
@@ -512,7 +541,7 @@ func (s *stubTransportService) services(providers *iamspi.IdentityProviderRegist
 		AdminAuth:         s,
 		AdminStaff:        s,
 		StaffAuth:         s,
-		AdminTeam:         s,
+		AdminTeam:         stubAdminTeamService{s},
 		Authz:             s,
 		Providers:         providers,
 	}

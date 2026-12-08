@@ -253,7 +253,7 @@ type ListAuthSecurityEventsFilter struct {
 	Actions       []string
 	Outcomes      []string
 	TargetType    string
-	TargetID      string
+	TargetIDs     []string
 	OccurredFrom  *time.Time
 	OccurredTo    *time.Time
 	CursorTs      *time.Time
@@ -286,10 +286,20 @@ type ListTeamMembersFilter struct {
 type ListTeamInvitationsFilter struct {
 	TeamID    public.TeamID
 	Statuses  []string
+	Now       time.Time
 	QueryLike string
 	CursorTs  *time.Time
 	CursorID  *uuid.UUID
 	Limit     int32
+}
+
+// ListUserMembershipsAdminFilter narrows keyset-paginated staff queries for a user's team memberships.
+type ListUserMembershipsAdminFilter struct {
+	UserID       public.UserID
+	Statuses     []string
+	CursorTs     *time.Time
+	CursorTeamID *uuid.UUID
+	Limit        int32
 }
 
 // ListTeamAPIKeysFilter narrows keyset-paginated team API key queries.
@@ -347,6 +357,35 @@ type AdminListTeamsInput struct {
 type AdminListTeamsResult struct {
 	Teams      []public.Team
 	NextCursor string
+}
+
+// AdminListTeamMembersInput is the service-level input for memoh.iam.admin.v1.TeamService.ListTeamMembers.
+type AdminListTeamMembersInput struct {
+	TeamID    public.TeamID
+	Roles     []public.Role
+	Query     string
+	Limit     int32
+	PageToken string
+}
+
+// AdminListTeamMembersResult returns one keyset-paginated page of team members on the staff plane.
+type AdminListTeamMembersResult struct {
+	Items         []public.TeamMember
+	NextPageToken string
+}
+
+// AdminListUserTeamsInput is the service-level input for memoh.iam.admin.v1.AccountService.ListUserTeams.
+type AdminListUserTeamsInput struct {
+	UserID    public.UserID
+	Statuses  []string
+	Limit     int32
+	PageToken string
+}
+
+// AdminListUserTeamsResult returns one keyset-paginated page of a user's team memberships on the staff plane.
+type AdminListUserTeamsResult struct {
+	Items         []public.Membership
+	NextPageToken string
 }
 
 // AdminListAuthSecurityEventsInput is the service-level input for memoh.iam.admin.v1.AuthService.ListAuthSecurityEvents.

@@ -2,12 +2,14 @@ package transport
 
 import (
 	"context"
+	"strings"
 
 	"connectrpc.com/connect"
 
 	iamadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1/iamadminv1connect"
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
+	"github.com/felinics/memoh/v2/domains/iam/public"
 )
 
 var _ iamadminv1connect.TeamServiceHandler = (*AdminTeamHandler)(nil)
@@ -39,7 +41,7 @@ func (h *AdminTeamHandler) ListTeams(
 	}), nil
 }
 
-// GetTeam inspects a team and its members on the isolated staff plane.
+// GetTeam inspects a team on the isolated staff plane.
 func (h *AdminTeamHandler) GetTeam(
 	ctx context.Context,
 	req *connect.Request[iamadminv1.GetTeamRequest],
@@ -48,13 +50,41 @@ func (h *AdminTeamHandler) GetTeam(
 	if err != nil {
 		return nil, err
 	}
-	team, members, err := h.svc.GetTeam(ctx, teamID)
+	team, err := h.svc.GetTeam(ctx, teamID)
 	if err != nil {
 		return nil, err
 	}
 	return connect.NewResponse(&iamadminv1.GetTeamResponse{
-		Team:    toProtoTeam(team),
-		Members: mapItems(members, toProtoTeamMember),
+		Team: toProtoTeam(team),
+	}), nil
+}
+
+// ListTeamMembers lists filtered, keyset-paginated members of a team on the isolated staff plane.
+func (h *AdminTeamHandler) ListTeamMembers(
+	ctx context.Context,
+	req *connect.Request[iamadminv1.ListTeamMembersRequest],
+) (*connect.Response[iamadminv1.ListTeamMembersResponse], error) {
+	teamID, err := parseTeamIDParam(req.Msg.GetTeamId())
+	if err != nil {
+		return nil, err
+	}
+	roles := make([]public.Role, 0, len(req.Msg.GetRoles()))
+	for _, r := range req.Msg.GetRoles() {
+		roles = append(roles, public.Role(strings.ToUpper(strings.TrimSpace(r))))
+	}
+	res, err := h.svc.ListTeamMembers(ctx, ports.AdminListTeamMembersInput{
+		TeamID:    teamID,
+		Roles:     roles,
+		Query:     req.Msg.GetQuery(),
+		Limit:     req.Msg.GetLimit(),
+		PageToken: req.Msg.GetPageToken(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return connect.NewResponse(&iamadminv1.ListTeamMembersResponse{
+		Items:         mapItems(res.Items, toProtoTeamMember),
+		NextPageToken: res.NextPageToken,
 	}), nil
 }
 

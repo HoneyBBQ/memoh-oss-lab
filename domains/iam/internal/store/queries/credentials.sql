@@ -66,7 +66,15 @@ SELECT id, team_id, email_normalized, role, invited_by_user_id, status, expires_
        accepted_by_user_id, accepted_at, created_at
 FROM iam_team_invitations
 WHERE team_id = sqlc.arg(team_id)
-  AND (COALESCE(cardinality(sqlc.arg(statuses)::text[]), 0) = 0 OR status = ANY(sqlc.arg(statuses)::text[]))
+  AND (
+    COALESCE(cardinality(sqlc.arg(statuses)::text[]), 0) = 0
+    OR (
+      CASE
+        WHEN status = 'PENDING' AND expires_at <= sqlc.arg(now)::timestamptz THEN 'EXPIRED'
+        ELSE status
+      END
+    ) = ANY(sqlc.arg(statuses)::text[])
+  )
   AND (
     sqlc.arg(query_like)::text = ''
     OR lower(email_normalized) LIKE '%' || lower(sqlc.arg(query_like)::text) || '%' ESCAPE '\'

@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 	"uuid"
@@ -24,9 +25,6 @@ func (s *Service) ListWaitlistEntries(ctx context.Context, in public.ListWaitlis
 	if s.waitlist == nil {
 		return public.ListWaitlistResult{}, shared.NotConfigured("waitlist repository")
 	}
-	if in.Offset != 0 {
-		return public.ListWaitlistResult{}, domain.Invalid("offset pagination is not supported; use page_token")
-	}
 	items, next, err := runAdminTimeUUIDList(ctx, s, adminTimeUUIDListSpec[public.WaitlistEntry, ports.ListWaitlistFilter]{
 		limit:      in.Limit,
 		cursor:     in.PageToken,
@@ -34,13 +32,13 @@ func (s *Service) ListWaitlistEntries(ctx context.Context, in public.ListWaitlis
 		timeTo:     in.CreatedTo,
 		targetType: shared.AuditTargetUpperWaitlistEntry,
 		buildFilter: func(page adminPageParams) (ports.ListWaitlistFilter, error) {
-			statuses, err := normalizeWaitlistStatuses(in.Statuses, in.Status)
+			statuses, err := normalizeWaitlistStatuses(in.Statuses)
 			if err != nil {
 				return ports.ListWaitlistFilter{}, err
 			}
 			return ports.ListWaitlistFilter{
 				Statuses:    statuses,
-				QueryLike:   pagination.EscapeLike(in.Query),
+				QueryLike:   pagination.EscapeLike(strings.TrimSpace(in.Query)),
 				CreatedFrom: in.CreatedFrom,
 				CreatedTo:   in.CreatedTo,
 				CursorTs:    page.cursorTs,
@@ -180,6 +178,10 @@ func buildAuthSecurityEventsFilter(in ports.AdminListAuthSecurityEventsInput, pa
 	if err != nil {
 		return ports.ListAuthSecurityEventsFilter{}, err
 	}
+	actions, err := normalizeRequiredTrimmedList(in.Actions, "invalid action filter")
+	if err != nil {
+		return ports.ListAuthSecurityEventsFilter{}, err
+	}
 	outcomes, err := normalizeOutcomes(in.Outcomes)
 	if err != nil {
 		return ports.ListAuthSecurityEventsFilter{}, err
@@ -188,10 +190,10 @@ func buildAuthSecurityEventsFilter(in ports.AdminListAuthSecurityEventsInput, pa
 		ActorType:     actorType,
 		ActorID:       in.ActorID,
 		ContextTeamID: in.ContextTeamID,
-		Actions:       normalizeNonEmptyTrimmed(in.Actions),
+		Actions:       actions,
 		Outcomes:      outcomes,
 		TargetType:    strings.TrimSpace(in.TargetType),
-		TargetID:      strings.TrimSpace(in.TargetID),
+		TargetIDs:     expandSecurityEventTargetIDs(in.TargetID),
 		OccurredFrom:  in.OccurredFrom,
 		OccurredTo:    in.OccurredTo,
 		CursorTs:      page.cursorTs,
@@ -200,13 +202,40 @@ func buildAuthSecurityEventsFilter(in ports.AdminListAuthSecurityEventsInput, pa
 	}, nil
 }
 
-func normalizeWaitlistStatuses(list []public.WaitlistStatus, single public.WaitlistStatus) ([]string, error) {
-	combined := make([]public.WaitlistStatus, 0, len(list)+1)
-	combined = append(combined, list...)
-	if strings.TrimSpace(string(single)) != "" {
-		combined = append(combined, single)
+func expandSecurityEventTargetIDs(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
 	}
-	return normalizeFilterList(combined, func(s public.WaitlistStatus) (string, error) {
+	out := []string{trimmed}
+	add := func(v string) {
+		if v != "" && !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	if id, err := public.ParseUserID(trimmed); err == nil {
+		add(id.UUID().String())
+		return out
+	}
+	if id, err := public.ParseTeamID(trimmed); err == nil {
+		add(id.UUID().String())
+		return out
+	}
+	if id, err := public.ParseStaffID(trimmed); err == nil {
+		add(id.UUID().String())
+		return out
+	}
+	if u, err := uuid.Parse(trimmed); err == nil && u != uuid.Nil() {
+		add(u.String())
+		add(public.UserIDFromUUID(u).String())
+		add(public.TeamIDFromUUID(u).String())
+		add(public.StaffIDFromUUID(u).String())
+	}
+	return out
+}
+
+func normalizeWaitlistStatuses(list []public.WaitlistStatus) ([]string, error) {
+	return normalizeFilterList(list, func(s public.WaitlistStatus) (string, error) {
 		v := strings.ToUpper(strings.TrimSpace(string(s)))
 		switch public.WaitlistStatus(v) {
 		case public.WaitlistWaiting, public.WaitlistApproved, public.WaitlistConverted, public.WaitlistRejected:
@@ -230,10 +259,12 @@ func normalizeActorType(raw string) (string, error) {
 func normalizeOutcomes(raw []string) ([]string, error) {
 	return normalizeFilterList(raw, func(o string) (string, error) {
 		v := strings.ToLower(strings.TrimSpace(o))
-		if v != shared.SecurityOutcomeSuccess && v != shared.SecurityOutcomeFailure {
+		switch v {
+		case shared.SecurityOutcomeSuccess, shared.SecurityOutcomeFailure, shared.SecurityOutcomeDenied:
+			return v, nil
+		default:
 			return "", domain.Invalid("invalid outcome filter")
 		}
-		return v, nil
 	})
 }
 

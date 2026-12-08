@@ -196,6 +196,21 @@ WHERE m.user_id = sqlc.arg(user_id)
   AND (COALESCE(cardinality(sqlc.arg(statuses)::text[]), 0) = 0 OR t.status = ANY(sqlc.arg(statuses)::text[]))
 ORDER BY m.joined_at ASC, m.team_id ASC;
 
+-- name: ListUserMembershipsAdminPaginated :many
+SELECT sqlc.embed(m), sqlc.embed(t),
+       u.email AS user_email, u.display_name AS user_display_name, u.status AS user_status
+FROM iam_team_members AS m
+JOIN iam_teams AS t ON t.id = m.team_id
+JOIN iam_users AS u ON u.id = m.user_id
+WHERE m.user_id = sqlc.arg(user_id)
+  AND (COALESCE(cardinality(sqlc.arg(statuses)::text[]), 0) = 0 OR t.status = ANY(sqlc.arg(statuses)::text[]))
+  AND (
+    sqlc.narg(cursor_ts)::timestamptz IS NULL
+    OR (m.joined_at, m.team_id) > (sqlc.narg(cursor_ts)::timestamptz, sqlc.narg(cursor_team_id)::uuid)
+  )
+ORDER BY m.joined_at ASC, m.team_id ASC
+LIMIT sqlc.arg(page_limit);
+
 -- name: ListOwnedActiveTeamIDsInTx :many
 SELECT m.team_id
 FROM iam_team_members AS m
