@@ -36,6 +36,8 @@ type Deps struct {
 	Waitlist       ports.WaitlistRepository
 	SessionRepo    ports.SessionRepository
 	Staff          ports.StaffRepository
+	SettingsRepo   ports.SettingsRepository
+	Admission      *shared.AdmissionResolver
 	GlobalEvents   events.GlobalPublisher
 	Auditor        authctx.AdminAuditor
 	Security       *shared.SecurityRecorder
@@ -60,6 +62,8 @@ type Service struct {
 	waitlist       ports.WaitlistRepository
 	sessionRepo    ports.SessionRepository
 	staff          ports.StaffRepository
+	settingsRepo   ports.SettingsRepository
+	admission      *shared.AdmissionResolver
 	globalEvents   events.GlobalPublisher
 	auditor        authctx.AdminAuditor
 	security       *shared.SecurityRecorder
@@ -88,6 +92,8 @@ func New(d Deps) *Service {
 		waitlist:       d.Waitlist,
 		sessionRepo:    d.SessionRepo,
 		staff:          d.Staff,
+		settingsRepo:   d.SettingsRepo,
+		admission:      d.Admission,
 		globalEvents:   d.GlobalEvents,
 		auditor:        d.Auditor,
 		security:       d.Security,

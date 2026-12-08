@@ -597,3 +597,50 @@ func parseSecurityEventEntityFilters(rawActor, rawTeam string) (*uuid.UUID, *uui
 	}
 	return actorID, teamID, nil
 }
+
+func toProtoAdminAdmissionMode(mode public.AdmissionMode) iamadminv1.AdmissionMode {
+	switch mode {
+	case public.AdmissionOpen:
+		return iamadminv1.AdmissionMode_ADMISSION_MODE_OPEN
+	case public.AdmissionInviteOnly:
+		return iamadminv1.AdmissionMode_ADMISSION_MODE_INVITE_ONLY
+	case public.AdmissionWaitlist:
+		return iamadminv1.AdmissionMode_ADMISSION_MODE_WAITLIST
+	default:
+		return iamadminv1.AdmissionMode_ADMISSION_MODE_UNSPECIFIED
+	}
+}
+
+func fromProtoAdminAdmissionMode(mode iamadminv1.AdmissionMode) (public.AdmissionMode, error) {
+	switch mode {
+	case iamadminv1.AdmissionMode_ADMISSION_MODE_UNSPECIFIED:
+		return "", nil
+	case iamadminv1.AdmissionMode_ADMISSION_MODE_OPEN:
+		return public.AdmissionOpen, nil
+	case iamadminv1.AdmissionMode_ADMISSION_MODE_INVITE_ONLY:
+		return public.AdmissionInviteOnly, nil
+	case iamadminv1.AdmissionMode_ADMISSION_MODE_WAITLIST:
+		return public.AdmissionWaitlist, nil
+	default:
+		return "", invalid("admission_mode must be OPEN, INVITE_ONLY, or WAITLIST")
+	}
+}
+
+func toProtoAdmissionSettings(s public.AdmissionSettings) *iamadminv1.AdmissionSettings {
+	var overrideMode iamadminv1.AdmissionMode
+	if s.OverrideMode != nil {
+		overrideMode = toProtoAdminAdmissionMode(*s.OverrideMode)
+	}
+	var updatedAt *timestamppb.Timestamp
+	if !s.UpdatedAt.IsZero() {
+		updatedAt = timestamppb.New(s.UpdatedAt)
+	}
+	return &iamadminv1.AdmissionSettings{
+		EffectiveMode:    toProtoAdminAdmissionMode(s.EffectiveMode),
+		ConfiguredMode:   toProtoAdminAdmissionMode(s.ConfiguredMode),
+		OverrideMode:     overrideMode,
+		Overridden:       s.Overridden,
+		UpdatedByStaffId: staffUUIDPtrString(s.UpdatedByStaffID),
+		UpdatedAt:        updatedAt,
+	}
+}

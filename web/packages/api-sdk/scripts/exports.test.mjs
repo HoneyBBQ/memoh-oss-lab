@@ -295,6 +295,8 @@ test("./admin subpath exposes clean Option 2A Admin IAM services without notific
   assert.ok(adminSdk.AccountService?.method?.revokeUserSessions);
   assert.ok(adminSdk.AuthService?.method?.listWaitlistEntries);
   assert.ok(adminSdk.AuthService?.method?.approveWaitlistEntry);
+  assert.ok(adminSdk.AuthService?.method?.getAdmissionSettings);
+  assert.ok(adminSdk.AuthService?.method?.updateAdmissionSettings);
   assert.ok(adminSdk.AuthService?.method?.listAuthSecurityEvents);
   assert.ok(adminSdk.StaffService?.method?.getStaffMe);
   assert.ok(adminSdk.StaffService?.method?.listStaffUsers);
@@ -306,6 +308,12 @@ test("./admin subpath exposes clean Option 2A Admin IAM services without notific
   assert.ok(adminSdk.ListUsersRequestSchema);
   assert.ok(adminSdk.ListTeamsRequestSchema);
   assert.ok(adminSdk.ListWaitlistEntriesRequestSchema);
+  assert.ok(adminSdk.GetAdmissionSettingsRequestSchema);
+  assert.ok(adminSdk.UpdateAdmissionSettingsRequestSchema);
+  assert.ok(adminSdk.AdmissionSettingsSchema);
+  assert.ok(adminSdk.AdmissionModeSchema);
+  assert.equal(adminSdk.AdmissionModeSchema.typeName, "memoh.iam.admin.v1.AdmissionMode");
+  assert.equal(customerSdk.AdmissionModeSchema.typeName, "memoh.site.v1.AdmissionMode");
   assert.ok(adminSdk.StaffUserSchema);
   assert.ok(adminSdk.WaitlistEntrySchema);
   assert.ok(adminSdk.AuthSecurityEventSchema);
@@ -334,7 +342,6 @@ test("./admin subpath exposes clean Option 2A Admin IAM services without notific
     "LoginWithPasswordRequestSchema",
     "ChangePasswordRequestSchema",
     "TenancyModeSchema",
-    "AdmissionModeSchema",
     "InvitationDeliveryModeSchema",
     "SessionSchema",
     "PasskeySchema",

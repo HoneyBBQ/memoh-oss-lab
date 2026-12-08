@@ -2,8 +2,8 @@
 // @generated from file memoh/iam/admin/v1/types.proto (package memoh.iam.admin.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
-import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
+import type { GenEnum, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
+import { enumDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 import { file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
 import type { Message } from "@bufbuild/protobuf";
@@ -12,7 +12,51 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file memoh/iam/admin/v1/types.proto.
  */
 export const file_memoh_iam_admin_v1_types: GenFile = /*@__PURE__*/
-  fileDesc("Ch5tZW1vaC9pYW0vYWRtaW4vdjEvdHlwZXMucHJvdG8SEm1lbW9oLmlhbS5hZG1pbi52MSLBAgoNV2FpdGxpc3RFbnRyeRIKCgJpZBgBIAEoCRINCgVlbWFpbBgCIAEoCRIUCgxkaXNwbGF5X25hbWUYAyABKAkSFQoNdXNlX2Nhc2Vfbm90ZRgEIAEoCRIOCgZzdGF0dXMYBSABKAkSMgoOY29vbGRvd25fdW50aWwYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhsKE2RlY2lkZWRfYnlfc3RhZmZfaWQYByABKAkSFwoPZGVjaXNpb25fcmVhc29uGAggASgJEi4KCmNyZWF0ZWRfYXQYCSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCnVwZGF0ZWRfYXQYCiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEg4KBmxvY2FsZRgLIAEoCSLSAQoJU3RhZmZVc2VyEgoKAmlkGAEgASgJEg0KBWVtYWlsGAIgASgJEhQKDGRpc3BsYXlfbmFtZRgDIAEoCRIMCgRyb2xlGAQgASgJEg4KBnN0YXR1cxgFIAEoCRIWCg5pc19icmVha19nbGFzcxgGIAEoCBIuCgpjcmVhdGVkX2F0GAcgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIuCgp1cGRhdGVkX2F0GAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCLNAgoRQXV0aFNlY3VyaXR5RXZlbnQSCgoCaWQYASABKAkSLwoLb2NjdXJyZWRfYXQYAiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhIKCmFjdG9yX3R5cGUYAyABKAkSEAoIYWN0b3JfaWQYBCABKAkSHQoVaW1wZXJzb25hdG9yX3N0YWZmX2lkGAUgASgJEhcKD2NvbnRleHRfdGVhbV9pZBgGIAEoCRIOCgZhY3Rpb24YByABKAkSEwoLdGFyZ2V0X3R5cGUYCCABKAkSEQoJdGFyZ2V0X2lkGAkgASgJEg8KB291dGNvbWUYCiABKAkSEQoJaXBfbWFza2VkGAsgASgJEhoKEnVzZXJfYWdlbnRfc3VtbWFyeRgMIAEoCRIOCgZyZWFzb24YDSABKAkSFQoNbWV0YWRhdGFfanNvbhgOIAEoDEJHWkVnaXRodWIuY29tL2ZlbGluaWNzL21lbW9oL3YyL2FwaS9nZW4vZ28vbWVtb2gvaWFtL2FkbWluL3YxO2lhbWFkbWludjFiBnByb3RvMw", [file_google_protobuf_timestamp]);
+  fileDesc("Ch5tZW1vaC9pYW0vYWRtaW4vdjEvdHlwZXMucHJvdG8SEm1lbW9oLmlhbS5hZG1pbi52MSKlAgoRQWRtaXNzaW9uU2V0dGluZ3MSOQoOZWZmZWN0aXZlX21vZGUYASABKA4yIS5tZW1vaC5pYW0uYWRtaW4udjEuQWRtaXNzaW9uTW9kZRI6Cg9jb25maWd1cmVkX21vZGUYAiABKA4yIS5tZW1vaC5pYW0uYWRtaW4udjEuQWRtaXNzaW9uTW9kZRI4Cg1vdmVycmlkZV9tb2RlGAMgASgOMiEubWVtb2guaWFtLmFkbWluLnYxLkFkbWlzc2lvbk1vZGUSEgoKb3ZlcnJpZGRlbhgEIAEoCBIbChN1cGRhdGVkX2J5X3N0YWZmX2lkGAUgASgJEi4KCnVwZGF0ZWRfYXQYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIsECCg1XYWl0bGlzdEVudHJ5EgoKAmlkGAEgASgJEg0KBWVtYWlsGAIgASgJEhQKDGRpc3BsYXlfbmFtZRgDIAEoCRIVCg11c2VfY2FzZV9ub3RlGAQgASgJEg4KBnN0YXR1cxgFIAEoCRIyCg5jb29sZG93bl91bnRpbBgGIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASGwoTZGVjaWRlZF9ieV9zdGFmZl9pZBgHIAEoCRIXCg9kZWNpc2lvbl9yZWFzb24YCCABKAkSLgoKY3JlYXRlZF9hdBgJIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLgoKdXBkYXRlZF9hdBgKIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASDgoGbG9jYWxlGAsgASgJItIBCglTdGFmZlVzZXISCgoCaWQYASABKAkSDQoFZW1haWwYAiABKAkSFAoMZGlzcGxheV9uYW1lGAMgASgJEgwKBHJvbGUYBCABKAkSDgoGc3RhdHVzGAUgASgJEhYKDmlzX2JyZWFrX2dsYXNzGAYgASgIEi4KCmNyZWF0ZWRfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCnVwZGF0ZWRfYXQYCCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIs0CChFBdXRoU2VjdXJpdHlFdmVudBIKCgJpZBgBIAEoCRIvCgtvY2N1cnJlZF9hdBgCIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASEgoKYWN0b3JfdHlwZRgDIAEoCRIQCghhY3Rvcl9pZBgEIAEoCRIdChVpbXBlcnNvbmF0b3Jfc3RhZmZfaWQYBSABKAkSFwoPY29udGV4dF90ZWFtX2lkGAYgASgJEg4KBmFjdGlvbhgHIAEoCRITCgt0YXJnZXRfdHlwZRgIIAEoCRIRCgl0YXJnZXRfaWQYCSABKAkSDwoHb3V0Y29tZRgKIAEoCRIRCglpcF9tYXNrZWQYCyABKAkSGgoSdXNlcl9hZ2VudF9zdW1tYXJ5GAwgASgJEg4KBnJlYXNvbhgNIAEoCRIVCg1tZXRhZGF0YV9qc29uGA4gASgMKoUBCg1BZG1pc3Npb25Nb2RlEh4KGkFETUlTU0lPTl9NT0RFX1VOU1BFQ0lGSUVEEAASFwoTQURNSVNTSU9OX01PREVfT1BFThABEh4KGkFETUlTU0lPTl9NT0RFX0lOVklURV9PTkxZEAISGwoXQURNSVNTSU9OX01PREVfV0FJVExJU1QQA0JHWkVnaXRodWIuY29tL2ZlbGluaWNzL21lbW9oL3YyL2FwaS9nZW4vZ28vbWVtb2gvaWFtL2FkbWluL3YxO2lhbWFkbWludjFiBnByb3RvMw", [file_google_protobuf_timestamp]);
+
+/**
+ * AdmissionSettings reports the effective customer admission mode, its provenance, and any persisted override.
+ *
+ * @generated from message memoh.iam.admin.v1.AdmissionSettings
+ */
+export type AdmissionSettings = Message<"memoh.iam.admin.v1.AdmissionSettings"> & {
+  /**
+   * @generated from field: memoh.iam.admin.v1.AdmissionMode effective_mode = 1;
+   */
+  effectiveMode: AdmissionMode;
+
+  /**
+   * @generated from field: memoh.iam.admin.v1.AdmissionMode configured_mode = 2;
+   */
+  configuredMode: AdmissionMode;
+
+  /**
+   * @generated from field: memoh.iam.admin.v1.AdmissionMode override_mode = 3;
+   */
+  overrideMode: AdmissionMode;
+
+  /**
+   * @generated from field: bool overridden = 4;
+   */
+  overridden: boolean;
+
+  /**
+   * @generated from field: string updated_by_staff_id = 5;
+   */
+  updatedByStaffId: string;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp updated_at = 6;
+   */
+  updatedAt?: Timestamp | undefined;
+};
+
+/**
+ * Describes the message memoh.iam.admin.v1.AdmissionSettings.
+ * Use `create(AdmissionSettingsSchema)` to create a new message.
+ */
+export const AdmissionSettingsSchema: GenMessage<AdmissionSettings> = /*@__PURE__*/
+  messageDesc(file_memoh_iam_admin_v1_types, 0);
 
 /**
  * WaitlistEntry represents a customer admission waitlist request.
@@ -81,7 +125,7 @@ export type WaitlistEntry = Message<"memoh.iam.admin.v1.WaitlistEntry"> & {
  * Use `create(WaitlistEntrySchema)` to create a new message.
  */
 export const WaitlistEntrySchema: GenMessage<WaitlistEntry> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_admin_v1_types, 0);
+  messageDesc(file_memoh_iam_admin_v1_types, 1);
 
 /**
  * StaffUser represents an internal operations staff principal.
@@ -135,7 +179,7 @@ export type StaffUser = Message<"memoh.iam.admin.v1.StaffUser"> & {
  * Use `create(StaffUserSchema)` to create a new message.
  */
 export const StaffUserSchema: GenMessage<StaffUser> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_admin_v1_types, 1);
+  messageDesc(file_memoh_iam_admin_v1_types, 2);
 
 /**
  * AuthSecurityEvent represents an immutable authentication security audit event.
@@ -219,5 +263,38 @@ export type AuthSecurityEvent = Message<"memoh.iam.admin.v1.AuthSecurityEvent"> 
  * Use `create(AuthSecurityEventSchema)` to create a new message.
  */
 export const AuthSecurityEventSchema: GenMessage<AuthSecurityEvent> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_admin_v1_types, 2);
+  messageDesc(file_memoh_iam_admin_v1_types, 3);
+
+/**
+ * AdmissionMode controls how new customer identities are admitted to the deployment.
+ *
+ * @generated from enum memoh.iam.admin.v1.AdmissionMode
+ */
+export enum AdmissionMode {
+  /**
+   * @generated from enum value: ADMISSION_MODE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: ADMISSION_MODE_OPEN = 1;
+   */
+  OPEN = 1,
+
+  /**
+   * @generated from enum value: ADMISSION_MODE_INVITE_ONLY = 2;
+   */
+  INVITE_ONLY = 2,
+
+  /**
+   * @generated from enum value: ADMISSION_MODE_WAITLIST = 3;
+   */
+  WAITLIST = 3,
+}
+
+/**
+ * Describes the enum memoh.iam.admin.v1.AdmissionMode.
+ */
+export const AdmissionModeSchema: GenEnum<AdmissionMode> = /*@__PURE__*/
+  enumDesc(file_memoh_iam_admin_v1_types, 0);
 

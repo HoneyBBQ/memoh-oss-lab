@@ -22,6 +22,144 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// AdmissionMode controls how new customer identities are admitted to the deployment.
+type AdmissionMode int32
+
+const (
+	AdmissionMode_ADMISSION_MODE_UNSPECIFIED AdmissionMode = 0
+	AdmissionMode_ADMISSION_MODE_OPEN        AdmissionMode = 1
+	AdmissionMode_ADMISSION_MODE_INVITE_ONLY AdmissionMode = 2
+	AdmissionMode_ADMISSION_MODE_WAITLIST    AdmissionMode = 3
+)
+
+// Enum value maps for AdmissionMode.
+var (
+	AdmissionMode_name = map[int32]string{
+		0: "ADMISSION_MODE_UNSPECIFIED",
+		1: "ADMISSION_MODE_OPEN",
+		2: "ADMISSION_MODE_INVITE_ONLY",
+		3: "ADMISSION_MODE_WAITLIST",
+	}
+	AdmissionMode_value = map[string]int32{
+		"ADMISSION_MODE_UNSPECIFIED": 0,
+		"ADMISSION_MODE_OPEN":        1,
+		"ADMISSION_MODE_INVITE_ONLY": 2,
+		"ADMISSION_MODE_WAITLIST":    3,
+	}
+)
+
+func (x AdmissionMode) Enum() *AdmissionMode {
+	p := new(AdmissionMode)
+	*p = x
+	return p
+}
+
+func (x AdmissionMode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (AdmissionMode) Descriptor() protoreflect.EnumDescriptor {
+	return file_memoh_iam_admin_v1_types_proto_enumTypes[0].Descriptor()
+}
+
+func (AdmissionMode) Type() protoreflect.EnumType {
+	return &file_memoh_iam_admin_v1_types_proto_enumTypes[0]
+}
+
+func (x AdmissionMode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use AdmissionMode.Descriptor instead.
+func (AdmissionMode) EnumDescriptor() ([]byte, []int) {
+	return file_memoh_iam_admin_v1_types_proto_rawDescGZIP(), []int{0}
+}
+
+// AdmissionSettings reports the effective customer admission mode, its provenance, and any persisted override.
+type AdmissionSettings struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	EffectiveMode    AdmissionMode          `protobuf:"varint,1,opt,name=effective_mode,json=effectiveMode,proto3,enum=memoh.iam.admin.v1.AdmissionMode" json:"effective_mode,omitempty"`
+	ConfiguredMode   AdmissionMode          `protobuf:"varint,2,opt,name=configured_mode,json=configuredMode,proto3,enum=memoh.iam.admin.v1.AdmissionMode" json:"configured_mode,omitempty"`
+	OverrideMode     AdmissionMode          `protobuf:"varint,3,opt,name=override_mode,json=overrideMode,proto3,enum=memoh.iam.admin.v1.AdmissionMode" json:"override_mode,omitempty"`
+	Overridden       bool                   `protobuf:"varint,4,opt,name=overridden,proto3" json:"overridden,omitempty"`
+	UpdatedByStaffId string                 `protobuf:"bytes,5,opt,name=updated_by_staff_id,json=updatedByStaffId,proto3" json:"updated_by_staff_id,omitempty"`
+	UpdatedAt        *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *AdmissionSettings) Reset() {
+	*x = AdmissionSettings{}
+	mi := &file_memoh_iam_admin_v1_types_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AdmissionSettings) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AdmissionSettings) ProtoMessage() {}
+
+func (x *AdmissionSettings) ProtoReflect() protoreflect.Message {
+	mi := &file_memoh_iam_admin_v1_types_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AdmissionSettings.ProtoReflect.Descriptor instead.
+func (*AdmissionSettings) Descriptor() ([]byte, []int) {
+	return file_memoh_iam_admin_v1_types_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *AdmissionSettings) GetEffectiveMode() AdmissionMode {
+	if x != nil {
+		return x.EffectiveMode
+	}
+	return AdmissionMode_ADMISSION_MODE_UNSPECIFIED
+}
+
+func (x *AdmissionSettings) GetConfiguredMode() AdmissionMode {
+	if x != nil {
+		return x.ConfiguredMode
+	}
+	return AdmissionMode_ADMISSION_MODE_UNSPECIFIED
+}
+
+func (x *AdmissionSettings) GetOverrideMode() AdmissionMode {
+	if x != nil {
+		return x.OverrideMode
+	}
+	return AdmissionMode_ADMISSION_MODE_UNSPECIFIED
+}
+
+func (x *AdmissionSettings) GetOverridden() bool {
+	if x != nil {
+		return x.Overridden
+	}
+	return false
+}
+
+func (x *AdmissionSettings) GetUpdatedByStaffId() string {
+	if x != nil {
+		return x.UpdatedByStaffId
+	}
+	return ""
+}
+
+func (x *AdmissionSettings) GetUpdatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return nil
+}
+
 // WaitlistEntry represents a customer admission waitlist request.
 type WaitlistEntry struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
@@ -42,7 +180,7 @@ type WaitlistEntry struct {
 
 func (x *WaitlistEntry) Reset() {
 	*x = WaitlistEntry{}
-	mi := &file_memoh_iam_admin_v1_types_proto_msgTypes[0]
+	mi := &file_memoh_iam_admin_v1_types_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -54,7 +192,7 @@ func (x *WaitlistEntry) String() string {
 func (*WaitlistEntry) ProtoMessage() {}
 
 func (x *WaitlistEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_admin_v1_types_proto_msgTypes[0]
+	mi := &file_memoh_iam_admin_v1_types_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -67,7 +205,7 @@ func (x *WaitlistEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WaitlistEntry.ProtoReflect.Descriptor instead.
 func (*WaitlistEntry) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_admin_v1_types_proto_rawDescGZIP(), []int{0}
+	return file_memoh_iam_admin_v1_types_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *WaitlistEntry) GetId() string {
@@ -164,7 +302,7 @@ type StaffUser struct {
 
 func (x *StaffUser) Reset() {
 	*x = StaffUser{}
-	mi := &file_memoh_iam_admin_v1_types_proto_msgTypes[1]
+	mi := &file_memoh_iam_admin_v1_types_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -176,7 +314,7 @@ func (x *StaffUser) String() string {
 func (*StaffUser) ProtoMessage() {}
 
 func (x *StaffUser) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_admin_v1_types_proto_msgTypes[1]
+	mi := &file_memoh_iam_admin_v1_types_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -189,7 +327,7 @@ func (x *StaffUser) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StaffUser.ProtoReflect.Descriptor instead.
 func (*StaffUser) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_admin_v1_types_proto_rawDescGZIP(), []int{1}
+	return file_memoh_iam_admin_v1_types_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *StaffUser) GetId() string {
@@ -271,7 +409,7 @@ type AuthSecurityEvent struct {
 
 func (x *AuthSecurityEvent) Reset() {
 	*x = AuthSecurityEvent{}
-	mi := &file_memoh_iam_admin_v1_types_proto_msgTypes[2]
+	mi := &file_memoh_iam_admin_v1_types_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -283,7 +421,7 @@ func (x *AuthSecurityEvent) String() string {
 func (*AuthSecurityEvent) ProtoMessage() {}
 
 func (x *AuthSecurityEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_admin_v1_types_proto_msgTypes[2]
+	mi := &file_memoh_iam_admin_v1_types_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -296,7 +434,7 @@ func (x *AuthSecurityEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthSecurityEvent.ProtoReflect.Descriptor instead.
 func (*AuthSecurityEvent) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_admin_v1_types_proto_rawDescGZIP(), []int{2}
+	return file_memoh_iam_admin_v1_types_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *AuthSecurityEvent) GetId() string {
@@ -401,7 +539,17 @@ var File_memoh_iam_admin_v1_types_proto protoreflect.FileDescriptor
 
 const file_memoh_iam_admin_v1_types_proto_rawDesc = "" +
 	"\n" +
-	"\x1ememoh/iam/admin/v1/types.proto\x12\x12memoh.iam.admin.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xbd\x03\n" +
+	"\x1ememoh/iam/admin/v1/types.proto\x12\x12memoh.iam.admin.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xfb\x02\n" +
+	"\x11AdmissionSettings\x12H\n" +
+	"\x0eeffective_mode\x18\x01 \x01(\x0e2!.memoh.iam.admin.v1.AdmissionModeR\reffectiveMode\x12J\n" +
+	"\x0fconfigured_mode\x18\x02 \x01(\x0e2!.memoh.iam.admin.v1.AdmissionModeR\x0econfiguredMode\x12F\n" +
+	"\roverride_mode\x18\x03 \x01(\x0e2!.memoh.iam.admin.v1.AdmissionModeR\foverrideMode\x12\x1e\n" +
+	"\n" +
+	"overridden\x18\x04 \x01(\bR\n" +
+	"overridden\x12-\n" +
+	"\x13updated_by_staff_id\x18\x05 \x01(\tR\x10updatedByStaffId\x129\n" +
+	"\n" +
+	"updated_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\xbd\x03\n" +
 	"\rWaitlistEntry\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05email\x18\x02 \x01(\tR\x05email\x12!\n" +
@@ -446,7 +594,12 @@ const file_memoh_iam_admin_v1_types_proto_rawDesc = "" +
 	"\tip_masked\x18\v \x01(\tR\bipMasked\x12,\n" +
 	"\x12user_agent_summary\x18\f \x01(\tR\x10userAgentSummary\x12\x16\n" +
 	"\x06reason\x18\r \x01(\tR\x06reason\x12#\n" +
-	"\rmetadata_json\x18\x0e \x01(\fR\fmetadataJsonBGZEgithub.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1;iamadminv1b\x06proto3"
+	"\rmetadata_json\x18\x0e \x01(\fR\fmetadataJson*\x85\x01\n" +
+	"\rAdmissionMode\x12\x1e\n" +
+	"\x1aADMISSION_MODE_UNSPECIFIED\x10\x00\x12\x17\n" +
+	"\x13ADMISSION_MODE_OPEN\x10\x01\x12\x1e\n" +
+	"\x1aADMISSION_MODE_INVITE_ONLY\x10\x02\x12\x1b\n" +
+	"\x17ADMISSION_MODE_WAITLIST\x10\x03BGZEgithub.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1;iamadminv1b\x06proto3"
 
 var (
 	file_memoh_iam_admin_v1_types_proto_rawDescOnce sync.Once
@@ -460,25 +613,32 @@ func file_memoh_iam_admin_v1_types_proto_rawDescGZIP() []byte {
 	return file_memoh_iam_admin_v1_types_proto_rawDescData
 }
 
-var file_memoh_iam_admin_v1_types_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_memoh_iam_admin_v1_types_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_memoh_iam_admin_v1_types_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_memoh_iam_admin_v1_types_proto_goTypes = []any{
-	(*WaitlistEntry)(nil),         // 0: memoh.iam.admin.v1.WaitlistEntry
-	(*StaffUser)(nil),             // 1: memoh.iam.admin.v1.StaffUser
-	(*AuthSecurityEvent)(nil),     // 2: memoh.iam.admin.v1.AuthSecurityEvent
-	(*timestamppb.Timestamp)(nil), // 3: google.protobuf.Timestamp
+	(AdmissionMode)(0),            // 0: memoh.iam.admin.v1.AdmissionMode
+	(*AdmissionSettings)(nil),     // 1: memoh.iam.admin.v1.AdmissionSettings
+	(*WaitlistEntry)(nil),         // 2: memoh.iam.admin.v1.WaitlistEntry
+	(*StaffUser)(nil),             // 3: memoh.iam.admin.v1.StaffUser
+	(*AuthSecurityEvent)(nil),     // 4: memoh.iam.admin.v1.AuthSecurityEvent
+	(*timestamppb.Timestamp)(nil), // 5: google.protobuf.Timestamp
 }
 var file_memoh_iam_admin_v1_types_proto_depIdxs = []int32{
-	3, // 0: memoh.iam.admin.v1.WaitlistEntry.cooldown_until:type_name -> google.protobuf.Timestamp
-	3, // 1: memoh.iam.admin.v1.WaitlistEntry.created_at:type_name -> google.protobuf.Timestamp
-	3, // 2: memoh.iam.admin.v1.WaitlistEntry.updated_at:type_name -> google.protobuf.Timestamp
-	3, // 3: memoh.iam.admin.v1.StaffUser.created_at:type_name -> google.protobuf.Timestamp
-	3, // 4: memoh.iam.admin.v1.StaffUser.updated_at:type_name -> google.protobuf.Timestamp
-	3, // 5: memoh.iam.admin.v1.AuthSecurityEvent.occurred_at:type_name -> google.protobuf.Timestamp
-	6, // [6:6] is the sub-list for method output_type
-	6, // [6:6] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	0,  // 0: memoh.iam.admin.v1.AdmissionSettings.effective_mode:type_name -> memoh.iam.admin.v1.AdmissionMode
+	0,  // 1: memoh.iam.admin.v1.AdmissionSettings.configured_mode:type_name -> memoh.iam.admin.v1.AdmissionMode
+	0,  // 2: memoh.iam.admin.v1.AdmissionSettings.override_mode:type_name -> memoh.iam.admin.v1.AdmissionMode
+	5,  // 3: memoh.iam.admin.v1.AdmissionSettings.updated_at:type_name -> google.protobuf.Timestamp
+	5,  // 4: memoh.iam.admin.v1.WaitlistEntry.cooldown_until:type_name -> google.protobuf.Timestamp
+	5,  // 5: memoh.iam.admin.v1.WaitlistEntry.created_at:type_name -> google.protobuf.Timestamp
+	5,  // 6: memoh.iam.admin.v1.WaitlistEntry.updated_at:type_name -> google.protobuf.Timestamp
+	5,  // 7: memoh.iam.admin.v1.StaffUser.created_at:type_name -> google.protobuf.Timestamp
+	5,  // 8: memoh.iam.admin.v1.StaffUser.updated_at:type_name -> google.protobuf.Timestamp
+	5,  // 9: memoh.iam.admin.v1.AuthSecurityEvent.occurred_at:type_name -> google.protobuf.Timestamp
+	10, // [10:10] is the sub-list for method output_type
+	10, // [10:10] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_memoh_iam_admin_v1_types_proto_init() }
@@ -491,13 +651,14 @@ func file_memoh_iam_admin_v1_types_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_memoh_iam_admin_v1_types_proto_rawDesc), len(file_memoh_iam_admin_v1_types_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   3,
+			NumEnums:      1,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_memoh_iam_admin_v1_types_proto_goTypes,
 		DependencyIndexes: file_memoh_iam_admin_v1_types_proto_depIdxs,
+		EnumInfos:         file_memoh_iam_admin_v1_types_proto_enumTypes,
 		MessageInfos:      file_memoh_iam_admin_v1_types_proto_msgTypes,
 	}.Build()
 	File_memoh_iam_admin_v1_types_proto = out.File

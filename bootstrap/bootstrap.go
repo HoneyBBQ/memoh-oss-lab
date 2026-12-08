@@ -180,7 +180,7 @@ func AssembleWithExtension(cfg APIConfig, deps InfraDeps, ext Extension) (*Assem
 		return nil, primaryErr
 	}
 
-	siteMod := buildSiteModule(resolvedCfg, core.iam, core.localeMatcher, core.flags, core.container, resolvedExt, deps.Pool != nil, deps.MeterProvider)
+	siteMod := buildSiteModule(resolvedCfg, core.iam, core.localeMatcher, core.container, resolvedExt, deps.Pool != nil, deps.MeterProvider)
 	core.container.Add(siteMod)
 
 	mountAssemblyPlanes(resolvedCfg, core.container, resolvedExt, planes)

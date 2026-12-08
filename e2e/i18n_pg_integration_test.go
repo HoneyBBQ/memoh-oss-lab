@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"context"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -12,7 +13,6 @@ import (
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	notifpub "github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/e2e/harness"
-	"github.com/felinics/memoh/v2/kernel/flags"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
 )
 
@@ -71,8 +71,20 @@ func TestI18nPostgres18RedisRiverIntegration(t *testing.T) {
 	})
 
 	t.Run("waitlist_captures_applicant_locale_across_staff_approval", func(t *testing.T) {
-		app.Flags.Replace([]flags.Rule{{Key: "iam.registration.mode", StringValue: new(string(iampub.AdmissionWaitlist))}})
-		t.Cleanup(func() { app.Flags.Replace(nil) })
+		staffHeader := harness.IssueStaffSession(t, app.Deps.AdminRWPool, "ops-i18n-waitlist@memoh.test", "OPS")
+		_, updErr := app.Staff.UpdateAdmissionSettings(harness.StaffContext(t.Context(), staffHeader), &iamadminv1.UpdateAdmissionSettingsRequest{
+			AdmissionMode: iamadminv1.AdmissionMode_ADMISSION_MODE_WAITLIST,
+			Reason:        "Enable waitlist for i18n integration test",
+		})
+		if updErr != nil {
+			t.Fatalf("UpdateAdmissionSettings(WAITLIST) failed: %v", updErr)
+		}
+		t.Cleanup(func() {
+			_, _ = app.Staff.UpdateAdmissionSettings(harness.StaffContext(context.WithoutCancel(t.Context()), staffHeader), &iamadminv1.UpdateAdmissionSettingsRequest{
+				ClearOverride: true,
+				Reason:        "Restore admission settings after i18n test",
+			})
+		})
 
 		applicant := app.NewBrowser(t)
 		const email = "waitlist-applicant-zh@example.com"
@@ -81,7 +93,6 @@ func TestI18nPostgres18RedisRiverIntegration(t *testing.T) {
 		subResp, err := applicant.SubmitWaitlist(harness.BrowserContext(subCtx, applicant), &iamv1.SubmitWaitlistRequest{Email: email})
 		harness.Must(t, subResp, err)
 
-		staffHeader := harness.IssueStaffSession(t, app.Deps.AdminRWPool, "ops-i18n-waitlist@memoh.test", "OPS")
 		listed, err := app.Staff.ListWaitlistEntries(harness.StaffContext(t.Context(), staffHeader), &iamadminv1.ListWaitlistEntriesRequest{
 			Statuses: []string{string(iampub.WaitlistWaiting)},
 		})

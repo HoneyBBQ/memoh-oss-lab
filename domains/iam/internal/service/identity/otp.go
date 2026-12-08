@@ -156,7 +156,11 @@ func (s *Service) resolveSendOTPLocaleAndAdmission(
 }
 
 func (s *Service) shouldSuppressAnonymousOTP(ctx context.Context, tx db.GlobalTx, email, inviteToken string, now time.Time) (bool, error) {
-	if shared.ResolveAdmissionMode(ctx, s.flags, s.settings.AdmissionMode) != public.AdmissionInviteOnly {
+	mode, err := s.effectiveAdmissionModeInTx(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	if mode != public.AdmissionInviteOnly {
 		return false, nil
 	}
 	needsSetup, err := s.isSingleTenantUninitializedInTx(ctx, tx)
@@ -323,10 +327,16 @@ func (s *Service) DecideVerifiedSignup(ctx context.Context, tx db.GlobalTx, emai
 	if err != nil {
 		return LoginDecision{}, err
 	}
-	if mode := shared.ResolveAdmissionMode(ctx, s.flags, s.settings.AdmissionMode); invite.ID == uuid.Nil() && mode != public.AdmissionOpen {
-		result, blocked, admitErr := s.checkWaitlistAdmission(ctx, tx, mode, displayName, email, locale)
-		if admitErr != nil || blocked {
-			return LoginDecision{Result: result}, admitErr
+	if invite.ID == uuid.Nil() {
+		mode, modeErr := s.effectiveAdmissionModeInTx(ctx, tx)
+		if modeErr != nil {
+			return LoginDecision{}, modeErr
+		}
+		if mode != public.AdmissionOpen {
+			result, blocked, admitErr := s.checkWaitlistAdmission(ctx, tx, mode, displayName, email, locale)
+			if admitErr != nil || blocked {
+				return LoginDecision{Result: result}, admitErr
+			}
 		}
 	}
 	if token != "" && invite.ID == uuid.Nil() {
@@ -634,10 +644,30 @@ func (s *Service) prepareSignupInTeam(
 			return public.Team{}, public.TeamInvitation{}, public.WaitlistEntry{}, err
 		}
 	}
-	if !decision.SingleTenantBootstrap && invite.ID == uuid.Nil() && shared.ResolveAdmissionMode(ctx, s.flags, s.settings.AdmissionMode) != public.AdmissionOpen && entry.Status != public.WaitlistApproved {
-		return public.Team{}, public.TeamInvitation{}, public.WaitlistEntry{}, ErrAdmissionChanged
+	if err := s.ensureSignupAdmissionInTeam(ctx, tx, decision, invite, entry); err != nil {
+		return public.Team{}, public.TeamInvitation{}, public.WaitlistEntry{}, err
 	}
 	return teamRec, invite, entry, nil
+}
+
+func (s *Service) ensureSignupAdmissionInTeam(
+	ctx context.Context,
+	tx db.Tx,
+	decision LoginDecision,
+	invite public.TeamInvitation,
+	entry public.WaitlistEntry,
+) error {
+	if decision.SingleTenantBootstrap || invite.ID != uuid.Nil() || entry.Status == public.WaitlistApproved {
+		return nil
+	}
+	mode, err := s.effectiveAdmissionModeInTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if mode != public.AdmissionOpen {
+		return ErrAdmissionChanged
+	}
+	return nil
 }
 
 func (s *Service) resolveSignupLocale(challengeOrStateLocale, waitlistLocale string) string {

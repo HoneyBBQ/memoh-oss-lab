@@ -11,7 +11,7 @@ Clients discover active authentication methods, tenancy topology, admission poli
 | Field | Values | Meaning |
 | --- | --- | --- |
 | `tenancy_mode` | `TENANCY_MODE_SINGLE` \| `TENANCY_MODE_MULTI` | Single shared default workspace (OSS default) vs. multi-tenant teams |
-| `admission_mode` | `ADMISSION_MODE_OPEN` \| `ADMISSION_MODE_INVITE_ONLY` \| `ADMISSION_MODE_WAITLIST` | Active customer registration policy (`INVITE_ONLY` by default in `memoh-oss`) |
+| `admission_mode` | `ADMISSION_MODE_OPEN` \| `ADMISSION_MODE_INVITE_ONLY` \| `ADMISSION_MODE_WAITLIST` | Active customer registration policy (`INVITE_ONLY` by default in `memoh-oss`; may be overridden at runtime via `memoh.iam.admin.v1.AuthService/UpdateAdmissionSettings`) |
 | `needs_initial_setup` | `bool` | `true` on an uninitialized single-tenant instance awaiting its first owner; monotonically `false` once initialized (always `false` in `multi_tenant`) |
 | `auth_methods` | `repeated string` | Active customer sign-in methods: `"password"`, `"email_otp"`, `"passkey"`, `"oauth_google"`, `"oauth_github"`, `"oauth_apple"`, `"oauth_oidc"` (never fabricates `"email_otp"` when no outbound mailer is configured) |
 | `features` | `repeated string` | Sorted runtime feature tags contributed via `kernel/app.FeatureProvider`, including `iam.multi_team`, `iam.waitlist`, `iam.email_change`, `iam.invite_email` or `iam.invite_link`, `iam.totp`, `iam.passkey`, and `notifications.in_app` |

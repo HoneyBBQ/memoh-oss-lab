@@ -241,7 +241,11 @@ func (s *Service) decideKnownPasswordRegistration(
 		return LoginDecision{}, err
 	}
 	if invite.ID == uuid.Nil() {
-		switch shared.ResolveAdmissionMode(ctx, s.flags, s.settings.AdmissionMode) {
+		mode, modeErr := s.effectiveAdmissionModeInTx(ctx, tx)
+		if modeErr != nil {
+			return LoginDecision{}, modeErr
+		}
+		switch mode {
 		case public.AdmissionInviteOnly:
 			return LoginDecision{Result: public.LoginResult{Outcome: public.LoginInviteRequired}}, nil
 		case public.AdmissionWaitlist:

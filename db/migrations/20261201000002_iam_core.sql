@@ -474,6 +474,30 @@ CREATE TABLE public.iam_instance_state (
     initialized_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE public.iam_settings (
+    singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+    admission_mode TEXT CHECK (admission_mode IS NULL OR admission_mode IN ('OPEN', 'INVITE_ONLY', 'WAITLIST')),
+    revision BIGINT NOT NULL DEFAULT 1 CHECK (revision >= 1),
+    updated_by_staff_id UUID,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.iam_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.iam_settings FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY iam_settings_read ON public.iam_settings
+    FOR SELECT USING (true);
+CREATE POLICY iam_settings_global_insert ON public.iam_settings
+    FOR INSERT WITH CHECK (
+        (SELECT NULLIF(current_setting('app.team_id', true), '') IS NULL AND current_setting('app.global_tx', true) = 'on')
+    );
+CREATE POLICY iam_settings_global_update ON public.iam_settings
+    FOR UPDATE USING (
+        (SELECT NULLIF(current_setting('app.team_id', true), '') IS NULL AND current_setting('app.global_tx', true) = 'on')
+    ) WITH CHECK (
+        (SELECT NULLIF(current_setting('app.team_id', true), '') IS NULL AND current_setting('app.global_tx', true) = 'on')
+    );
+
 CREATE TABLE public.iam_user_passwords (
     user_id UUID PRIMARY KEY REFERENCES public.iam_users(id) ON DELETE CASCADE,
     password_hash TEXT NOT NULL CHECK (btrim(password_hash) <> ''),
@@ -506,6 +530,7 @@ BEGIN
             iam_totp_factors, iam_recovery_codes, iam_mfa_challenges, iam_oauth_identities, iam_oauth_states,
             iam_device_authorizations, iam_email_change_requests, public.iam_user_passwords TO role_app_tenant;
         GRANT SELECT, INSERT ON public.iam_instance_state TO role_app_tenant;
+        GRANT SELECT ON public.iam_settings TO role_app_tenant;
 
         CREATE POLICY iam_user_passwords_tenant_all ON public.iam_user_passwords FOR ALL TO role_app_tenant
             USING (user_id = (SELECT NULLIF(current_setting('app.actor_id', true), '')::uuid))
@@ -601,6 +626,7 @@ BEGIN
         GRANT SELECT, UPDATE (revoked_at) ON iam_sessions, iam_team_api_keys TO role_admin_rw;
         GRANT SELECT, INSERT ON iam_auth_security_events TO role_admin_rw;
         GRANT SELECT ON public.iam_instance_state TO role_admin_rw;
+        GRANT SELECT, INSERT, UPDATE ON public.iam_settings TO role_admin_rw;
 
         CREATE POLICY iam_oauth_states_admin_rw_staff ON iam_oauth_states FOR ALL TO role_admin_rw
             USING (plane = 'STAFF')
@@ -631,7 +657,7 @@ BEGIN
         GRANT SELECT, INSERT, UPDATE, DELETE ON iam_passkey_credentials, iam_webauthn_challenges,
             iam_totp_factors, iam_recovery_codes, iam_mfa_challenges, iam_oauth_identities, iam_oauth_states,
             iam_staff_users, iam_staff_sessions, iam_device_authorizations, iam_email_change_requests TO role_worker;
-        GRANT SELECT ON public.iam_instance_state TO role_worker;
+        GRANT SELECT ON public.iam_instance_state, public.iam_settings TO role_worker;
         GRANT SELECT (user_id, updated_at), DELETE ON public.iam_user_passwords TO role_worker;
 
         CREATE POLICY iam_user_passwords_worker_select ON public.iam_user_passwords FOR SELECT TO role_worker
@@ -660,7 +686,7 @@ BEGIN
 
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'role_admin_ro') THEN
         GRANT SELECT ON iam_users, iam_teams, iam_team_members, iam_waitlist_entries, iam_auth_security_events,
-            public.iam_instance_state TO role_admin_ro;
+            public.iam_instance_state, public.iam_settings TO role_admin_ro;
         GRANT SELECT (user_id, updated_at) ON public.iam_user_passwords TO role_admin_ro;
         GRANT SELECT (id, team_id, email_normalized, role, invited_by_user_id, status,
             expires_at, accepted_by_user_id, accepted_at, created_at) ON iam_team_invitations TO role_admin_ro;
@@ -677,7 +703,7 @@ BEGIN
 
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'role_system_ro') THEN
         GRANT SELECT ON iam_users, iam_teams, iam_team_members, iam_waitlist_entries, iam_auth_security_events,
-            public.iam_instance_state TO role_system_ro;
+            public.iam_instance_state, public.iam_settings TO role_system_ro;
         GRANT SELECT (user_id, updated_at) ON public.iam_user_passwords TO role_system_ro;
         GRANT SELECT (id, team_id, email_normalized, role, invited_by_user_id, status,
             expires_at, accepted_by_user_id, accepted_at, created_at) ON iam_team_invitations TO role_system_ro;
@@ -712,6 +738,7 @@ SET lock_timeout = '2s';
 SET statement_timeout = '30s';
 
 DROP TABLE IF EXISTS public.iam_user_passwords;
+DROP TABLE IF EXISTS public.iam_settings;
 DROP TABLE IF EXISTS public.iam_instance_state;
 DROP TABLE IF EXISTS iam_email_change_requests;
 DROP TABLE IF EXISTS iam_device_authorizations;

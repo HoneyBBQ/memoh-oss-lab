@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"context"
 	"encoding/json/v2"
 	"io"
 	"net/http"
@@ -24,7 +25,6 @@ import (
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db"
-	"github.com/felinics/memoh/v2/kernel/flags"
 )
 
 const (
@@ -41,9 +41,10 @@ type federationFixture struct {
 	provider                  *testOAuthProvider
 	pg                        *pgx.Conn
 	adminRO                   *db.Pool
+	adminRW                   *db.Pool
 	public, admin, localAdmin *httptest.Server
 	mailer                    *harness.MemoryMailer
-	modes                     *flags.Store
+	staff                     harness.StaffClients
 }
 
 type oauthCeremony struct {
@@ -84,7 +85,7 @@ func TestIAMFederationAndDevicePostgres18(t *testing.T) {
 	localAdminSrv := httptest.NewTestServer(t, app.Servers.Admin.Handler)
 	localAdminSrv.Start()
 	f := federationFixture{
-		cfg: app.Stack.API.IAM, provider: provider, pg: app.OpenMigrator(t), adminRO: app.Deps.AdminROPool, mailer: app.Mailer, modes: app.Flags,
+		cfg: app.Stack.API.IAM, provider: provider, pg: app.OpenMigrator(t), adminRO: app.Deps.AdminROPool, adminRW: app.Deps.AdminRWPool, mailer: app.Mailer, staff: app.Staff,
 		public: app.Public, admin: app.Admin, localAdmin: localAdminSrv,
 	}
 	t.Run("google_apple_signed_login_and_MFA", f.testSocialLogin)
@@ -179,15 +180,26 @@ func (f federationFixture) testSocialLogin(t *testing.T) {
 }
 
 func (f federationFixture) testOAuthAdmission(t *testing.T) {
-	setMode := func(mode iampub.AdmissionMode) {
-		f.modes.Replace([]flags.Rule{{Key: "iam.registration.mode", StringValue: new(string(mode))}})
+	staffHeader := harness.IssueStaffSession(t, f.adminRW, "ops-fed-admission@memoh.test", "OPS")
+	setMode := func(mode iamadminv1.AdmissionMode) {
+		t.Helper()
+		resp, err := f.staff.UpdateAdmissionSettings(harness.StaffContext(t.Context(), staffHeader), &iamadminv1.UpdateAdmissionSettingsRequest{
+			AdmissionMode: mode,
+			Reason:        "Federation admission integration test switch",
+		})
+		harness.Must(t, resp, err)
 	}
-	t.Cleanup(func() { setMode(iampub.AdmissionOpen) })
+	t.Cleanup(func() {
+		_, _ = f.staff.UpdateAdmissionSettings(harness.StaffContext(context.WithoutCancel(t.Context()), staffHeader), &iamadminv1.UpdateAdmissionSettingsRequest{
+			ClearOverride: true,
+			Reason:        "Reset federation admission test override",
+		})
+	})
 	owner := harness.NewBrowser(t, f.public)
 	team := harness.LoginWithMailer(t, owner, f.mailer, "fed-inviter@example.com", "").GetActiveTeamId()
 	const email = "fed-waitlist@example.com"
 	claims := testOAuthClaims{Subject: "oauth-admission", Email: email, Verified: true}
-	setMode(iampub.AdmissionWaitlist)
+	setMode(iamadminv1.AdmissionMode_ADMISSION_MODE_WAITLIST)
 	wait := f.startCustomer(t, "google", "/", "")
 	res := wait.finish(t, claims)
 	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != f.cfg.FrontendBaseURL+"/waitlist?outcome=WAITLIST_REQUIRED" || findCookie(res, customerSessionCookie) != nil {
@@ -195,7 +207,7 @@ func (f federationFixture) testOAuthAdmission(t *testing.T) {
 	}
 	harness.AssertCount(t, f.adminRO.RawPool().QueryRow(t.Context(), `SELECT count(*) FROM iam_waitlist_entries WHERE email_normalized=$1 AND status='WAITING'`, email), 1)
 	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_users WHERE email_normalized=$1`, email), 0)
-	setMode(iampub.AdmissionInviteOnly)
+	setMode(iamadminv1.AdmissionMode_ADMISSION_MODE_INVITE_ONLY)
 	blocked := f.startCustomer(t, "google", "/", "")
 	res = blocked.finish(t, claims)
 	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != f.cfg.FrontendBaseURL+"/waitlist?outcome=INVITE_REQUIRED" || findCookie(res, customerSessionCookie) != nil {

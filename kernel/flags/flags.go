@@ -24,8 +24,6 @@ const (
 const (
 	// KindKillSwitch is a permanent operational safety switch (enabled=true activates the kill switch).
 	KindKillSwitch Kind = "KILL_SWITCH"
-	// KindAdmissionGate controls deployment-wide admission behavior (e.g., registration mode).
-	KindAdmissionGate Kind = "ADMISSION_GATE"
 	// KindRelease gates a gradual feature rollout and requires an explicit expiration timestamp.
 	KindRelease Kind = "RELEASE"
 )
@@ -75,8 +73,6 @@ type Definition struct {
 	Scope Scope
 	// DefaultEnabled sets the fallback enabled state when no persisted rule overrides it.
 	DefaultEnabled bool
-	// DefaultStringValue sets the fallback string payload for string-valued settings.
-	DefaultStringValue *string
 	// DefaultRolloutPt sets the default rollout percentage in basis points (0..10000).
 	DefaultRolloutPt uint16
 	// ClientVisible controls whether the flag may be exposed in public client bootstrap responses.
@@ -119,8 +115,6 @@ type Rule struct {
 	Scope Scope `json:"scope,omitzero"`
 	// Enabled is the master on/off switch for the rule.
 	Enabled bool `json:"enabled"`
-	// StringValue holds the optional string payload for string-valued flags.
-	StringValue *string `json:"string_value,omitempty"`
 	// Segments lists reusable cohort segment keys matched during allow-tier evaluation.
 	Segments []string `json:"segments,omitzero"`
 	// AllowTeamIDs explicitly enables the flag for the listed teams.
@@ -151,18 +145,10 @@ type Evaluator interface {
 	Bool(ctx context.Context, key string, teamID uuid.UUID, defaultVal bool) bool
 }
 
-// StringEvaluator optionally evaluates hot, deployment-wide string settings.
-type StringEvaluator interface {
-	// String evaluates the string setting key with fallback defaultVal.
-	String(ctx context.Context, key, defaultVal string) string
-}
-
 // ClientEvaluator exposes client-visible flag snapshots for frontend bootstrap/config queries.
 type ClientEvaluator interface {
 	// EvaluateClientFlags returns evaluated boolean results for client-visible non-expired flags.
 	EvaluateClientFlags(ctx context.Context) map[string]bool
-	// EvaluateClientStringFlags returns hot string values for client-visible non-expired flags.
-	EvaluateClientStringFlags(ctx context.Context) map[string]string
 }
 
 // NewRegistry creates an empty flag Definition registry.
@@ -232,7 +218,7 @@ func MergeStrings(vals []string) []string {
 // Valid reports whether k is a supported flag kind.
 func (k Kind) Valid() bool {
 	switch k {
-	case KindKillSwitch, KindAdmissionGate, KindRelease:
+	case KindKillSwitch, KindRelease:
 		return true
 	default:
 		return false
@@ -263,11 +249,7 @@ func (r *Registry) Register(defs ...Definition) error {
 		if _, exists := r.defs[d.Key]; exists {
 			return fmt.Errorf("%w: duplicate flag definition %q", ErrInvalidFlagRule, d.Key)
 		}
-		cp := d
-		if d.DefaultStringValue != nil {
-			cp.DefaultStringValue = new(*d.DefaultStringValue)
-		}
-		r.defs[d.Key] = cp
+		r.defs[d.Key] = d
 	}
 	return nil
 }
@@ -281,7 +263,7 @@ func (r *Registry) MustRegister(defs ...Definition) {
 
 // SetDefault updates the runtime default value of an already-registered flag Definition
 // (for example, applying YAML/config defaults for client flag discovery without overriding live snapshot rules).
-func (r *Registry) SetDefault(key string, enabled bool, stringVal *string) error {
+func (r *Registry) SetDefault(key string, enabled bool) error {
 	if r == nil {
 		return errors.New("flags: registry is nil")
 	}
@@ -292,11 +274,6 @@ func (r *Registry) SetDefault(key string, enabled bool, stringVal *string) error
 		return fmt.Errorf("%w: %q", ErrUnknownFlagKey, key)
 	}
 	def.DefaultEnabled = enabled
-	if stringVal != nil {
-		def.DefaultStringValue = new(*stringVal)
-	} else {
-		def.DefaultStringValue = nil
-	}
 	r.defs[key] = def
 	return nil
 }
@@ -312,9 +289,6 @@ func (r *Registry) Lookup(key string) (Definition, bool) {
 	if !ok {
 		return Definition{}, false
 	}
-	if d.DefaultStringValue != nil {
-		d.DefaultStringValue = new(*d.DefaultStringValue)
-	}
 	return d, true
 }
 
@@ -327,9 +301,6 @@ func (r *Registry) Definitions() []Definition {
 	defer r.mu.RUnlock()
 	out := make([]Definition, 0, len(r.defs))
 	for _, d := range r.defs {
-		if d.DefaultStringValue != nil {
-			d.DefaultStringValue = new(*d.DefaultStringValue)
-		}
 		out = append(out, d)
 	}
 	slices.SortFunc(out, func(a, b Definition) int { return cmp.Compare(a.Key, b.Key) })

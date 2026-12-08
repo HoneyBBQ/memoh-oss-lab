@@ -150,11 +150,13 @@ type AdminAccountService interface {
 	RevokeUserSessions(ctx context.Context, userID public.UserID, reason string) (int32, error)
 }
 
-// AdminAuthService is the narrow admin auth/waitlist/security-event contract used by AdminAuthHandler.
+// AdminAuthService is the narrow admin auth/waitlist/security-event/admission-settings contract used by AdminAuthHandler.
 type AdminAuthService interface {
 	ListWaitlistEntries(ctx context.Context, in public.ListWaitlistInput) (public.ListWaitlistResult, error)
 	DecideWaitlistEntry(ctx context.Context, in public.DecideWaitlistInput) (public.WaitlistEntry, error)
 	ListAuthSecurityEvents(ctx context.Context, in ports.AdminListAuthSecurityEventsInput) (ports.AdminListAuthSecurityEventsResult, error)
+	GetAdmissionSettings(ctx context.Context) (public.AdmissionSettings, error)
+	UpdateAdmissionSettings(ctx context.Context, in public.UpdateAdmissionSettingsInput) (public.AdmissionSettings, error)
 }
 
 // AdminStaffService is the narrow staff auth and directory contract used by AdminStaffHandler.

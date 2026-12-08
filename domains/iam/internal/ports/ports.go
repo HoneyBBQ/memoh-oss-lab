@@ -68,6 +68,12 @@ type InstanceStateRepository interface {
 	InsertInstanceState(ctx context.Context, tx db.WriteTx, defaultTeamID public.TeamID, initializedAt time.Time) (InstanceState, error)
 }
 
+// SettingsRepository persists the runtime IAM settings singleton in public.iam_settings.
+type SettingsRepository interface {
+	GetIAMSettings(ctx context.Context, r db.GlobalReader) (IAMSettings, bool, error)
+	UpsertIAMSettingsAdmissionMode(ctx context.Context, tx db.WriteTx, mode *public.AdmissionMode, staffID *uuid.UUID, updatedAt time.Time) (IAMSettings, error)
+}
+
 // TeamCoreRepository persists the Team aggregate root and team-level advisory locks.
 type TeamCoreRepository interface {
 	InsertTeam(ctx context.Context, tx db.Tx, team public.Team) (public.Team, error)
@@ -304,6 +310,7 @@ type Repositories struct {
 	MFA                MFARepository
 	Passwords          PasswordRepository
 	InstanceState      InstanceStateRepository
+	Settings           SettingsRepository
 	Teams              TeamCoreRepository
 	TeamMembers        TeamMemberRepository
 	TeamPurge          TeamPurgeRepository

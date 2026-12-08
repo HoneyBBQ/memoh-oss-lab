@@ -107,6 +107,44 @@ func (h *AdminAuthHandler) ListAuthSecurityEvents(
 	}, nil
 }
 
+// GetAdmissionSettings returns the effective customer admission mode and persisted override metadata.
+func (h *AdminAuthHandler) GetAdmissionSettings(
+	ctx context.Context,
+	_ *iamadminv1.GetAdmissionSettingsRequest,
+) (*iamadminv1.GetAdmissionSettingsResponse, error) {
+	settings, err := h.svc.GetAdmissionSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &iamadminv1.GetAdmissionSettingsResponse{
+		Settings: toProtoAdmissionSettings(settings),
+	}, nil
+}
+
+// UpdateAdmissionSettings persists or clears the runtime customer admission mode override.
+func (h *AdminAuthHandler) UpdateAdmissionSettings(
+	ctx context.Context,
+	req *iamadminv1.UpdateAdmissionSettingsRequest,
+) (*iamadminv1.UpdateAdmissionSettingsResponse, error) {
+	mode, err := fromProtoAdminAdmissionMode(req.GetAdmissionMode())
+	if err != nil {
+		return nil, err
+	}
+	ac, _ := authctx.FromContext(ctx)
+	settings, err := h.svc.UpdateAdmissionSettings(ctx, public.UpdateAdmissionSettingsInput{
+		StaffID:       ac.ActorID,
+		AdmissionMode: mode,
+		ClearOverride: req.GetClearOverride(),
+		Reason:        req.GetReason(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &iamadminv1.UpdateAdmissionSettingsResponse{
+		Settings: toProtoAdmissionSettings(settings),
+	}, nil
+}
+
 func (h *AdminAuthHandler) decideWaitlist(ctx context.Context, entryID, reason string, approved bool) (public.WaitlistEntry, error) {
 	id, err := parseID(entryID, "entry_id")
 	if err != nil {

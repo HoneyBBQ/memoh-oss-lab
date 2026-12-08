@@ -13,6 +13,7 @@ var _ ports.MetaService = (*Service)(nil)
 // Options supplies optional dynamic resolvers and metrics for constructing Service.
 type Options struct {
 	ExtraFeatures     []string
+	ResolveFeatures   func(context.Context, sitepub.AdmissionMode, []string) []string
 	WaitlistEnabled   func(context.Context) bool
 	AdmissionMode     func(context.Context) sitepub.AdmissionMode
 	NeedsInitialSetup func(context.Context) (bool, error)
@@ -22,6 +23,7 @@ type Options struct {
 // Service resolves public deployment capability metadata with optional dynamic capability resolvers.
 type Service struct {
 	base              sitepub.Meta
+	resolveFeatures   func(context.Context, sitepub.AdmissionMode, []string) []string
 	waitlistEnabled   func(context.Context) bool
 	admissionMode     func(context.Context) sitepub.AdmissionMode
 	needsInitialSetup func(context.Context) (bool, error)
@@ -34,6 +36,7 @@ func NewService(base sitepub.Meta, opts Options) *Service {
 	normalized.Capabilities.Features = domain.MergeFeatures(normalized.Capabilities.Features, opts.ExtraFeatures)
 	return &Service{
 		base:              normalized,
+		resolveFeatures:   opts.ResolveFeatures,
 		waitlistEnabled:   opts.WaitlistEnabled,
 		admissionMode:     opts.AdmissionMode,
 		needsInitialSetup: opts.NeedsInitialSetup,
@@ -56,6 +59,9 @@ func (s *Service) GetSiteMeta(ctx context.Context) (sitepub.Meta, error) {
 		out.Capabilities.WaitlistEnabled = s.waitlistEnabled(ctx)
 	} else if s.admissionMode != nil {
 		out.Capabilities.WaitlistEnabled = out.Capabilities.AdmissionMode == sitepub.AdmissionModeWaitlist
+	}
+	if s.resolveFeatures != nil {
+		out.Capabilities.Features = domain.MergeFeatures(s.resolveFeatures(ctx, out.Capabilities.AdmissionMode, out.Capabilities.Features), nil)
 	}
 	if s.needsInitialSetup != nil {
 		needsSetup, err := s.needsInitialSetup(ctx)

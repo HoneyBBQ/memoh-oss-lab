@@ -20,6 +20,21 @@ INSERT INTO public.iam_instance_state (singleton, default_team_id, initialized_a
 VALUES (TRUE, sqlc.arg(default_team_id)::uuid, sqlc.arg(initialized_at)::timestamptz)
 RETURNING singleton, default_team_id, initialized_at;
 
+-- name: GetIAMSettings :one
+SELECT singleton, admission_mode, revision, updated_by_staff_id, updated_at
+FROM public.iam_settings
+WHERE singleton = TRUE;
+
+-- name: UpsertIAMSettingsAdmissionMode :one
+INSERT INTO public.iam_settings (singleton, admission_mode, updated_by_staff_id, updated_at)
+VALUES (TRUE, sqlc.narg(admission_mode)::text, sqlc.narg(updated_by_staff_id)::uuid, sqlc.arg(updated_at)::timestamptz)
+ON CONFLICT (singleton) DO UPDATE SET
+    admission_mode = EXCLUDED.admission_mode,
+    revision = public.iam_settings.revision + 1,
+    updated_by_staff_id = EXCLUDED.updated_by_staff_id,
+    updated_at = EXCLUDED.updated_at
+RETURNING singleton, admission_mode, revision, updated_by_staff_id, updated_at;
+
 -- name: SetAPIKeySHA256 :exec
 SELECT set_config('app.api_key_sha256', encode(sqlc.arg(token_sha256)::bytea, 'hex'), true);
 

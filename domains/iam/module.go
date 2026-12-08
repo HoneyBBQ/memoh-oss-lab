@@ -51,6 +51,7 @@ var (
 	_ app.WorkerRegistrar    = (*Module)(nil)
 	_ app.FlagRegistrar      = (*Module)(nil)
 	_ app.FeatureProvider    = (*Module)(nil)
+	_ app.BackgroundRunner   = (*Module)(nil)
 	_ app.MetricRunner       = (*Module)(nil)
 	_ app.Closer             = (*Module)(nil)
 	_ public.TeamReader      = (*Module)(nil)
@@ -84,6 +85,7 @@ type serviceWiringDeps struct {
 	mailer       *shared.OutboundMailer
 	security     *shared.SecurityRecorder
 	sessions     *shared.SessionHelper
+	admission    *shared.AdmissionResolver
 	providers    *iamspi.IdentityProviderRegistry
 	clock        shared.Clock
 }
@@ -119,7 +121,7 @@ type Dependencies struct {
 	GlobalEvents events.GlobalPublisher
 	// Jobs enqueues transactional River background jobs via kernel/jobs.
 	Jobs jobs.Enqueuer
-	// Flags evaluates runtime feature flags and admission-mode overrides.
+	// Flags evaluates runtime feature flags (such as emergency kill switches).
 	Flags flags.Evaluator
 	// StaffAuditor enforces fail-closed staff audit scopes on Tier-1 staff mutations.
 	StaffAuditor authctx.AdminAuditor
@@ -165,6 +167,7 @@ type Module struct {
 	identitySvc          *identity.Service
 	federationSvc        *federation.Service
 	adminSvc             *admin.Service
+	admission            *shared.AdmissionResolver
 	metricsRec           *metrics.Recorder
 	handlers             *transport.Handlers
 	jobOpts              iamjobs.Options
@@ -183,6 +186,7 @@ func New(cfg Config, deps Dependencies) *Module {
 	mailer := shared.NewOutboundMailer(deps.Extension.Mailer, deps.Jobs, deps.Logger)
 	security := shared.NewSecurityRecorder(repos.SecurityEvents, deps.Events, infra.globalEvents, deps.LocaleMatcher, rec, clock)
 	sessions := shared.NewSessionHelper(infra.globalTx, repos, security, mailer, rates, clock, custSettings)
+	admission := buildAdmissionResolver(cfg, deps, infra, repos.Settings, clock)
 	providers, fedSettings, transportOpts := buildFederationWiring(
 		cfg, deps.Extension.IdentityProviders, deps.MeterProvider, deps.TracerProvider, deps.Logger, deps.Now,
 	)
@@ -191,7 +195,7 @@ func New(cfg Config, deps Dependencies) *Module {
 	svcs := wireServices(serviceWiringDeps{
 		cfg: cfg, deps: deps, infra: infra, repos: repos, metrics: rec, policy: policy,
 		custSettings: custSettings, fedSettings: fedSettings, rates: rates, mailer: mailer,
-		security: security, sessions: sessions, providers: providers, clock: clock,
+		security: security, sessions: sessions, admission: admission, providers: providers, clock: clock,
 	})
 	handlers := transport.New(transport.Services{
 		AuthIdentity: svcs.identity, AuthFactor: svcs.factor, AuthFederation: svcs.federation,
@@ -217,6 +221,7 @@ func New(cfg Config, deps Dependencies) *Module {
 		identitySvc:          svcs.identity,
 		federationSvc:        svcs.federation,
 		adminSvc:             svcs.admin,
+		admission:            admission,
 		metricsRec:           rec,
 		handlers:             handlers,
 		jobOpts: iamjobs.Options{
@@ -226,6 +231,28 @@ func New(cfg Config, deps Dependencies) *Module {
 			Now:             deps.Now,
 		},
 	}
+}
+
+func buildAdmissionResolver(
+	cfg Config,
+	deps Dependencies,
+	infra resolvedInfra,
+	repo ports.SettingsRepository,
+	clock shared.Clock,
+) *shared.AdmissionResolver {
+	reader := infra.globalRead
+	if reader == nil {
+		reader = deps.AdminReader
+	}
+	return shared.NewAdmissionResolver(shared.AdmissionResolverDeps{
+		Configured: cfg.AdmissionMode,
+		Repo:       repo,
+		Reader:     reader,
+		CrossRead:  shared.NewCrossTenantReader(infra.sysReader, deps.AdminReader),
+		Redis:      deps.Redis,
+		Clock:      clock,
+		Logger:     deps.Logger,
+	})
 }
 
 func resolveInfra(deps Dependencies) resolvedInfra {
@@ -305,7 +332,7 @@ func wireServices(w serviceWiringDeps) wiredServices {
 		Users: w.repos.Users, Passwords: w.repos.Passwords, InstanceState: w.repos.InstanceState,
 		Teams: w.repos.Teams, TeamMembers: w.repos.TeamMembers, Waitlist: w.repos.Waitlist,
 		SessionRepo: w.repos.Sessions, OTP: w.repos.OTP, EmailChanges: w.repos.EmailChanges, Maintenance: w.repos.Maintenance,
-		Events: w.deps.Events, GlobalEvents: w.infra.globalEvents, Flags: w.deps.Flags, Middlewares: w.deps.Extension.TeamMiddlewares,
+		Events: w.deps.Events, GlobalEvents: w.infra.globalEvents, Admission: w.admission, Middlewares: w.deps.Extension.TeamMiddlewares,
 		TeamSvc: teamSvc, FactorSvc: factorSvc, Sessions: w.sessions, Security: w.security,
 		Mailer: w.mailer, Rates: w.rates, Policy: w.policy, Metrics: w.metrics, Locale: w.deps.LocaleMatcher, Logger: w.deps.Logger, Clock: w.clock, Settings: w.custSettings,
 	})
@@ -320,6 +347,7 @@ func wireServices(w serviceWiringDeps) wiredServices {
 		AdminReader: w.deps.AdminReader, AdminWriter: w.infra.adminWriter, SystemReader: w.infra.sysReader, GlobalTx: w.infra.globalTx,
 		Users: w.repos.Users, SecurityEvents: w.repos.SecurityEvents, Teams: w.repos.Teams, TeamMembers: w.repos.TeamMembers,
 		Waitlist: w.repos.Waitlist, SessionRepo: w.repos.Sessions, Staff: w.repos.Staff,
+		SettingsRepo: w.repos.Settings, Admission: w.admission,
 		GlobalEvents: w.infra.globalEvents, Auditor: w.infra.auditor, Security: w.security,
 		Policy: w.policy, Metrics: w.metrics, Locale: w.deps.LocaleMatcher, Clock: w.clock, Settings: w.custSettings,
 	})
@@ -546,6 +574,39 @@ func (m *Module) AdmissionMode() public.AdmissionMode {
 	return m.admissionMode
 }
 
+// ResolveAdmissionMode returns the effective runtime IAM signup admission mode,
+// honoring any persisted public.iam_settings override above the configured default.
+func (m *Module) ResolveAdmissionMode(ctx context.Context) public.AdmissionMode {
+	if m == nil {
+		return public.AdmissionOpen
+	}
+	if m.admission != nil {
+		return m.admission.EffectiveMode(ctx)
+	}
+	if m.admissionMode.Valid() {
+		return m.admissionMode
+	}
+	return public.AdmissionOpen
+}
+
+// RefreshAdmissionSettings forces an immediate reload of public.iam_settings into the local cache.
+func (m *Module) RefreshAdmissionSettings(ctx context.Context) error {
+	if m == nil || m.admission == nil {
+		return nil
+	}
+	return m.admission.Refresh(ctx)
+}
+
+// GetAdmissionSettings reads the authoritative admission settings and override provenance.
+func (m *Module) GetAdmissionSettings(ctx context.Context) (public.AdmissionSettings, error) {
+	return m.adminSvc.GetAdmissionSettings(ctx)
+}
+
+// UpdateAdmissionSettings persists or clears the runtime admission mode override with staff audit trail.
+func (m *Module) UpdateAdmissionSettings(ctx context.Context, in public.UpdateAdmissionSettingsInput) (public.AdmissionSettings, error) {
+	return m.adminSvc.UpdateAdmissionSettings(ctx, in)
+}
+
 // GetTeamSummary retrieves both the Team record and its primary OWNER inside a single team-scoped FORCE RLS read transaction.
 func (m *Module) GetTeamSummary(ctx context.Context, teamID public.TeamID) (public.TeamSummary, error) {
 	return m.teamSvc.GetTeamSummary(ctx, teamID)
@@ -632,21 +693,20 @@ func (m *Module) RegisterWorkers(reg *jobs.Registry) {
 	iamjobs.Register(reg, m.teamSvc, m.identitySvc, m.jobOpts)
 }
 
-// RegisterFlags registers IAM feature flag definitions and applies the configured AdmissionMode default.
+// RegisterFlags registers IAM feature flag definitions.
 func (m *Module) RegisterFlags(reg *flags.Registry) error {
 	if reg == nil {
 		return nil
 	}
-	if err := reg.Register(public.FlagDefinitions()...); err != nil {
-		return err
+	return reg.Register(public.FlagDefinitions()...)
+}
+
+// RunBackground keeps the local IAM admission settings cache synchronized via Redis Pub/Sub and periodic polling.
+func (m *Module) RunBackground(ctx context.Context) error {
+	if m == nil || m.admission == nil {
+		return nil
 	}
-	if m.admissionMode.Valid() {
-		mode := string(m.admissionMode)
-		if err := reg.SetDefault(public.FlagRegistrationMode, true, &mode); err != nil {
-			return err
-		}
-	}
-	return nil
+	return m.admission.RunBackground(ctx)
 }
 
 // RunMetrics starts leader-elected periodic background sampling for IAM waitlist and team state gauges until ctx is canceled.

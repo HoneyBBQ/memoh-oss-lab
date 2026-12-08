@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
@@ -14,7 +13,6 @@ import (
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db"
-	"github.com/felinics/memoh/v2/kernel/flags"
 	"github.com/felinics/memoh/v2/kernel/jobs"
 	"github.com/felinics/memoh/v2/kernel/redis"
 )
@@ -311,21 +309,6 @@ func (m *OutboundMailer) insertItemsTx(ctx context.Context, tx db.WriteTx, opera
 		slog.Int("item_count", len(items)),
 	)
 	return nil
-}
-
-// ResolveAdmissionMode evaluates the live registration mode flag over the configured default.
-func ResolveAdmissionMode(ctx context.Context, eval flags.Evaluator, configured public.AdmissionMode) public.AdmissionMode {
-	mode := configured
-	if !mode.Valid() {
-		mode = public.AdmissionOpen
-	}
-	if strEval, ok := eval.(flags.StringEvaluator); ok {
-		override := public.AdmissionMode(strings.ToUpper(strings.TrimSpace(strEval.String(ctx, public.FlagRegistrationMode, string(mode)))))
-		if override.Valid() {
-			return override
-		}
-	}
-	return mode
 }
 
 // HasCode reports whether err wraps an *apperr.Error with the given code.

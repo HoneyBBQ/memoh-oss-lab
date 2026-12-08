@@ -19,6 +19,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/felinics/memoh/v2/bootstrap"
+	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/buildinfo"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/db"
@@ -391,6 +392,10 @@ func serveOSSRuntime(ctx context.Context, stopSignals func(), cfg bootstrap.AllI
 		}
 	}()
 
+	if warmErr := warmupOSSAdmissionSettings(ctx, cfg, asm); warmErr != nil {
+		return warmErr
+	}
+
 	bgCtx, cancelBG := context.WithCancel(context.WithoutCancel(ctx))
 	var bgWG sync.WaitGroup
 	startOSSBackgroundCollectors(bgCtx, &bgWG, asm, workerAsm.Registry, deps, logger)
@@ -537,6 +542,21 @@ func assembleOSSWorkerAssembly(cfg bootstrap.AllInOneConfig, logger *slog.Logger
 		return nil, err
 	}
 	return bootstrap.AssembleWorkers(buildOSSWorkerInfraDeps(cfg.ToWorkerProcessConfig(), logger, deps, workerEnqueuer))
+}
+
+func warmupOSSAdmissionSettings(ctx context.Context, cfg bootstrap.AllInOneConfig, asm *bootstrap.Assembly) error {
+	if asm == nil || asm.IAM == nil {
+		return nil
+	}
+	wCtx, cancel := context.WithTimeout(ctx, telemetryShutdownTimeout)
+	defer cancel()
+	if err := asm.IAM.RefreshAdmissionSettings(wCtx); err != nil {
+		return fmt.Errorf("warmup iam admission settings: %w", err)
+	}
+	if !cfg.AdminHTTP.Enabled && asm.IAM.ResolveAdmissionMode(wCtx) == iampub.AdmissionWaitlist {
+		return errors.New("persisted public.iam_settings admission_mode=WAITLIST requires admin_http.enabled=true")
+	}
+	return nil
 }
 
 func startOSSBackgroundCollectors(

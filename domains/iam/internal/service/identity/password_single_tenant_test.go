@@ -88,7 +88,7 @@ func newPasswordHarness(t *testing.T, tenancy public.TenancyMode, admission publ
 		Tx: tx, Users: st.Users, Passwords: st.Passwords, InstanceState: st.InstanceState,
 		Teams: st.Teams, TeamMembers: st.Teams, Waitlist: st.Waitlist, SessionRepo: st.Sessions,
 		OTP: st.OTP, EmailChanges: st.EmailChanges, Maintenance: st.Maintenance,
-		Events: pub, GlobalEvents: pub, Flags: flags.NewStore(nil),
+		Events: pub, GlobalEvents: pub,
 		TeamSvc: teamSvc, FactorSvc: factorSvc, Sessions: sessions, Security: security,
 		Rates: rates, Policy: policy, Clock: clock, Settings: settings,
 	})

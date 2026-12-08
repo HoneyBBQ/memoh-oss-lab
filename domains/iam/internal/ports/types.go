@@ -149,6 +149,14 @@ type InstanceState struct {
 	InitializedAt time.Time
 }
 
+// IAMSettings holds the persisted runtime IAM settings singleton record from public.iam_settings.
+type IAMSettings struct {
+	AdmissionMode    *public.AdmissionMode
+	Revision         int64
+	UpdatedByStaffID *uuid.UUID
+	UpdatedAt        time.Time
+}
+
 // RecoveryCode contains only the verifier for an unused recovery code.
 type RecoveryCode struct {
 	ID   uuid.UUID

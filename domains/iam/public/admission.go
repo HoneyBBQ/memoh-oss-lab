@@ -37,6 +37,34 @@ const (
 // AdmissionMode controls admission of new customer identities, not existing users.
 type AdmissionMode string
 
+// AdmissionSettings reports the effective customer admission mode, its provenance, and any persisted override.
+type AdmissionSettings struct {
+	// EffectiveMode is the active admission mode enforced for new signups.
+	EffectiveMode AdmissionMode
+	// ConfiguredMode is the startup deployment default from configuration.
+	ConfiguredMode AdmissionMode
+	// OverrideMode holds the persisted database override when Overridden is true.
+	OverrideMode *AdmissionMode
+	// Overridden reports whether a persisted database override is currently active.
+	Overridden bool
+	// UpdatedByStaffID identifies the staff actor who last updated the persisted settings row.
+	UpdatedByStaffID *uuid.UUID
+	// UpdatedAt records when the persisted settings row was last modified in UTC.
+	UpdatedAt time.Time
+}
+
+// UpdateAdmissionSettingsInput requests persisting or clearing the runtime customer admission mode override.
+type UpdateAdmissionSettingsInput struct {
+	// StaffID identifies the authenticated staff actor performing the mutation.
+	StaffID uuid.UUID
+	// AdmissionMode specifies the target override mode when ClearOverride is false.
+	AdmissionMode AdmissionMode
+	// ClearOverride clears any persisted override so admission reverts to the configured default.
+	ClearOverride bool
+	// Reason records the mandatory staff audit justification.
+	Reason string
+}
+
 // TenancyMode controls whether the deployment runs as a single shared workspace or multi-tenant teams.
 type TenancyMode string
 

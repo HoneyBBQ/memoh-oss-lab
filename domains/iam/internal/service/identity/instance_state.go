@@ -107,3 +107,23 @@ func (s *Service) isSingleTenantUninitializedInTx(ctx context.Context, r db.Glob
 	}
 	return !found, nil
 }
+
+func (s *Service) effectiveAdmissionMode(ctx context.Context) public.AdmissionMode {
+	if s.admission != nil {
+		return s.admission.EffectiveMode(ctx)
+	}
+	if s.settings.AdmissionMode.Valid() {
+		return s.settings.AdmissionMode
+	}
+	return public.AdmissionOpen
+}
+
+func (s *Service) effectiveAdmissionModeInTx(ctx context.Context, r db.GlobalReader) (public.AdmissionMode, error) {
+	if s.admission != nil {
+		return s.admission.EffectiveModeWithReader(ctx, r)
+	}
+	if s.settings.AdmissionMode.Valid() {
+		return s.settings.AdmissionMode, nil
+	}
+	return public.AdmissionOpen, nil
+}

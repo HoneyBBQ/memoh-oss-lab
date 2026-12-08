@@ -665,9 +665,112 @@ func testStage2SecretColumnIsolation42501(t *testing.T) {
 		return err
 	})
 
+	// 5b. Full 6-role privilege & FORCE RLS matrix on public.iam_settings.
+	assertIAMSettingsSixRoleRLS(t, pools)
+
 	// 6. role_app_tenant FORCE RLS on public.iam_user_passwords:
 	// bare queries AND WithinGlobalTx (app.global_tx='on') MUST NOT leak or allow cross-user writes.
 	assertPasswordTableGlobalAndActorRLS(t, pools.App, u1UUID, u2UUID)
+}
+
+func assertIAMSettingsSixRoleRLS(t *testing.T, pools dbtest.RolePools) {
+	t.Helper()
+	assertIAMSettingsReadOnlyRoles(t, pools)
+	assertIAMSettingsAdminRWRLS(t, pools.AdminRW)
+}
+
+func assertIAMSettingsReadOnlyRoles(t *testing.T, pools dbtest.RolePools) {
+	t.Helper()
+	ctx := t.Context()
+
+	for _, tc := range []struct {
+		name string
+		pool *db.Pool
+	}{
+		{"role_app_tenant", pools.App},
+		{"role_worker", pools.Worker},
+		{"role_admin_ro", pools.AdminRO},
+	} {
+		harness.AssertCount(t, tc.pool.RawPool().QueryRow(ctx, `SELECT count(*) FROM public.iam_settings`), 0)
+		assertSQLState42501(t, tc.name+" INSERT iam_settings", func() error {
+			_, err := tc.pool.RawPool().Exec(ctx, `INSERT INTO public.iam_settings (singleton, admission_mode) VALUES (TRUE, 'OPEN')`)
+			return err
+		})
+		assertSQLState42501(t, tc.name+" UPDATE iam_settings", func() error {
+			_, err := tc.pool.RawPool().Exec(ctx, `UPDATE public.iam_settings SET admission_mode = 'OPEN'`)
+			return err
+		})
+		assertSQLState42501(t, tc.name+" DELETE iam_settings", func() error {
+			_, err := tc.pool.RawPool().Exec(ctx, `DELETE FROM public.iam_settings`)
+			return err
+		})
+	}
+
+	var sysSettings int
+	if err := runAsSystemRO(ctx, pools.Worker, func(q func(sql string, dest ...any) error) error {
+		return q(`SELECT count(*) FROM public.iam_settings`, &sysSettings)
+	}); err != nil || sysSettings != 0 {
+		t.Fatalf("role_system_ro SELECT iam_settings = (%d, %v), want (0, nil)", sysSettings, err)
+	}
+	assertSQLState42501(t, "role_system_ro INSERT iam_settings", func() error {
+		return runAsSystemRO(ctx, pools.Worker, func(q func(sql string, dest ...any) error) error {
+			var s bool
+			return q(`INSERT INTO public.iam_settings (singleton, admission_mode) VALUES (TRUE, 'OPEN') RETURNING singleton`, &s)
+		})
+	})
+}
+
+func assertIAMSettingsAdminRWRLS(t *testing.T, adminRW *db.Pool) {
+	t.Helper()
+	ctx := t.Context()
+
+	assertSQLState42501(t, "role_admin_rw DELETE iam_settings", func() error {
+		_, err := adminRW.RawPool().Exec(ctx, `DELETE FROM public.iam_settings`)
+		return err
+	})
+	assertSQLState42501(t, "role_admin_rw INSERT iam_settings without global_tx", func() error {
+		_, err := adminRW.RawPool().Exec(ctx, `INSERT INTO public.iam_settings (singleton, admission_mode) VALUES (TRUE, 'OPEN')`)
+		return err
+	})
+	assertSQLState42501(t, "role_admin_rw INSERT iam_settings with non-empty team_id", func() error {
+		tx, err := adminRW.RawPool().Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		if _, gucErr := tx.Exec(ctx, `SELECT set_config('app.global_tx', 'on', true), set_config('app.team_id', $1, true)`, uuid.NewV7().String()); gucErr != nil {
+			return gucErr
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO public.iam_settings (singleton, admission_mode) VALUES (TRUE, 'OPEN')`)
+		return err
+	})
+
+	var rev1, rev2 int64
+	tx, err := adminRW.RawPool().Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin AdminRW tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, gucErr := tx.Exec(ctx, `SELECT set_config('app.team_id', '', true), set_config('app.global_tx', 'on', true)`); gucErr != nil {
+		t.Fatalf("set global_tx guc: %v", gucErr)
+	}
+	if insErr := tx.QueryRow(ctx, `
+		INSERT INTO public.iam_settings (singleton, admission_mode) VALUES (TRUE, 'WAITLIST')
+		ON CONFLICT (singleton) DO UPDATE SET admission_mode = EXCLUDED.admission_mode, revision = public.iam_settings.revision + 1
+		RETURNING revision`,
+	).Scan(&rev1); insErr != nil {
+		t.Fatalf("AdminRW global_tx INSERT iam_settings failed: %v", insErr)
+	}
+	if updErr := tx.QueryRow(ctx, `
+		INSERT INTO public.iam_settings (singleton, admission_mode) VALUES (TRUE, NULL)
+		ON CONFLICT (singleton) DO UPDATE SET admission_mode = EXCLUDED.admission_mode, revision = public.iam_settings.revision + 1
+		RETURNING revision`,
+	).Scan(&rev2); updErr != nil {
+		t.Fatalf("AdminRW global_tx UPDATE iam_settings failed: %v", updErr)
+	}
+	if rev1 != 1 || rev2 != 2 {
+		t.Fatalf("iam_settings revisions = (%d, %d), want (1, 2)", rev1, rev2)
+	}
 }
 
 func assertPasswordTableGlobalAndActorRLS(t *testing.T, appPool *db.Pool, u1UUID, u2UUID string) {

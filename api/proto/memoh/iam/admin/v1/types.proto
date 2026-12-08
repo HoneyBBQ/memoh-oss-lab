@@ -6,6 +6,24 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1;iamadminv1";
 
+// AdmissionMode controls how new customer identities are admitted to the deployment.
+enum AdmissionMode {
+  ADMISSION_MODE_UNSPECIFIED = 0;
+  ADMISSION_MODE_OPEN = 1;
+  ADMISSION_MODE_INVITE_ONLY = 2;
+  ADMISSION_MODE_WAITLIST = 3;
+}
+
+// AdmissionSettings reports the effective customer admission mode, its provenance, and any persisted override.
+message AdmissionSettings {
+  AdmissionMode effective_mode = 1;
+  AdmissionMode configured_mode = 2;
+  AdmissionMode override_mode = 3;
+  bool overridden = 4;
+  string updated_by_staff_id = 5;
+  google.protobuf.Timestamp updated_at = 6;
+}
+
 // WaitlistEntry represents a customer admission waitlist request.
 message WaitlistEntry {
   string id = 1;

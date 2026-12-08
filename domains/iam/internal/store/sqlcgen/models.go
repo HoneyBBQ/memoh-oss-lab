@@ -143,6 +143,14 @@ type IamPasskeyCredential struct {
 	LastUsedAt      *time.Time
 }
 
+type IamSetting struct {
+	Singleton        bool
+	AdmissionMode    *string
+	Revision         int64
+	UpdatedByStaffID *uuid.UUID
+	UpdatedAt        time.Time
+}
+
 type IamStaffUser struct {
 	ID              uuid.UUID
 	OidcIssuer      string

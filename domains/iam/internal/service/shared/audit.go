@@ -70,6 +70,7 @@ const (
 	AuditStaffAccountRevokeSessions   = "iam.staff.staff_user.revoke_sessions"
 	AuditStaffWaitlistApprove         = "iam.staff.waitlist.approve"
 	AuditStaffWaitlistReject          = "iam.staff.waitlist.reject"
+	AuditStaffAdmissionSettingsUpdate = "iam.staff.admission_settings.update"
 
 	SecurityActorCustomer         = "customer"
 	SecurityActorAnonymous        = "anonymous"
@@ -96,6 +97,8 @@ const (
 	AuditTargetUpperStaffUser     = "STAFF_USER"
 	AuditTargetUpperWaitlistEntry = "WAITLIST_ENTRY"
 	AuditTargetUpperSecEvents     = "AUTH_SECURITY_EVENTS"
+	AuditTargetUpperIAMSettings   = "IAM_SETTINGS"
+	AuditTargetIDAdmission        = "admission"
 	AuditTargetWildcard           = "*"
 	AuditMetaStatus               = "status"
 	AuditMetaRole                 = "role"

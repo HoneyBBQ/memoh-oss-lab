@@ -456,6 +456,30 @@ func (s *stubTransportService) ListAuthSecurityEvents(_ context.Context, in port
 	}, nil
 }
 
+func (s *stubTransportService) GetAdmissionSettings(context.Context) (public.AdmissionSettings, error) {
+	return public.AdmissionSettings{
+		EffectiveMode:  public.AdmissionOpen,
+		ConfiguredMode: public.AdmissionOpen,
+	}, nil
+}
+
+func (s *stubTransportService) UpdateAdmissionSettings(_ context.Context, in public.UpdateAdmissionSettingsInput) (public.AdmissionSettings, error) {
+	now := time.Now().UTC()
+	out := public.AdmissionSettings{
+		EffectiveMode:    public.AdmissionOpen,
+		ConfiguredMode:   public.AdmissionOpen,
+		UpdatedByStaffID: new(in.StaffID),
+		UpdatedAt:        now,
+	}
+	if !in.ClearOverride && in.AdmissionMode.Valid() {
+		m := in.AdmissionMode
+		out.EffectiveMode = m
+		out.OverrideMode = &m
+		out.Overridden = true
+	}
+	return out, nil
+}
+
 func (s *stubTransportService) ListStaffUsers(_ context.Context, in ports.AdminListStaffUsersInput) (ports.AdminListStaffUsersResult, error) {
 	s.lastListStaffIn = in
 	return ports.AdminListStaffUsersResult{StaffUsers: s.staffUsers, NextCursor: "next-staff"}, nil

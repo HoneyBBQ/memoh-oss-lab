@@ -25,7 +25,7 @@ func (s *Service) SubmitWaitlist(ctx context.Context, in public.SubmitWaitlistIn
 	if limitErr := s.rates.LimitPublicRequest(ctx, rateLimitWaitlist, in.ClientIP, email); limitErr != nil {
 		return limitErr
 	}
-	if mode := shared.ResolveAdmissionMode(ctx, s.flags, s.settings.AdmissionMode); mode != public.AdmissionWaitlist {
+	if mode := s.effectiveAdmissionMode(ctx); mode != public.AdmissionWaitlist {
 		s.logger.WarnContext(ctx, "iam waitlist submission rejected because waitlist is disabled",
 			slog.String("admission_mode", string(mode)),
 		)

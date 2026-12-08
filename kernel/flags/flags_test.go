@@ -196,24 +196,38 @@ func TestStoreRecordsFeatureFlagEvaluationSpanEvent(t *testing.T) {
 	}
 }
 
-func TestStoreStringHotReplaceAndSnapshotIsolation(t *testing.T) {
+func TestStoreRuleHotReplaceAndSnapshotIsolation(t *testing.T) {
 	t.Parallel()
-	value := "WAITLIST"
-	store := flags.NewStore([]flags.Rule{{Key: "admission", StringValue: &value}})
-	value = "changed by caller"
-	if got := store.String(t.Context(), "admission", "OPEN"); got != "WAITLIST" {
-		t.Fatalf("Store.String read caller mutation: %q", got)
+	teamID := uuid.NewV7()
+	allow := []uuid.UUID{teamID}
+	store := flags.NewStore([]flags.Rule{{
+		Key:          "iam.team_creation.paused",
+		Kind:         flags.KindKillSwitch,
+		Scope:        flags.ScopeTeam,
+		Enabled:      true,
+		AllowTeamIDs: allow,
+	}})
+	allow[0] = uuid.NewV7()
+	if !store.Bool(t.Context(), "iam.team_creation.paused", teamID, false) {
+		t.Fatal("Store.Bool read caller slice mutation")
 	}
-	*store.Rules()["admission"].StringValue = "changed by inspector"
-	if got := store.String(t.Context(), "admission", "OPEN"); got != "WAITLIST" {
-		t.Fatalf("Store.String read inspector mutation: %q", got)
+	inspected := store.Rules()["iam.team_creation.paused"]
+	inspected.AllowTeamIDs[0] = uuid.NewV7()
+	if !store.Bool(t.Context(), "iam.team_creation.paused", teamID, false) {
+		t.Fatal("Store.Bool read inspector slice mutation")
 	}
-	store.Replace([]flags.Rule{{Key: "admission", StringValue: new("INVITE_ONLY")}})
-	if got := store.String(t.Context(), "admission", "OPEN"); got != "INVITE_ONLY" {
-		t.Fatalf("Store.String did not read the hot replacement: %q", got)
+	store.Replace([]flags.Rule{{
+		Key:            "iam.team_creation.paused",
+		Kind:           flags.KindKillSwitch,
+		Scope:          flags.ScopeGlobal,
+		Enabled:        false,
+		RolloutBasisPt: flags.MaxRolloutBasisPoints,
+	}})
+	if store.Bool(t.Context(), "iam.team_creation.paused", teamID, true) {
+		t.Fatal("Store.Bool did not read the hot replacement")
 	}
-	if got := store.String(t.Context(), "missing", "OPEN"); got != "OPEN" {
-		t.Fatalf("Store.String fallback = %q, want OPEN", got)
+	if !store.Bool(t.Context(), "missing", teamID, true) {
+		t.Fatal("Store.Bool fallback did not return defaultVal")
 	}
 }
 
@@ -456,19 +470,18 @@ func TestConfigDefaultPrecedenceOverStaticRegistryDefaults(t *testing.T) {
 	t.Parallel()
 
 	reg := flags.NewRegistry()
-	staticOpen := "OPEN"
+	if err := reg.Register(flags.Definition{
+		Key:            "iam.registration.mode",
+		Kind:           flags.Kind("ADMISSION_GATE"),
+		Scope:          flags.ScopeGlobal,
+		DefaultEnabled: true,
+	}); !errors.Is(err, flags.ErrInvalidFlagRule) {
+		t.Fatalf("expected legacy ADMISSION_GATE kind to be rejected, got %v", err)
+	}
+
 	reg.MustRegister(
 		flags.Definition{
-			Key:                "iam.registration.mode",
-			Kind:               flags.KindAdmissionGate,
-			Scope:              flags.ScopeGlobal,
-			DefaultEnabled:     true,
-			DefaultStringValue: &staticOpen,
-			DefaultRolloutPt:   flags.MaxRolloutBasisPoints,
-			ClientVisible:      true,
-		},
-		flags.Definition{
-			Key:              "billing.payments.paused",
+			Key:              "iam.team_creation.paused",
 			Kind:             flags.KindKillSwitch,
 			Scope:            flags.ScopeGlobal,
 			DefaultEnabled:   false,
@@ -481,51 +494,28 @@ func TestConfigDefaultPrecedenceOverStaticRegistryDefaults(t *testing.T) {
 	store := flags.NewStoreWithRegistry(reg, nil, nil)
 	ctx := t.Context()
 
-	if got := store.String(ctx, "iam.registration.mode", "WAITLIST"); got != "WAITLIST" {
-		t.Fatalf("String(iam.registration.mode, WAITLIST) with empty DB snapshot = %q, want WAITLIST", got)
+	if got := store.Bool(ctx, "iam.team_creation.paused", uuid.Nil(), true); !got {
+		t.Fatalf("Bool(iam.team_creation.paused, true) with empty DB snapshot = %v, want true", got)
 	}
-	if got := store.String(ctx, "iam.registration.mode", ""); got != "OPEN" {
-		t.Fatalf("String(iam.registration.mode, empty) with empty DB snapshot = %q, want OPEN fallback", got)
-	}
-	if got := store.Bool(ctx, "billing.payments.paused", uuid.Nil(), true); !got {
-		t.Fatalf("Bool(billing.payments.paused, true) with empty DB snapshot = %v, want true", got)
-	}
-	if got := store.Bool(ctx, "billing.payments.paused", uuid.Nil(), false); got {
-		t.Fatalf("Bool(billing.payments.paused, false) with empty DB snapshot = %v, want false", got)
+	if got := store.Bool(ctx, "iam.team_creation.paused", uuid.Nil(), false); got {
+		t.Fatalf("Bool(iam.team_creation.paused, false) with empty DB snapshot = %v, want false", got)
 	}
 
 	// Registry.SetDefault updates client-visible discovery defaults and rejects unknown keys.
-	if err := reg.SetDefault("unknown.key", true, nil); !errors.Is(err, flags.ErrUnknownFlagKey) {
+	if err := reg.SetDefault("unknown.key", true); !errors.Is(err, flags.ErrUnknownFlagKey) {
 		t.Fatalf("SetDefault(unknown) err = %v, want ErrUnknownFlagKey", err)
 	}
-	yamlMode := "WAITLIST"
-	if err := reg.SetDefault("iam.registration.mode", true, &yamlMode); err != nil {
-		t.Fatalf("SetDefault(iam.registration.mode) failed: %v", err)
+	if err := reg.SetDefault("iam.team_creation.paused", true); err != nil {
+		t.Fatalf("SetDefault(iam.team_creation.paused) failed: %v", err)
 	}
-	if err := reg.SetDefault("billing.payments.paused", true, nil); err != nil {
-		t.Fatalf("SetDefault(billing.payments.paused) failed: %v", err)
-	}
-	if got := store.EvaluateClientStringFlags(ctx)["iam.registration.mode"]; got != "WAITLIST" {
-		t.Fatalf("EvaluateClientStringFlags(iam.registration.mode) = %q, want WAITLIST", got)
-	}
-	if got := store.EvaluateClientFlags(ctx)["billing.payments.paused"]; !got {
-		t.Fatalf("EvaluateClientFlags(billing.payments.paused) = %v, want true", got)
+	if got := store.EvaluateClientFlags(ctx)["iam.team_creation.paused"]; !got {
+		t.Fatalf("EvaluateClientFlags(iam.team_creation.paused) = %v, want true", got)
 	}
 
 	// Explicit live DB snapshot override ALWAYS wins over both YAML caller defaults and registry defaults.
-	dbMode := "INVITE_ONLY"
 	store.Replace([]flags.Rule{
 		{
-			Key:            "iam.registration.mode",
-			Kind:           flags.KindAdmissionGate,
-			Scope:          flags.ScopeGlobal,
-			Enabled:        true,
-			StringValue:    &dbMode,
-			RolloutBasisPt: flags.MaxRolloutBasisPoints,
-			ClientVisible:  true,
-		},
-		{
-			Key:            "billing.payments.paused",
+			Key:            "iam.team_creation.paused",
 			Kind:           flags.KindKillSwitch,
 			Scope:          flags.ScopeGlobal,
 			Enabled:        false,
@@ -533,16 +523,10 @@ func TestConfigDefaultPrecedenceOverStaticRegistryDefaults(t *testing.T) {
 			ClientVisible:  true,
 		},
 	})
-	if got := store.String(ctx, "iam.registration.mode", "WAITLIST"); got != "INVITE_ONLY" {
-		t.Fatalf("String(iam.registration.mode) with DB override = %q, want INVITE_ONLY", got)
+	if got := store.Bool(ctx, "iam.team_creation.paused", uuid.Nil(), true); got {
+		t.Fatalf("Bool(iam.team_creation.paused) with DB override Enabled=false = %v, want false", got)
 	}
-	if got := store.Bool(ctx, "billing.payments.paused", uuid.Nil(), true); got {
-		t.Fatalf("Bool(billing.payments.paused) with DB override Enabled=false = %v, want false", got)
-	}
-	if got := store.EvaluateClientStringFlags(ctx)["iam.registration.mode"]; got != "INVITE_ONLY" {
-		t.Fatalf("EvaluateClientStringFlags with DB override = %q, want INVITE_ONLY", got)
-	}
-	if got := store.EvaluateClientFlags(ctx)["billing.payments.paused"]; got {
+	if got := store.EvaluateClientFlags(ctx)["iam.team_creation.paused"]; got {
 		t.Fatalf("EvaluateClientFlags with DB override = %v, want false", got)
 	}
 }

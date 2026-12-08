@@ -14,7 +14,6 @@ import (
 	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/events/eventstest"
-	"github.com/felinics/memoh/v2/kernel/flags"
 	"github.com/felinics/memoh/v2/kernel/redis/redistest"
 )
 
@@ -70,7 +69,6 @@ func TestIdentityWaitlistOpenRejectionGDPRErasureNoDeadlockAndCancelRateLimit(t 
 		Maintenance:  st.Maintenance,
 		Events:       pub,
 		GlobalEvents: pub,
-		Flags:        flags.NewStore(nil),
 		TeamSvc:      teamSvc,
 		Sessions:     sessions,
 		Security:     security,

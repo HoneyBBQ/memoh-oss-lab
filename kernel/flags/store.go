@@ -139,18 +139,6 @@ func (s *Store) EvalBool(ctx context.Context, key string, evalCtx EvalContext, d
 	return res
 }
 
-// String returns the hot string value for key, or registered/caller default when absent or expired.
-func (s *Store) String(ctx context.Context, key, defaultVal string) string {
-	value := s.resolveStringValue(key, defaultVal)
-	if span := trace.SpanFromContext(ctx); span.IsRecording() {
-		span.AddEvent(eventFeatureFlagEvaluation, trace.WithAttributes(
-			semconv.FeatureFlagKey(key),
-			semconv.FeatureFlagResultValueKey.String(value),
-		))
-	}
-	return value
-}
-
 // EvaluateClientFlags returns evaluated boolean results ONLY for client_visible=true non-expired flags.
 func (s *Store) EvaluateClientFlags(ctx context.Context) map[string]bool {
 	out := make(map[string]bool)
@@ -166,48 +154,6 @@ func (s *Store) EvaluateClientFlags(ctx context.Context) map[string]bool {
 		out[key] = evalRule(snap, key, rule, evalCtx, now)
 	}
 	return out
-}
-
-// EvaluateClientStringFlags returns hot string values ONLY for client_visible=true non-expired flags with a string value.
-func (s *Store) EvaluateClientStringFlags(_ context.Context) map[string]string {
-	out := make(map[string]string)
-	if s == nil {
-		return out
-	}
-	now := s.now()
-	snap := s.snapshot.Load()
-
-	candidates := s.clientVisibleCandidates(snap, now)
-	for key, rule := range candidates {
-		if rule.Enabled && rule.StringValue != nil {
-			out[key] = *rule.StringValue
-		}
-	}
-	return out
-}
-
-func (s *Store) resolveStringValue(key, defaultVal string) string {
-	if s == nil {
-		return defaultVal
-	}
-	now := s.now()
-	if ptr := s.snapshot.Load(); ptr != nil {
-		if rule, ok := ptr.rules[key]; ok && !isRuleExpired(rule, now) && rule.StringValue != nil {
-			// Preserve backward compatibility for un-kinded test rules.
-			if rule.Enabled || rule.Kind == "" {
-				return *rule.StringValue
-			}
-		}
-	}
-	if defaultVal != "" {
-		return defaultVal
-	}
-	if s.registry != nil {
-		if def, ok := s.registry.Lookup(key); ok && def.DefaultStringValue != nil {
-			return *def.DefaultStringValue
-		}
-	}
-	return defaultVal
 }
 
 func (s *Store) clientVisibleCandidates(snap *snapshotData, now time.Time) map[string]Rule {
@@ -254,16 +200,11 @@ func (s *Store) evalBool(key string, evalCtx EvalContext, defaultVal bool) bool 
 }
 
 func ruleFromDefinition(def Definition) Rule {
-	var sv *string
-	if def.DefaultStringValue != nil {
-		sv = new(*def.DefaultStringValue)
-	}
 	return Rule{
 		Key:            def.Key,
 		Kind:           def.Kind,
 		Scope:          def.Scope,
 		Enabled:        def.DefaultEnabled,
-		StringValue:    sv,
 		RolloutBasisPt: def.DefaultRolloutPt,
 		ClientVisible:  def.ClientVisible,
 		Description:    def.Description,
@@ -375,9 +316,6 @@ func cloneRule(r Rule) Rule {
 	cp.BlockTeamIDs = slices.Clone(r.BlockTeamIDs)
 	cp.AllowUserIDs = slices.Clone(r.AllowUserIDs)
 	cp.BlockUserIDs = slices.Clone(r.BlockUserIDs)
-	if r.StringValue != nil {
-		cp.StringValue = new(*r.StringValue)
-	}
 	if r.ExpiresAt != nil {
 		cp.ExpiresAt = new(*r.ExpiresAt)
 	}

@@ -460,7 +460,6 @@ func buildSiteModule(
 	cfg APIConfig,
 	iamMod *iam.Module,
 	localeMatcher *i18n.Matcher,
-	flagEval flags.Evaluator,
 	container *app.Container,
 	ext Extension,
 	hasDB bool,
@@ -488,25 +487,44 @@ func buildSiteModule(
 	if ext.ConfigureSite != nil {
 		ext.ConfigureSite(&siteCfg)
 	}
-	resolveAdmission := func(ctx context.Context) sitepub.AdmissionMode {
-		if se, ok := flagEval.(flags.StringEvaluator); ok {
-			raw := strings.ToUpper(strings.TrimSpace(se.String(ctx, iampub.FlagRegistrationMode, string(cfg.IAM.AdmissionMode))))
-			if mode := sitepub.AdmissionMode(raw); mode.Valid() {
-				return mode
-			}
-		}
-		return siteCfg.AdmissionMode
-	}
-	waitlistEnabled := func(ctx context.Context) bool {
-		return resolveAdmission(ctx) == sitepub.AdmissionModeWaitlist
-	}
+	resolveAdmission, resolveFeatures := buildSiteAdmissionCallbacks(iamMod, siteCfg.AdmissionMode)
 	return site.New(siteCfg, site.Dependencies{
 		Features:          container.SiteFeatures(),
-		WaitlistEnabled:   waitlistEnabled,
+		ResolveFeatures:   resolveFeatures,
 		AdmissionMode:     resolveAdmission,
 		NeedsInitialSetup: needsInitialSetup,
 		MeterProvider:     mp,
 	})
+}
+
+func buildSiteAdmissionCallbacks(
+	iamMod *iam.Module,
+	defaultMode sitepub.AdmissionMode,
+) (
+	func(context.Context) sitepub.AdmissionMode,
+	func(context.Context, sitepub.AdmissionMode, []string) []string,
+) {
+	resolveAdmission := func(ctx context.Context) sitepub.AdmissionMode {
+		if iamMod != nil {
+			if mode := toSiteAdmissionMode(iamMod.ResolveAdmissionMode(ctx)); mode.Valid() {
+				return mode
+			}
+		}
+		return defaultMode
+	}
+	resolveFeatures := func(_ context.Context, mode sitepub.AdmissionMode, base []string) []string {
+		out := make([]string, 0, len(base)+1)
+		for _, f := range base {
+			if f != "iam.waitlist" {
+				out = append(out, f)
+			}
+		}
+		if mode == sitepub.AdmissionModeWaitlist {
+			out = append(out, "iam.waitlist")
+		}
+		return out
+	}
+	return resolveAdmission, resolveFeatures
 }
 
 func toSiteTenancyMode(mode iampub.TenancyMode) sitepub.TenancyMode {

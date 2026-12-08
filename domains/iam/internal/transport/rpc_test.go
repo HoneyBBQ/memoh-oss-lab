@@ -456,6 +456,18 @@ func TestAdminAndInternalIAMTransportRoundTrip(t *testing.T) {
 	if err != nil || len(wlResp.GetItems()) != 1 || wlResp.GetItems()[0].GetDecidedByStaffId() != public.FormatStaffID(staffID) {
 		t.Fatalf("ListWaitlistEntries canonical stf_ failed: resp=%+v err=%v", wlResp, err)
 	}
+	admSettingsResp, err := adminAuthClient.GetAdmissionSettings(t.Context(), &iamadminv1.GetAdmissionSettingsRequest{})
+	if err != nil || admSettingsResp.GetSettings().GetEffectiveMode() != iamadminv1.AdmissionMode_ADMISSION_MODE_OPEN || admSettingsResp.GetSettings().GetOverridden() {
+		t.Fatalf("GetAdmissionSettings failed: resp=%+v err=%v", admSettingsResp, err)
+	}
+	updAdmResp, err := adminAuthClient.UpdateAdmissionSettings(t.Context(), &iamadminv1.UpdateAdmissionSettingsRequest{
+		AdmissionMode: iamadminv1.AdmissionMode_ADMISSION_MODE_WAITLIST,
+		Reason:        "enable waitlist mode",
+	})
+	if err != nil || updAdmResp.GetSettings().GetEffectiveMode() != iamadminv1.AdmissionMode_ADMISSION_MODE_WAITLIST || !updAdmResp.GetSettings().GetOverridden() ||
+		updAdmResp.GetSettings().GetUpdatedByStaffId() != public.FormatStaffID(adminActorID) {
+		t.Fatalf("UpdateAdmissionSettings failed: resp=%+v err=%v", updAdmResp, err)
+	}
 
 	// memoh.iam.admin.v1.StaffService: GetStaffMe returns stf_..., timestamps, and permissions.
 	staffMeResp, err := adminStaffClient.GetStaffMe(t.Context(), &iamadminv1.GetStaffMeRequest{})

@@ -125,6 +125,25 @@ func (q *Queries) DeleteTeamMember(ctx context.Context, db DBTX, arg DeleteTeamM
 	return i, err
 }
 
+const getIAMSettings = `-- name: GetIAMSettings :one
+SELECT singleton, admission_mode, revision, updated_by_staff_id, updated_at
+FROM public.iam_settings
+WHERE singleton = TRUE
+`
+
+func (q *Queries) GetIAMSettings(ctx context.Context, db DBTX) (IamSetting, error) {
+	row := db.QueryRow(ctx, getIAMSettings)
+	var i IamSetting
+	err := row.Scan(
+		&i.Singleton,
+		&i.AdmissionMode,
+		&i.Revision,
+		&i.UpdatedByStaffID,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getInstanceState = `-- name: GetInstanceState :one
 SELECT singleton, default_team_id, initialized_at
 FROM public.iam_instance_state
@@ -1085,6 +1104,36 @@ func (q *Queries) UpdateUserStatus(ctx context.Context, db DBTX, arg UpdateUserS
 		&i.Status,
 		&i.Locale,
 		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const upsertIAMSettingsAdmissionMode = `-- name: UpsertIAMSettingsAdmissionMode :one
+INSERT INTO public.iam_settings (singleton, admission_mode, updated_by_staff_id, updated_at)
+VALUES (TRUE, $1::text, $2::uuid, $3::timestamptz)
+ON CONFLICT (singleton) DO UPDATE SET
+    admission_mode = EXCLUDED.admission_mode,
+    revision = public.iam_settings.revision + 1,
+    updated_by_staff_id = EXCLUDED.updated_by_staff_id,
+    updated_at = EXCLUDED.updated_at
+RETURNING singleton, admission_mode, revision, updated_by_staff_id, updated_at
+`
+
+type UpsertIAMSettingsAdmissionModeParams struct {
+	AdmissionMode    *string
+	UpdatedByStaffID *uuid.UUID
+	UpdatedAt        time.Time
+}
+
+func (q *Queries) UpsertIAMSettingsAdmissionMode(ctx context.Context, db DBTX, arg UpsertIAMSettingsAdmissionModeParams) (IamSetting, error) {
+	row := db.QueryRow(ctx, upsertIAMSettingsAdmissionMode, arg.AdmissionMode, arg.UpdatedByStaffID, arg.UpdatedAt)
+	var i IamSetting
+	err := row.Scan(
+		&i.Singleton,
+		&i.AdmissionMode,
+		&i.Revision,
+		&i.UpdatedByStaffID,
 		&i.UpdatedAt,
 	)
 	return i, err

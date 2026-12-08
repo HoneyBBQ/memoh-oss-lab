@@ -17,7 +17,6 @@ import (
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/events"
-	"github.com/felinics/memoh/v2/kernel/flags"
 	"github.com/felinics/memoh/v2/kernel/i18n"
 )
 
@@ -40,7 +39,7 @@ type Deps struct {
 	Maintenance   ports.MaintenanceRepository
 	Events        events.Publisher
 	GlobalEvents  events.GlobalPublisher
-	Flags         flags.Evaluator
+	Admission     *shared.AdmissionResolver
 	Middlewares   iamspi.TeamAdmissionMiddlewares
 	TeamSvc       *team.Service
 	FactorSvc     *factor.Service
@@ -74,7 +73,7 @@ type Service struct {
 	maintenance         ports.MaintenanceRepository
 	events              events.Publisher
 	globalEvents        events.GlobalPublisher
-	flags               flags.Evaluator
+	admission           *shared.AdmissionResolver
 	middlewares         iamspi.TeamAdmissionMiddlewares
 	teamSvc             *team.Service
 	factorSvc           *factor.Service
@@ -119,7 +118,7 @@ func New(d Deps) *Service {
 		maintenance:   d.Maintenance,
 		events:        d.Events,
 		globalEvents:  d.GlobalEvents,
-		flags:         d.Flags,
+		admission:     d.Admission,
 		middlewares:   d.Middlewares,
 		teamSvc:       d.TeamSvc,
 		factorSvc:     d.FactorSvc,

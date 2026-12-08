@@ -26,6 +26,8 @@ var (
 type Dependencies struct {
 	// Features lists additional capability identifiers contributed by active modules (e.g. app.Container.SiteFeatures()).
 	Features []string
+	// ResolveFeatures optionally transforms the merged feature list dynamically per request using the resolved AdmissionMode.
+	ResolveFeatures func(context.Context, sitepub.AdmissionMode, []string) []string
 	// WaitlistEnabled optionally overrides static Config.WaitlistEnabled dynamically per request.
 	WaitlistEnabled func(context.Context) bool
 	// AdmissionMode optionally overrides static Config.AdmissionMode dynamically per request.
@@ -77,6 +79,7 @@ func New(cfg Config, deps Dependencies) *Module {
 	recorder := metrics.NewRecorder(deps.MeterProvider)
 	svc := meta.NewService(baseMeta, meta.Options{
 		ExtraFeatures:     deps.Features,
+		ResolveFeatures:   deps.ResolveFeatures,
 		WaitlistEnabled:   deps.WaitlistEnabled,
 		AdmissionMode:     deps.AdmissionMode,
 		NeedsInitialSetup: deps.NeedsInitialSetup,

@@ -10,9 +10,13 @@ export {
 } from "./gen/memoh/iam/v1/types_pb.js";
 
 export {
+  AdmissionMode,
+  AdmissionModeSchema,
+  AdmissionSettingsSchema,
   AuthSecurityEventSchema,
   StaffUserSchema,
   WaitlistEntrySchema,
+  type AdmissionSettings,
   type AuthSecurityEvent,
   type StaffUser,
   type WaitlistEntry,
@@ -50,20 +54,28 @@ export {
   AuthService,
   ApproveWaitlistEntryRequestSchema,
   ApproveWaitlistEntryResponseSchema,
+  GetAdmissionSettingsRequestSchema,
+  GetAdmissionSettingsResponseSchema,
   ListAuthSecurityEventsRequestSchema,
   ListAuthSecurityEventsResponseSchema,
   ListWaitlistEntriesRequestSchema,
   ListWaitlistEntriesResponseSchema,
   RejectWaitlistEntryRequestSchema,
   RejectWaitlistEntryResponseSchema,
+  UpdateAdmissionSettingsRequestSchema,
+  UpdateAdmissionSettingsResponseSchema,
   type ApproveWaitlistEntryRequest,
   type ApproveWaitlistEntryResponse,
+  type GetAdmissionSettingsRequest,
+  type GetAdmissionSettingsResponse,
   type ListAuthSecurityEventsRequest,
   type ListAuthSecurityEventsResponse,
   type ListWaitlistEntriesRequest,
   type ListWaitlistEntriesResponse,
   type RejectWaitlistEntryRequest,
   type RejectWaitlistEntryResponse,
+  type UpdateAdmissionSettingsRequest,
+  type UpdateAdmissionSettingsResponse,
 } from "./gen/memoh/iam/admin/v1/auth_pb.js";
 
 export {

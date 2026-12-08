@@ -20,12 +20,12 @@ import (
 	iamadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
+	sitev1 "github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1"
 	"github.com/felinics/memoh/v2/bootstrap"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/e2e/harness"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/db"
-	"github.com/felinics/memoh/v2/kernel/flags"
 )
 
 var inviteTokenPattern = regexp.MustCompile(`/teams/invites/([[:alnum:]_]+)`)
@@ -47,7 +47,7 @@ func TestIAMPostgres18RedisRiverIntegration(t *testing.T) {
 	migrator := app.OpenMigrator(t)
 
 	t.Run("admission_waitlist_approval_and_invite_bypass", func(t *testing.T) {
-		assertIAMAdmissions(t, app.Public, app.Staff, app.Mailer, app.Deps.AdminROPool, app.Deps.AdminRWPool, app.Flags)
+		assertIAMAdmissions(t, app.Public, app.Staff, app.Mailer, app.Deps.AdminROPool, app.Deps.AdminRWPool)
 	})
 	t.Run("otp_expiry_attempts_and_replay", func(t *testing.T) {
 		assertOTPFailures(t, app.Public, app.Mailer, migrator, int(app.Stack.API.IAM.OTPMaxAttempts))
@@ -63,16 +63,35 @@ func TestIAMPostgres18RedisRiverIntegration(t *testing.T) {
 	})
 }
 
-func assertIAMAdmissions(t *testing.T, srv *httptest.Server, staff harness.StaffClients, mailer *harness.MemoryMailer, adminRO, adminRW *db.Pool, flagsStore *flags.Store) {
+func assertIAMAdmissions(t *testing.T, srv *httptest.Server, staff harness.StaffClients, mailer *harness.MemoryMailer, adminRO, adminRW *db.Pool) {
 	t.Helper()
 	ctx := t.Context()
 	owner := harness.NewBrowser(t, srv)
+	auth := harness.IssueStaffSession(t, adminRW, "ops-admissions@memoh.test", "OPS")
 	const email = "waitlisted@example.com"
-	setMode := func(mode iampub.AdmissionMode) {
-		flagsStore.Replace([]flags.Rule{{Key: "iam.registration.mode", StringValue: new(string(mode))}})
+	setMode := func(mode iamadminv1.AdmissionMode) {
+		t.Helper()
+		resp, setErr := staff.UpdateAdmissionSettings(harness.StaffContext(ctx, auth), &iamadminv1.UpdateAdmissionSettingsRequest{
+			AdmissionMode: mode,
+			Reason:        "Integration test admission mode switch",
+		})
+		settings := harness.Must(t, resp, setErr).GetSettings()
+		if settings.GetEffectiveMode() != mode || !settings.GetOverridden() {
+			t.Fatalf("UpdateAdmissionSettings(%v) = %+v", mode, settings)
+		}
 	}
-	t.Cleanup(func() { setMode(iampub.AdmissionOpen) })
-	setMode(iampub.AdmissionWaitlist)
+	t.Cleanup(func() {
+		_, _ = staff.UpdateAdmissionSettings(harness.StaffContext(context.WithoutCancel(t.Context()), auth), &iamadminv1.UpdateAdmissionSettingsRequest{
+			ClearOverride: true,
+			Reason:        "Restore default admission mode after integration test",
+		})
+	})
+	setMode(iamadminv1.AdmissionMode_ADMISSION_MODE_WAITLIST)
+	metaResp, metaErr := owner.GetSiteMeta(ctx, &sitev1.GetSiteMetaRequest{})
+	metaCaps := harness.Must(t, metaResp, metaErr).GetCapabilities()
+	if !metaCaps.GetWaitlistEnabled() || metaCaps.GetAdmissionMode() != sitev1.AdmissionMode_ADMISSION_MODE_WAITLIST || !slices.Contains(metaCaps.GetFeatures(), "iam.waitlist") {
+		t.Fatalf("GetSiteMeta did not reflect dynamic WAITLIST admission: %+v", metaCaps)
+	}
 	first := harness.ChallengeWithMailer(t, owner, mailer, email, "")
 	resp, err := owner.VerifyEmailOTP(ctx, first)
 	assertGatedOTP(t, owner, harness.Must(t, resp, err), iamv1.OtpOutcome_OTP_OUTCOME_WAITLIST_REQUIRED)
@@ -82,7 +101,6 @@ func assertIAMAdmissions(t *testing.T, srv *httptest.Server, staff harness.Staff
 	_, err = owner.GetMe(ctx, &iamv1.GetMeRequest{})
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
 
-	auth := harness.IssueStaffSession(t, adminRW, "ops-admissions@memoh.test", "OPS")
 	listed, err := staff.ListWaitlistEntries(harness.StaffContext(ctx, auth), &iamadminv1.ListWaitlistEntriesRequest{Statuses: []string{string(iampub.WaitlistWaiting)}})
 	entries := harness.Must(t, listed, err).GetItems()
 	if len(entries) != 1 || entries[0].GetEmail() != email {
@@ -101,9 +119,14 @@ func assertIAMAdmissions(t *testing.T, srv *httptest.Server, staff harness.Staff
 	// A challenge issued while open must still obey the policy at verification time.
 	const blocked = "not-invited@example.com"
 	outsider := harness.NewBrowser(t, srv)
-	setMode(iampub.AdmissionOpen)
+	setMode(iamadminv1.AdmissionMode_ADMISSION_MODE_OPEN)
+	metaOpenResp, metaOpenErr := owner.GetSiteMeta(ctx, &sitev1.GetSiteMetaRequest{})
+	metaOpenCaps := harness.Must(t, metaOpenResp, metaOpenErr).GetCapabilities()
+	if metaOpenCaps.GetWaitlistEnabled() || metaOpenCaps.GetAdmissionMode() != sitev1.AdmissionMode_ADMISSION_MODE_OPEN || slices.Contains(metaOpenCaps.GetFeatures(), "iam.waitlist") {
+		t.Fatalf("GetSiteMeta did not clear dynamic WAITLIST feature when switched to OPEN: %+v", metaOpenCaps)
+	}
 	pending := harness.ChallengeWithMailer(t, outsider, mailer, blocked, "")
-	setMode(iampub.AdmissionInviteOnly)
+	setMode(iamadminv1.AdmissionMode_ADMISSION_MODE_INVITE_ONLY)
 	denied, err := outsider.VerifyEmailOTP(ctx, pending)
 	assertGatedOTP(t, outsider, harness.Must(t, denied, err), iamv1.OtpOutcome_OTP_OUTCOME_INVITE_REQUIRED)
 	_, err = outsider.SubmitWaitlist(ctx, &iamv1.SubmitWaitlistRequest{Email: blocked})

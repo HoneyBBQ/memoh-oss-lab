@@ -894,14 +894,17 @@ func TestMergeExtensionsExternalFlagsRegistryAndAdminEdgeProxy(t *testing.T) {
 		t.Fatalf("AssembleWithExtension: %v", err)
 	}
 
-	// Core IAM registration_mode flag must be registered in extFlagReg with YAML default "WAITLIST".
-	regDef, ok := extFlagReg.Lookup(iampub.FlagRegistrationMode)
-	if !ok || regDef.DefaultStringValue == nil || *regDef.DefaultStringValue != string(iampub.AdmissionWaitlist) {
-		t.Fatalf("expected external FlagRegistry to receive FlagRegistrationMode default WAITLIST, got %+v (ok=%v)", regDef, ok)
+	// Core IAM kill-switch flag must be registered in extFlagReg while admission mode stays inside IAM domain settings.
+	if _, ok := extFlagReg.Lookup(iampub.FlagTeamCreationPaused); !ok {
+		t.Fatal("expected external FlagRegistry to receive FlagTeamCreationPaused")
 	}
-	if got := extFlagStore.String(t.Context(), iampub.FlagRegistrationMode, ""); got != string(iampub.AdmissionWaitlist) {
-		t.Fatalf("extFlagStore.String(registration_mode) = %q, want WAITLIST", got)
+	if _, ok := extFlagReg.Lookup("iam.registration.mode"); ok {
+		t.Fatal("iam.registration.mode must not be registered in global FlagRegistry")
 	}
+	if got := asm.IAM.ResolveAdmissionMode(t.Context()); got != iampub.AdmissionWaitlist {
+		t.Fatalf("asm.IAM.ResolveAdmissionMode() = %q, want WAITLIST", got)
+	}
+	_ = extFlagStore
 
 	// mergeExtensions must chain both base and overlay callbacks in order.
 	for _, want := range []string{

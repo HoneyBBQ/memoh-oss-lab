@@ -29,6 +29,7 @@ type MemStore struct {
 	MFA                *MFARepo
 	Passwords          *PasswordRepo
 	InstanceState      *InstanceStateRepo
+	Settings           *SettingsRepo
 	Teams              *TeamRepo
 	Invitations        *InvitationRepo
 	Waitlist           *WaitlistRepo
@@ -59,6 +60,7 @@ func NewMemStore() *MemStore {
 		MFA:                mfa,
 		Passwords:          passwords,
 		InstanceState:      NewInstanceStateRepo(),
+		Settings:           NewSettingsRepo(),
 		Teams:              NewTeamRepo(),
 		Invitations:        NewInvitationRepo(),
 		Waitlist:           NewWaitlistRepo(),
@@ -93,6 +95,7 @@ func (s *MemStore) Repositories() ports.Repositories {
 		MFA:                s.MFA,
 		Passwords:          s.Passwords,
 		InstanceState:      s.InstanceState,
+		Settings:           s.Settings,
 		Teams:              s.Teams,
 		TeamMembers:        s.Teams,
 		TeamPurge:          s.Teams,

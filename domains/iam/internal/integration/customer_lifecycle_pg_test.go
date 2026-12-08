@@ -37,7 +37,6 @@ import (
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/events"
-	"github.com/felinics/memoh/v2/kernel/flags"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/jobs"
 	"github.com/felinics/memoh/v2/kernel/jobs/jobstest"
@@ -286,8 +285,8 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	probe := &spiProbe{}
 	cfg := iam.DefaultConfig()
 	cfg.Tenancy.Mode = public.TenancyModeMulti
+	cfg.AdmissionMode = public.AdmissionWaitlist
 	cfg.OTPPepper = config.NewSecret(uuid.NewV4().String())
-	gate := flags.NewStore([]flags.Rule{{Key: public.FlagRegistrationMode, StringValue: new(string(public.AdmissionWaitlist))}})
 	mail := &lifecycleMailRecorder{}
 	jobEnq := &jobstest.FakeEnqueuer{}
 	pub := &waitlistEventRecorder{inner: events.NewTxPublisher(jobEnq, events.NewSubscriberRegistry())}
@@ -299,7 +298,6 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 		AdminWriter:  adminWriter,
 		SystemReader: workerPool,
 		Events:       pub,
-		Flags:        gate,
 		Jobs:         jobEnq,
 		StaffAuditor: auditor,
 		Limiter:      redis.NewMemoryRateLimiter(),
@@ -318,6 +316,23 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	adminTeam := iamadminv1connect.NewTeamServiceClient(adminCli)
 
 	ctx := t.Context()
+	setMode := func(mode iamadminv1.AdmissionMode) {
+		t.Helper()
+		resp, setErr := adminAuth.UpdateAdmissionSettings(staffCtx(ctx), &iamadminv1.UpdateAdmissionSettingsRequest{
+			AdmissionMode: mode,
+			Reason:        "Lifecycle integration test mode switch",
+		})
+		okResult(t, setErr)
+		if resp.GetSettings().GetEffectiveMode() != mode || !resp.GetSettings().GetOverridden() {
+			t.Fatalf("UpdateAdmissionSettings(%v) = %+v", mode, resp.GetSettings())
+		}
+	}
+	t.Cleanup(func() {
+		_, _ = adminAuth.UpdateAdmissionSettings(staffCtx(context.WithoutCancel(t.Context())), &iamadminv1.UpdateAdmissionSettingsRequest{
+			ClearOverride: true,
+			Reason:        "Reset lifecycle admission settings override",
+		})
+	})
 	ownerBrowser := newLifecycleBrowser(t, pubSrv)
 
 	email := uuid.NewV4().String() + "@example.test"
@@ -360,7 +375,7 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	}
 
 	// Opening admission rejects SubmitWaitlist and converts any pre-existing queue entry on signup.
-	gate.Replace([]flags.Rule{{Key: public.FlagRegistrationMode, StringValue: new(string(public.AdmissionOpen))}})
+	setMode(iamadminv1.AdmissionMode_ADMISSION_MODE_OPEN)
 	_, openWlErr := ownerBrowser.auth.SubmitWaitlist(ctx, &iamv1.SubmitWaitlistRequest{
 		Email: uuid.NewV4().String() + "@example.test",
 	})
@@ -388,7 +403,7 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	rpckittest.RequireCode(t, leaveErr, connect.CodeFailedPrecondition, public.CodeLastOwner)
 
 	// Switch back to WAITLIST to submit an applicant, then approve via role_admin_rw and verify zero-PII event emission.
-	gate.Replace([]flags.Rule{{Key: public.FlagRegistrationMode, StringValue: new(string(public.AdmissionWaitlist))}})
+	setMode(iamadminv1.AdmissionMode_ADMISSION_MODE_WAITLIST)
 	approvedEmail := uuid.NewV4().String() + "@example.test"
 	_, err = ownerBrowser.auth.SubmitWaitlist(ctx, &iamv1.SubmitWaitlistRequest{
 		Email:       approvedEmail,
@@ -433,7 +448,7 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	modeSwitchEmail := uuid.NewV4().String() + "@example.test"
 	modeSwitchChallenge, err := modeSwitchBrowser.auth.SendEmailOTP(ctx, &iamv1.SendEmailOTPRequest{Email: modeSwitchEmail})
 	okResult(t, err)
-	gate.Replace([]flags.Rule{{Key: public.FlagRegistrationMode, StringValue: new(string(public.AdmissionInviteOnly))}})
+	setMode(iamadminv1.AdmissionMode_ADMISSION_MODE_INVITE_ONLY)
 	modeSwitchIn := &iamv1.VerifyEmailOTPRequest{
 		Email:       modeSwitchEmail,
 		ChallengeId: modeSwitchChallenge.GetChallengeId(),

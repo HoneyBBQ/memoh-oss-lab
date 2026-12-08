@@ -527,6 +527,190 @@ func (x *ListAuthSecurityEventsResponse) GetNextPageToken() string {
 	return ""
 }
 
+type GetAdmissionSettingsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAdmissionSettingsRequest) Reset() {
+	*x = GetAdmissionSettingsRequest{}
+	mi := &file_memoh_iam_admin_v1_auth_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAdmissionSettingsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAdmissionSettingsRequest) ProtoMessage() {}
+
+func (x *GetAdmissionSettingsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memoh_iam_admin_v1_auth_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAdmissionSettingsRequest.ProtoReflect.Descriptor instead.
+func (*GetAdmissionSettingsRequest) Descriptor() ([]byte, []int) {
+	return file_memoh_iam_admin_v1_auth_proto_rawDescGZIP(), []int{8}
+}
+
+type GetAdmissionSettingsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Settings      *AdmissionSettings     `protobuf:"bytes,1,opt,name=settings,proto3" json:"settings,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetAdmissionSettingsResponse) Reset() {
+	*x = GetAdmissionSettingsResponse{}
+	mi := &file_memoh_iam_admin_v1_auth_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetAdmissionSettingsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetAdmissionSettingsResponse) ProtoMessage() {}
+
+func (x *GetAdmissionSettingsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_memoh_iam_admin_v1_auth_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetAdmissionSettingsResponse.ProtoReflect.Descriptor instead.
+func (*GetAdmissionSettingsResponse) Descriptor() ([]byte, []int) {
+	return file_memoh_iam_admin_v1_auth_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *GetAdmissionSettingsResponse) GetSettings() *AdmissionSettings {
+	if x != nil {
+		return x.Settings
+	}
+	return nil
+}
+
+type UpdateAdmissionSettingsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AdmissionMode AdmissionMode          `protobuf:"varint,1,opt,name=admission_mode,json=admissionMode,proto3,enum=memoh.iam.admin.v1.AdmissionMode" json:"admission_mode,omitempty"`
+	ClearOverride bool                   `protobuf:"varint,2,opt,name=clear_override,json=clearOverride,proto3" json:"clear_override,omitempty"`
+	Reason        string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateAdmissionSettingsRequest) Reset() {
+	*x = UpdateAdmissionSettingsRequest{}
+	mi := &file_memoh_iam_admin_v1_auth_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateAdmissionSettingsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateAdmissionSettingsRequest) ProtoMessage() {}
+
+func (x *UpdateAdmissionSettingsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memoh_iam_admin_v1_auth_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateAdmissionSettingsRequest.ProtoReflect.Descriptor instead.
+func (*UpdateAdmissionSettingsRequest) Descriptor() ([]byte, []int) {
+	return file_memoh_iam_admin_v1_auth_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *UpdateAdmissionSettingsRequest) GetAdmissionMode() AdmissionMode {
+	if x != nil {
+		return x.AdmissionMode
+	}
+	return AdmissionMode_ADMISSION_MODE_UNSPECIFIED
+}
+
+func (x *UpdateAdmissionSettingsRequest) GetClearOverride() bool {
+	if x != nil {
+		return x.ClearOverride
+	}
+	return false
+}
+
+func (x *UpdateAdmissionSettingsRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+type UpdateAdmissionSettingsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Settings      *AdmissionSettings     `protobuf:"bytes,1,opt,name=settings,proto3" json:"settings,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateAdmissionSettingsResponse) Reset() {
+	*x = UpdateAdmissionSettingsResponse{}
+	mi := &file_memoh_iam_admin_v1_auth_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateAdmissionSettingsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateAdmissionSettingsResponse) ProtoMessage() {}
+
+func (x *UpdateAdmissionSettingsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_memoh_iam_admin_v1_auth_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateAdmissionSettingsResponse.ProtoReflect.Descriptor instead.
+func (*UpdateAdmissionSettingsResponse) Descriptor() ([]byte, []int) {
+	return file_memoh_iam_admin_v1_auth_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *UpdateAdmissionSettingsResponse) GetSettings() *AdmissionSettings {
+	if x != nil {
+		return x.Settings
+	}
+	return nil
+}
+
 var File_memoh_iam_admin_v1_auth_proto protoreflect.FileDescriptor
 
 const file_memoh_iam_admin_v1_auth_proto_rawDesc = "" +
@@ -573,14 +757,26 @@ const file_memoh_iam_admin_v1_auth_proto_rawDesc = "" +
 	"page_token\x18\v \x01(\tR\tpageToken\"\x85\x01\n" +
 	"\x1eListAuthSecurityEventsResponse\x12;\n" +
 	"\x05items\x18\x01 \x03(\v2%.memoh.iam.admin.v1.AuthSecurityEventR\x05items\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken2\xe5\x04\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\x1d\n" +
+	"\x1bGetAdmissionSettingsRequest\"a\n" +
+	"\x1cGetAdmissionSettingsResponse\x12A\n" +
+	"\bsettings\x18\x01 \x01(\v2%.memoh.iam.admin.v1.AdmissionSettingsR\bsettings\"\xa9\x01\n" +
+	"\x1eUpdateAdmissionSettingsRequest\x12H\n" +
+	"\x0eadmission_mode\x18\x01 \x01(\x0e2!.memoh.iam.admin.v1.AdmissionModeR\radmissionMode\x12%\n" +
+	"\x0eclear_override\x18\x02 \x01(\bR\rclearOverride\x12\x16\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"d\n" +
+	"\x1fUpdateAdmissionSettingsResponse\x12A\n" +
+	"\bsettings\x18\x01 \x01(\v2%.memoh.iam.admin.v1.AdmissionSettingsR\bsettings2\x96\a\n" +
 	"\vAuthService\x12\x8d\x01\n" +
 	"\x13ListWaitlistEntries\x12..memoh.iam.admin.v1.ListWaitlistEntriesRequest\x1a/.memoh.iam.admin.v1.ListWaitlistEntriesResponse\"\x15\x8a\xb5\x18\x0e\b\x02\"\n" +
 	"staff:read\x90\x02\x01\x12\x92\x01\n" +
 	"\x14ApproveWaitlistEntry\x12/.memoh.iam.admin.v1.ApproveWaitlistEntryRequest\x1a0.memoh.iam.admin.v1.ApproveWaitlistEntryResponse\"\x17\x8a\xb5\x18\x13\b\x02\"\x0fstaff:iam:write\x12\x8f\x01\n" +
 	"\x13RejectWaitlistEntry\x12..memoh.iam.admin.v1.RejectWaitlistEntryRequest\x1a/.memoh.iam.admin.v1.RejectWaitlistEntryResponse\"\x17\x8a\xb5\x18\x13\b\x02\"\x0fstaff:iam:write\x12\x96\x01\n" +
 	"\x16ListAuthSecurityEvents\x121.memoh.iam.admin.v1.ListAuthSecurityEventsRequest\x1a2.memoh.iam.admin.v1.ListAuthSecurityEventsResponse\"\x15\x8a\xb5\x18\x0e\b\x02\"\n" +
-	"staff:read\x90\x02\x01\x1a\x06\x8a\xb5\x18\x02\b\x02BGZEgithub.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1;iamadminv1b\x06proto3"
+	"staff:read\x90\x02\x01\x12\x90\x01\n" +
+	"\x14GetAdmissionSettings\x12/.memoh.iam.admin.v1.GetAdmissionSettingsRequest\x1a0.memoh.iam.admin.v1.GetAdmissionSettingsResponse\"\x15\x8a\xb5\x18\x0e\b\x02\"\n" +
+	"staff:read\x90\x02\x01\x12\x9b\x01\n" +
+	"\x17UpdateAdmissionSettings\x122.memoh.iam.admin.v1.UpdateAdmissionSettingsRequest\x1a3.memoh.iam.admin.v1.UpdateAdmissionSettingsResponse\"\x17\x8a\xb5\x18\x13\b\x02\"\x0fstaff:iam:write\x1a\x06\x8a\xb5\x18\x02\b\x02BGZEgithub.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1;iamadminv1b\x06proto3"
 
 var (
 	file_memoh_iam_admin_v1_auth_proto_rawDescOnce sync.Once
@@ -594,42 +790,55 @@ func file_memoh_iam_admin_v1_auth_proto_rawDescGZIP() []byte {
 	return file_memoh_iam_admin_v1_auth_proto_rawDescData
 }
 
-var file_memoh_iam_admin_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_memoh_iam_admin_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_memoh_iam_admin_v1_auth_proto_goTypes = []any{
-	(*ListWaitlistEntriesRequest)(nil),     // 0: memoh.iam.admin.v1.ListWaitlistEntriesRequest
-	(*ListWaitlistEntriesResponse)(nil),    // 1: memoh.iam.admin.v1.ListWaitlistEntriesResponse
-	(*ApproveWaitlistEntryRequest)(nil),    // 2: memoh.iam.admin.v1.ApproveWaitlistEntryRequest
-	(*ApproveWaitlistEntryResponse)(nil),   // 3: memoh.iam.admin.v1.ApproveWaitlistEntryResponse
-	(*RejectWaitlistEntryRequest)(nil),     // 4: memoh.iam.admin.v1.RejectWaitlistEntryRequest
-	(*RejectWaitlistEntryResponse)(nil),    // 5: memoh.iam.admin.v1.RejectWaitlistEntryResponse
-	(*ListAuthSecurityEventsRequest)(nil),  // 6: memoh.iam.admin.v1.ListAuthSecurityEventsRequest
-	(*ListAuthSecurityEventsResponse)(nil), // 7: memoh.iam.admin.v1.ListAuthSecurityEventsResponse
-	(*timestamppb.Timestamp)(nil),          // 8: google.protobuf.Timestamp
-	(*WaitlistEntry)(nil),                  // 9: memoh.iam.admin.v1.WaitlistEntry
-	(*AuthSecurityEvent)(nil),              // 10: memoh.iam.admin.v1.AuthSecurityEvent
+	(*ListWaitlistEntriesRequest)(nil),      // 0: memoh.iam.admin.v1.ListWaitlistEntriesRequest
+	(*ListWaitlistEntriesResponse)(nil),     // 1: memoh.iam.admin.v1.ListWaitlistEntriesResponse
+	(*ApproveWaitlistEntryRequest)(nil),     // 2: memoh.iam.admin.v1.ApproveWaitlistEntryRequest
+	(*ApproveWaitlistEntryResponse)(nil),    // 3: memoh.iam.admin.v1.ApproveWaitlistEntryResponse
+	(*RejectWaitlistEntryRequest)(nil),      // 4: memoh.iam.admin.v1.RejectWaitlistEntryRequest
+	(*RejectWaitlistEntryResponse)(nil),     // 5: memoh.iam.admin.v1.RejectWaitlistEntryResponse
+	(*ListAuthSecurityEventsRequest)(nil),   // 6: memoh.iam.admin.v1.ListAuthSecurityEventsRequest
+	(*ListAuthSecurityEventsResponse)(nil),  // 7: memoh.iam.admin.v1.ListAuthSecurityEventsResponse
+	(*GetAdmissionSettingsRequest)(nil),     // 8: memoh.iam.admin.v1.GetAdmissionSettingsRequest
+	(*GetAdmissionSettingsResponse)(nil),    // 9: memoh.iam.admin.v1.GetAdmissionSettingsResponse
+	(*UpdateAdmissionSettingsRequest)(nil),  // 10: memoh.iam.admin.v1.UpdateAdmissionSettingsRequest
+	(*UpdateAdmissionSettingsResponse)(nil), // 11: memoh.iam.admin.v1.UpdateAdmissionSettingsResponse
+	(*timestamppb.Timestamp)(nil),           // 12: google.protobuf.Timestamp
+	(*WaitlistEntry)(nil),                   // 13: memoh.iam.admin.v1.WaitlistEntry
+	(*AuthSecurityEvent)(nil),               // 14: memoh.iam.admin.v1.AuthSecurityEvent
+	(*AdmissionSettings)(nil),               // 15: memoh.iam.admin.v1.AdmissionSettings
+	(AdmissionMode)(0),                      // 16: memoh.iam.admin.v1.AdmissionMode
 }
 var file_memoh_iam_admin_v1_auth_proto_depIdxs = []int32{
-	8,  // 0: memoh.iam.admin.v1.ListWaitlistEntriesRequest.created_from:type_name -> google.protobuf.Timestamp
-	8,  // 1: memoh.iam.admin.v1.ListWaitlistEntriesRequest.created_to:type_name -> google.protobuf.Timestamp
-	9,  // 2: memoh.iam.admin.v1.ListWaitlistEntriesResponse.items:type_name -> memoh.iam.admin.v1.WaitlistEntry
-	9,  // 3: memoh.iam.admin.v1.ApproveWaitlistEntryResponse.entry:type_name -> memoh.iam.admin.v1.WaitlistEntry
-	9,  // 4: memoh.iam.admin.v1.RejectWaitlistEntryResponse.entry:type_name -> memoh.iam.admin.v1.WaitlistEntry
-	8,  // 5: memoh.iam.admin.v1.ListAuthSecurityEventsRequest.occurred_from:type_name -> google.protobuf.Timestamp
-	8,  // 6: memoh.iam.admin.v1.ListAuthSecurityEventsRequest.occurred_to:type_name -> google.protobuf.Timestamp
-	10, // 7: memoh.iam.admin.v1.ListAuthSecurityEventsResponse.items:type_name -> memoh.iam.admin.v1.AuthSecurityEvent
-	0,  // 8: memoh.iam.admin.v1.AuthService.ListWaitlistEntries:input_type -> memoh.iam.admin.v1.ListWaitlistEntriesRequest
-	2,  // 9: memoh.iam.admin.v1.AuthService.ApproveWaitlistEntry:input_type -> memoh.iam.admin.v1.ApproveWaitlistEntryRequest
-	4,  // 10: memoh.iam.admin.v1.AuthService.RejectWaitlistEntry:input_type -> memoh.iam.admin.v1.RejectWaitlistEntryRequest
-	6,  // 11: memoh.iam.admin.v1.AuthService.ListAuthSecurityEvents:input_type -> memoh.iam.admin.v1.ListAuthSecurityEventsRequest
-	1,  // 12: memoh.iam.admin.v1.AuthService.ListWaitlistEntries:output_type -> memoh.iam.admin.v1.ListWaitlistEntriesResponse
-	3,  // 13: memoh.iam.admin.v1.AuthService.ApproveWaitlistEntry:output_type -> memoh.iam.admin.v1.ApproveWaitlistEntryResponse
-	5,  // 14: memoh.iam.admin.v1.AuthService.RejectWaitlistEntry:output_type -> memoh.iam.admin.v1.RejectWaitlistEntryResponse
-	7,  // 15: memoh.iam.admin.v1.AuthService.ListAuthSecurityEvents:output_type -> memoh.iam.admin.v1.ListAuthSecurityEventsResponse
-	12, // [12:16] is the sub-list for method output_type
-	8,  // [8:12] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	12, // 0: memoh.iam.admin.v1.ListWaitlistEntriesRequest.created_from:type_name -> google.protobuf.Timestamp
+	12, // 1: memoh.iam.admin.v1.ListWaitlistEntriesRequest.created_to:type_name -> google.protobuf.Timestamp
+	13, // 2: memoh.iam.admin.v1.ListWaitlistEntriesResponse.items:type_name -> memoh.iam.admin.v1.WaitlistEntry
+	13, // 3: memoh.iam.admin.v1.ApproveWaitlistEntryResponse.entry:type_name -> memoh.iam.admin.v1.WaitlistEntry
+	13, // 4: memoh.iam.admin.v1.RejectWaitlistEntryResponse.entry:type_name -> memoh.iam.admin.v1.WaitlistEntry
+	12, // 5: memoh.iam.admin.v1.ListAuthSecurityEventsRequest.occurred_from:type_name -> google.protobuf.Timestamp
+	12, // 6: memoh.iam.admin.v1.ListAuthSecurityEventsRequest.occurred_to:type_name -> google.protobuf.Timestamp
+	14, // 7: memoh.iam.admin.v1.ListAuthSecurityEventsResponse.items:type_name -> memoh.iam.admin.v1.AuthSecurityEvent
+	15, // 8: memoh.iam.admin.v1.GetAdmissionSettingsResponse.settings:type_name -> memoh.iam.admin.v1.AdmissionSettings
+	16, // 9: memoh.iam.admin.v1.UpdateAdmissionSettingsRequest.admission_mode:type_name -> memoh.iam.admin.v1.AdmissionMode
+	15, // 10: memoh.iam.admin.v1.UpdateAdmissionSettingsResponse.settings:type_name -> memoh.iam.admin.v1.AdmissionSettings
+	0,  // 11: memoh.iam.admin.v1.AuthService.ListWaitlistEntries:input_type -> memoh.iam.admin.v1.ListWaitlistEntriesRequest
+	2,  // 12: memoh.iam.admin.v1.AuthService.ApproveWaitlistEntry:input_type -> memoh.iam.admin.v1.ApproveWaitlistEntryRequest
+	4,  // 13: memoh.iam.admin.v1.AuthService.RejectWaitlistEntry:input_type -> memoh.iam.admin.v1.RejectWaitlistEntryRequest
+	6,  // 14: memoh.iam.admin.v1.AuthService.ListAuthSecurityEvents:input_type -> memoh.iam.admin.v1.ListAuthSecurityEventsRequest
+	8,  // 15: memoh.iam.admin.v1.AuthService.GetAdmissionSettings:input_type -> memoh.iam.admin.v1.GetAdmissionSettingsRequest
+	10, // 16: memoh.iam.admin.v1.AuthService.UpdateAdmissionSettings:input_type -> memoh.iam.admin.v1.UpdateAdmissionSettingsRequest
+	1,  // 17: memoh.iam.admin.v1.AuthService.ListWaitlistEntries:output_type -> memoh.iam.admin.v1.ListWaitlistEntriesResponse
+	3,  // 18: memoh.iam.admin.v1.AuthService.ApproveWaitlistEntry:output_type -> memoh.iam.admin.v1.ApproveWaitlistEntryResponse
+	5,  // 19: memoh.iam.admin.v1.AuthService.RejectWaitlistEntry:output_type -> memoh.iam.admin.v1.RejectWaitlistEntryResponse
+	7,  // 20: memoh.iam.admin.v1.AuthService.ListAuthSecurityEvents:output_type -> memoh.iam.admin.v1.ListAuthSecurityEventsResponse
+	9,  // 21: memoh.iam.admin.v1.AuthService.GetAdmissionSettings:output_type -> memoh.iam.admin.v1.GetAdmissionSettingsResponse
+	11, // 22: memoh.iam.admin.v1.AuthService.UpdateAdmissionSettings:output_type -> memoh.iam.admin.v1.UpdateAdmissionSettingsResponse
+	17, // [17:23] is the sub-list for method output_type
+	11, // [11:17] is the sub-list for method input_type
+	11, // [11:11] is the sub-list for extension type_name
+	11, // [11:11] is the sub-list for extension extendee
+	0,  // [0:11] is the sub-list for field type_name
 }
 
 func init() { file_memoh_iam_admin_v1_auth_proto_init() }
@@ -644,7 +853,7 @@ func file_memoh_iam_admin_v1_auth_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_memoh_iam_admin_v1_auth_proto_rawDesc), len(file_memoh_iam_admin_v1_auth_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   8,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

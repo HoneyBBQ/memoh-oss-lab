@@ -59,6 +59,22 @@ message ListAuthSecurityEventsResponse {
   string next_page_token = 2;
 }
 
+message GetAdmissionSettingsRequest {}
+
+message GetAdmissionSettingsResponse {
+  AdmissionSettings settings = 1;
+}
+
+message UpdateAdmissionSettingsRequest {
+  AdmissionMode admission_mode = 1;
+  bool clear_override = 2;
+  string reason = 3;
+}
+
+message UpdateAdmissionSettingsResponse {
+  AdmissionSettings settings = 1;
+}
+
 // AuthService exposes staff-plane admission waitlist moderation and authentication security event audit RPCs.
 service AuthService {
   option (memoh.common.v1.service_auth) = {plane: PLANE_STAFF};
@@ -91,6 +107,23 @@ service AuthService {
     option (memoh.common.v1.method_auth) = {
       auth: AUTH_REQUIREMENT_REQUIRED
       permission: "staff:read"
+    };
+  }
+
+  // GetAdmissionSettings returns the effective customer admission mode and persisted override metadata.
+  rpc GetAdmissionSettings(GetAdmissionSettingsRequest) returns (GetAdmissionSettingsResponse) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:read"
+    };
+  }
+
+  // UpdateAdmissionSettings persists or clears the runtime customer admission mode override with staff audit trail.
+  rpc UpdateAdmissionSettings(UpdateAdmissionSettingsRequest) returns (UpdateAdmissionSettingsResponse) {
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      permission: "staff:iam:write"
     };
   }
 }

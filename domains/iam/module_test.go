@@ -58,14 +58,19 @@ func TestModuleRegistersConnectProceduresFlagsWorkersGUCsAndExtractsErrors(t *te
 		}
 	})
 
-	// RegisterFlags registers IAM flags and honors YAML AdmissionMode as default.
+	// RegisterFlags registers only IAM operational kill switches (admission mode lives in public.iam_settings).
 	flagReg := flags.NewRegistry()
 	if err := mod.RegisterFlags(flagReg); err != nil {
 		t.Fatalf("RegisterFlags failed: %v", err)
 	}
-	regDef, ok := flagReg.Lookup(public.FlagRegistrationMode)
-	if !ok || regDef.DefaultStringValue == nil || *regDef.DefaultStringValue != string(public.AdmissionWaitlist) {
-		t.Fatalf("FlagRegistrationMode default = %+v, want %q", regDef.DefaultStringValue, public.AdmissionWaitlist)
+	if _, ok := flagReg.Lookup(public.FlagTeamCreationPaused); !ok {
+		t.Fatal("expected FlagTeamCreationPaused to be registered")
+	}
+	if _, ok := flagReg.Lookup("iam.registration.mode"); ok {
+		t.Fatal("iam.registration.mode must not be registered in global flags registry")
+	}
+	if got := mod.ResolveAdmissionMode(t.Context()); got != public.AdmissionWaitlist {
+		t.Fatalf("ResolveAdmissionMode() = %q, want %q", got, public.AdmissionWaitlist)
 	}
 
 	// RegisterWorkers registers Type 1 purge task + Type 2 periodic cleanup on maintenance queue.
@@ -155,6 +160,7 @@ func TestModuleRegistersConnectProceduresFlagsWorkersGUCsAndExtractsErrors(t *te
 	adminAuthRules := map[string]expectedRule{
 		"ListWaitlistEntries": reqRule(authctx.StaffReadOnly), "ApproveWaitlistEntry": reqRule(public.PermStaffWrite),
 		"RejectWaitlistEntry": reqRule(public.PermStaffWrite), "ListAuthSecurityEvents": reqRule(authctx.StaffReadOnly),
+		"GetAdmissionSettings": reqRule(authctx.StaffReadOnly), "UpdateAdmissionSettings": reqRule(public.PermStaffWrite),
 	}
 	adminStaffRules := map[string]expectedRule{
 		"BreakGlassLogin": pubRule, "GetStaffMe": reqRule(""), "StaffLogout": reqRule(""),

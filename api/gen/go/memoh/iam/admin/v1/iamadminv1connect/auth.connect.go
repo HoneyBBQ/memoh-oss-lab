@@ -36,6 +36,12 @@ const (
 	// AuthServiceListAuthSecurityEventsProcedure is the procedure name of the AuthService's
 	// ListAuthSecurityEvents RPC.
 	AuthServiceListAuthSecurityEventsProcedure = "/memoh.iam.admin.v1.AuthService/ListAuthSecurityEvents"
+	// AuthServiceGetAdmissionSettingsProcedure is the procedure name of the AuthService's
+	// GetAdmissionSettings RPC.
+	AuthServiceGetAdmissionSettingsProcedure = "/memoh.iam.admin.v1.AuthService/GetAdmissionSettings"
+	// AuthServiceUpdateAdmissionSettingsProcedure is the procedure name of the AuthService's
+	// UpdateAdmissionSettings RPC.
+	AuthServiceUpdateAdmissionSettingsProcedure = "/memoh.iam.admin.v1.AuthService/UpdateAdmissionSettings"
 )
 
 var (
@@ -69,6 +75,21 @@ var (
 			IdempotencyLevel: connect.IdempotencyNoSideEffects,
 		}
 	})
+	authServiceGetAdmissionSettingsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_admin_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("GetAdmissionSettings"),
+			Procedure:        AuthServiceGetAdmissionSettingsProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	authServiceUpdateAdmissionSettingsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_admin_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("UpdateAdmissionSettings"),
+			Procedure:  AuthServiceUpdateAdmissionSettingsProcedure,
+		}
+	})
 )
 
 // AuthServiceClient is a client for the memoh.iam.admin.v1.AuthService service.
@@ -78,6 +99,10 @@ type AuthServiceClient interface {
 	RejectWaitlistEntry(context.Context, *v1.RejectWaitlistEntryRequest) (*v1.RejectWaitlistEntryResponse, error)
 	// ListAuthSecurityEvents lists immutable authentication security events on the isolated staff plane.
 	ListAuthSecurityEvents(context.Context, *v1.ListAuthSecurityEventsRequest) (*v1.ListAuthSecurityEventsResponse, error)
+	// GetAdmissionSettings returns the effective customer admission mode and persisted override metadata.
+	GetAdmissionSettings(context.Context, *v1.GetAdmissionSettingsRequest) (*v1.GetAdmissionSettingsResponse, error)
+	// UpdateAdmissionSettings persists or clears the runtime customer admission mode override with staff audit trail.
+	UpdateAdmissionSettings(context.Context, *v1.UpdateAdmissionSettingsRequest) (*v1.UpdateAdmissionSettingsResponse, error)
 }
 
 // NewAuthServiceClient constructs a client for the memoh.iam.admin.v1.AuthService service. Multiple
@@ -93,6 +118,10 @@ type AuthServiceHandler interface {
 	RejectWaitlistEntry(context.Context, *v1.RejectWaitlistEntryRequest) (*v1.RejectWaitlistEntryResponse, error)
 	// ListAuthSecurityEvents lists immutable authentication security events on the isolated staff plane.
 	ListAuthSecurityEvents(context.Context, *v1.ListAuthSecurityEventsRequest) (*v1.ListAuthSecurityEventsResponse, error)
+	// GetAdmissionSettings returns the effective customer admission mode and persisted override metadata.
+	GetAdmissionSettings(context.Context, *v1.GetAdmissionSettingsRequest) (*v1.GetAdmissionSettingsResponse, error)
+	// UpdateAdmissionSettings persists or clears the runtime customer admission mode override with staff audit trail.
+	UpdateAdmissionSettings(context.Context, *v1.UpdateAdmissionSettingsRequest) (*v1.UpdateAdmissionSettingsResponse, error)
 }
 
 // RegisterAuthServiceHandler registers svc as the memoh.iam.admin.v1.AuthService implementation on
@@ -104,6 +133,8 @@ func RegisterAuthServiceHandler(server *connect.Server, svc AuthServiceHandler) 
 		connect.Method{Spec: authServiceApproveWaitlistEntrySpec(), Handler: adapter.approveWaitlistEntry},
 		connect.Method{Spec: authServiceRejectWaitlistEntrySpec(), Handler: adapter.rejectWaitlistEntry},
 		connect.Method{Spec: authServiceListAuthSecurityEventsSpec(), Handler: adapter.listAuthSecurityEvents},
+		connect.Method{Spec: authServiceGetAdmissionSettingsSpec(), Handler: adapter.getAdmissionSettings},
+		connect.Method{Spec: authServiceUpdateAdmissionSettingsSpec(), Handler: adapter.updateAdmissionSettings},
 	)
 }
 
@@ -124,6 +155,14 @@ func (UnimplementedAuthServiceHandler) RejectWaitlistEntry(context.Context, *v1.
 
 func (UnimplementedAuthServiceHandler) ListAuthSecurityEvents(context.Context, *v1.ListAuthSecurityEventsRequest) (*v1.ListAuthSecurityEventsResponse, error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.admin.v1.AuthService.ListAuthSecurityEvents is not implemented")
+}
+
+func (UnimplementedAuthServiceHandler) GetAdmissionSettings(context.Context, *v1.GetAdmissionSettingsRequest) (*v1.GetAdmissionSettingsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.admin.v1.AuthService.GetAdmissionSettings is not implemented")
+}
+
+func (UnimplementedAuthServiceHandler) UpdateAdmissionSettings(context.Context, *v1.UpdateAdmissionSettingsRequest) (*v1.UpdateAdmissionSettingsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.admin.v1.AuthService.UpdateAdmissionSettings is not implemented")
 }
 
 type authServiceClient struct {
@@ -157,6 +196,22 @@ func (c *authServiceClient) RejectWaitlistEntry(ctx context.Context, req *v1.Rej
 func (c *authServiceClient) ListAuthSecurityEvents(ctx context.Context, req *v1.ListAuthSecurityEventsRequest) (*v1.ListAuthSecurityEventsResponse, error) {
 	var res v1.ListAuthSecurityEventsResponse
 	if err := c.client.CallUnary(ctx, authServiceListAuthSecurityEventsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) GetAdmissionSettings(ctx context.Context, req *v1.GetAdmissionSettingsRequest) (*v1.GetAdmissionSettingsResponse, error) {
+	var res v1.GetAdmissionSettingsResponse
+	if err := c.client.CallUnary(ctx, authServiceGetAdmissionSettingsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) UpdateAdmissionSettings(ctx context.Context, req *v1.UpdateAdmissionSettingsRequest) (*v1.UpdateAdmissionSettingsResponse, error) {
+	var res v1.UpdateAdmissionSettingsResponse
+	if err := c.client.CallUnary(ctx, authServiceUpdateAdmissionSettingsSpec(), req, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -206,6 +261,30 @@ func (h authServiceHandler) listAuthSecurityEvents(ctx context.Context, _ connec
 		return err
 	}
 	res, err := h.svc.ListAuthSecurityEvents(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) getAdmissionSettings(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetAdmissionSettingsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetAdmissionSettings(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) updateAdmissionSettings(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.UpdateAdmissionSettingsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.UpdateAdmissionSettings(ctx, &req)
 	if err != nil {
 		return err
 	}
