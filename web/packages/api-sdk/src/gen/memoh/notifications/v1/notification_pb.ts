@@ -5,7 +5,7 @@
 import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
 import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
 import { file_memoh_common_v1_options } from "../../common/v1/options_pb.js";
-import type { Announcement, InboxItem, NotificationPreference, PreferenceCategoryMeta, PreferencePatch } from "./types_pb.js";
+import type { CategoryPreference, ChannelPreferencePatch, InboxItem, ReadStateFilter, Severity } from "./types_pb.js";
 import { file_memoh_notifications_v1_types } from "./types_pb.js";
 import type { Message } from "@bufbuild/protobuf";
 
@@ -13,18 +13,18 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file memoh/notifications/v1/notification.proto.
  */
 export const file_memoh_notifications_v1_notification: GenFile = /*@__PURE__*/
-  fileDesc("CiltZW1vaC9ub3RpZmljYXRpb25zL3YxL25vdGlmaWNhdGlvbi5wcm90bxIWbWVtb2gubm90aWZpY2F0aW9ucy52MSIuChVHZXRVbnJlYWRDb3VudFJlcXVlc3QSFQoNc2NvcGVfdGVhbV9pZBgBIAEoCSIuChZHZXRVbnJlYWRDb3VudFJlc3BvbnNlEhQKDHVucmVhZF9jb3VudBgBIAEoAyKbAQoVTGlzdEluYm94SXRlbXNSZXF1ZXN0EhQKB2lzX3JlYWQYASABKAhIAIgBARIVCg1zY29wZV90ZWFtX2lkGAIgASgJEhIKCmNhdGVnb3JpZXMYAyADKAkSEgoKc2V2ZXJpdGllcxgEIAMoCRINCgVsaW1pdBgFIAEoBRISCgpwYWdlX3Rva2VuGAYgASgJQgoKCF9pc19yZWFkImMKFkxpc3RJbmJveEl0ZW1zUmVzcG9uc2USMAoFaXRlbXMYASADKAsyIS5tZW1vaC5ub3RpZmljYXRpb25zLnYxLkluYm94SXRlbRIXCg9uZXh0X3BhZ2VfdG9rZW4YAiABKAkiKwoYTWFya0luYm94SXRlbVJlYWRSZXF1ZXN0Eg8KB2l0ZW1faWQYASABKAkiTAoZTWFya0luYm94SXRlbVJlYWRSZXNwb25zZRIvCgRpdGVtGAEgASgLMiEubWVtb2gubm90aWZpY2F0aW9ucy52MS5JbmJveEl0ZW0iMAoXTWFya0FsbEluYm94UmVhZFJlcXVlc3QSFQoNc2NvcGVfdGVhbV9pZBgBIAEoCSIwChhNYXJrQWxsSW5ib3hSZWFkUmVzcG9uc2USFAoMbWFya2VkX2NvdW50GAEgASgDIikKFkRlbGV0ZUluYm94SXRlbVJlcXVlc3QSDwoHaXRlbV9pZBgBIAEoCSIZChdEZWxldGVJbmJveEl0ZW1SZXNwb25zZSIuChVHZXRQcmVmZXJlbmNlc1JlcXVlc3QSFQoNc2NvcGVfdGVhbV9pZBgBIAEoCSKbAQoWR2V0UHJlZmVyZW5jZXNSZXNwb25zZRI9CgVpdGVtcxgBIAMoCzIuLm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuTm90aWZpY2F0aW9uUHJlZmVyZW5jZRJCCgpjYXRlZ29yaWVzGAIgAygLMi4ubWVtb2gubm90aWZpY2F0aW9ucy52MS5QcmVmZXJlbmNlQ2F0ZWdvcnlNZXRhIoUBChhVcGRhdGVQcmVmZXJlbmNlc1JlcXVlc3QSFQoNc2NvcGVfdGVhbV9pZBgBIAEoCRI4CgdwYXRjaGVzGAIgAygLMicubWVtb2gubm90aWZpY2F0aW9ucy52MS5QcmVmZXJlbmNlUGF0Y2gSGAoQcmVzZXRfdG9fZGVmYXVsdBgDIAEoCCKeAQoZVXBkYXRlUHJlZmVyZW5jZXNSZXNwb25zZRI9CgVpdGVtcxgBIAMoCzIuLm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuTm90aWZpY2F0aW9uUHJlZmVyZW5jZRJCCgpjYXRlZ29yaWVzGAIgAygLMi4ubWVtb2gubm90aWZpY2F0aW9ucy52MS5QcmVmZXJlbmNlQ2F0ZWdvcnlNZXRhIiAKHkxpc3RBY3RpdmVBbm5vdW5jZW1lbnRzUmVxdWVzdCJWCh9MaXN0QWN0aXZlQW5ub3VuY2VtZW50c1Jlc3BvbnNlEjMKBWl0ZW1zGAEgAygLMiQubWVtb2gubm90aWZpY2F0aW9ucy52MS5Bbm5vdW5jZW1lbnQiNQoaRGlzbWlzc0Fubm91bmNlbWVudFJlcXVlc3QSFwoPYW5ub3VuY2VtZW50X2lkGAEgASgJIh0KG0Rpc21pc3NBbm5vdW5jZW1lbnRSZXNwb25zZTLDCQoTTm90aWZpY2F0aW9uU2VydmljZRJ8Cg5HZXRVbnJlYWRDb3VudBItLm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuR2V0VW5yZWFkQ291bnRSZXF1ZXN0Gi4ubWVtb2gubm90aWZpY2F0aW9ucy52MS5HZXRVbnJlYWRDb3VudFJlc3BvbnNlIguQAgGKtRgECAIQARJ8Cg5MaXN0SW5ib3hJdGVtcxItLm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuTGlzdEluYm94SXRlbXNSZXF1ZXN0Gi4ubWVtb2gubm90aWZpY2F0aW9ucy52MS5MaXN0SW5ib3hJdGVtc1Jlc3BvbnNlIguQAgGKtRgECAIQARKCAQoRTWFya0luYm94SXRlbVJlYWQSMC5tZW1vaC5ub3RpZmljYXRpb25zLnYxLk1hcmtJbmJveEl0ZW1SZWFkUmVxdWVzdBoxLm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuTWFya0luYm94SXRlbVJlYWRSZXNwb25zZSIIirUYBAgCEAESfwoQTWFya0FsbEluYm94UmVhZBIvLm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuTWFya0FsbEluYm94UmVhZFJlcXVlc3QaMC5tZW1vaC5ub3RpZmljYXRpb25zLnYxLk1hcmtBbGxJbmJveFJlYWRSZXNwb25zZSIIirUYBAgCEAESfAoPRGVsZXRlSW5ib3hJdGVtEi4ubWVtb2gubm90aWZpY2F0aW9ucy52MS5EZWxldGVJbmJveEl0ZW1SZXF1ZXN0Gi8ubWVtb2gubm90aWZpY2F0aW9ucy52MS5EZWxldGVJbmJveEl0ZW1SZXNwb25zZSIIirUYBAgCEAESfAoOR2V0UHJlZmVyZW5jZXMSLS5tZW1vaC5ub3RpZmljYXRpb25zLnYxLkdldFByZWZlcmVuY2VzUmVxdWVzdBouLm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuR2V0UHJlZmVyZW5jZXNSZXNwb25zZSILkAIBirUYBAgCEAESggEKEVVwZGF0ZVByZWZlcmVuY2VzEjAubWVtb2gubm90aWZpY2F0aW9ucy52MS5VcGRhdGVQcmVmZXJlbmNlc1JlcXVlc3QaMS5tZW1vaC5ub3RpZmljYXRpb25zLnYxLlVwZGF0ZVByZWZlcmVuY2VzUmVzcG9uc2UiCIq1GAQIAhABEpUBChdMaXN0QWN0aXZlQW5ub3VuY2VtZW50cxI2Lm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuTGlzdEFjdGl2ZUFubm91bmNlbWVudHNSZXF1ZXN0GjcubWVtb2gubm90aWZpY2F0aW9ucy52MS5MaXN0QWN0aXZlQW5ub3VuY2VtZW50c1Jlc3BvbnNlIgmQAgGKtRgCCAESiAEKE0Rpc21pc3NBbm5vdW5jZW1lbnQSMi5tZW1vaC5ub3RpZmljYXRpb25zLnYxLkRpc21pc3NBbm5vdW5jZW1lbnRSZXF1ZXN0GjMubWVtb2gubm90aWZpY2F0aW9ucy52MS5EaXNtaXNzQW5ub3VuY2VtZW50UmVzcG9uc2UiCIq1GAQIAhABGgaKtRgCCAFCUFpOZ2l0aHViLmNvbS9mZWxpbmljcy9tZW1vaC92Mi9hcGkvZ2VuL2dvL21lbW9oL25vdGlmaWNhdGlvbnMvdjE7bm90aWZpY2F0aW9uc3YxYgZwcm90bzM", [file_memoh_common_v1_options, file_memoh_notifications_v1_types]);
+  fileDesc("CiltZW1vaC9ub3RpZmljYXRpb25zL3YxL25vdGlmaWNhdGlvbi5wcm90bxIWbWVtb2gubm90aWZpY2F0aW9ucy52MSJFChVHZXRVbnJlYWRDb3VudFJlcXVlc3QSGgoNc2NvcGVfdGVhbV9pZBgBIAEoCUgAiAEBQhAKDl9zY29wZV90ZWFtX2lkIi4KFkdldFVucmVhZENvdW50UmVzcG9uc2USFAoMdW5yZWFkX2NvdW50GAEgASgDIu8BChVMaXN0SW5ib3hJdGVtc1JlcXVlc3QSOwoKcmVhZF9zdGF0ZRgBIAEoDjInLm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuUmVhZFN0YXRlRmlsdGVyEhoKDXNjb3BlX3RlYW1faWQYAiABKAlIAIgBARISCgpjYXRlZ29yaWVzGAMgAygJEjQKCnNldmVyaXRpZXMYBCADKA4yIC5tZW1vaC5ub3RpZmljYXRpb25zLnYxLlNldmVyaXR5Eg0KBWxpbWl0GAUgASgFEhIKCnBhZ2VfdG9rZW4YBiABKAlCEAoOX3Njb3BlX3RlYW1faWQiYwoWTGlzdEluYm94SXRlbXNSZXNwb25zZRIwCgVpdGVtcxgBIAMoCzIhLm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuSW5ib3hJdGVtEhcKD25leHRfcGFnZV90b2tlbhgCIAEoCSIrChhNYXJrSW5ib3hJdGVtUmVhZFJlcXVlc3QSDwoHaXRlbV9pZBgBIAEoCSJMChlNYXJrSW5ib3hJdGVtUmVhZFJlc3BvbnNlEi8KBGl0ZW0YASABKAsyIS5tZW1vaC5ub3RpZmljYXRpb25zLnYxLkluYm94SXRlbSJHChdNYXJrQWxsSW5ib3hSZWFkUmVxdWVzdBIaCg1zY29wZV90ZWFtX2lkGAEgASgJSACIAQFCEAoOX3Njb3BlX3RlYW1faWQiMAoYTWFya0FsbEluYm94UmVhZFJlc3BvbnNlEhQKDG1hcmtlZF9jb3VudBgBIAEoAyIpChZEZWxldGVJbmJveEl0ZW1SZXF1ZXN0Eg8KB2l0ZW1faWQYASABKAkiGQoXRGVsZXRlSW5ib3hJdGVtUmVzcG9uc2UiRQoVR2V0UHJlZmVyZW5jZXNSZXF1ZXN0EhoKDXNjb3BlX3RlYW1faWQYASABKAlIAIgBAUIQCg5fc2NvcGVfdGVhbV9pZCJZChZHZXRQcmVmZXJlbmNlc1Jlc3BvbnNlEj8KC3ByZWZlcmVuY2VzGAEgAygLMioubWVtb2gubm90aWZpY2F0aW9ucy52MS5DYXRlZ29yeVByZWZlcmVuY2UiiQEKGFVwZGF0ZVByZWZlcmVuY2VzUmVxdWVzdBIaCg1zY29wZV90ZWFtX2lkGAEgASgJSACIAQESPwoHcGF0Y2hlcxgCIAMoCzIuLm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuQ2hhbm5lbFByZWZlcmVuY2VQYXRjaEIQCg5fc2NvcGVfdGVhbV9pZCJcChlVcGRhdGVQcmVmZXJlbmNlc1Jlc3BvbnNlEj8KC3ByZWZlcmVuY2VzGAEgAygLMioubWVtb2gubm90aWZpY2F0aW9ucy52MS5DYXRlZ29yeVByZWZlcmVuY2UiawoXUmVzZXRQcmVmZXJlbmNlc1JlcXVlc3QSGgoNc2NvcGVfdGVhbV9pZBgBIAEoCUgAiAEBEhUKCGNhdGVnb3J5GAIgASgJSAGIAQFCEAoOX3Njb3BlX3RlYW1faWRCCwoJX2NhdGVnb3J5IlsKGFJlc2V0UHJlZmVyZW5jZXNSZXNwb25zZRI/CgtwcmVmZXJlbmNlcxgBIAMoCzIqLm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuQ2F0ZWdvcnlQcmVmZXJlbmNlMqEIChNOb3RpZmljYXRpb25TZXJ2aWNlEnwKDkdldFVucmVhZENvdW50Ei0ubWVtb2gubm90aWZpY2F0aW9ucy52MS5HZXRVbnJlYWRDb3VudFJlcXVlc3QaLi5tZW1vaC5ub3RpZmljYXRpb25zLnYxLkdldFVucmVhZENvdW50UmVzcG9uc2UiC5ACAYq1GAQIAhABEnwKDkxpc3RJbmJveEl0ZW1zEi0ubWVtb2gubm90aWZpY2F0aW9ucy52MS5MaXN0SW5ib3hJdGVtc1JlcXVlc3QaLi5tZW1vaC5ub3RpZmljYXRpb25zLnYxLkxpc3RJbmJveEl0ZW1zUmVzcG9uc2UiC5ACAYq1GAQIAhABEoIBChFNYXJrSW5ib3hJdGVtUmVhZBIwLm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuTWFya0luYm94SXRlbVJlYWRSZXF1ZXN0GjEubWVtb2gubm90aWZpY2F0aW9ucy52MS5NYXJrSW5ib3hJdGVtUmVhZFJlc3BvbnNlIgiKtRgECAIQARJ/ChBNYXJrQWxsSW5ib3hSZWFkEi8ubWVtb2gubm90aWZpY2F0aW9ucy52MS5NYXJrQWxsSW5ib3hSZWFkUmVxdWVzdBowLm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuTWFya0FsbEluYm94UmVhZFJlc3BvbnNlIgiKtRgECAIQARJ8Cg9EZWxldGVJbmJveEl0ZW0SLi5tZW1vaC5ub3RpZmljYXRpb25zLnYxLkRlbGV0ZUluYm94SXRlbVJlcXVlc3QaLy5tZW1vaC5ub3RpZmljYXRpb25zLnYxLkRlbGV0ZUluYm94SXRlbVJlc3BvbnNlIgiKtRgECAIQARJ8Cg5HZXRQcmVmZXJlbmNlcxItLm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuR2V0UHJlZmVyZW5jZXNSZXF1ZXN0Gi4ubWVtb2gubm90aWZpY2F0aW9ucy52MS5HZXRQcmVmZXJlbmNlc1Jlc3BvbnNlIguQAgGKtRgECAIQARKCAQoRVXBkYXRlUHJlZmVyZW5jZXMSMC5tZW1vaC5ub3RpZmljYXRpb25zLnYxLlVwZGF0ZVByZWZlcmVuY2VzUmVxdWVzdBoxLm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuVXBkYXRlUHJlZmVyZW5jZXNSZXNwb25zZSIIirUYBAgCEAESfwoQUmVzZXRQcmVmZXJlbmNlcxIvLm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuUmVzZXRQcmVmZXJlbmNlc1JlcXVlc3QaMC5tZW1vaC5ub3RpZmljYXRpb25zLnYxLlJlc2V0UHJlZmVyZW5jZXNSZXNwb25zZSIIirUYBAgCEAEaBoq1GAIIAUJQWk5naXRodWIuY29tL2ZlbGluaWNzL21lbW9oL3YyL2FwaS9nZW4vZ28vbWVtb2gvbm90aWZpY2F0aW9ucy92MTtub3RpZmljYXRpb25zdjFiBnByb3RvMw", [file_memoh_common_v1_options, file_memoh_notifications_v1_types]);
 
 /**
- * GetUnreadCountRequest queries the unread badge count for the authenticated user.
+ * GetUnreadCountRequest queries the unread personal inbox badge count for the authenticated user.
  *
  * @generated from message memoh.notifications.v1.GetUnreadCountRequest
  */
 export type GetUnreadCountRequest = Message<"memoh.notifications.v1.GetUnreadCountRequest"> & {
   /**
-   * @generated from field: string scope_team_id = 1;
+   * @generated from field: optional string scope_team_id = 1;
    */
-  scopeTeamId: string;
+  scopeTeamId?: string | undefined;
 };
 
 /**
@@ -35,7 +35,7 @@ export const GetUnreadCountRequestSchema: GenMessage<GetUnreadCountRequest> = /*
   messageDesc(file_memoh_notifications_v1_notification, 0);
 
 /**
- * GetUnreadCountResponse returns the unread personal inbox count.
+ * GetUnreadCountResponse returns the unread personal inbox badge count.
  *
  * @generated from message memoh.notifications.v1.GetUnreadCountResponse
  */
@@ -60,14 +60,14 @@ export const GetUnreadCountResponseSchema: GenMessage<GetUnreadCountResponse> = 
  */
 export type ListInboxItemsRequest = Message<"memoh.notifications.v1.ListInboxItemsRequest"> & {
   /**
-   * @generated from field: optional bool is_read = 1;
+   * @generated from field: memoh.notifications.v1.ReadStateFilter read_state = 1;
    */
-  isRead?: boolean | undefined;
+  readState: ReadStateFilter;
 
   /**
-   * @generated from field: string scope_team_id = 2;
+   * @generated from field: optional string scope_team_id = 2;
    */
-  scopeTeamId: string;
+  scopeTeamId?: string | undefined;
 
   /**
    * @generated from field: repeated string categories = 3;
@@ -75,9 +75,9 @@ export type ListInboxItemsRequest = Message<"memoh.notifications.v1.ListInboxIte
   categories: string[];
 
   /**
-   * @generated from field: repeated string severities = 4;
+   * @generated from field: repeated memoh.notifications.v1.Severity severities = 4;
    */
-  severities: string[];
+  severities: Severity[];
 
   /**
    * @generated from field: int32 limit = 5;
@@ -141,7 +141,7 @@ export const MarkInboxItemReadRequestSchema: GenMessage<MarkInboxItemReadRequest
   messageDesc(file_memoh_notifications_v1_notification, 4);
 
 /**
- * MarkInboxItemReadResponse returns the updated inbox item.
+ * MarkInboxItemReadResponse returns the updated personal inbox item.
  *
  * @generated from message memoh.notifications.v1.MarkInboxItemReadResponse
  */
@@ -166,9 +166,9 @@ export const MarkInboxItemReadResponseSchema: GenMessage<MarkInboxItemReadRespon
  */
 export type MarkAllInboxReadRequest = Message<"memoh.notifications.v1.MarkAllInboxReadRequest"> & {
   /**
-   * @generated from field: string scope_team_id = 1;
+   * @generated from field: optional string scope_team_id = 1;
    */
-  scopeTeamId: string;
+  scopeTeamId?: string | undefined;
 };
 
 /**
@@ -232,15 +232,15 @@ export const DeleteInboxItemResponseSchema: GenMessage<DeleteInboxItemResponse> 
   messageDesc(file_memoh_notifications_v1_notification, 9);
 
 /**
- * GetPreferencesRequest queries notification preferences for the authenticated user.
+ * GetPreferencesRequest queries effective notification preferences for the authenticated user.
  *
  * @generated from message memoh.notifications.v1.GetPreferencesRequest
  */
 export type GetPreferencesRequest = Message<"memoh.notifications.v1.GetPreferencesRequest"> & {
   /**
-   * @generated from field: string scope_team_id = 1;
+   * @generated from field: optional string scope_team_id = 1;
    */
-  scopeTeamId: string;
+  scopeTeamId?: string | undefined;
 };
 
 /**
@@ -251,21 +251,15 @@ export const GetPreferencesRequestSchema: GenMessage<GetPreferencesRequest> = /*
   messageDesc(file_memoh_notifications_v1_notification, 10);
 
 /**
- * GetPreferencesResponse returns effective preferences across configurable categories
- * together with catalog metadata for all registered categories.
+ * GetPreferencesResponse returns effective preferences and opt-out policies across all registered categories.
  *
  * @generated from message memoh.notifications.v1.GetPreferencesResponse
  */
 export type GetPreferencesResponse = Message<"memoh.notifications.v1.GetPreferencesResponse"> & {
   /**
-   * @generated from field: repeated memoh.notifications.v1.NotificationPreference items = 1;
+   * @generated from field: repeated memoh.notifications.v1.CategoryPreference preferences = 1;
    */
-  items: NotificationPreference[];
-
-  /**
-   * @generated from field: repeated memoh.notifications.v1.PreferenceCategoryMeta categories = 2;
-   */
-  categories: PreferenceCategoryMeta[];
+  preferences: CategoryPreference[];
 };
 
 /**
@@ -276,25 +270,20 @@ export const GetPreferencesResponseSchema: GenMessage<GetPreferencesResponse> = 
   messageDesc(file_memoh_notifications_v1_notification, 11);
 
 /**
- * UpdatePreferencesRequest updates or resets notification preferences for the authenticated user.
+ * UpdatePreferencesRequest applies atomic per-channel preference patches for the authenticated user.
  *
  * @generated from message memoh.notifications.v1.UpdatePreferencesRequest
  */
 export type UpdatePreferencesRequest = Message<"memoh.notifications.v1.UpdatePreferencesRequest"> & {
   /**
-   * @generated from field: string scope_team_id = 1;
+   * @generated from field: optional string scope_team_id = 1;
    */
-  scopeTeamId: string;
+  scopeTeamId?: string | undefined;
 
   /**
-   * @generated from field: repeated memoh.notifications.v1.PreferencePatch patches = 2;
+   * @generated from field: repeated memoh.notifications.v1.ChannelPreferencePatch patches = 2;
    */
-  patches: PreferencePatch[];
-
-  /**
-   * @generated from field: bool reset_to_default = 3;
-   */
-  resetToDefault: boolean;
+  patches: ChannelPreferencePatch[];
 };
 
 /**
@@ -305,21 +294,15 @@ export const UpdatePreferencesRequestSchema: GenMessage<UpdatePreferencesRequest
   messageDesc(file_memoh_notifications_v1_notification, 12);
 
 /**
- * UpdatePreferencesResponse returns updated preferences across configurable categories
- * together with catalog metadata for all registered categories.
+ * UpdatePreferencesResponse returns updated effective preferences across all registered categories.
  *
  * @generated from message memoh.notifications.v1.UpdatePreferencesResponse
  */
 export type UpdatePreferencesResponse = Message<"memoh.notifications.v1.UpdatePreferencesResponse"> & {
   /**
-   * @generated from field: repeated memoh.notifications.v1.NotificationPreference items = 1;
+   * @generated from field: repeated memoh.notifications.v1.CategoryPreference preferences = 1;
    */
-  items: NotificationPreference[];
-
-  /**
-   * @generated from field: repeated memoh.notifications.v1.PreferenceCategoryMeta categories = 2;
-   */
-  categories: PreferenceCategoryMeta[];
+  preferences: CategoryPreference[];
 };
 
 /**
@@ -330,75 +313,50 @@ export const UpdatePreferencesResponseSchema: GenMessage<UpdatePreferencesRespon
   messageDesc(file_memoh_notifications_v1_notification, 13);
 
 /**
- * ListActiveAnnouncementsRequest queries currently active site-wide banners.
+ * ResetPreferencesRequest removes persisted preference overrides at the requested scope (all categories or one category).
  *
- * @generated from message memoh.notifications.v1.ListActiveAnnouncementsRequest
+ * @generated from message memoh.notifications.v1.ResetPreferencesRequest
  */
-export type ListActiveAnnouncementsRequest = Message<"memoh.notifications.v1.ListActiveAnnouncementsRequest"> & {
+export type ResetPreferencesRequest = Message<"memoh.notifications.v1.ResetPreferencesRequest"> & {
+  /**
+   * @generated from field: optional string scope_team_id = 1;
+   */
+  scopeTeamId?: string | undefined;
+
+  /**
+   * @generated from field: optional string category = 2;
+   */
+  category?: string | undefined;
 };
 
 /**
- * Describes the message memoh.notifications.v1.ListActiveAnnouncementsRequest.
- * Use `create(ListActiveAnnouncementsRequestSchema)` to create a new message.
+ * Describes the message memoh.notifications.v1.ResetPreferencesRequest.
+ * Use `create(ResetPreferencesRequestSchema)` to create a new message.
  */
-export const ListActiveAnnouncementsRequestSchema: GenMessage<ListActiveAnnouncementsRequest> = /*@__PURE__*/
+export const ResetPreferencesRequestSchema: GenMessage<ResetPreferencesRequest> = /*@__PURE__*/
   messageDesc(file_memoh_notifications_v1_notification, 14);
 
 /**
- * ListActiveAnnouncementsResponse returns active site-wide banners.
+ * ResetPreferencesResponse returns effective preferences after resetting overrides.
  *
- * @generated from message memoh.notifications.v1.ListActiveAnnouncementsResponse
+ * @generated from message memoh.notifications.v1.ResetPreferencesResponse
  */
-export type ListActiveAnnouncementsResponse = Message<"memoh.notifications.v1.ListActiveAnnouncementsResponse"> & {
+export type ResetPreferencesResponse = Message<"memoh.notifications.v1.ResetPreferencesResponse"> & {
   /**
-   * @generated from field: repeated memoh.notifications.v1.Announcement items = 1;
+   * @generated from field: repeated memoh.notifications.v1.CategoryPreference preferences = 1;
    */
-  items: Announcement[];
+  preferences: CategoryPreference[];
 };
 
 /**
- * Describes the message memoh.notifications.v1.ListActiveAnnouncementsResponse.
- * Use `create(ListActiveAnnouncementsResponseSchema)` to create a new message.
+ * Describes the message memoh.notifications.v1.ResetPreferencesResponse.
+ * Use `create(ResetPreferencesResponseSchema)` to create a new message.
  */
-export const ListActiveAnnouncementsResponseSchema: GenMessage<ListActiveAnnouncementsResponse> = /*@__PURE__*/
+export const ResetPreferencesResponseSchema: GenMessage<ResetPreferencesResponse> = /*@__PURE__*/
   messageDesc(file_memoh_notifications_v1_notification, 15);
 
 /**
- * DismissAnnouncementRequest records an idempotent per-user dismissal of a site-wide announcement.
- *
- * @generated from message memoh.notifications.v1.DismissAnnouncementRequest
- */
-export type DismissAnnouncementRequest = Message<"memoh.notifications.v1.DismissAnnouncementRequest"> & {
-  /**
-   * @generated from field: string announcement_id = 1;
-   */
-  announcementId: string;
-};
-
-/**
- * Describes the message memoh.notifications.v1.DismissAnnouncementRequest.
- * Use `create(DismissAnnouncementRequestSchema)` to create a new message.
- */
-export const DismissAnnouncementRequestSchema: GenMessage<DismissAnnouncementRequest> = /*@__PURE__*/
-  messageDesc(file_memoh_notifications_v1_notification, 16);
-
-/**
- * DismissAnnouncementResponse confirms dismissal of the announcement for the calling user.
- *
- * @generated from message memoh.notifications.v1.DismissAnnouncementResponse
- */
-export type DismissAnnouncementResponse = Message<"memoh.notifications.v1.DismissAnnouncementResponse"> & {
-};
-
-/**
- * Describes the message memoh.notifications.v1.DismissAnnouncementResponse.
- * Use `create(DismissAnnouncementResponseSchema)` to create a new message.
- */
-export const DismissAnnouncementResponseSchema: GenMessage<DismissAnnouncementResponse> = /*@__PURE__*/
-  messageDesc(file_memoh_notifications_v1_notification, 17);
-
-/**
- * NotificationService exposes personal inbox, preferences, and public active banner RPCs.
+ * NotificationService exposes personal inbox and 4NF notification preference RPCs.
  *
  * @generated from service memoh.notifications.v1.NotificationService
  */
@@ -454,7 +412,7 @@ export const NotificationService: GenService<{
     output: typeof DeleteInboxItemResponseSchema;
   },
   /**
-   * GetPreferences returns configurable notification preferences for the authenticated user.
+   * GetPreferences returns effective per-channel notification preferences across all registered categories.
    *
    * @generated from rpc memoh.notifications.v1.NotificationService.GetPreferences
    */
@@ -464,7 +422,7 @@ export const NotificationService: GenService<{
     output: typeof GetPreferencesResponseSchema;
   },
   /**
-   * UpdatePreferences updates non-mandatory notification preferences for the authenticated user.
+   * UpdatePreferences applies atomic per-channel preference updates or resets for configurable categories.
    *
    * @generated from rpc memoh.notifications.v1.NotificationService.UpdatePreferences
    */
@@ -474,24 +432,14 @@ export const NotificationService: GenService<{
     output: typeof UpdatePreferencesResponseSchema;
   },
   /**
-   * ListActiveAnnouncements returns active site-wide maintenance or release banners without fanout.
+   * ResetPreferences removes persisted preference overrides at the requested scope.
    *
-   * @generated from rpc memoh.notifications.v1.NotificationService.ListActiveAnnouncements
+   * @generated from rpc memoh.notifications.v1.NotificationService.ResetPreferences
    */
-  listActiveAnnouncements: {
+  resetPreferences: {
     methodKind: "unary";
-    input: typeof ListActiveAnnouncementsRequestSchema;
-    output: typeof ListActiveAnnouncementsResponseSchema;
-  },
-  /**
-   * DismissAnnouncement idempotently dismisses a site-wide announcement for the authenticated user.
-   *
-   * @generated from rpc memoh.notifications.v1.NotificationService.DismissAnnouncement
-   */
-  dismissAnnouncement: {
-    methodKind: "unary";
-    input: typeof DismissAnnouncementRequestSchema;
-    output: typeof DismissAnnouncementResponseSchema;
+    input: typeof ResetPreferencesRequestSchema;
+    output: typeof ResetPreferencesResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_memoh_notifications_v1_notification, 0);

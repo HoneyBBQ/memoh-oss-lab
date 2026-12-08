@@ -14,6 +14,8 @@ import (
 const (
 	HoursPerDay                      = 24
 	DefaultPersonalTeamName          = "Personal Team"
+	DefaultSingleTenantTeamName      = "Workspace"
+	DefaultSingleTenantTeamSlug      = "workspace"
 	DefaultPasskeyNickname           = "Passkey"
 	DefaultCLIClientName             = "Memoh CLI"
 	DefaultWaitlistCooldownHours     = 7 * HoursPerDay
@@ -63,6 +65,12 @@ type RateLimitSettings struct {
 // mapped from the domain root Config.
 type CustomerSettings struct {
 	PublicBaseURL           string
+	TenancyMode             public.TenancyMode
+	SingleTenantTeamName    string
+	SingleTenantTeamSlug    string
+	LocalPasswordEnabled    bool
+	PasswordMinLength       int
+	PasswordMaxLength       int
 	AdmissionMode           public.AdmissionMode
 	OTPPepper               config.Secret
 	OTPTTL                  time.Duration
@@ -75,6 +83,7 @@ type CustomerSettings struct {
 	PATRotationGraceSet     bool
 	PATMaxRotationGrace     time.Duration
 	TOTPIssuer              string
+	TOTPEncryptionKey       config.Secret
 	TOTPKeyring             *kcrypto.Keyring
 	LegacyTOTPKeys          []config.Secret
 	StepUpWindow            time.Duration
@@ -137,6 +146,27 @@ func (s CustomerSettings) PersonalTeamNameOrDefault() string {
 		return v
 	}
 	return DefaultPersonalTeamName
+}
+
+// IsSingleTenant reports whether the deployment runs in single_tenant topology mode.
+func (s CustomerSettings) IsSingleTenant() bool {
+	return s.TenancyMode == public.TenancyModeSingle
+}
+
+// SingleTenantTeamNameOrDefault returns the configured default workspace display name for single-tenant bootstrap.
+func (s CustomerSettings) SingleTenantTeamNameOrDefault() string {
+	if v := strings.TrimSpace(s.SingleTenantTeamName); v != "" {
+		return v
+	}
+	return DefaultSingleTenantTeamName
+}
+
+// SingleTenantTeamSlugOrDefault returns the configured default workspace slug for single-tenant bootstrap.
+func (s CustomerSettings) SingleTenantTeamSlugOrDefault() string {
+	if v := strings.TrimSpace(s.SingleTenantTeamSlug); v != "" {
+		return v
+	}
+	return DefaultSingleTenantTeamSlug
 }
 
 func (s CustomerSettings) PasskeyNicknameOrDefault() string {

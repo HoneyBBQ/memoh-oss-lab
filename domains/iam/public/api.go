@@ -24,6 +24,8 @@ type TeamReader interface {
 	ListTeamsByIDsGlobal(ctx context.Context, teamIDs []TeamID) (map[TeamID]Team, error)
 	// GetTeamPrimaryOwner returns the primary OWNER user ID of teamID.
 	GetTeamPrimaryOwner(ctx context.Context, teamID TeamID) (UserID, error)
+	// IsTeamMember reports whether userID is an active member of an ACTIVE teamID.
+	IsTeamMember(ctx context.Context, teamID TeamID, userID UserID) (bool, error)
 	// ListOwnedActiveTeams returns active teams where ownerUserID holds the OWNER role.
 	ListOwnedActiveTeams(ctx context.Context, ownerUserID UserID) ([]Team, error)
 }

@@ -10,7 +10,6 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
-	notif "github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/jobs"
 )
 
@@ -21,7 +20,7 @@ var (
 	_ public.NegativeCache        = (*FakeNegativeCache)(nil)
 	_ ports.WebAuthnProvider      = (*FakeWebAuthnProvider)(nil)
 	_ iamspi.IdentityProvider     = (*StubIdentityProvider)(nil)
-	_ notif.DefaultDispatcher     = (*FakeDefaultMailer)(nil)
+	_ iamspi.OutboundMailer       = (*FakeOutboundMailer)(nil)
 )
 
 // MemPendingOAuthLinks is a thread-safe in-memory PendingOAuthLinkStore.
@@ -62,11 +61,22 @@ type StubIdentityProvider struct {
 	ExchangeErr      error
 }
 
-// FakeDefaultMailer records prepared and enqueued default transactional emails.
-type FakeDefaultMailer struct {
-	mu       sync.Mutex
-	prepared []notif.DefaultEmailMessage
-	enqueued []notif.DefaultEmailMessage
+// FakeOutboundMailJobArgs is a test-only jobs.JobArgs returned by FakeOutboundMailer.
+type FakeOutboundMailJobArgs struct {
+	MailKind string `json:"mail_kind"`
+	DedupKey string `json:"dedup_key"`
+}
+
+// FakeOutboundMailer implements iamspi.OutboundMailer in memory for unit and integration tests.
+type FakeOutboundMailer struct {
+	mu                  sync.Mutex
+	Err                 error
+	ReturnNilArgs       bool
+	authOTPs            []iamspi.AuthOTPMail
+	emailChangeConfirms []iamspi.EmailChangeConfirmMail
+	securityAlerts      []iamspi.SecurityAlertMail
+	breakGlassAlerts    []iamspi.BreakGlassAlertMail
+	teamInvitations     []iamspi.TeamInvitationMail
 }
 
 // NewMemPendingOAuthLinks constructs an initialized MemPendingOAuthLinks store.
@@ -228,28 +238,112 @@ func (p *StubIdentityProvider) Exchange(context.Context, string, string, string)
 	return p.ExchangeIdentity, nil
 }
 
-func (m *FakeDefaultMailer) EnqueueDefault(_ context.Context, msg notif.DefaultEmailMessage) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.enqueued = append(m.enqueued, msg)
-	return nil
+// Kind implements jobs.JobArgs.
+func (FakeOutboundMailJobArgs) Kind() string { return "iam.test.outbound_mail" }
+
+// InsertPolicy implements jobs.JobArgs.
+func (FakeOutboundMailJobArgs) InsertPolicy() jobs.InsertOpts {
+	return jobs.InsertOpts{Queue: jobs.QueueDefault, MaxAttempts: 1}
 }
 
-func (m *FakeDefaultMailer) PrepareDefault(_ context.Context, msg notif.DefaultEmailMessage) (jobs.BatchItem, error) {
+func (m *FakeOutboundMailer) PrepareAuthOTP(_ context.Context, mail iamspi.AuthOTPMail) (jobs.BatchItem, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.prepared = append(m.prepared, msg)
-	return jobs.BatchItem{}, nil
+	item, err := m.batchItem("auth_otp", mail.DedupKey)
+	if err != nil {
+		return jobs.BatchItem{}, err
+	}
+	m.authOTPs = append(m.authOTPs, mail)
+	return item, nil
 }
 
-func (m *FakeDefaultMailer) Enqueued() []notif.DefaultEmailMessage {
+func (m *FakeOutboundMailer) PrepareEmailChangeConfirm(_ context.Context, mail iamspi.EmailChangeConfirmMail) (jobs.BatchItem, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return append([]notif.DefaultEmailMessage(nil), m.enqueued...)
+	item, err := m.batchItem("email_change_confirm", mail.DedupKey)
+	if err != nil {
+		return jobs.BatchItem{}, err
+	}
+	m.emailChangeConfirms = append(m.emailChangeConfirms, mail)
+	return item, nil
 }
 
-func (m *FakeDefaultMailer) Prepared() []notif.DefaultEmailMessage {
+func (m *FakeOutboundMailer) PrepareSecurityAlert(_ context.Context, mail iamspi.SecurityAlertMail) (jobs.BatchItem, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return append([]notif.DefaultEmailMessage(nil), m.prepared...)
+	item, err := m.batchItem("security_alert", mail.DedupKey)
+	if err != nil {
+		return jobs.BatchItem{}, err
+	}
+	m.securityAlerts = append(m.securityAlerts, mail)
+	return item, nil
+}
+
+func (m *FakeOutboundMailer) PrepareBreakGlassAlert(_ context.Context, mail iamspi.BreakGlassAlertMail) (jobs.BatchItem, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, err := m.batchItem("break_glass_alert", mail.DedupKey)
+	if err != nil {
+		return jobs.BatchItem{}, err
+	}
+	m.breakGlassAlerts = append(m.breakGlassAlerts, mail)
+	return item, nil
+}
+
+func (m *FakeOutboundMailer) PrepareTeamInvitation(_ context.Context, mail iamspi.TeamInvitationMail) (jobs.BatchItem, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, err := m.batchItem("team_invitation", mail.DedupKey)
+	if err != nil {
+		return jobs.BatchItem{}, err
+	}
+	m.teamInvitations = append(m.teamInvitations, mail)
+	return item, nil
+}
+
+// AuthOTPs returns a snapshot of prepared AuthOTPMail payloads.
+func (m *FakeOutboundMailer) AuthOTPs() []iamspi.AuthOTPMail {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]iamspi.AuthOTPMail(nil), m.authOTPs...)
+}
+
+// EmailChangeConfirms returns a snapshot of prepared EmailChangeConfirmMail payloads.
+func (m *FakeOutboundMailer) EmailChangeConfirms() []iamspi.EmailChangeConfirmMail {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]iamspi.EmailChangeConfirmMail(nil), m.emailChangeConfirms...)
+}
+
+// SecurityAlerts returns a snapshot of prepared SecurityAlertMail payloads.
+func (m *FakeOutboundMailer) SecurityAlerts() []iamspi.SecurityAlertMail {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]iamspi.SecurityAlertMail(nil), m.securityAlerts...)
+}
+
+// BreakGlassAlerts returns a snapshot of prepared BreakGlassAlertMail payloads.
+func (m *FakeOutboundMailer) BreakGlassAlerts() []iamspi.BreakGlassAlertMail {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]iamspi.BreakGlassAlertMail(nil), m.breakGlassAlerts...)
+}
+
+// TeamInvitations returns a snapshot of prepared TeamInvitationMail payloads.
+func (m *FakeOutboundMailer) TeamInvitations() []iamspi.TeamInvitationMail {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]iamspi.TeamInvitationMail(nil), m.teamInvitations...)
+}
+
+func (m *FakeOutboundMailer) batchItem(kind, dedupKey string) (jobs.BatchItem, error) {
+	if m.Err != nil {
+		return jobs.BatchItem{}, m.Err
+	}
+	if m.ReturnNilArgs {
+		return jobs.BatchItem{}, nil
+	}
+	return jobs.BatchItem{
+		Args: FakeOutboundMailJobArgs{MailKind: kind, DedupKey: dedupKey},
+	}, nil
 }

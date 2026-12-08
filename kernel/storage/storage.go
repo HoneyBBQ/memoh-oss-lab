@@ -218,6 +218,13 @@ func (c Config) Validate() error {
 // Outside development (!isDev), plaintext http:// endpoints, loopback/localhost endpoints, and dev/placeholder
 // credentials are rejected.
 func (c Config) ValidateEnv(isDev bool) error {
+	return c.ValidateEnvWithTransport(isDev, false)
+}
+
+// ValidateEnvWithTransport enforces environment-aware security invariants when storage is configured.
+// Weak or dev/placeholder credentials are always rejected outside development (!isDev), while
+// allowPrivateNetwork permits plain-HTTP and private/container endpoints in private_network transport mode.
+func (c Config) ValidateEnvWithTransport(isDev, allowPrivateNetwork bool) error {
 	if !c.isConfigured() {
 		return nil
 	}
@@ -228,7 +235,9 @@ func (c Config) ValidateEnv(isDev bool) error {
 	if isDev {
 		return errors.Join(errs...)
 	}
-	c.appendNonDevEndpointErrors(&errs)
+	if !allowPrivateNetwork {
+		c.appendNonDevEndpointErrors(&errs)
+	}
 	c.appendNonDevCredentialErrors(&errs)
 	return errors.Join(errs...)
 }

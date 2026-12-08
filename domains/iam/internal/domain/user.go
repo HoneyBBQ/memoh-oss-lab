@@ -37,6 +37,7 @@ type EnrolledFactors struct {
 	UnusedRecoveryCodes        int
 	OAuthProviders             []string
 	PrimaryEmailLoginAvailable bool
+	HasLocalPassword           bool
 }
 
 // User is the rich aggregate root governing customer identity lifecycle, profile updates,
@@ -127,7 +128,7 @@ func (u *User) ValidateFactorRemoval(removing FactorRef) error {
 
 	_, validEmailErr := NormalizeIdentityEmail(u.Record.EmailNormalized)
 	hasPrimaryEmail := u.Factors.PrimaryEmailLoginAvailable && validEmailErr == nil
-	if !hasPrimaryEmail && remainingPasskeys == 0 && remainingOAuth == 0 {
+	if !hasPrimaryEmail && !u.Factors.HasLocalPassword && remainingPasskeys == 0 && remainingOAuth == 0 {
 		return AntiLockout()
 	}
 	return nil

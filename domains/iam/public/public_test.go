@@ -134,3 +134,87 @@ func TestZeroPIIEventPayloads(t *testing.T) {
 		t.Fatalf("SecurityAlertV1 unexpectedly contains to_email: %s", alertRaw)
 	}
 }
+
+func TestTenancyAndInvitationDeliveryModes(t *testing.T) {
+	t.Parallel()
+
+	for _, valid := range []iampub.TenancyMode{iampub.TenancyModeSingle, iampub.TenancyModeMulti} {
+		if !valid.Valid() {
+			t.Errorf("TenancyMode(%q).Valid() = false, want true", valid)
+		}
+	}
+	for _, invalid := range []iampub.TenancyMode{"", "SINGLE_TENANT", "shared", "single"} {
+		if invalid.Valid() {
+			t.Errorf("TenancyMode(%q).Valid() = true, want false", invalid)
+		}
+	}
+
+	for _, valid := range []iampub.InvitationDeliveryMode{iampub.InvitationDeliveryModeEmail, iampub.InvitationDeliveryModeManualLink} {
+		if !valid.Valid() {
+			t.Errorf("InvitationDeliveryMode(%q).Valid() = false, want true", valid)
+		}
+	}
+	for _, invalid := range []iampub.InvitationDeliveryMode{"", "email", "manual_link", "SMS"} {
+		if invalid.Valid() {
+			t.Errorf("InvitationDeliveryMode(%q).Valid() = true, want false", invalid)
+		}
+	}
+}
+
+func TestPasswordAndInviteDTOsRedactSecretsInJSON(t *testing.T) {
+	t.Parallel()
+
+	const (
+		secretPass = "super-secret-passphrase-123"
+		secretPath = "/invite?token=mc_inv_secret"
+	)
+	cases := []struct {
+		name   string
+		value  any
+		secret string
+	}{
+		{
+			name:   "RegisterWithPasswordInput",
+			value:  iampub.RegisterWithPasswordInput{Email: "a@example.test", Password: secretPass},
+			secret: secretPass,
+		},
+		{
+			name:   "LoginWithPasswordInput",
+			value:  iampub.LoginWithPasswordInput{Email: "a@example.test", Password: secretPass},
+			secret: secretPass,
+		},
+		{
+			name:   "ChangePasswordInput",
+			value:  iampub.ChangePasswordInput{CurrentPassword: secretPass, NewPassword: secretPass},
+			secret: secretPass,
+		},
+		{
+			name:   "StepUpProof",
+			value:  iampub.StepUpProof{Password: secretPass},
+			secret: secretPass,
+		},
+		{
+			name:   "PasswordStepUp",
+			value:  iampub.PasswordStepUp{Password: secretPass},
+			secret: secretPass,
+		},
+		{
+			name: "IssuedInvitation",
+			value: iampub.IssuedInvitation{
+				DeliveryMode:     iampub.InvitationDeliveryModeManualLink,
+				ManualInvitePath: secretPath,
+			},
+			secret: secretPath,
+		},
+	}
+
+	for _, tc := range cases {
+		raw, err := json.Marshal(tc.value)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", tc.name, err)
+		}
+		if strings.Contains(string(raw), tc.secret) {
+			t.Fatalf("%s leaked secret in JSON output: %s", tc.name, raw)
+		}
+	}
+}

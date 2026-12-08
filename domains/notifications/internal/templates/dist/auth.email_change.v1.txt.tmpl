@@ -1,9 +1,0 @@
-{{ t "email.email_change.heading" }}
-
-{{ t "email.email_change.text_code_line" "code" .VerifyCode }}
-{{ t "email.email_change.text_target_line" "new_email" .NewEmailMasked }}
-
-{{ tPlural "email.email_change.expiry_note" .ValidMinutes }}
-{{ if .CancelURL }}
-{{ t "email.common.cancel_change_link" }}: {{ .CancelURL }}
-{{ end }}

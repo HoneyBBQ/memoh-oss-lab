@@ -85,21 +85,39 @@ func OpenConns(ctx context.Context, appDSN, adminDSN, workerDSN, fallbackDSN str
 	resolvedApp := FirstNonEmpty(appDSN, fallbackDSN)
 	resolvedAdmin := FirstNonEmpty(adminDSN, fallbackDSN)
 	resolvedWorker := FirstNonEmpty(workerDSN, fallbackDSN)
+	return openRoleConns(ctx, resolvedApp, resolvedAdmin, resolvedWorker)
+}
 
-	appConn, err := pgx.Connect(ctx, resolvedApp)
+// OpenOptionalConns opens the required app PostgreSQL connection (falling back to fallbackDSN)
+// and only opens admin_rw and worker connections when their DSNs are explicitly configured.
+func OpenOptionalConns(ctx context.Context, appDSN, adminDSN, workerDSN, fallbackDSN string) (Conns, error) {
+	resolvedApp := FirstNonEmpty(appDSN, fallbackDSN)
+	return openRoleConns(ctx, resolvedApp, strings.TrimSpace(adminDSN), strings.TrimSpace(workerDSN))
+}
+
+func openRoleConns(ctx context.Context, appDSN, adminDSN, workerDSN string) (Conns, error) {
+	appConn, err := pgx.Connect(ctx, appDSN)
 	if err != nil {
 		return Conns{}, fmt.Errorf("connect app db: %w", err)
 	}
-	adminConn, err := pgx.Connect(ctx, resolvedAdmin)
-	if err != nil {
-		_ = appConn.Close(context.WithoutCancel(ctx))
-		return Conns{}, fmt.Errorf("connect admin_rw db: %w", err)
+	var adminConn *pgx.Conn
+	if adminDSN != "" {
+		adminConn, err = pgx.Connect(ctx, adminDSN)
+		if err != nil {
+			_ = appConn.Close(context.WithoutCancel(ctx))
+			return Conns{}, fmt.Errorf("connect admin_rw db: %w", err)
+		}
 	}
-	workerConn, err := pgx.Connect(ctx, resolvedWorker)
-	if err != nil {
-		_ = adminConn.Close(context.WithoutCancel(ctx))
-		_ = appConn.Close(context.WithoutCancel(ctx))
-		return Conns{}, fmt.Errorf("connect worker db: %w", err)
+	var workerConn *pgx.Conn
+	if workerDSN != "" {
+		workerConn, err = pgx.Connect(ctx, workerDSN)
+		if err != nil {
+			if adminConn != nil {
+				_ = adminConn.Close(context.WithoutCancel(ctx))
+			}
+			_ = appConn.Close(context.WithoutCancel(ctx))
+			return Conns{}, fmt.Errorf("connect worker db: %w", err)
+		}
 	}
 	return Conns{App: appConn, AdminRW: adminConn, Worker: workerConn}, nil
 }

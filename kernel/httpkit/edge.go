@@ -70,6 +70,9 @@ type EdgeConfig struct {
 	// AllowLocalPlainHTTP explicitly opts local loopback plain-HTTP development requests into LocalPlainHTTP metadata
 	// and non-Secure redirect cookie downgrade; forbidden outside development environments.
 	AllowLocalPlainHTTP bool `json:"allow_local_plain_http,omitzero" doc:"Allow loopback plain HTTP to downgrade Secure cookies in local development only"`
+	// AllowPrivateNetworkPlainHTTP opts loopback and RFC 1918 / ULA / link-local plain-HTTP requests into
+	// LocalPlainHTTP metadata when operating in private_network transport mode (wired programmatically by bootstrap).
+	AllowPrivateNetworkPlainHTTP bool `json:"-"`
 	// LocaleMatcher negotiates Accept-Language headers onto context when configured.
 	LocaleMatcher *i18n.Matcher `json:"-"`
 }
@@ -323,7 +326,7 @@ func serveEdgeRequest(w http.ResponseWriter, r *http.Request, rt *edgeRuntime) {
 
 	ctx, we := telemetry.NewWideEvent(r.Context())
 	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK, we: we}
-	ctx = initEdgeContext(ctx, rec, r, we, probe, rt.trustedProxies, rt.cfg.AllowLocalPlainHTTP, rt.localeMatcher)
+	ctx = initEdgeContext(ctx, rec, r, we, probe, rt.trustedProxies, rt.cfg.AllowLocalPlainHTTP, rt.cfg.AllowPrivateNetworkPlainHTTP, rt.localeMatcher)
 	r = r.WithContext(ctx)
 
 	defer func() {
@@ -479,6 +482,7 @@ func initEdgeContext(
 	probe bool,
 	trustedProxies []netip.Prefix,
 	allowLocalPlainHTTP bool,
+	allowPrivateNetworkPlainHTTP bool,
 	localeMatcher *i18n.Matcher,
 ) context.Context {
 	reqID := sanitizeRequestID(r.Header.Get(HeaderRequestID))
@@ -497,7 +501,7 @@ func initEdgeContext(
 		span:   rootSpan,
 		method: strings.ToUpper(strings.TrimSpace(r.Method)),
 	})
-	meta := extractRequestMeta(r, reqID, trustedProxies, allowLocalPlainHTTP)
+	meta := extractRequestMetaWithPolicy(r, reqID, trustedProxies, allowLocalPlainHTTP, allowPrivateNetworkPlainHTTP)
 	ctx = WithRequestMeta(ctx, meta)
 	if loc, ok := localeMatcher.MatchAcceptLanguage(meta.AcceptLanguage); ok {
 		ctx = i18n.WithLocale(ctx, loc)

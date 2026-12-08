@@ -6,10 +6,10 @@ Standalone open-source module (`github.com/felinics/memoh/v2`). Every `mise run`
 
 - `kernel/` — Zero-business-noun platform primitives (`app`, `apperr`, `authctx`, `buildinfo`, `config`, `crypto`, `db`, `events`, `flags`, `httpclient`, `httpkit`, `i18n`, `jobs`, `pagination`, `redis`, `rpckit`, `storage`, `telemetry`, `typeid`).
 - `domains/{iam,notifications,site,_template}/` — Domain modules following the 6-axis DAG: `config.go` + `module.go` + `public/` + optional `spi/` + `internal/{domain,ports,metrics,store,service/<feature>,transport,jobs}` (plus optional test-only `internal/integration/` for single-domain PostgreSQL integration tests).
-- `bootstrap/` — Explicit constructor assembly (`kernel/app.Container`), three listeners (`:18080` public, `:18081` staff admin, `:19090` internal H2C), and extension seams.
-- `e2e/` — Full-stack black-box PostgreSQL 18 + Redis 8 + SMTP integration tests and shared `e2e/harness` test stack.
-- `policy/` — Reusable AST/type-checked layer boundary engine (`package policy`), kernel noun guardrails, binary symbol hygiene, and English-only/link-checked docs policy.
-- `cmd/{memoh-oss,seed}/` & `tools/{bench,configschema,devsim,emailcompile,migrationlint,scaffold,schemadoc}/` — Runtime binary, dev fixtures, benchmarks, offline compilers, and linters.
+- `bootstrap/` — Explicit constructor assembly (`kernel/app.Container`), orthogonal runtime listeners (`:18080` public enabled by default; `:18081` staff admin and `:19090` internal H2C disabled by default and opt-in), optional in-memory rate-limit fallback, and extension seams.
+- `e2e/` — Full-stack black-box PostgreSQL 18 + Redis 8 integration tests and shared `e2e/harness` test stack (with in-memory `iam/spi.OutboundMailer` test capturer).
+- `policy/` — Reusable AST/type-checked layer boundary engine (`package policy`), kernel noun guardrails, zero-reverse-coupling (`iam` -> `notifications`) and notifications purity checks, binary symbol hygiene, and English-only/link-checked docs policy.
+- `cmd/{memoh-oss,seed}/` & `tools/{bench,configschema,devsim,migrationlint,scaffold,schemadoc}/` — Runtime binary, dev fixtures, benchmarks, and offline linters/generators.
 - `api/{proto,proto-internal,gen}/` & `web/` — ConnectRPC v2 / Protobuf (`memoh.*`) contracts, Go stubs, and `@memoh/api-sdk`.
 
 ## Golden Rules
@@ -18,7 +18,7 @@ Standalone open-source module (`github.com/felinics/memoh/v2`). Every `mise run`
 2. **Domain Isolation**: `internal/domain/` stays pure Go (zero `pgx`, `connect`, `proto`, `httpkit`, or `river` imports). `internal/service/` root holds no non-test `.go` files (place code in `internal/service/<feature>/`). Never import raw `github.com/riverqueue/river` outside `kernel/jobs`; never export `internal/*` types from `module.go`, `config.go`, `public/`, or `spi/`.
 3. **Go 1.27 & Linter Invariants**: Use `encoding/json/v2` + `encoding/json/jsontext` (v1 `encoding/json` is forbidden), `errors.AsType[T]` (`errors.As` is forbidden), explicit `uuid.NewV7()` / `uuid.NewV4()` (`uuid.New()` is forbidden), strict `sloglint` (`attr-only`, `static-msg`, `context: scope`, `snake_case`, no global logger), and `t.Context()` (`usetesting`).
 4. **Zero `if dev` & Zero Build Tags**: Never branch on environment names or add build tags to hide dev logic inside production packages (`kernel/`, `domains/`, `bootstrap/`, `cmd/memoh-oss/`). Keep all dev seeding/simulation strictly in `cmd/seed` and `tools/devsim` (enforced by `policy/boundary_scan_test.go` and `policy/binary_hygiene_test.go`).
-5. **Contracts & Docs Hygiene**: Annotate every ConnectRPC service/method with `memoh.common.v1.service_auth` / `method_auth`; avoid reserved keywords in proto package segments. Keep source code, comments, logs, repository guidance, PR/issue templates, CI messages, and primary docs English-only (only `README_CN.md` is localized), and keep `docs/` scoped to the 3 self-hosting guides (`docs/self-hosting.md`, `docs/authentication.md`, `docs/email-customization.md`).
+5. **Contracts & Docs Hygiene**: Annotate every ConnectRPC service/method with `memoh.common.v1.service_auth` / `method_auth`; avoid reserved keywords in proto package segments. Keep source code, comments, logs, repository guidance, PR/issue templates, CI messages, and primary docs English-only (only `README_CN.md` is localized), and keep `docs/` scoped strictly to the 3 self-hosting guides (`docs/self-hosting.md`, `docs/authentication.md`, `docs/notifications-and-inbox.md`). Keep `domains/iam` completely decoupled from `domains/notifications` (use `domains/iam/spi.OutboundMailer` and domain events), and keep `domains/notifications` strictly scoped to personal in-app inbox + 4NF preferences.
 
 ## Agent Execution Guardrails
 
@@ -32,25 +32,23 @@ Standalone open-source module (`github.com/felinics/memoh/v2`). Every `mise run`
 ```sh
 mise run test:fast     # -short -race unit, boundary policy & offline bootstrap tests
 mise run lint:diff     # incremental golangci-lint v2 on changed lines
-mise run email:check   # verify compiled email templates (dist/) have zero drift
 mise run fmt           # gofumpt/gci (golangci-lint fmt) + buf format -w
 ```
 
 ### L1 — Local Stack, DB & Simulation
 ```sh
-mise run up            # start PG18/Redis/Mailpit/RustFS/Mock-OIDC, seed, run Air (OBS=1, WATCH=0)
+mise run up            # start PG18/Redis/RustFS/Mock-OIDC, seed, run Air (OBS=1, WATCH=0)
 mise run dev:urls      # print local endpoints (honors .worktree.env)
 mise run db:reset      # non-interactive volume wipe + migrate + seed
 SQL='SELECT count(*) FROM public.iam_users;' mise run db:query
 mise run jobs:status   # inspect public.river_job counts by queue and state
-mise run sim           # run devsim scenarios (SCENARIO=all|auth-onboarding|email-gallery|security)
-mise run email:audit   # render email gallery into Mailpit and verify caniemail scores
-mise run gen           # regenerate Protobuf, Web SDK, sqlc, email templates & config schemas
+mise run sim           # run devsim scenarios (SCENARIO=all|auth-onboarding|security)
+mise run gen           # regenerate Protobuf, Web SDK, sqlc & config schemas
 ```
 
 ### L2 — Pre-PR Full Gate
 ```sh
 mise run lint          # migration:lint + golangci-lint v2 (including domains/_template)
-mise run check         # mod-tidy, lint, proto, sqlc, config-schema, email, web, build & -race tests
+mise run check         # mod-tidy, lint, proto, sqlc, config-schema, web, build & -race tests
 mise run sec:secrets   # gitleaks scan against .gitleaks.toml
 ```

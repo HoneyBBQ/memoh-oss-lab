@@ -189,7 +189,7 @@ func (h *TeamHandler) RemoveTeamMember(ctx context.Context, req *connect.Request
 	return connect.NewResponse(&iamv1.RemoveTeamMemberResponse{}), nil
 }
 
-// CreateTeamInvitation creates and sends an invitation for the selected team.
+// CreateTeamInvitation creates an invitation and delivers it by email or returns a one-time manual invite path.
 func (h *TeamHandler) CreateTeamInvitation(ctx context.Context, req *connect.Request[iamv1.CreateTeamInvitationRequest]) (*connect.Response[iamv1.CreateTeamInvitationResponse], error) {
 	actor, err := userTeamActor(ctx)
 	if err != nil {
@@ -204,7 +204,11 @@ func (h *TeamHandler) CreateTeamInvitation(ctx context.Context, req *connect.Req
 	if err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&iamv1.CreateTeamInvitationResponse{Invitation: toProtoInvitation(out)}), nil
+	return noStore(&iamv1.CreateTeamInvitationResponse{
+		Invitation:       toProtoInvitation(out.Invitation),
+		DeliveryMode:     toProtoInvitationDeliveryMode(out.DeliveryMode),
+		ManualInvitePath: out.ManualInvitePath,
+	}), nil
 }
 
 // ListTeamInvitations lists filtered, keyset-paginated invitation metadata in the selected team.
@@ -233,7 +237,7 @@ func (h *TeamHandler) ListTeamInvitations(ctx context.Context, req *connect.Requ
 	}), nil
 }
 
-// ResendTeamInvitation rotates the token, extends expiry, and re-dispatches email for an active PENDING invitation.
+// ResendTeamInvitation rotates the token, extends expiry, and re-dispatches by email or returns a new manual invite path.
 func (h *TeamHandler) ResendTeamInvitation(ctx context.Context, req *connect.Request[iamv1.ResendTeamInvitationRequest]) (*connect.Response[iamv1.ResendTeamInvitationResponse], error) {
 	actor, err := userTeamActor(ctx)
 	if err != nil {
@@ -246,11 +250,16 @@ func (h *TeamHandler) ResendTeamInvitation(ctx context.Context, req *connect.Req
 	out, err := h.svc.ResendInvitation(ctx, public.ResendInvitationInput{
 		TeamActor:    actor,
 		InvitationID: invitationID,
+		Locale:       req.Msg.GetLocale(),
 	})
 	if err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&iamv1.ResendTeamInvitationResponse{Invitation: toProtoInvitation(out)}), nil
+	return noStore(&iamv1.ResendTeamInvitationResponse{
+		Invitation:       toProtoInvitation(out.Invitation),
+		DeliveryMode:     toProtoInvitationDeliveryMode(out.DeliveryMode),
+		ManualInvitePath: out.ManualInvitePath,
+	}), nil
 }
 
 // RevokeTeamInvitation revokes an invitation in the selected team.
@@ -317,4 +326,15 @@ func (h *TeamHandler) DeclineInvitation(ctx context.Context, req *connect.Reques
 		return nil, err
 	}
 	return connect.NewResponse(&iamv1.DeclineInvitationResponse{}), nil
+}
+
+func toProtoInvitationDeliveryMode(mode public.InvitationDeliveryMode) iamv1.InvitationDeliveryMode {
+	switch mode {
+	case public.InvitationDeliveryModeEmail:
+		return iamv1.InvitationDeliveryMode_INVITATION_DELIVERY_MODE_EMAIL
+	case public.InvitationDeliveryModeManualLink:
+		return iamv1.InvitationDeliveryMode_INVITATION_DELIVERY_MODE_MANUAL_LINK
+	default:
+		return iamv1.InvitationDeliveryMode_INVITATION_DELIVERY_MODE_UNSPECIFIED
+	}
 }

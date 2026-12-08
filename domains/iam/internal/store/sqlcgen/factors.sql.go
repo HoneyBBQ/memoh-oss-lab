@@ -29,6 +29,25 @@ func (q *Queries) AttemptOrConsumeMFAChallenge(ctx context.Context, db DBTX, arg
 	return err
 }
 
+const clearOtherSessionsStepUp = `-- name: ClearOtherSessionsStepUp :exec
+UPDATE iam_sessions
+SET step_up_verified_at = NULL
+WHERE user_id = $1::uuid
+  AND id <> $2::uuid
+  AND revoked_at IS NULL
+  AND step_up_verified_at IS NOT NULL
+`
+
+type ClearOtherSessionsStepUpParams struct {
+	UserID uuid.UUID
+	KeepID uuid.UUID
+}
+
+func (q *Queries) ClearOtherSessionsStepUp(ctx context.Context, db DBTX, arg ClearOtherSessionsStepUpParams) error {
+	_, err := db.Exec(ctx, clearOtherSessionsStepUp, arg.UserID, arg.KeepID)
+	return err
+}
+
 const consumeWebAuthnChallenge = `-- name: ConsumeWebAuthnChallenge :exec
 UPDATE iam_webauthn_challenges SET consumed_at = $2 WHERE id = $1
 `
@@ -144,6 +163,16 @@ func (q *Queries) DeleteTOTP(ctx context.Context, db DBTX, userID uuid.UUID) (in
 	return result.RowsAffected(), nil
 }
 
+const deleteUserPassword = `-- name: DeleteUserPassword :exec
+DELETE FROM public.iam_user_passwords
+WHERE user_id = $1::uuid
+`
+
+func (q *Queries) DeleteUserPassword(ctx context.Context, db DBTX, userID uuid.UUID) error {
+	_, err := db.Exec(ctx, deleteUserPassword, userID)
+	return err
+}
+
 const findPasskeyOwner = `-- name: FindPasskeyOwner :one
 SELECT user_id FROM iam_passkey_credentials WHERE credential_id = $1
 `
@@ -158,19 +187,26 @@ func (q *Queries) FindPasskeyOwner(ctx context.Context, db DBTX, credentialID []
 const getMFAStatus = `-- name: GetMFAStatus :one
 SELECT EXISTS (SELECT 1 FROM iam_totp_factors AS t WHERE t.user_id = $1 AND t.verified_at IS NOT NULL) AS totp_enabled,
     (SELECT count(*)::int FROM iam_passkey_credentials AS p WHERE p.user_id = $1) AS passkey_count,
-    (SELECT count(*)::int FROM iam_recovery_codes AS r WHERE r.user_id = $1 AND r.used_at IS NULL) AS recovery_codes_remaining
+    (SELECT count(*)::int FROM iam_recovery_codes AS r WHERE r.user_id = $1 AND r.used_at IS NULL) AS recovery_codes_remaining,
+    EXISTS (SELECT 1 FROM public.iam_user_passwords AS pw WHERE pw.user_id = $1) AS has_password
 `
 
 type GetMFAStatusRow struct {
 	TotpEnabled            bool
 	PasskeyCount           int32
 	RecoveryCodesRemaining int32
+	HasPassword            bool
 }
 
 func (q *Queries) GetMFAStatus(ctx context.Context, db DBTX, userID uuid.UUID) (GetMFAStatusRow, error) {
 	row := db.QueryRow(ctx, getMFAStatus, userID)
 	var i GetMFAStatusRow
-	err := row.Scan(&i.TotpEnabled, &i.PasskeyCount, &i.RecoveryCodesRemaining)
+	err := row.Scan(
+		&i.TotpEnabled,
+		&i.PasskeyCount,
+		&i.RecoveryCodesRemaining,
+		&i.HasPassword,
+	)
 	return i, err
 }
 
@@ -194,12 +230,40 @@ func (q *Queries) GetTOTPFactor(ctx context.Context, db DBTX, userID uuid.UUID) 
 	return i, err
 }
 
+const getUserPasswordHash = `-- name: GetUserPasswordHash :one
+SELECT user_id, password_hash, updated_at
+FROM public.iam_user_passwords
+WHERE user_id = $1::uuid
+`
+
+func (q *Queries) GetUserPasswordHash(ctx context.Context, db DBTX, userID uuid.UUID) (IamUserPassword, error) {
+	row := db.QueryRow(ctx, getUserPasswordHash, userID)
+	var i IamUserPassword
+	err := row.Scan(&i.UserID, &i.PasswordHash, &i.UpdatedAt)
+	return i, err
+}
+
 const hasOAuthIdentity = `-- name: HasOAuthIdentity :one
 SELECT EXISTS (SELECT 1 FROM iam_oauth_identities WHERE user_id = $1)
 `
 
 func (q *Queries) HasOAuthIdentity(ctx context.Context, db DBTX, userID uuid.UUID) (bool, error) {
 	row := db.QueryRow(ctx, hasOAuthIdentity, userID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const hasUserPassword = `-- name: HasUserPassword :one
+SELECT EXISTS (
+    SELECT 1
+    FROM public.iam_user_passwords
+    WHERE user_id = $1::uuid
+)
+`
+
+func (q *Queries) HasUserPassword(ctx context.Context, db DBTX, userID uuid.UUID) (bool, error) {
+	row := db.QueryRow(ctx, hasUserPassword, userID)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
@@ -551,6 +615,25 @@ func (q *Queries) UpsertPendingTOTP(ctx context.Context, db DBTX, arg UpsertPend
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const upsertUserPassword = `-- name: UpsertUserPassword :exec
+INSERT INTO public.iam_user_passwords (user_id, password_hash, updated_at)
+VALUES ($1::uuid, $2::text, $3::timestamptz)
+ON CONFLICT (user_id) DO UPDATE
+SET password_hash = EXCLUDED.password_hash,
+    updated_at = EXCLUDED.updated_at
+`
+
+type UpsertUserPasswordParams struct {
+	UserID       uuid.UUID
+	PasswordHash string
+	UpdatedAt    time.Time
+}
+
+func (q *Queries) UpsertUserPassword(ctx context.Context, db DBTX, arg UpsertUserPasswordParams) error {
+	_, err := db.Exec(ctx, upsertUserPassword, arg.UserID, arg.PasswordHash, arg.UpdatedAt)
+	return err
 }
 
 const usePasskey = `-- name: UsePasskey :exec

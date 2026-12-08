@@ -303,6 +303,294 @@ func (x *VerifyEmailOTPResponse) GetMfaMethods() []string {
 	return nil
 }
 
+type RegisterWithPasswordRequest struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Email           string                 `protobuf:"bytes,1,opt,name=email,proto3" json:"email,omitempty"`
+	Password        string                 `protobuf:"bytes,2,opt,name=password,proto3" json:"password,omitempty"`
+	DisplayName     string                 `protobuf:"bytes,3,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	InviteToken     string                 `protobuf:"bytes,4,opt,name=invite_token,json=inviteToken,proto3" json:"invite_token,omitempty"`
+	Locale          string                 `protobuf:"bytes,5,opt,name=locale,proto3" json:"locale,omitempty"`
+	TeamDisplayName string                 `protobuf:"bytes,6,opt,name=team_display_name,json=teamDisplayName,proto3" json:"team_display_name,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *RegisterWithPasswordRequest) Reset() {
+	*x = RegisterWithPasswordRequest{}
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegisterWithPasswordRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegisterWithPasswordRequest) ProtoMessage() {}
+
+func (x *RegisterWithPasswordRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegisterWithPasswordRequest.ProtoReflect.Descriptor instead.
+func (*RegisterWithPasswordRequest) Descriptor() ([]byte, []int) {
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *RegisterWithPasswordRequest) GetEmail() string {
+	if x != nil {
+		return x.Email
+	}
+	return ""
+}
+
+func (x *RegisterWithPasswordRequest) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
+func (x *RegisterWithPasswordRequest) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
+	}
+	return ""
+}
+
+func (x *RegisterWithPasswordRequest) GetInviteToken() string {
+	if x != nil {
+		return x.InviteToken
+	}
+	return ""
+}
+
+func (x *RegisterWithPasswordRequest) GetLocale() string {
+	if x != nil {
+		return x.Locale
+	}
+	return ""
+}
+
+func (x *RegisterWithPasswordRequest) GetTeamDisplayName() string {
+	if x != nil {
+		return x.TeamDisplayName
+	}
+	return ""
+}
+
+type RegisterWithPasswordResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Outcome       OtpOutcome             `protobuf:"varint,1,opt,name=outcome,proto3,enum=memoh.iam.v1.OtpOutcome" json:"outcome,omitempty"`
+	User          *User                  `protobuf:"bytes,2,opt,name=user,proto3" json:"user,omitempty"`
+	Teams         []*TeamMembership      `protobuf:"bytes,3,rep,name=teams,proto3" json:"teams,omitempty"`
+	ActiveTeamId  string                 `protobuf:"bytes,4,opt,name=active_team_id,json=activeTeamId,proto3" json:"active_team_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RegisterWithPasswordResponse) Reset() {
+	*x = RegisterWithPasswordResponse{}
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegisterWithPasswordResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegisterWithPasswordResponse) ProtoMessage() {}
+
+func (x *RegisterWithPasswordResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegisterWithPasswordResponse.ProtoReflect.Descriptor instead.
+func (*RegisterWithPasswordResponse) Descriptor() ([]byte, []int) {
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *RegisterWithPasswordResponse) GetOutcome() OtpOutcome {
+	if x != nil {
+		return x.Outcome
+	}
+	return OtpOutcome_OTP_OUTCOME_UNSPECIFIED
+}
+
+func (x *RegisterWithPasswordResponse) GetUser() *User {
+	if x != nil {
+		return x.User
+	}
+	return nil
+}
+
+func (x *RegisterWithPasswordResponse) GetTeams() []*TeamMembership {
+	if x != nil {
+		return x.Teams
+	}
+	return nil
+}
+
+func (x *RegisterWithPasswordResponse) GetActiveTeamId() string {
+	if x != nil {
+		return x.ActiveTeamId
+	}
+	return ""
+}
+
+type LoginWithPasswordRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Email         string                 `protobuf:"bytes,1,opt,name=email,proto3" json:"email,omitempty"`
+	Password      string                 `protobuf:"bytes,2,opt,name=password,proto3" json:"password,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LoginWithPasswordRequest) Reset() {
+	*x = LoginWithPasswordRequest{}
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LoginWithPasswordRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LoginWithPasswordRequest) ProtoMessage() {}
+
+func (x *LoginWithPasswordRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LoginWithPasswordRequest.ProtoReflect.Descriptor instead.
+func (*LoginWithPasswordRequest) Descriptor() ([]byte, []int) {
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *LoginWithPasswordRequest) GetEmail() string {
+	if x != nil {
+		return x.Email
+	}
+	return ""
+}
+
+func (x *LoginWithPasswordRequest) GetPassword() string {
+	if x != nil {
+		return x.Password
+	}
+	return ""
+}
+
+type LoginWithPasswordResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Outcome       OtpOutcome             `protobuf:"varint,1,opt,name=outcome,proto3,enum=memoh.iam.v1.OtpOutcome" json:"outcome,omitempty"`
+	User          *User                  `protobuf:"bytes,2,opt,name=user,proto3" json:"user,omitempty"`
+	Teams         []*TeamMembership      `protobuf:"bytes,3,rep,name=teams,proto3" json:"teams,omitempty"`
+	ActiveTeamId  string                 `protobuf:"bytes,4,opt,name=active_team_id,json=activeTeamId,proto3" json:"active_team_id,omitempty"`
+	MfaTicket     string                 `protobuf:"bytes,5,opt,name=mfa_ticket,json=mfaTicket,proto3" json:"mfa_ticket,omitempty"`
+	MfaMethods    []string               `protobuf:"bytes,6,rep,name=mfa_methods,json=mfaMethods,proto3" json:"mfa_methods,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LoginWithPasswordResponse) Reset() {
+	*x = LoginWithPasswordResponse{}
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LoginWithPasswordResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LoginWithPasswordResponse) ProtoMessage() {}
+
+func (x *LoginWithPasswordResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LoginWithPasswordResponse.ProtoReflect.Descriptor instead.
+func (*LoginWithPasswordResponse) Descriptor() ([]byte, []int) {
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *LoginWithPasswordResponse) GetOutcome() OtpOutcome {
+	if x != nil {
+		return x.Outcome
+	}
+	return OtpOutcome_OTP_OUTCOME_UNSPECIFIED
+}
+
+func (x *LoginWithPasswordResponse) GetUser() *User {
+	if x != nil {
+		return x.User
+	}
+	return nil
+}
+
+func (x *LoginWithPasswordResponse) GetTeams() []*TeamMembership {
+	if x != nil {
+		return x.Teams
+	}
+	return nil
+}
+
+func (x *LoginWithPasswordResponse) GetActiveTeamId() string {
+	if x != nil {
+		return x.ActiveTeamId
+	}
+	return ""
+}
+
+func (x *LoginWithPasswordResponse) GetMfaTicket() string {
+	if x != nil {
+		return x.MfaTicket
+	}
+	return ""
+}
+
+func (x *LoginWithPasswordResponse) GetMfaMethods() []string {
+	if x != nil {
+		return x.MfaMethods
+	}
+	return nil
+}
+
 type BeginPasskeyLoginRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -311,7 +599,7 @@ type BeginPasskeyLoginRequest struct {
 
 func (x *BeginPasskeyLoginRequest) Reset() {
 	*x = BeginPasskeyLoginRequest{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[4]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -323,7 +611,7 @@ func (x *BeginPasskeyLoginRequest) String() string {
 func (*BeginPasskeyLoginRequest) ProtoMessage() {}
 
 func (x *BeginPasskeyLoginRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[4]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -336,7 +624,7 @@ func (x *BeginPasskeyLoginRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginPasskeyLoginRequest.ProtoReflect.Descriptor instead.
 func (*BeginPasskeyLoginRequest) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{4}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{8}
 }
 
 type BeginPasskeyLoginResponse struct {
@@ -349,7 +637,7 @@ type BeginPasskeyLoginResponse struct {
 
 func (x *BeginPasskeyLoginResponse) Reset() {
 	*x = BeginPasskeyLoginResponse{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[5]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -361,7 +649,7 @@ func (x *BeginPasskeyLoginResponse) String() string {
 func (*BeginPasskeyLoginResponse) ProtoMessage() {}
 
 func (x *BeginPasskeyLoginResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[5]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -374,7 +662,7 @@ func (x *BeginPasskeyLoginResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginPasskeyLoginResponse.ProtoReflect.Descriptor instead.
 func (*BeginPasskeyLoginResponse) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{5}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *BeginPasskeyLoginResponse) GetChallengeId() string {
@@ -401,7 +689,7 @@ type FinishPasskeyLoginRequest struct {
 
 func (x *FinishPasskeyLoginRequest) Reset() {
 	*x = FinishPasskeyLoginRequest{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[6]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -413,7 +701,7 @@ func (x *FinishPasskeyLoginRequest) String() string {
 func (*FinishPasskeyLoginRequest) ProtoMessage() {}
 
 func (x *FinishPasskeyLoginRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[6]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -426,7 +714,7 @@ func (x *FinishPasskeyLoginRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FinishPasskeyLoginRequest.ProtoReflect.Descriptor instead.
 func (*FinishPasskeyLoginRequest) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{6}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *FinishPasskeyLoginRequest) GetChallengeId() string {
@@ -455,7 +743,7 @@ type FinishPasskeyLoginResponse struct {
 
 func (x *FinishPasskeyLoginResponse) Reset() {
 	*x = FinishPasskeyLoginResponse{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[7]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -467,7 +755,7 @@ func (x *FinishPasskeyLoginResponse) String() string {
 func (*FinishPasskeyLoginResponse) ProtoMessage() {}
 
 func (x *FinishPasskeyLoginResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[7]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -480,7 +768,7 @@ func (x *FinishPasskeyLoginResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FinishPasskeyLoginResponse.ProtoReflect.Descriptor instead.
 func (*FinishPasskeyLoginResponse) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{7}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *FinishPasskeyLoginResponse) GetOutcome() OtpOutcome {
@@ -522,7 +810,7 @@ type VerifyMFAChallengeRequest struct {
 
 func (x *VerifyMFAChallengeRequest) Reset() {
 	*x = VerifyMFAChallengeRequest{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[8]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -534,7 +822,7 @@ func (x *VerifyMFAChallengeRequest) String() string {
 func (*VerifyMFAChallengeRequest) ProtoMessage() {}
 
 func (x *VerifyMFAChallengeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[8]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -547,7 +835,7 @@ func (x *VerifyMFAChallengeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyMFAChallengeRequest.ProtoReflect.Descriptor instead.
 func (*VerifyMFAChallengeRequest) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{8}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *VerifyMFAChallengeRequest) GetMfaTicket() string {
@@ -583,7 +871,7 @@ type VerifyMFAChallengeResponse struct {
 
 func (x *VerifyMFAChallengeResponse) Reset() {
 	*x = VerifyMFAChallengeResponse{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[9]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -595,7 +883,7 @@ func (x *VerifyMFAChallengeResponse) String() string {
 func (*VerifyMFAChallengeResponse) ProtoMessage() {}
 
 func (x *VerifyMFAChallengeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[9]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -608,7 +896,7 @@ func (x *VerifyMFAChallengeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyMFAChallengeResponse.ProtoReflect.Descriptor instead.
 func (*VerifyMFAChallengeResponse) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{9}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *VerifyMFAChallengeResponse) GetOutcome() OtpOutcome {
@@ -648,7 +936,7 @@ type BeginPasskeyMFAChallengeRequest struct {
 
 func (x *BeginPasskeyMFAChallengeRequest) Reset() {
 	*x = BeginPasskeyMFAChallengeRequest{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[10]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -660,7 +948,7 @@ func (x *BeginPasskeyMFAChallengeRequest) String() string {
 func (*BeginPasskeyMFAChallengeRequest) ProtoMessage() {}
 
 func (x *BeginPasskeyMFAChallengeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[10]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -673,7 +961,7 @@ func (x *BeginPasskeyMFAChallengeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginPasskeyMFAChallengeRequest.ProtoReflect.Descriptor instead.
 func (*BeginPasskeyMFAChallengeRequest) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{10}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *BeginPasskeyMFAChallengeRequest) GetMfaTicket() string {
@@ -693,7 +981,7 @@ type BeginPasskeyMFAChallengeResponse struct {
 
 func (x *BeginPasskeyMFAChallengeResponse) Reset() {
 	*x = BeginPasskeyMFAChallengeResponse{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[11]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -705,7 +993,7 @@ func (x *BeginPasskeyMFAChallengeResponse) String() string {
 func (*BeginPasskeyMFAChallengeResponse) ProtoMessage() {}
 
 func (x *BeginPasskeyMFAChallengeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[11]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -718,7 +1006,7 @@ func (x *BeginPasskeyMFAChallengeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginPasskeyMFAChallengeResponse.ProtoReflect.Descriptor instead.
 func (*BeginPasskeyMFAChallengeResponse) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{11}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *BeginPasskeyMFAChallengeResponse) GetChallengeId() string {
@@ -746,7 +1034,7 @@ type FinishPasskeyMFAChallengeRequest struct {
 
 func (x *FinishPasskeyMFAChallengeRequest) Reset() {
 	*x = FinishPasskeyMFAChallengeRequest{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[12]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -758,7 +1046,7 @@ func (x *FinishPasskeyMFAChallengeRequest) String() string {
 func (*FinishPasskeyMFAChallengeRequest) ProtoMessage() {}
 
 func (x *FinishPasskeyMFAChallengeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[12]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -771,7 +1059,7 @@ func (x *FinishPasskeyMFAChallengeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FinishPasskeyMFAChallengeRequest.ProtoReflect.Descriptor instead.
 func (*FinishPasskeyMFAChallengeRequest) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{12}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *FinishPasskeyMFAChallengeRequest) GetMfaTicket() string {
@@ -807,7 +1095,7 @@ type FinishPasskeyMFAChallengeResponse struct {
 
 func (x *FinishPasskeyMFAChallengeResponse) Reset() {
 	*x = FinishPasskeyMFAChallengeResponse{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[13]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -819,7 +1107,7 @@ func (x *FinishPasskeyMFAChallengeResponse) String() string {
 func (*FinishPasskeyMFAChallengeResponse) ProtoMessage() {}
 
 func (x *FinishPasskeyMFAChallengeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[13]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -832,7 +1120,7 @@ func (x *FinishPasskeyMFAChallengeResponse) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use FinishPasskeyMFAChallengeResponse.ProtoReflect.Descriptor instead.
 func (*FinishPasskeyMFAChallengeResponse) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{13}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *FinishPasskeyMFAChallengeResponse) GetOutcome() OtpOutcome {
@@ -875,7 +1163,7 @@ type SubmitWaitlistRequest struct {
 
 func (x *SubmitWaitlistRequest) Reset() {
 	*x = SubmitWaitlistRequest{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[14]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -887,7 +1175,7 @@ func (x *SubmitWaitlistRequest) String() string {
 func (*SubmitWaitlistRequest) ProtoMessage() {}
 
 func (x *SubmitWaitlistRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[14]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -900,7 +1188,7 @@ func (x *SubmitWaitlistRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitWaitlistRequest.ProtoReflect.Descriptor instead.
 func (*SubmitWaitlistRequest) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{14}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *SubmitWaitlistRequest) GetEmail() string {
@@ -939,7 +1227,7 @@ type SubmitWaitlistResponse struct {
 
 func (x *SubmitWaitlistResponse) Reset() {
 	*x = SubmitWaitlistResponse{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[15]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -951,7 +1239,7 @@ func (x *SubmitWaitlistResponse) String() string {
 func (*SubmitWaitlistResponse) ProtoMessage() {}
 
 func (x *SubmitWaitlistResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[15]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -964,7 +1252,7 @@ func (x *SubmitWaitlistResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitWaitlistResponse.ProtoReflect.Descriptor instead.
 func (*SubmitWaitlistResponse) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{15}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{19}
 }
 
 type LogoutRequest struct {
@@ -975,7 +1263,7 @@ type LogoutRequest struct {
 
 func (x *LogoutRequest) Reset() {
 	*x = LogoutRequest{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[16]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -987,7 +1275,7 @@ func (x *LogoutRequest) String() string {
 func (*LogoutRequest) ProtoMessage() {}
 
 func (x *LogoutRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[16]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1000,7 +1288,7 @@ func (x *LogoutRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogoutRequest.ProtoReflect.Descriptor instead.
 func (*LogoutRequest) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{16}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{20}
 }
 
 type LogoutResponse struct {
@@ -1011,7 +1299,7 @@ type LogoutResponse struct {
 
 func (x *LogoutResponse) Reset() {
 	*x = LogoutResponse{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[17]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1023,7 +1311,7 @@ func (x *LogoutResponse) String() string {
 func (*LogoutResponse) ProtoMessage() {}
 
 func (x *LogoutResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[17]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1036,7 +1324,7 @@ func (x *LogoutResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogoutResponse.ProtoReflect.Descriptor instead.
 func (*LogoutResponse) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{17}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{21}
 }
 
 type StartDeviceAuthorizationRequest struct {
@@ -1050,7 +1338,7 @@ type StartDeviceAuthorizationRequest struct {
 
 func (x *StartDeviceAuthorizationRequest) Reset() {
 	*x = StartDeviceAuthorizationRequest{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[18]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1062,7 +1350,7 @@ func (x *StartDeviceAuthorizationRequest) String() string {
 func (*StartDeviceAuthorizationRequest) ProtoMessage() {}
 
 func (x *StartDeviceAuthorizationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[18]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1075,7 +1363,7 @@ func (x *StartDeviceAuthorizationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartDeviceAuthorizationRequest.ProtoReflect.Descriptor instead.
 func (*StartDeviceAuthorizationRequest) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{18}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *StartDeviceAuthorizationRequest) GetClientName() string {
@@ -1113,7 +1401,7 @@ type StartDeviceAuthorizationResponse struct {
 
 func (x *StartDeviceAuthorizationResponse) Reset() {
 	*x = StartDeviceAuthorizationResponse{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[19]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1125,7 +1413,7 @@ func (x *StartDeviceAuthorizationResponse) String() string {
 func (*StartDeviceAuthorizationResponse) ProtoMessage() {}
 
 func (x *StartDeviceAuthorizationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[19]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1138,7 +1426,7 @@ func (x *StartDeviceAuthorizationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartDeviceAuthorizationResponse.ProtoReflect.Descriptor instead.
 func (*StartDeviceAuthorizationResponse) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{19}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *StartDeviceAuthorizationResponse) GetDeviceCode() string {
@@ -1192,7 +1480,7 @@ type InspectDeviceAuthorizationRequest struct {
 
 func (x *InspectDeviceAuthorizationRequest) Reset() {
 	*x = InspectDeviceAuthorizationRequest{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[20]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1204,7 +1492,7 @@ func (x *InspectDeviceAuthorizationRequest) String() string {
 func (*InspectDeviceAuthorizationRequest) ProtoMessage() {}
 
 func (x *InspectDeviceAuthorizationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[20]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1217,7 +1505,7 @@ func (x *InspectDeviceAuthorizationRequest) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use InspectDeviceAuthorizationRequest.ProtoReflect.Descriptor instead.
 func (*InspectDeviceAuthorizationRequest) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{20}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *InspectDeviceAuthorizationRequest) GetUserCode() string {
@@ -1239,7 +1527,7 @@ type InspectDeviceAuthorizationResponse struct {
 
 func (x *InspectDeviceAuthorizationResponse) Reset() {
 	*x = InspectDeviceAuthorizationResponse{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[21]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1251,7 +1539,7 @@ func (x *InspectDeviceAuthorizationResponse) String() string {
 func (*InspectDeviceAuthorizationResponse) ProtoMessage() {}
 
 func (x *InspectDeviceAuthorizationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[21]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1264,7 +1552,7 @@ func (x *InspectDeviceAuthorizationResponse) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use InspectDeviceAuthorizationResponse.ProtoReflect.Descriptor instead.
 func (*InspectDeviceAuthorizationResponse) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{21}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *InspectDeviceAuthorizationResponse) GetClientName() string {
@@ -1305,7 +1593,7 @@ type ApproveDeviceAuthorizationRequest struct {
 
 func (x *ApproveDeviceAuthorizationRequest) Reset() {
 	*x = ApproveDeviceAuthorizationRequest{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[22]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1317,7 +1605,7 @@ func (x *ApproveDeviceAuthorizationRequest) String() string {
 func (*ApproveDeviceAuthorizationRequest) ProtoMessage() {}
 
 func (x *ApproveDeviceAuthorizationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[22]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1330,7 +1618,7 @@ func (x *ApproveDeviceAuthorizationRequest) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use ApproveDeviceAuthorizationRequest.ProtoReflect.Descriptor instead.
 func (*ApproveDeviceAuthorizationRequest) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{22}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ApproveDeviceAuthorizationRequest) GetUserCode() string {
@@ -1355,7 +1643,7 @@ type ApproveDeviceAuthorizationResponse struct {
 
 func (x *ApproveDeviceAuthorizationResponse) Reset() {
 	*x = ApproveDeviceAuthorizationResponse{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[23]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1367,7 +1655,7 @@ func (x *ApproveDeviceAuthorizationResponse) String() string {
 func (*ApproveDeviceAuthorizationResponse) ProtoMessage() {}
 
 func (x *ApproveDeviceAuthorizationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[23]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1380,7 +1668,7 @@ func (x *ApproveDeviceAuthorizationResponse) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use ApproveDeviceAuthorizationResponse.ProtoReflect.Descriptor instead.
 func (*ApproveDeviceAuthorizationResponse) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{23}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{27}
 }
 
 type DenyDeviceAuthorizationRequest struct {
@@ -1392,7 +1680,7 @@ type DenyDeviceAuthorizationRequest struct {
 
 func (x *DenyDeviceAuthorizationRequest) Reset() {
 	*x = DenyDeviceAuthorizationRequest{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[24]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1404,7 +1692,7 @@ func (x *DenyDeviceAuthorizationRequest) String() string {
 func (*DenyDeviceAuthorizationRequest) ProtoMessage() {}
 
 func (x *DenyDeviceAuthorizationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[24]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1417,7 +1705,7 @@ func (x *DenyDeviceAuthorizationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DenyDeviceAuthorizationRequest.ProtoReflect.Descriptor instead.
 func (*DenyDeviceAuthorizationRequest) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{24}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *DenyDeviceAuthorizationRequest) GetUserCode() string {
@@ -1435,7 +1723,7 @@ type DenyDeviceAuthorizationResponse struct {
 
 func (x *DenyDeviceAuthorizationResponse) Reset() {
 	*x = DenyDeviceAuthorizationResponse{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[25]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1447,7 +1735,7 @@ func (x *DenyDeviceAuthorizationResponse) String() string {
 func (*DenyDeviceAuthorizationResponse) ProtoMessage() {}
 
 func (x *DenyDeviceAuthorizationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[25]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1460,7 +1748,7 @@ func (x *DenyDeviceAuthorizationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DenyDeviceAuthorizationResponse.ProtoReflect.Descriptor instead.
 func (*DenyDeviceAuthorizationResponse) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{25}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{29}
 }
 
 type PollDeviceTokenRequest struct {
@@ -1472,7 +1760,7 @@ type PollDeviceTokenRequest struct {
 
 func (x *PollDeviceTokenRequest) Reset() {
 	*x = PollDeviceTokenRequest{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[26]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1484,7 +1772,7 @@ func (x *PollDeviceTokenRequest) String() string {
 func (*PollDeviceTokenRequest) ProtoMessage() {}
 
 func (x *PollDeviceTokenRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[26]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1497,7 +1785,7 @@ func (x *PollDeviceTokenRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PollDeviceTokenRequest.ProtoReflect.Descriptor instead.
 func (*PollDeviceTokenRequest) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{26}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *PollDeviceTokenRequest) GetDeviceCode() string {
@@ -1519,7 +1807,7 @@ type PollDeviceTokenResponse struct {
 
 func (x *PollDeviceTokenResponse) Reset() {
 	*x = PollDeviceTokenResponse{}
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[27]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1531,7 +1819,7 @@ func (x *PollDeviceTokenResponse) String() string {
 func (*PollDeviceTokenResponse) ProtoMessage() {}
 
 func (x *PollDeviceTokenResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_iam_v1_auth_proto_msgTypes[27]
+	mi := &file_memoh_iam_v1_auth_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1544,7 +1832,7 @@ func (x *PollDeviceTokenResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PollDeviceTokenResponse.ProtoReflect.Descriptor instead.
 func (*PollDeviceTokenResponse) Descriptor() ([]byte, []int) {
-	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{27}
+	return file_memoh_iam_v1_auth_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *PollDeviceTokenResponse) GetAccessToken() string {
@@ -1596,6 +1884,30 @@ const file_memoh_iam_v1_auth_proto_rawDesc = "" +
 	"\x11user_display_name\x18\x05 \x01(\tR\x0fuserDisplayName\x12*\n" +
 	"\x11team_display_name\x18\x06 \x01(\tR\x0fteamDisplayName\"\x8e\x02\n" +
 	"\x16VerifyEmailOTPResponse\x122\n" +
+	"\aoutcome\x18\x01 \x01(\x0e2\x18.memoh.iam.v1.OtpOutcomeR\aoutcome\x12&\n" +
+	"\x04user\x18\x02 \x01(\v2\x12.memoh.iam.v1.UserR\x04user\x122\n" +
+	"\x05teams\x18\x03 \x03(\v2\x1c.memoh.iam.v1.TeamMembershipR\x05teams\x12$\n" +
+	"\x0eactive_team_id\x18\x04 \x01(\tR\factiveTeamId\x12\x1d\n" +
+	"\n" +
+	"mfa_ticket\x18\x05 \x01(\tR\tmfaTicket\x12\x1f\n" +
+	"\vmfa_methods\x18\x06 \x03(\tR\n" +
+	"mfaMethods\"\xd9\x01\n" +
+	"\x1bRegisterWithPasswordRequest\x12\x14\n" +
+	"\x05email\x18\x01 \x01(\tR\x05email\x12\x1a\n" +
+	"\bpassword\x18\x02 \x01(\tR\bpassword\x12!\n" +
+	"\fdisplay_name\x18\x03 \x01(\tR\vdisplayName\x12!\n" +
+	"\finvite_token\x18\x04 \x01(\tR\vinviteToken\x12\x16\n" +
+	"\x06locale\x18\x05 \x01(\tR\x06locale\x12*\n" +
+	"\x11team_display_name\x18\x06 \x01(\tR\x0fteamDisplayName\"\xd4\x01\n" +
+	"\x1cRegisterWithPasswordResponse\x122\n" +
+	"\aoutcome\x18\x01 \x01(\x0e2\x18.memoh.iam.v1.OtpOutcomeR\aoutcome\x12&\n" +
+	"\x04user\x18\x02 \x01(\v2\x12.memoh.iam.v1.UserR\x04user\x122\n" +
+	"\x05teams\x18\x03 \x03(\v2\x1c.memoh.iam.v1.TeamMembershipR\x05teams\x12$\n" +
+	"\x0eactive_team_id\x18\x04 \x01(\tR\factiveTeamId\"L\n" +
+	"\x18LoginWithPasswordRequest\x12\x14\n" +
+	"\x05email\x18\x01 \x01(\tR\x05email\x12\x1a\n" +
+	"\bpassword\x18\x02 \x01(\tR\bpassword\"\x91\x02\n" +
+	"\x19LoginWithPasswordResponse\x122\n" +
 	"\aoutcome\x18\x01 \x01(\x0e2\x18.memoh.iam.v1.OtpOutcomeR\aoutcome\x12&\n" +
 	"\x04user\x18\x02 \x01(\v2\x12.memoh.iam.v1.UserR\x04user\x122\n" +
 	"\x05teams\x18\x03 \x03(\v2\x1c.memoh.iam.v1.TeamMembershipR\x05teams\x12$\n" +
@@ -1689,10 +2001,12 @@ const file_memoh_iam_v1_auth_proto_rawDesc = "" +
 	"token_type\x18\x02 \x01(\tR\ttokenType\x129\n" +
 	"\n" +
 	"expires_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x123\n" +
-	"\x03pat\x18\x04 \x01(\v2!.memoh.iam.v1.PersonalAccessTokenR\x03pat2\xf2\f\n" +
+	"\x03pat\x18\x04 \x01(\v2!.memoh.iam.v1.PersonalAccessTokenR\x03pat2\xd7\x0e\n" +
 	"\vAuthService\x12]\n" +
 	"\fSendEmailOTP\x12!.memoh.iam.v1.SendEmailOTPRequest\x1a\".memoh.iam.v1.SendEmailOTPResponse\"\x06\x8a\xb5\x18\x02\b\x01\x12c\n" +
-	"\x0eVerifyEmailOTP\x12#.memoh.iam.v1.VerifyEmailOTPRequest\x1a$.memoh.iam.v1.VerifyEmailOTPResponse\"\x06\x8a\xb5\x18\x02\b\x01\x12l\n" +
+	"\x0eVerifyEmailOTP\x12#.memoh.iam.v1.VerifyEmailOTPRequest\x1a$.memoh.iam.v1.VerifyEmailOTPResponse\"\x06\x8a\xb5\x18\x02\b\x01\x12u\n" +
+	"\x14RegisterWithPassword\x12).memoh.iam.v1.RegisterWithPasswordRequest\x1a*.memoh.iam.v1.RegisterWithPasswordResponse\"\x06\x8a\xb5\x18\x02\b\x01\x12l\n" +
+	"\x11LoginWithPassword\x12&.memoh.iam.v1.LoginWithPasswordRequest\x1a'.memoh.iam.v1.LoginWithPasswordResponse\"\x06\x8a\xb5\x18\x02\b\x01\x12l\n" +
 	"\x11BeginPasskeyLogin\x12&.memoh.iam.v1.BeginPasskeyLoginRequest\x1a'.memoh.iam.v1.BeginPasskeyLoginResponse\"\x06\x8a\xb5\x18\x02\b\x01\x12o\n" +
 	"\x12FinishPasskeyLogin\x12'.memoh.iam.v1.FinishPasskeyLoginRequest\x1a(.memoh.iam.v1.FinishPasskeyLoginResponse\"\x06\x8a\xb5\x18\x02\b\x01\x12o\n" +
 	"\x12VerifyMFAChallenge\x12'.memoh.iam.v1.VerifyMFAChallengeRequest\x1a(.memoh.iam.v1.VerifyMFAChallengeResponse\"\x06\x8a\xb5\x18\x02\b\x01\x12\x81\x01\n" +
@@ -1718,92 +2032,106 @@ func file_memoh_iam_v1_auth_proto_rawDescGZIP() []byte {
 	return file_memoh_iam_v1_auth_proto_rawDescData
 }
 
-var file_memoh_iam_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
+var file_memoh_iam_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 32)
 var file_memoh_iam_v1_auth_proto_goTypes = []any{
 	(*SendEmailOTPRequest)(nil),                // 0: memoh.iam.v1.SendEmailOTPRequest
 	(*SendEmailOTPResponse)(nil),               // 1: memoh.iam.v1.SendEmailOTPResponse
 	(*VerifyEmailOTPRequest)(nil),              // 2: memoh.iam.v1.VerifyEmailOTPRequest
 	(*VerifyEmailOTPResponse)(nil),             // 3: memoh.iam.v1.VerifyEmailOTPResponse
-	(*BeginPasskeyLoginRequest)(nil),           // 4: memoh.iam.v1.BeginPasskeyLoginRequest
-	(*BeginPasskeyLoginResponse)(nil),          // 5: memoh.iam.v1.BeginPasskeyLoginResponse
-	(*FinishPasskeyLoginRequest)(nil),          // 6: memoh.iam.v1.FinishPasskeyLoginRequest
-	(*FinishPasskeyLoginResponse)(nil),         // 7: memoh.iam.v1.FinishPasskeyLoginResponse
-	(*VerifyMFAChallengeRequest)(nil),          // 8: memoh.iam.v1.VerifyMFAChallengeRequest
-	(*VerifyMFAChallengeResponse)(nil),         // 9: memoh.iam.v1.VerifyMFAChallengeResponse
-	(*BeginPasskeyMFAChallengeRequest)(nil),    // 10: memoh.iam.v1.BeginPasskeyMFAChallengeRequest
-	(*BeginPasskeyMFAChallengeResponse)(nil),   // 11: memoh.iam.v1.BeginPasskeyMFAChallengeResponse
-	(*FinishPasskeyMFAChallengeRequest)(nil),   // 12: memoh.iam.v1.FinishPasskeyMFAChallengeRequest
-	(*FinishPasskeyMFAChallengeResponse)(nil),  // 13: memoh.iam.v1.FinishPasskeyMFAChallengeResponse
-	(*SubmitWaitlistRequest)(nil),              // 14: memoh.iam.v1.SubmitWaitlistRequest
-	(*SubmitWaitlistResponse)(nil),             // 15: memoh.iam.v1.SubmitWaitlistResponse
-	(*LogoutRequest)(nil),                      // 16: memoh.iam.v1.LogoutRequest
-	(*LogoutResponse)(nil),                     // 17: memoh.iam.v1.LogoutResponse
-	(*StartDeviceAuthorizationRequest)(nil),    // 18: memoh.iam.v1.StartDeviceAuthorizationRequest
-	(*StartDeviceAuthorizationResponse)(nil),   // 19: memoh.iam.v1.StartDeviceAuthorizationResponse
-	(*InspectDeviceAuthorizationRequest)(nil),  // 20: memoh.iam.v1.InspectDeviceAuthorizationRequest
-	(*InspectDeviceAuthorizationResponse)(nil), // 21: memoh.iam.v1.InspectDeviceAuthorizationResponse
-	(*ApproveDeviceAuthorizationRequest)(nil),  // 22: memoh.iam.v1.ApproveDeviceAuthorizationRequest
-	(*ApproveDeviceAuthorizationResponse)(nil), // 23: memoh.iam.v1.ApproveDeviceAuthorizationResponse
-	(*DenyDeviceAuthorizationRequest)(nil),     // 24: memoh.iam.v1.DenyDeviceAuthorizationRequest
-	(*DenyDeviceAuthorizationResponse)(nil),    // 25: memoh.iam.v1.DenyDeviceAuthorizationResponse
-	(*PollDeviceTokenRequest)(nil),             // 26: memoh.iam.v1.PollDeviceTokenRequest
-	(*PollDeviceTokenResponse)(nil),            // 27: memoh.iam.v1.PollDeviceTokenResponse
-	(*timestamppb.Timestamp)(nil),              // 28: google.protobuf.Timestamp
-	(OtpOutcome)(0),                            // 29: memoh.iam.v1.OtpOutcome
-	(*User)(nil),                               // 30: memoh.iam.v1.User
-	(*TeamMembership)(nil),                     // 31: memoh.iam.v1.TeamMembership
-	(*PersonalAccessToken)(nil),                // 32: memoh.iam.v1.PersonalAccessToken
+	(*RegisterWithPasswordRequest)(nil),        // 4: memoh.iam.v1.RegisterWithPasswordRequest
+	(*RegisterWithPasswordResponse)(nil),       // 5: memoh.iam.v1.RegisterWithPasswordResponse
+	(*LoginWithPasswordRequest)(nil),           // 6: memoh.iam.v1.LoginWithPasswordRequest
+	(*LoginWithPasswordResponse)(nil),          // 7: memoh.iam.v1.LoginWithPasswordResponse
+	(*BeginPasskeyLoginRequest)(nil),           // 8: memoh.iam.v1.BeginPasskeyLoginRequest
+	(*BeginPasskeyLoginResponse)(nil),          // 9: memoh.iam.v1.BeginPasskeyLoginResponse
+	(*FinishPasskeyLoginRequest)(nil),          // 10: memoh.iam.v1.FinishPasskeyLoginRequest
+	(*FinishPasskeyLoginResponse)(nil),         // 11: memoh.iam.v1.FinishPasskeyLoginResponse
+	(*VerifyMFAChallengeRequest)(nil),          // 12: memoh.iam.v1.VerifyMFAChallengeRequest
+	(*VerifyMFAChallengeResponse)(nil),         // 13: memoh.iam.v1.VerifyMFAChallengeResponse
+	(*BeginPasskeyMFAChallengeRequest)(nil),    // 14: memoh.iam.v1.BeginPasskeyMFAChallengeRequest
+	(*BeginPasskeyMFAChallengeResponse)(nil),   // 15: memoh.iam.v1.BeginPasskeyMFAChallengeResponse
+	(*FinishPasskeyMFAChallengeRequest)(nil),   // 16: memoh.iam.v1.FinishPasskeyMFAChallengeRequest
+	(*FinishPasskeyMFAChallengeResponse)(nil),  // 17: memoh.iam.v1.FinishPasskeyMFAChallengeResponse
+	(*SubmitWaitlistRequest)(nil),              // 18: memoh.iam.v1.SubmitWaitlistRequest
+	(*SubmitWaitlistResponse)(nil),             // 19: memoh.iam.v1.SubmitWaitlistResponse
+	(*LogoutRequest)(nil),                      // 20: memoh.iam.v1.LogoutRequest
+	(*LogoutResponse)(nil),                     // 21: memoh.iam.v1.LogoutResponse
+	(*StartDeviceAuthorizationRequest)(nil),    // 22: memoh.iam.v1.StartDeviceAuthorizationRequest
+	(*StartDeviceAuthorizationResponse)(nil),   // 23: memoh.iam.v1.StartDeviceAuthorizationResponse
+	(*InspectDeviceAuthorizationRequest)(nil),  // 24: memoh.iam.v1.InspectDeviceAuthorizationRequest
+	(*InspectDeviceAuthorizationResponse)(nil), // 25: memoh.iam.v1.InspectDeviceAuthorizationResponse
+	(*ApproveDeviceAuthorizationRequest)(nil),  // 26: memoh.iam.v1.ApproveDeviceAuthorizationRequest
+	(*ApproveDeviceAuthorizationResponse)(nil), // 27: memoh.iam.v1.ApproveDeviceAuthorizationResponse
+	(*DenyDeviceAuthorizationRequest)(nil),     // 28: memoh.iam.v1.DenyDeviceAuthorizationRequest
+	(*DenyDeviceAuthorizationResponse)(nil),    // 29: memoh.iam.v1.DenyDeviceAuthorizationResponse
+	(*PollDeviceTokenRequest)(nil),             // 30: memoh.iam.v1.PollDeviceTokenRequest
+	(*PollDeviceTokenResponse)(nil),            // 31: memoh.iam.v1.PollDeviceTokenResponse
+	(*timestamppb.Timestamp)(nil),              // 32: google.protobuf.Timestamp
+	(OtpOutcome)(0),                            // 33: memoh.iam.v1.OtpOutcome
+	(*User)(nil),                               // 34: memoh.iam.v1.User
+	(*TeamMembership)(nil),                     // 35: memoh.iam.v1.TeamMembership
+	(*PersonalAccessToken)(nil),                // 36: memoh.iam.v1.PersonalAccessToken
 }
 var file_memoh_iam_v1_auth_proto_depIdxs = []int32{
-	28, // 0: memoh.iam.v1.SendEmailOTPResponse.expires_at:type_name -> google.protobuf.Timestamp
-	29, // 1: memoh.iam.v1.VerifyEmailOTPResponse.outcome:type_name -> memoh.iam.v1.OtpOutcome
-	30, // 2: memoh.iam.v1.VerifyEmailOTPResponse.user:type_name -> memoh.iam.v1.User
-	31, // 3: memoh.iam.v1.VerifyEmailOTPResponse.teams:type_name -> memoh.iam.v1.TeamMembership
-	29, // 4: memoh.iam.v1.FinishPasskeyLoginResponse.outcome:type_name -> memoh.iam.v1.OtpOutcome
-	30, // 5: memoh.iam.v1.FinishPasskeyLoginResponse.user:type_name -> memoh.iam.v1.User
-	31, // 6: memoh.iam.v1.FinishPasskeyLoginResponse.teams:type_name -> memoh.iam.v1.TeamMembership
-	29, // 7: memoh.iam.v1.VerifyMFAChallengeResponse.outcome:type_name -> memoh.iam.v1.OtpOutcome
-	30, // 8: memoh.iam.v1.VerifyMFAChallengeResponse.user:type_name -> memoh.iam.v1.User
-	31, // 9: memoh.iam.v1.VerifyMFAChallengeResponse.teams:type_name -> memoh.iam.v1.TeamMembership
-	29, // 10: memoh.iam.v1.FinishPasskeyMFAChallengeResponse.outcome:type_name -> memoh.iam.v1.OtpOutcome
-	30, // 11: memoh.iam.v1.FinishPasskeyMFAChallengeResponse.user:type_name -> memoh.iam.v1.User
-	31, // 12: memoh.iam.v1.FinishPasskeyMFAChallengeResponse.teams:type_name -> memoh.iam.v1.TeamMembership
-	28, // 13: memoh.iam.v1.InspectDeviceAuthorizationResponse.expires_at:type_name -> google.protobuf.Timestamp
-	28, // 14: memoh.iam.v1.PollDeviceTokenResponse.expires_at:type_name -> google.protobuf.Timestamp
-	32, // 15: memoh.iam.v1.PollDeviceTokenResponse.pat:type_name -> memoh.iam.v1.PersonalAccessToken
-	0,  // 16: memoh.iam.v1.AuthService.SendEmailOTP:input_type -> memoh.iam.v1.SendEmailOTPRequest
-	2,  // 17: memoh.iam.v1.AuthService.VerifyEmailOTP:input_type -> memoh.iam.v1.VerifyEmailOTPRequest
-	4,  // 18: memoh.iam.v1.AuthService.BeginPasskeyLogin:input_type -> memoh.iam.v1.BeginPasskeyLoginRequest
-	6,  // 19: memoh.iam.v1.AuthService.FinishPasskeyLogin:input_type -> memoh.iam.v1.FinishPasskeyLoginRequest
-	8,  // 20: memoh.iam.v1.AuthService.VerifyMFAChallenge:input_type -> memoh.iam.v1.VerifyMFAChallengeRequest
-	10, // 21: memoh.iam.v1.AuthService.BeginPasskeyMFAChallenge:input_type -> memoh.iam.v1.BeginPasskeyMFAChallengeRequest
-	12, // 22: memoh.iam.v1.AuthService.FinishPasskeyMFAChallenge:input_type -> memoh.iam.v1.FinishPasskeyMFAChallengeRequest
-	14, // 23: memoh.iam.v1.AuthService.SubmitWaitlist:input_type -> memoh.iam.v1.SubmitWaitlistRequest
-	16, // 24: memoh.iam.v1.AuthService.Logout:input_type -> memoh.iam.v1.LogoutRequest
-	18, // 25: memoh.iam.v1.AuthService.StartDeviceAuthorization:input_type -> memoh.iam.v1.StartDeviceAuthorizationRequest
-	20, // 26: memoh.iam.v1.AuthService.InspectDeviceAuthorization:input_type -> memoh.iam.v1.InspectDeviceAuthorizationRequest
-	22, // 27: memoh.iam.v1.AuthService.ApproveDeviceAuthorization:input_type -> memoh.iam.v1.ApproveDeviceAuthorizationRequest
-	24, // 28: memoh.iam.v1.AuthService.DenyDeviceAuthorization:input_type -> memoh.iam.v1.DenyDeviceAuthorizationRequest
-	26, // 29: memoh.iam.v1.AuthService.PollDeviceToken:input_type -> memoh.iam.v1.PollDeviceTokenRequest
-	1,  // 30: memoh.iam.v1.AuthService.SendEmailOTP:output_type -> memoh.iam.v1.SendEmailOTPResponse
-	3,  // 31: memoh.iam.v1.AuthService.VerifyEmailOTP:output_type -> memoh.iam.v1.VerifyEmailOTPResponse
-	5,  // 32: memoh.iam.v1.AuthService.BeginPasskeyLogin:output_type -> memoh.iam.v1.BeginPasskeyLoginResponse
-	7,  // 33: memoh.iam.v1.AuthService.FinishPasskeyLogin:output_type -> memoh.iam.v1.FinishPasskeyLoginResponse
-	9,  // 34: memoh.iam.v1.AuthService.VerifyMFAChallenge:output_type -> memoh.iam.v1.VerifyMFAChallengeResponse
-	11, // 35: memoh.iam.v1.AuthService.BeginPasskeyMFAChallenge:output_type -> memoh.iam.v1.BeginPasskeyMFAChallengeResponse
-	13, // 36: memoh.iam.v1.AuthService.FinishPasskeyMFAChallenge:output_type -> memoh.iam.v1.FinishPasskeyMFAChallengeResponse
-	15, // 37: memoh.iam.v1.AuthService.SubmitWaitlist:output_type -> memoh.iam.v1.SubmitWaitlistResponse
-	17, // 38: memoh.iam.v1.AuthService.Logout:output_type -> memoh.iam.v1.LogoutResponse
-	19, // 39: memoh.iam.v1.AuthService.StartDeviceAuthorization:output_type -> memoh.iam.v1.StartDeviceAuthorizationResponse
-	21, // 40: memoh.iam.v1.AuthService.InspectDeviceAuthorization:output_type -> memoh.iam.v1.InspectDeviceAuthorizationResponse
-	23, // 41: memoh.iam.v1.AuthService.ApproveDeviceAuthorization:output_type -> memoh.iam.v1.ApproveDeviceAuthorizationResponse
-	25, // 42: memoh.iam.v1.AuthService.DenyDeviceAuthorization:output_type -> memoh.iam.v1.DenyDeviceAuthorizationResponse
-	27, // 43: memoh.iam.v1.AuthService.PollDeviceToken:output_type -> memoh.iam.v1.PollDeviceTokenResponse
-	30, // [30:44] is the sub-list for method output_type
-	16, // [16:30] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	32, // 0: memoh.iam.v1.SendEmailOTPResponse.expires_at:type_name -> google.protobuf.Timestamp
+	33, // 1: memoh.iam.v1.VerifyEmailOTPResponse.outcome:type_name -> memoh.iam.v1.OtpOutcome
+	34, // 2: memoh.iam.v1.VerifyEmailOTPResponse.user:type_name -> memoh.iam.v1.User
+	35, // 3: memoh.iam.v1.VerifyEmailOTPResponse.teams:type_name -> memoh.iam.v1.TeamMembership
+	33, // 4: memoh.iam.v1.RegisterWithPasswordResponse.outcome:type_name -> memoh.iam.v1.OtpOutcome
+	34, // 5: memoh.iam.v1.RegisterWithPasswordResponse.user:type_name -> memoh.iam.v1.User
+	35, // 6: memoh.iam.v1.RegisterWithPasswordResponse.teams:type_name -> memoh.iam.v1.TeamMembership
+	33, // 7: memoh.iam.v1.LoginWithPasswordResponse.outcome:type_name -> memoh.iam.v1.OtpOutcome
+	34, // 8: memoh.iam.v1.LoginWithPasswordResponse.user:type_name -> memoh.iam.v1.User
+	35, // 9: memoh.iam.v1.LoginWithPasswordResponse.teams:type_name -> memoh.iam.v1.TeamMembership
+	33, // 10: memoh.iam.v1.FinishPasskeyLoginResponse.outcome:type_name -> memoh.iam.v1.OtpOutcome
+	34, // 11: memoh.iam.v1.FinishPasskeyLoginResponse.user:type_name -> memoh.iam.v1.User
+	35, // 12: memoh.iam.v1.FinishPasskeyLoginResponse.teams:type_name -> memoh.iam.v1.TeamMembership
+	33, // 13: memoh.iam.v1.VerifyMFAChallengeResponse.outcome:type_name -> memoh.iam.v1.OtpOutcome
+	34, // 14: memoh.iam.v1.VerifyMFAChallengeResponse.user:type_name -> memoh.iam.v1.User
+	35, // 15: memoh.iam.v1.VerifyMFAChallengeResponse.teams:type_name -> memoh.iam.v1.TeamMembership
+	33, // 16: memoh.iam.v1.FinishPasskeyMFAChallengeResponse.outcome:type_name -> memoh.iam.v1.OtpOutcome
+	34, // 17: memoh.iam.v1.FinishPasskeyMFAChallengeResponse.user:type_name -> memoh.iam.v1.User
+	35, // 18: memoh.iam.v1.FinishPasskeyMFAChallengeResponse.teams:type_name -> memoh.iam.v1.TeamMembership
+	32, // 19: memoh.iam.v1.InspectDeviceAuthorizationResponse.expires_at:type_name -> google.protobuf.Timestamp
+	32, // 20: memoh.iam.v1.PollDeviceTokenResponse.expires_at:type_name -> google.protobuf.Timestamp
+	36, // 21: memoh.iam.v1.PollDeviceTokenResponse.pat:type_name -> memoh.iam.v1.PersonalAccessToken
+	0,  // 22: memoh.iam.v1.AuthService.SendEmailOTP:input_type -> memoh.iam.v1.SendEmailOTPRequest
+	2,  // 23: memoh.iam.v1.AuthService.VerifyEmailOTP:input_type -> memoh.iam.v1.VerifyEmailOTPRequest
+	4,  // 24: memoh.iam.v1.AuthService.RegisterWithPassword:input_type -> memoh.iam.v1.RegisterWithPasswordRequest
+	6,  // 25: memoh.iam.v1.AuthService.LoginWithPassword:input_type -> memoh.iam.v1.LoginWithPasswordRequest
+	8,  // 26: memoh.iam.v1.AuthService.BeginPasskeyLogin:input_type -> memoh.iam.v1.BeginPasskeyLoginRequest
+	10, // 27: memoh.iam.v1.AuthService.FinishPasskeyLogin:input_type -> memoh.iam.v1.FinishPasskeyLoginRequest
+	12, // 28: memoh.iam.v1.AuthService.VerifyMFAChallenge:input_type -> memoh.iam.v1.VerifyMFAChallengeRequest
+	14, // 29: memoh.iam.v1.AuthService.BeginPasskeyMFAChallenge:input_type -> memoh.iam.v1.BeginPasskeyMFAChallengeRequest
+	16, // 30: memoh.iam.v1.AuthService.FinishPasskeyMFAChallenge:input_type -> memoh.iam.v1.FinishPasskeyMFAChallengeRequest
+	18, // 31: memoh.iam.v1.AuthService.SubmitWaitlist:input_type -> memoh.iam.v1.SubmitWaitlistRequest
+	20, // 32: memoh.iam.v1.AuthService.Logout:input_type -> memoh.iam.v1.LogoutRequest
+	22, // 33: memoh.iam.v1.AuthService.StartDeviceAuthorization:input_type -> memoh.iam.v1.StartDeviceAuthorizationRequest
+	24, // 34: memoh.iam.v1.AuthService.InspectDeviceAuthorization:input_type -> memoh.iam.v1.InspectDeviceAuthorizationRequest
+	26, // 35: memoh.iam.v1.AuthService.ApproveDeviceAuthorization:input_type -> memoh.iam.v1.ApproveDeviceAuthorizationRequest
+	28, // 36: memoh.iam.v1.AuthService.DenyDeviceAuthorization:input_type -> memoh.iam.v1.DenyDeviceAuthorizationRequest
+	30, // 37: memoh.iam.v1.AuthService.PollDeviceToken:input_type -> memoh.iam.v1.PollDeviceTokenRequest
+	1,  // 38: memoh.iam.v1.AuthService.SendEmailOTP:output_type -> memoh.iam.v1.SendEmailOTPResponse
+	3,  // 39: memoh.iam.v1.AuthService.VerifyEmailOTP:output_type -> memoh.iam.v1.VerifyEmailOTPResponse
+	5,  // 40: memoh.iam.v1.AuthService.RegisterWithPassword:output_type -> memoh.iam.v1.RegisterWithPasswordResponse
+	7,  // 41: memoh.iam.v1.AuthService.LoginWithPassword:output_type -> memoh.iam.v1.LoginWithPasswordResponse
+	9,  // 42: memoh.iam.v1.AuthService.BeginPasskeyLogin:output_type -> memoh.iam.v1.BeginPasskeyLoginResponse
+	11, // 43: memoh.iam.v1.AuthService.FinishPasskeyLogin:output_type -> memoh.iam.v1.FinishPasskeyLoginResponse
+	13, // 44: memoh.iam.v1.AuthService.VerifyMFAChallenge:output_type -> memoh.iam.v1.VerifyMFAChallengeResponse
+	15, // 45: memoh.iam.v1.AuthService.BeginPasskeyMFAChallenge:output_type -> memoh.iam.v1.BeginPasskeyMFAChallengeResponse
+	17, // 46: memoh.iam.v1.AuthService.FinishPasskeyMFAChallenge:output_type -> memoh.iam.v1.FinishPasskeyMFAChallengeResponse
+	19, // 47: memoh.iam.v1.AuthService.SubmitWaitlist:output_type -> memoh.iam.v1.SubmitWaitlistResponse
+	21, // 48: memoh.iam.v1.AuthService.Logout:output_type -> memoh.iam.v1.LogoutResponse
+	23, // 49: memoh.iam.v1.AuthService.StartDeviceAuthorization:output_type -> memoh.iam.v1.StartDeviceAuthorizationResponse
+	25, // 50: memoh.iam.v1.AuthService.InspectDeviceAuthorization:output_type -> memoh.iam.v1.InspectDeviceAuthorizationResponse
+	27, // 51: memoh.iam.v1.AuthService.ApproveDeviceAuthorization:output_type -> memoh.iam.v1.ApproveDeviceAuthorizationResponse
+	29, // 52: memoh.iam.v1.AuthService.DenyDeviceAuthorization:output_type -> memoh.iam.v1.DenyDeviceAuthorizationResponse
+	31, // 53: memoh.iam.v1.AuthService.PollDeviceToken:output_type -> memoh.iam.v1.PollDeviceTokenResponse
+	38, // [38:54] is the sub-list for method output_type
+	22, // [22:38] is the sub-list for method input_type
+	22, // [22:22] is the sub-list for extension type_name
+	22, // [22:22] is the sub-list for extension extendee
+	0,  // [0:22] is the sub-list for field type_name
 }
 
 func init() { file_memoh_iam_v1_auth_proto_init() }
@@ -1818,7 +2146,7 @@ func file_memoh_iam_v1_auth_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_memoh_iam_v1_auth_proto_rawDesc), len(file_memoh_iam_v1_auth_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   28,
+			NumMessages:   32,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

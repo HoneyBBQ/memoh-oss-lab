@@ -17,13 +17,13 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
-	notif "github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/jobs"
+	"github.com/felinics/memoh/v2/kernel/jobs/jobstest"
 	kredis "github.com/felinics/memoh/v2/kernel/redis"
 	"github.com/felinics/memoh/v2/kernel/redis/redistest"
 )
@@ -33,10 +33,6 @@ type countingRateLimiter struct {
 	counts  map[string]int64
 	limits  map[string]int64
 	windows map[string]time.Duration
-}
-
-type fakeCriticalDispatcher struct {
-	enqueued []notif.CriticalMessage
 }
 
 type supportRoleContributor struct{}
@@ -58,16 +54,6 @@ func (c *countingRateLimiter) Allow(ctx context.Context, key string, limit int64
 		return kredis.RateLimitResult{Allowed: false, Remaining: 0, RetryAfter: window}, nil
 	}
 	return kredis.RateLimitResult{Allowed: true, Remaining: limit - c.counts[key]}, nil
-}
-
-func (f *fakeCriticalDispatcher) EnqueueCritical(_ context.Context, msg notif.CriticalMessage) error {
-	f.enqueued = append(f.enqueued, msg)
-	return nil
-}
-
-func (f *fakeCriticalDispatcher) PrepareCritical(_ context.Context, msg notif.CriticalMessage) (jobs.BatchItem, error) {
-	f.enqueued = append(f.enqueued, msg)
-	return jobs.BatchItem{}, nil
 }
 
 func (supportRoleContributor) ExtraTeamPermissions(public.Role) []authctx.Permission { return nil }
@@ -169,7 +155,8 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 	bgBackupDigest := sha256.Sum256([]byte("backup-secret-token-654321"))
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
-	critMailer := &fakeCriticalDispatcher{}
+	fakeMailer := &iamtest.FakeOutboundMailer{}
+	jobEnq := jobstest.NewFakeEnqueuer(jobs.NewRegistry())
 
 	svc := federation.New(federation.Deps{
 		AdminWriter:      adminWriter,
@@ -180,7 +167,7 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 		FactorSvc:        factorSvc,
 		Sessions:         sessions,
 		Security:         security,
-		Mailer:           shared.NewCriticalMailer(critMailer, nil),
+		Mailer:           shared.NewOutboundMailer(fakeMailer, jobEnq, logger),
 		Rates:            rates,
 		Policy:           policy,
 		Logger:           logger,
@@ -294,11 +281,15 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 	if !strings.Contains(logBuf.String(), `"msg":"staff_break_glass_login"`) || !strings.Contains(logBuf.String(), `"level":"WARN"`) {
 		t.Fatalf("expected WARN staff_break_glass_login log, got %s", logBuf.String())
 	}
-	if len(critMailer.enqueued) != 2 || critMailer.enqueued[0].ToEmail != "breakglass@example.com" || critMailer.enqueued[1].ToEmail != "breakglass-backup@example.com" {
-		t.Fatalf("expected security.break_glass.v1 fan-out to all 2 break-glass emails, got %+v", critMailer.enqueued)
+	alerts := fakeMailer.BreakGlassAlerts()
+	if len(alerts) != 2 || alerts[0].ToEmail != "breakglass@example.com" || alerts[1].ToEmail != "breakglass-backup@example.com" {
+		t.Fatalf("expected break-glass alert fan-out to all 2 break-glass emails, got %+v", alerts)
 	}
-	if payload, ok := critMailer.enqueued[0].Payload.(notif.BreakGlassAlertPayload); !ok || payload.Reason != "incident-999" || payload.OperatorID != public.FormatStaffID(bgLogin.Staff.ID) {
-		t.Fatalf("unexpected BreakGlassAlertPayload: %#v", critMailer.enqueued[0].Payload)
+	if alerts[0].Reason != "incident-999" || alerts[0].OperatorID != public.FormatStaffID(bgLogin.Staff.ID) {
+		t.Fatalf("unexpected BreakGlassAlertMail: %#v", alerts[0])
+	}
+	if jobEnq.InsertTxCalls != 1 || len(jobEnq.Enqueued()) != 2 {
+		t.Fatalf("expected atomic InsertManyTx for 2 break-glass alert jobs, got insertTxCalls=%d enqueued=%d", jobEnq.InsertTxCalls, len(jobEnq.Enqueued()))
 	}
 	// 4th attempt within 15m window must be rate-limited (3/15m dedicated bucket).
 	_, rlErr := svc.BreakGlassLogin(t.Context(), public.BreakGlassInput{
@@ -371,4 +362,38 @@ func TestPolymorphicOAuthDeferredMFALinkStaffRolePriorityBreakGlassWarnAndDevice
 	}
 	_, err = svc.PollDeviceToken(t.Context(), "mc_dev_abc", "198.51.100.7")
 	_ = apperrtest.RequireKind(t, err, apperr.KindRateLimited)
+
+	// 5. BreakGlassLogin succeeds with WARN log even when Mailer == nil (pure OSS emergency access).
+	var noMailBuf bytes.Buffer
+	noMailLogger := slog.New(slog.NewJSONHandler(&noMailBuf, nil))
+	noMailRates := shared.NewRateGuard(redistest.NewFakeRateLimiter(true), nil, shared.RateLimitSettings{PublicPerIP: 10})
+	noMailSvc := federation.New(federation.Deps{
+		AdminWriter: adminWriter,
+		Staff:       st.Staff,
+		Sessions:    sessions,
+		Security:    security,
+		Rates:       noMailRates,
+		Policy:      policy,
+		Logger:      noMailLogger,
+		Clock:       clock,
+		Settings: shared.FederationSettings{
+			StaffSessionTTL:   8 * time.Hour,
+			BreakGlassEnabled: true,
+			BreakGlassAccounts: []ports.BreakGlassAccount{
+				{Email: "breakglass@example.com", DisplayName: "Break Glass", TokenDigest: bgDigest},
+			},
+		},
+	})
+	bgNoMail, bgNoMailErr := noMailSvc.BreakGlassLogin(t.Context(), public.BreakGlassInput{
+		Email:          "breakglass@example.com",
+		EmergencyToken: bgSecret,
+		Reason:         "emergency-no-mailer-drill",
+		ClientIP:       "198.51.100.99",
+	})
+	if bgNoMailErr != nil || bgNoMail.Staff.Role != public.StaffSuperadmin {
+		t.Fatalf("BreakGlassLogin without Mailer failed: login=%+v err=%v", bgNoMail, bgNoMailErr)
+	}
+	if !strings.Contains(noMailBuf.String(), `"msg":"staff_break_glass_alert_mailer_unconfigured"`) {
+		t.Fatalf("expected WARN staff_break_glass_alert_mailer_unconfigured log, got %s", noMailBuf.String())
+	}
 }

@@ -18,6 +18,7 @@ var (
 	_ ports.SecurityEventRepository = (*SecurityEventRepo)(nil)
 	_ ports.PasskeyRepository       = (*PasskeyRepo)(nil)
 	_ ports.MFARepository           = (*MFARepo)(nil)
+	_ ports.PasswordRepository      = (*PasswordRepo)(nil)
 )
 
 // UserRepo is a thread-safe in-memory UserCoreRepository.
@@ -46,8 +47,16 @@ type PasskeyRepo struct {
 type MFARepo struct {
 	mu            sync.Mutex
 	passkeys      *PasskeyRepo
+	passwords     *PasswordRepo
 	totp          map[public.UserID]ports.TOTPFactor
 	recoveryCodes map[public.UserID][]ports.RecoveryCode
+}
+
+// PasswordRepo is a thread-safe in-memory PasswordRepository.
+type PasswordRepo struct {
+	mu          sync.Mutex
+	passwords   map[public.UserID]ports.UserPassword
+	lookupCalls int
 }
 
 // NewUserRepo constructs an initialized UserRepo.
@@ -72,6 +81,18 @@ func NewMFARepo(passkeys *PasskeyRepo) *MFARepo {
 		totp:          make(map[public.UserID]ports.TOTPFactor),
 		recoveryCodes: make(map[public.UserID][]ports.RecoveryCode),
 	}
+}
+
+// SetPasswordRepo attaches an optional PasswordRepo so GetMFAStatus reports HasPassword.
+func (r *MFARepo) SetPasswordRepo(passwords *PasswordRepo) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.passwords = passwords
+}
+
+// NewPasswordRepo constructs an initialized PasswordRepo.
+func NewPasswordRepo() *PasswordRepo {
+	return &PasswordRepo{passwords: make(map[public.UserID]ports.UserPassword)}
 }
 
 func (r *UserRepo) Seed(users ...public.User) {
@@ -344,16 +365,22 @@ func (r *MFARepo) GetMFAStatus(_ context.Context, _ db.GlobalTx, userID public.U
 	totpFac := r.totp[userID]
 	codeCount := int32Len(len(r.recoveryCodes[userID]))
 	passkeyRepo := r.passkeys
+	passwordRepo := r.passwords
 	r.mu.Unlock()
 
 	var passkeyCount int32
 	if passkeyRepo != nil {
 		passkeyCount = passkeyRepo.countForUser(userID)
 	}
+	var hasPassword bool
+	if passwordRepo != nil {
+		hasPassword = passwordRepo.hasForUser(userID)
+	}
 	return public.MFAStatus{
 		TOTPEnabled:            totpFac.VerifiedAt != nil,
 		PasskeyCount:           passkeyCount,
 		RecoveryCodesRemaining: codeCount,
+		HasPassword:            hasPassword,
 	}, nil
 }
 
@@ -421,4 +448,60 @@ func (r *MFARepo) UseRecoveryCode(_ context.Context, _ db.GlobalTx, id uuid.UUID
 		}
 	}
 	return nil
+}
+
+func (r *PasswordRepo) Seed(p ports.UserPassword) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.passwords[p.UserID] = p
+}
+
+func (r *PasswordRepo) Get(userID public.UserID) (ports.UserPassword, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.passwords[userID]
+	return p, ok
+}
+
+func (r *PasswordRepo) LookupCalls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lookupCalls
+}
+
+func (r *PasswordRepo) GetUserPasswordHash(_ context.Context, _ db.GlobalTx, userID public.UserID) (ports.UserPassword, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lookupCalls++
+	p, ok := r.passwords[userID]
+	return p, ok, nil
+}
+
+func (r *PasswordRepo) HasUserPassword(_ context.Context, _ db.GlobalTx, userID public.UserID) (bool, error) {
+	return r.hasForUser(userID), nil
+}
+
+func (r *PasswordRepo) UpsertUserPassword(_ context.Context, _ db.WriteTx, userID public.UserID, passwordHash string, updatedAt time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.passwords[userID] = ports.UserPassword{
+		UserID:       userID,
+		PasswordHash: passwordHash,
+		UpdatedAt:    updatedAt,
+	}
+	return nil
+}
+
+func (r *PasswordRepo) DeleteUserPassword(_ context.Context, _ db.WriteTx, userID public.UserID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.passwords, userID)
+	return nil
+}
+
+func (r *PasswordRepo) hasForUser(userID public.UserID) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.passwords[userID]
+	return ok
 }

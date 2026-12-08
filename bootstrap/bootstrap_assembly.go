@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -15,7 +16,6 @@ import (
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
 	"github.com/felinics/memoh/v2/domains/notifications"
-	notifpub "github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/domains/site"
 	sitepub "github.com/felinics/memoh/v2/domains/site/public"
 	"github.com/felinics/memoh/v2/kernel/app"
@@ -59,17 +59,87 @@ type coreAssembly struct {
 	workers       *jobs.Registry
 }
 
-func newAssemblyRouters(readyChecks []httpkit.ReadinessCheck) (*httpkit.Router, *httpkit.Router, *httpkit.Router) {
+type assemblyPlanes struct {
+	publicRouter   *httpkit.Router
+	adminRouter    *httpkit.Router
+	internalRouter *httpkit.Router
+	publicReg      *rpckit.ServiceRegistrar
+	adminReg       *rpckit.ServiceRegistrar
+	internalReg    *rpckit.ServiceRegistrar
+}
+
+func newAssemblyPlanes(cfg APIConfig, deps InfraDeps) (assemblyPlanes, error) {
+	pubRouter, adminRouter, intRouter := newAssemblyRouters(
+		cfg.AdminHTTP.Enabled,
+		cfg.InternalRPC.Enabled,
+		deps.ReadyChecks,
+	)
+	pubReg, adminReg, intReg, err := newAssemblyRegistrars(
+		cfg.AdminHTTP.Enabled,
+		cfg.InternalRPC.Enabled,
+		cfg.InternalRPC.SharedSecret,
+		deps.MeterProvider,
+		deps.TracerProvider,
+	)
+	if err != nil {
+		return assemblyPlanes{}, err
+	}
+	return assemblyPlanes{
+		publicRouter:   pubRouter,
+		adminRouter:    adminRouter,
+		internalRouter: intRouter,
+		publicReg:      pubReg,
+		adminReg:       adminReg,
+		internalReg:    intReg,
+	}, nil
+}
+
+func buildAssembly(core coreAssembly, planes assemblyPlanes, siteMod *site.Module, deps InfraDeps) *Assembly {
+	return &Assembly{
+		Container:         core.container,
+		PublicRouter:      planes.publicRouter,
+		AdminRouter:       planes.adminRouter,
+		InternalRouter:    planes.internalRouter,
+		PublicRegistrar:   planes.publicReg,
+		AdminRegistrar:    planes.adminReg,
+		InternalRegistrar: planes.internalReg,
+		Workers:           core.workers,
+		EventSubscribers:  core.subscribers,
+		Publisher:         core.publisher,
+		FlagRegistry:      core.flagRegistry,
+		FlagStore:         core.flagStore,
+		LocaleMatcher:     core.localeMatcher,
+		Site:              siteMod,
+		IAM:               core.iam,
+		Notifications:     core.notifications,
+		meterProvider:     deps.MeterProvider,
+		tracerProvider:    deps.TracerProvider,
+	}
+}
+
+func newAssemblyRouters(
+	adminEnabled bool,
+	internalEnabled bool,
+	readyChecks []httpkit.ReadinessCheck,
+) (*httpkit.Router, *httpkit.Router, *httpkit.Router) {
 	publicRouter := httpkit.NewRouter()
-	adminRouter := httpkit.NewRouter()
-	internalRouter := httpkit.NewRouter()
 	publicRouter.RegisterProbes(readyChecks...)
-	adminRouter.RegisterProbes(readyChecks...)
-	internalRouter.RegisterProbes(readyChecks...)
+
+	var adminRouter, internalRouter *httpkit.Router
+	if adminEnabled {
+		adminRouter = httpkit.NewRouter()
+		adminRouter.RegisterProbes(readyChecks...)
+	}
+	if internalEnabled {
+		internalRouter = httpkit.NewRouter()
+		internalRouter.RegisterProbes(readyChecks...)
+	}
 	return publicRouter, adminRouter, internalRouter
 }
 
 func newAssemblyRegistrars(
+	adminEnabled bool,
+	internalEnabled bool,
 	internalSecret config.Secret,
 	mp metric.MeterProvider,
 	tp trace.TracerProvider,
@@ -78,24 +148,38 @@ func newAssemblyRegistrars(
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("bootstrap: create public OTel interceptor: %w", err)
 	}
-	adminOTel, err := rpckit.NewMetricsOnlyOTelInterceptor(metricsOTelOptions(mp)...)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("bootstrap: create admin OTel interceptor: %w", err)
-	}
-	internalOTel, err := rpckit.NewOTelInterceptor(true, internalOTelOptions(mp, tp)...)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("bootstrap: create internal OTel interceptor: %w", err)
-	}
-
 	publicReg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER, pubOTel, requireValidExplicitBearer())
 	publicReg.Use(rpckit.NewAuthInterceptor(publicReg))
 
-	adminReg := rpckit.NewRegistrar(commonv1.Plane_PLANE_STAFF, adminOTel, requireValidExplicitBearer())
-	adminReg.Use(rpckit.NewAuthInterceptor(adminReg))
-
-	internalReg := rpckit.NewRegistrar(commonv1.Plane_PLANE_INTERNAL, internalOTel, rpckit.NewInternalServerInterceptor(internalSecret))
-	internalReg.Use(rpckit.NewAuthInterceptor(internalReg))
+	var adminReg, internalReg *rpckit.ServiceRegistrar
+	if adminEnabled {
+		adminOTel, adminErr := rpckit.NewMetricsOnlyOTelInterceptor(metricsOTelOptions(mp)...)
+		if adminErr != nil {
+			return nil, nil, nil, fmt.Errorf("bootstrap: create admin OTel interceptor: %w", adminErr)
+		}
+		adminReg = rpckit.NewRegistrar(commonv1.Plane_PLANE_STAFF, adminOTel, requireValidExplicitBearer())
+		adminReg.Use(rpckit.NewAuthInterceptor(adminReg))
+	}
+	if internalEnabled {
+		internalOTel, intErr := rpckit.NewOTelInterceptor(true, internalOTelOptions(mp, tp)...)
+		if intErr != nil {
+			return nil, nil, nil, fmt.Errorf("bootstrap: create internal OTel interceptor: %w", intErr)
+		}
+		internalReg = rpckit.NewRegistrar(commonv1.Plane_PLANE_INTERNAL, internalOTel, rpckit.NewInternalServerInterceptor(internalSecret))
+		internalReg.Use(rpckit.NewAuthInterceptor(internalReg))
+	}
 	return publicReg, adminReg, internalReg, nil
+}
+
+func mountAssemblyPlanes(cfg APIConfig, container *app.Container, ext Extension, planes assemblyPlanes) {
+	container.MountPublic(planes.publicReg, planes.publicRouter)
+	if cfg.AdminHTTP.Enabled {
+		container.MountAdmin(planes.adminReg, planes.adminRouter)
+	}
+	if cfg.InternalRPC.Enabled {
+		container.MountInternal(planes.internalReg, planes.internalRouter)
+	}
+	mountExtraRoutes(ext, planes.publicReg, planes.publicRouter, planes.adminReg, planes.adminRouter, planes.internalReg, planes.internalRouter)
 }
 
 func metricsOTelOptions(mp metric.MeterProvider) []otelconnect.Option {
@@ -122,27 +206,16 @@ func assembleCore(cfgs coreConfigs, deps InfraDeps, ext Extension, disableStateM
 	flagReg, flagStore, flagEval := initCoreFlags(deps)
 	localeMatcher := BuildLocaleMatcher(cfgs.i18n)
 	liveIAM := &liveIAMPort{}
-	liveAuditor := &liveStaffAuditor{}
 
 	notifMod := notifications.New(cfgs.notifications, notifications.Dependencies{
-		Pool:                deps.Pool,
-		AdminReader:         infra.adminReader,
-		AdminWriter:         infra.adminWriter,
-		SystemReader:        infra.systemReader,
-		Events:              publisher,
-		Jobs:                deps.Enqueuer,
-		StaffAuditor:        liveAuditor,
-		Limiter:             infra.limiter,
-		LocaleMatcher:       localeMatcher,
-		MeterProvider:       deps.MeterProvider,
-		DisableStateMetrics: disableStateMetrics,
-		TracerProvider:      deps.TracerProvider,
-		Logger:              deps.Logger,
-		Now:                 deps.Now,
-		Users:               liveIAM,
-		Teams:               liveIAM,
-		Waitlist:            liveIAM,
-		Extension:           ext.Notifications,
+		Pool:          deps.Pool,
+		LocaleMatcher: localeMatcher,
+		MeterProvider: deps.MeterProvider,
+		Logger:        deps.Logger,
+		Now:           deps.Now,
+		Users:         liveIAM,
+		Teams:         liveIAM,
+		Extension:     ext.Notifications,
 	})
 
 	resolvedExt := resolveCoreExtension(ext, CoreRuntime{
@@ -155,9 +228,7 @@ func assembleCore(cfgs coreConfigs, deps InfraDeps, ext Extension, disableStateM
 	})
 
 	staffAuditor := resolveStaffAuditor(resolvedExt)
-	liveAuditor.auditor = staffAuditor
-
-	iamMod := buildIAMModule(cfgs.iam, deps, infra, publisher, flagEval, notifMod, staffAuditor, localeMatcher, resolvedExt, disableStateMetrics)
+	iamMod := buildIAMModule(cfgs.iam, deps, infra, publisher, flagEval, staffAuditor, localeMatcher, resolvedExt, disableStateMetrics)
 	liveIAM.mod = iamMod
 
 	container := app.NewContainer(app.WithLogger(deps.Logger))
@@ -190,10 +261,18 @@ func resolveCoreInfra(deps InfraDeps) coreInfra {
 	} else if deps.WorkerPool != nil {
 		out.systemReader = deps.WorkerPool
 	}
-	if deps.Limiter != nil {
+	switch {
+	case deps.Limiter != nil:
 		out.limiter = deps.Limiter
-	} else if deps.Redis != nil && deps.Redis.Raw() != nil {
-		out.limiter = redis.NewRateLimiter(deps.Redis)
+	case deps.Redis != nil && deps.Redis.Raw() != nil:
+		out.limiter = redis.NewRateLimiterWithMeterProvider(deps.Redis, deps.MeterProvider)
+	default:
+		out.limiter = redis.NewMemoryRateLimiterWithMeterProvider(deps.MeterProvider)
+		if deps.Logger != nil {
+			deps.Logger.Info("bootstrap_rate_limiter_fallback",
+				slog.String("redis_mode", "in_memory_fallback"),
+			)
+		}
 	}
 	return out
 }
@@ -239,14 +318,12 @@ func buildIAMModule(
 	infra coreInfra,
 	publisher events.Publisher,
 	flagEval flags.Evaluator,
-	notifMod *notifications.Module,
 	staffAuditor authctx.AdminAuditor,
 	localeMatcher *i18n.Matcher,
 	ext Extension,
 	disableStateMetrics bool,
 ) *iam.Module {
 	roleContainer := app.NewContainer()
-	roleContainer.Add(notifMod)
 	roleContainer.Add(ext.Modules...)
 
 	contributors := make([]iamspi.PermissionContributor, 0, len(ext.IAM.PermissionContributors)+1)
@@ -275,8 +352,6 @@ func buildIAMModule(
 		Logger:              deps.Logger,
 		Now:                 deps.Now,
 		Extension:           iamExt,
-		Critical:            notifMod.CriticalDispatcher(),
-		Default:             notifMod.DefaultDispatcher(),
 	})
 }
 
@@ -378,11 +453,22 @@ func buildSiteModule(
 	flagEval flags.Evaluator,
 	container *app.Container,
 	ext Extension,
+	hasDB bool,
 	mp metric.MeterProvider,
 ) *site.Module {
 	siteCfg := BuildSiteConfig(cfg)
+	var needsInitialSetup func(context.Context) (bool, error)
 	if iamMod != nil {
 		siteCfg.AuthMethods = iamMod.CustomerAuthMethods()
+		if mode := toSiteTenancyMode(iamMod.TenancyMode()); mode.Valid() {
+			siteCfg.TenancyMode = mode
+		}
+		if mode := toSiteAdmissionMode(iamMod.AdmissionMode()); mode.Valid() {
+			siteCfg.AdmissionMode = mode
+		}
+		if hasDB {
+			needsInitialSetup = iamMod.NeedsInitialSetup
+		}
 	}
 	siteCfg.DefaultLocale = localeMatcher.DefaultLocale()
 	siteCfg.SupportedLocales = localeMatcher.SupportedLocales()
@@ -392,18 +478,49 @@ func buildSiteModule(
 	if ext.ConfigureSite != nil {
 		ext.ConfigureSite(&siteCfg)
 	}
-	waitlistEnabled := func(ctx context.Context) bool {
+	resolveAdmission := func(ctx context.Context) sitepub.AdmissionMode {
 		if se, ok := flagEval.(flags.StringEvaluator); ok {
-			mode := se.String(ctx, iampub.FlagRegistrationMode, string(cfg.IAM.AdmissionMode))
-			return strings.EqualFold(strings.TrimSpace(mode), string(iampub.AdmissionWaitlist))
+			raw := strings.ToUpper(strings.TrimSpace(se.String(ctx, iampub.FlagRegistrationMode, string(cfg.IAM.AdmissionMode))))
+			if mode := sitepub.AdmissionMode(raw); mode.Valid() {
+				return mode
+			}
 		}
-		return siteCfg.WaitlistEnabled
+		return siteCfg.AdmissionMode
+	}
+	waitlistEnabled := func(ctx context.Context) bool {
+		return resolveAdmission(ctx) == sitepub.AdmissionModeWaitlist
 	}
 	return site.New(siteCfg, site.Dependencies{
-		Features:        container.SiteFeatures(),
-		WaitlistEnabled: waitlistEnabled,
-		MeterProvider:   mp,
+		Features:          container.SiteFeatures(),
+		WaitlistEnabled:   waitlistEnabled,
+		AdmissionMode:     resolveAdmission,
+		NeedsInitialSetup: needsInitialSetup,
+		MeterProvider:     mp,
 	})
+}
+
+func toSiteTenancyMode(mode iampub.TenancyMode) sitepub.TenancyMode {
+	switch mode {
+	case iampub.TenancyModeSingle:
+		return sitepub.TenancyModeSingle
+	case iampub.TenancyModeMulti:
+		return sitepub.TenancyModeMulti
+	default:
+		return ""
+	}
+}
+
+func toSiteAdmissionMode(mode iampub.AdmissionMode) sitepub.AdmissionMode {
+	switch mode {
+	case iampub.AdmissionOpen:
+		return sitepub.AdmissionModeOpen
+	case iampub.AdmissionInviteOnly:
+		return sitepub.AdmissionModeInviteOnly
+	case iampub.AdmissionWaitlist:
+		return sitepub.AdmissionModeWaitlist
+	default:
+		return ""
+	}
 }
 
 func resolveSiteErrorTracking(cfg APIConfig) *sitepub.ErrorTrackingConfig {
@@ -436,13 +553,13 @@ func mountExtraRoutes(
 	internalReg *rpckit.ServiceRegistrar,
 	internalRouter *httpkit.Router,
 ) {
-	if ext.ExtraPublicMount != nil {
+	if ext.ExtraPublicMount != nil && publicReg != nil && publicRouter != nil {
 		ext.ExtraPublicMount(publicReg, publicRouter)
 	}
-	if ext.ExtraAdminMount != nil {
+	if ext.ExtraAdminMount != nil && adminReg != nil && adminRouter != nil {
 		ext.ExtraAdminMount(adminReg, adminRouter)
 	}
-	if ext.ExtraInternalMount != nil {
+	if ext.ExtraInternalMount != nil && internalReg != nil && internalRouter != nil {
 		ext.ExtraInternalMount(internalReg, internalRouter)
 	}
 }
@@ -461,7 +578,6 @@ func collectKnownStaffPermissions(
 	}
 	add(authctx.StaffReadOnly)
 	add(iampub.PermStaffWrite)
-	add(notifpub.PermStaffWrite)
 	if adminReg != nil {
 		for _, proc := range adminReg.Procedures() {
 			add(proc.Permission)

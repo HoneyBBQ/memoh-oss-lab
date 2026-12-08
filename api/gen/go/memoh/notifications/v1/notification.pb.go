@@ -22,10 +22,10 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// GetUnreadCountRequest queries the unread badge count for the authenticated user.
+// GetUnreadCountRequest queries the unread personal inbox badge count for the authenticated user.
 type GetUnreadCountRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	ScopeTeamId   string                 `protobuf:"bytes,1,opt,name=scope_team_id,json=scopeTeamId,proto3" json:"scope_team_id,omitempty"`
+	ScopeTeamId   *string                `protobuf:"bytes,1,opt,name=scope_team_id,json=scopeTeamId,proto3,oneof" json:"scope_team_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -61,13 +61,13 @@ func (*GetUnreadCountRequest) Descriptor() ([]byte, []int) {
 }
 
 func (x *GetUnreadCountRequest) GetScopeTeamId() string {
-	if x != nil {
-		return x.ScopeTeamId
+	if x != nil && x.ScopeTeamId != nil {
+		return *x.ScopeTeamId
 	}
 	return ""
 }
 
-// GetUnreadCountResponse returns the unread personal inbox count.
+// GetUnreadCountResponse returns the unread personal inbox badge count.
 type GetUnreadCountResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	UnreadCount   int64                  `protobuf:"varint,1,opt,name=unread_count,json=unreadCount,proto3" json:"unread_count,omitempty"`
@@ -115,10 +115,10 @@ func (x *GetUnreadCountResponse) GetUnreadCount() int64 {
 // ListInboxItemsRequest filters personal inbox items for the authenticated user.
 type ListInboxItemsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	IsRead        *bool                  `protobuf:"varint,1,opt,name=is_read,json=isRead,proto3,oneof" json:"is_read,omitempty"`
-	ScopeTeamId   string                 `protobuf:"bytes,2,opt,name=scope_team_id,json=scopeTeamId,proto3" json:"scope_team_id,omitempty"`
+	ReadState     ReadStateFilter        `protobuf:"varint,1,opt,name=read_state,json=readState,proto3,enum=memoh.notifications.v1.ReadStateFilter" json:"read_state,omitempty"`
+	ScopeTeamId   *string                `protobuf:"bytes,2,opt,name=scope_team_id,json=scopeTeamId,proto3,oneof" json:"scope_team_id,omitempty"`
 	Categories    []string               `protobuf:"bytes,3,rep,name=categories,proto3" json:"categories,omitempty"`
-	Severities    []string               `protobuf:"bytes,4,rep,name=severities,proto3" json:"severities,omitempty"`
+	Severities    []Severity             `protobuf:"varint,4,rep,packed,name=severities,proto3,enum=memoh.notifications.v1.Severity" json:"severities,omitempty"`
 	Limit         int32                  `protobuf:"varint,5,opt,name=limit,proto3" json:"limit,omitempty"`
 	PageToken     string                 `protobuf:"bytes,6,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -155,16 +155,16 @@ func (*ListInboxItemsRequest) Descriptor() ([]byte, []int) {
 	return file_memoh_notifications_v1_notification_proto_rawDescGZIP(), []int{2}
 }
 
-func (x *ListInboxItemsRequest) GetIsRead() bool {
-	if x != nil && x.IsRead != nil {
-		return *x.IsRead
+func (x *ListInboxItemsRequest) GetReadState() ReadStateFilter {
+	if x != nil {
+		return x.ReadState
 	}
-	return false
+	return ReadStateFilter_READ_STATE_FILTER_UNSPECIFIED
 }
 
 func (x *ListInboxItemsRequest) GetScopeTeamId() string {
-	if x != nil {
-		return x.ScopeTeamId
+	if x != nil && x.ScopeTeamId != nil {
+		return *x.ScopeTeamId
 	}
 	return ""
 }
@@ -176,7 +176,7 @@ func (x *ListInboxItemsRequest) GetCategories() []string {
 	return nil
 }
 
-func (x *ListInboxItemsRequest) GetSeverities() []string {
+func (x *ListInboxItemsRequest) GetSeverities() []Severity {
 	if x != nil {
 		return x.Severities
 	}
@@ -295,7 +295,7 @@ func (x *MarkInboxItemReadRequest) GetItemId() string {
 	return ""
 }
 
-// MarkInboxItemReadResponse returns the updated inbox item.
+// MarkInboxItemReadResponse returns the updated personal inbox item.
 type MarkInboxItemReadResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Item          *InboxItem             `protobuf:"bytes,1,opt,name=item,proto3" json:"item,omitempty"`
@@ -343,7 +343,7 @@ func (x *MarkInboxItemReadResponse) GetItem() *InboxItem {
 // MarkAllInboxReadRequest marks all unread personal inbox items as read.
 type MarkAllInboxReadRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	ScopeTeamId   string                 `protobuf:"bytes,1,opt,name=scope_team_id,json=scopeTeamId,proto3" json:"scope_team_id,omitempty"`
+	ScopeTeamId   *string                `protobuf:"bytes,1,opt,name=scope_team_id,json=scopeTeamId,proto3,oneof" json:"scope_team_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -379,8 +379,8 @@ func (*MarkAllInboxReadRequest) Descriptor() ([]byte, []int) {
 }
 
 func (x *MarkAllInboxReadRequest) GetScopeTeamId() string {
-	if x != nil {
-		return x.ScopeTeamId
+	if x != nil && x.ScopeTeamId != nil {
+		return *x.ScopeTeamId
 	}
 	return ""
 }
@@ -512,10 +512,10 @@ func (*DeleteInboxItemResponse) Descriptor() ([]byte, []int) {
 	return file_memoh_notifications_v1_notification_proto_rawDescGZIP(), []int{9}
 }
 
-// GetPreferencesRequest queries notification preferences for the authenticated user.
+// GetPreferencesRequest queries effective notification preferences for the authenticated user.
 type GetPreferencesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	ScopeTeamId   string                 `protobuf:"bytes,1,opt,name=scope_team_id,json=scopeTeamId,proto3" json:"scope_team_id,omitempty"`
+	ScopeTeamId   *string                `protobuf:"bytes,1,opt,name=scope_team_id,json=scopeTeamId,proto3,oneof" json:"scope_team_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -551,18 +551,16 @@ func (*GetPreferencesRequest) Descriptor() ([]byte, []int) {
 }
 
 func (x *GetPreferencesRequest) GetScopeTeamId() string {
-	if x != nil {
-		return x.ScopeTeamId
+	if x != nil && x.ScopeTeamId != nil {
+		return *x.ScopeTeamId
 	}
 	return ""
 }
 
-// GetPreferencesResponse returns effective preferences across configurable categories
-// together with catalog metadata for all registered categories.
+// GetPreferencesResponse returns effective preferences and opt-out policies across all registered categories.
 type GetPreferencesResponse struct {
-	state         protoimpl.MessageState    `protogen:"open.v1"`
-	Items         []*NotificationPreference `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
-	Categories    []*PreferenceCategoryMeta `protobuf:"bytes,2,rep,name=categories,proto3" json:"categories,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Preferences   []*CategoryPreference  `protobuf:"bytes,1,rep,name=preferences,proto3" json:"preferences,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -597,28 +595,20 @@ func (*GetPreferencesResponse) Descriptor() ([]byte, []int) {
 	return file_memoh_notifications_v1_notification_proto_rawDescGZIP(), []int{11}
 }
 
-func (x *GetPreferencesResponse) GetItems() []*NotificationPreference {
+func (x *GetPreferencesResponse) GetPreferences() []*CategoryPreference {
 	if x != nil {
-		return x.Items
+		return x.Preferences
 	}
 	return nil
 }
 
-func (x *GetPreferencesResponse) GetCategories() []*PreferenceCategoryMeta {
-	if x != nil {
-		return x.Categories
-	}
-	return nil
-}
-
-// UpdatePreferencesRequest updates or resets notification preferences for the authenticated user.
+// UpdatePreferencesRequest applies atomic per-channel preference patches for the authenticated user.
 type UpdatePreferencesRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	ScopeTeamId    string                 `protobuf:"bytes,1,opt,name=scope_team_id,json=scopeTeamId,proto3" json:"scope_team_id,omitempty"`
-	Patches        []*PreferencePatch     `protobuf:"bytes,2,rep,name=patches,proto3" json:"patches,omitempty"`
-	ResetToDefault bool                   `protobuf:"varint,3,opt,name=reset_to_default,json=resetToDefault,proto3" json:"reset_to_default,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state         protoimpl.MessageState    `protogen:"open.v1"`
+	ScopeTeamId   *string                   `protobuf:"bytes,1,opt,name=scope_team_id,json=scopeTeamId,proto3,oneof" json:"scope_team_id,omitempty"`
+	Patches       []*ChannelPreferencePatch `protobuf:"bytes,2,rep,name=patches,proto3" json:"patches,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *UpdatePreferencesRequest) Reset() {
@@ -652,32 +642,23 @@ func (*UpdatePreferencesRequest) Descriptor() ([]byte, []int) {
 }
 
 func (x *UpdatePreferencesRequest) GetScopeTeamId() string {
-	if x != nil {
-		return x.ScopeTeamId
+	if x != nil && x.ScopeTeamId != nil {
+		return *x.ScopeTeamId
 	}
 	return ""
 }
 
-func (x *UpdatePreferencesRequest) GetPatches() []*PreferencePatch {
+func (x *UpdatePreferencesRequest) GetPatches() []*ChannelPreferencePatch {
 	if x != nil {
 		return x.Patches
 	}
 	return nil
 }
 
-func (x *UpdatePreferencesRequest) GetResetToDefault() bool {
-	if x != nil {
-		return x.ResetToDefault
-	}
-	return false
-}
-
-// UpdatePreferencesResponse returns updated preferences across configurable categories
-// together with catalog metadata for all registered categories.
+// UpdatePreferencesResponse returns updated effective preferences across all registered categories.
 type UpdatePreferencesResponse struct {
-	state         protoimpl.MessageState    `protogen:"open.v1"`
-	Items         []*NotificationPreference `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
-	Categories    []*PreferenceCategoryMeta `protobuf:"bytes,2,rep,name=categories,proto3" json:"categories,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Preferences   []*CategoryPreference  `protobuf:"bytes,1,rep,name=preferences,proto3" json:"preferences,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -712,41 +693,36 @@ func (*UpdatePreferencesResponse) Descriptor() ([]byte, []int) {
 	return file_memoh_notifications_v1_notification_proto_rawDescGZIP(), []int{13}
 }
 
-func (x *UpdatePreferencesResponse) GetItems() []*NotificationPreference {
+func (x *UpdatePreferencesResponse) GetPreferences() []*CategoryPreference {
 	if x != nil {
-		return x.Items
+		return x.Preferences
 	}
 	return nil
 }
 
-func (x *UpdatePreferencesResponse) GetCategories() []*PreferenceCategoryMeta {
-	if x != nil {
-		return x.Categories
-	}
-	return nil
-}
-
-// ListActiveAnnouncementsRequest queries currently active site-wide banners.
-type ListActiveAnnouncementsRequest struct {
+// ResetPreferencesRequest removes persisted preference overrides at the requested scope (all categories or one category).
+type ResetPreferencesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
+	ScopeTeamId   *string                `protobuf:"bytes,1,opt,name=scope_team_id,json=scopeTeamId,proto3,oneof" json:"scope_team_id,omitempty"`
+	Category      *string                `protobuf:"bytes,2,opt,name=category,proto3,oneof" json:"category,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *ListActiveAnnouncementsRequest) Reset() {
-	*x = ListActiveAnnouncementsRequest{}
+func (x *ResetPreferencesRequest) Reset() {
+	*x = ResetPreferencesRequest{}
 	mi := &file_memoh_notifications_v1_notification_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *ListActiveAnnouncementsRequest) String() string {
+func (x *ResetPreferencesRequest) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*ListActiveAnnouncementsRequest) ProtoMessage() {}
+func (*ResetPreferencesRequest) ProtoMessage() {}
 
-func (x *ListActiveAnnouncementsRequest) ProtoReflect() protoreflect.Message {
+func (x *ResetPreferencesRequest) ProtoReflect() protoreflect.Message {
 	mi := &file_memoh_notifications_v1_notification_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -758,123 +734,48 @@ func (x *ListActiveAnnouncementsRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use ListActiveAnnouncementsRequest.ProtoReflect.Descriptor instead.
-func (*ListActiveAnnouncementsRequest) Descriptor() ([]byte, []int) {
+// Deprecated: Use ResetPreferencesRequest.ProtoReflect.Descriptor instead.
+func (*ResetPreferencesRequest) Descriptor() ([]byte, []int) {
 	return file_memoh_notifications_v1_notification_proto_rawDescGZIP(), []int{14}
 }
 
-// ListActiveAnnouncementsResponse returns active site-wide banners.
-type ListActiveAnnouncementsResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Items         []*Announcement        `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListActiveAnnouncementsResponse) Reset() {
-	*x = ListActiveAnnouncementsResponse{}
-	mi := &file_memoh_notifications_v1_notification_proto_msgTypes[15]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListActiveAnnouncementsResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListActiveAnnouncementsResponse) ProtoMessage() {}
-
-func (x *ListActiveAnnouncementsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_notifications_v1_notification_proto_msgTypes[15]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListActiveAnnouncementsResponse.ProtoReflect.Descriptor instead.
-func (*ListActiveAnnouncementsResponse) Descriptor() ([]byte, []int) {
-	return file_memoh_notifications_v1_notification_proto_rawDescGZIP(), []int{15}
-}
-
-func (x *ListActiveAnnouncementsResponse) GetItems() []*Announcement {
-	if x != nil {
-		return x.Items
-	}
-	return nil
-}
-
-// DismissAnnouncementRequest records an idempotent per-user dismissal of a site-wide announcement.
-type DismissAnnouncementRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	AnnouncementId string                 `protobuf:"bytes,1,opt,name=announcement_id,json=announcementId,proto3" json:"announcement_id,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *DismissAnnouncementRequest) Reset() {
-	*x = DismissAnnouncementRequest{}
-	mi := &file_memoh_notifications_v1_notification_proto_msgTypes[16]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *DismissAnnouncementRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*DismissAnnouncementRequest) ProtoMessage() {}
-
-func (x *DismissAnnouncementRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_notifications_v1_notification_proto_msgTypes[16]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use DismissAnnouncementRequest.ProtoReflect.Descriptor instead.
-func (*DismissAnnouncementRequest) Descriptor() ([]byte, []int) {
-	return file_memoh_notifications_v1_notification_proto_rawDescGZIP(), []int{16}
-}
-
-func (x *DismissAnnouncementRequest) GetAnnouncementId() string {
-	if x != nil {
-		return x.AnnouncementId
+func (x *ResetPreferencesRequest) GetScopeTeamId() string {
+	if x != nil && x.ScopeTeamId != nil {
+		return *x.ScopeTeamId
 	}
 	return ""
 }
 
-// DismissAnnouncementResponse confirms dismissal of the announcement for the calling user.
-type DismissAnnouncementResponse struct {
+func (x *ResetPreferencesRequest) GetCategory() string {
+	if x != nil && x.Category != nil {
+		return *x.Category
+	}
+	return ""
+}
+
+// ResetPreferencesResponse returns effective preferences after resetting overrides.
+type ResetPreferencesResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
+	Preferences   []*CategoryPreference  `protobuf:"bytes,1,rep,name=preferences,proto3" json:"preferences,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *DismissAnnouncementResponse) Reset() {
-	*x = DismissAnnouncementResponse{}
-	mi := &file_memoh_notifications_v1_notification_proto_msgTypes[17]
+func (x *ResetPreferencesResponse) Reset() {
+	*x = ResetPreferencesResponse{}
+	mi := &file_memoh_notifications_v1_notification_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *DismissAnnouncementResponse) String() string {
+func (x *ResetPreferencesResponse) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*DismissAnnouncementResponse) ProtoMessage() {}
+func (*ResetPreferencesResponse) ProtoMessage() {}
 
-func (x *DismissAnnouncementResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_notifications_v1_notification_proto_msgTypes[17]
+func (x *ResetPreferencesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_memoh_notifications_v1_notification_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -885,70 +786,75 @@ func (x *DismissAnnouncementResponse) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use DismissAnnouncementResponse.ProtoReflect.Descriptor instead.
-func (*DismissAnnouncementResponse) Descriptor() ([]byte, []int) {
-	return file_memoh_notifications_v1_notification_proto_rawDescGZIP(), []int{17}
+// Deprecated: Use ResetPreferencesResponse.ProtoReflect.Descriptor instead.
+func (*ResetPreferencesResponse) Descriptor() ([]byte, []int) {
+	return file_memoh_notifications_v1_notification_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *ResetPreferencesResponse) GetPreferences() []*CategoryPreference {
+	if x != nil {
+		return x.Preferences
+	}
+	return nil
 }
 
 var File_memoh_notifications_v1_notification_proto protoreflect.FileDescriptor
 
 const file_memoh_notifications_v1_notification_proto_rawDesc = "" +
 	"\n" +
-	")memoh/notifications/v1/notification.proto\x12\x16memoh.notifications.v1\x1a\x1dmemoh/common/v1/options.proto\x1a\"memoh/notifications/v1/types.proto\";\n" +
-	"\x15GetUnreadCountRequest\x12\"\n" +
-	"\rscope_team_id\x18\x01 \x01(\tR\vscopeTeamId\";\n" +
+	")memoh/notifications/v1/notification.proto\x12\x16memoh.notifications.v1\x1a\x1dmemoh/common/v1/options.proto\x1a\"memoh/notifications/v1/types.proto\"R\n" +
+	"\x15GetUnreadCountRequest\x12'\n" +
+	"\rscope_team_id\x18\x01 \x01(\tH\x00R\vscopeTeamId\x88\x01\x01B\x10\n" +
+	"\x0e_scope_team_id\";\n" +
 	"\x16GetUnreadCountResponse\x12!\n" +
-	"\funread_count\x18\x01 \x01(\x03R\vunreadCount\"\xda\x01\n" +
-	"\x15ListInboxItemsRequest\x12\x1c\n" +
-	"\ais_read\x18\x01 \x01(\bH\x00R\x06isRead\x88\x01\x01\x12\"\n" +
-	"\rscope_team_id\x18\x02 \x01(\tR\vscopeTeamId\x12\x1e\n" +
+	"\funread_count\x18\x01 \x01(\x03R\vunreadCount\"\xb1\x02\n" +
+	"\x15ListInboxItemsRequest\x12F\n" +
+	"\n" +
+	"read_state\x18\x01 \x01(\x0e2'.memoh.notifications.v1.ReadStateFilterR\treadState\x12'\n" +
+	"\rscope_team_id\x18\x02 \x01(\tH\x00R\vscopeTeamId\x88\x01\x01\x12\x1e\n" +
 	"\n" +
 	"categories\x18\x03 \x03(\tR\n" +
-	"categories\x12\x1e\n" +
+	"categories\x12@\n" +
 	"\n" +
-	"severities\x18\x04 \x03(\tR\n" +
+	"severities\x18\x04 \x03(\x0e2 .memoh.notifications.v1.SeverityR\n" +
 	"severities\x12\x14\n" +
 	"\x05limit\x18\x05 \x01(\x05R\x05limit\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x06 \x01(\tR\tpageTokenB\n" +
-	"\n" +
-	"\b_is_read\"y\n" +
+	"page_token\x18\x06 \x01(\tR\tpageTokenB\x10\n" +
+	"\x0e_scope_team_id\"y\n" +
 	"\x16ListInboxItemsResponse\x127\n" +
 	"\x05items\x18\x01 \x03(\v2!.memoh.notifications.v1.InboxItemR\x05items\x12&\n" +
 	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"3\n" +
 	"\x18MarkInboxItemReadRequest\x12\x17\n" +
 	"\aitem_id\x18\x01 \x01(\tR\x06itemId\"R\n" +
 	"\x19MarkInboxItemReadResponse\x125\n" +
-	"\x04item\x18\x01 \x01(\v2!.memoh.notifications.v1.InboxItemR\x04item\"=\n" +
-	"\x17MarkAllInboxReadRequest\x12\"\n" +
-	"\rscope_team_id\x18\x01 \x01(\tR\vscopeTeamId\"=\n" +
+	"\x04item\x18\x01 \x01(\v2!.memoh.notifications.v1.InboxItemR\x04item\"T\n" +
+	"\x17MarkAllInboxReadRequest\x12'\n" +
+	"\rscope_team_id\x18\x01 \x01(\tH\x00R\vscopeTeamId\x88\x01\x01B\x10\n" +
+	"\x0e_scope_team_id\"=\n" +
 	"\x18MarkAllInboxReadResponse\x12!\n" +
 	"\fmarked_count\x18\x01 \x01(\x03R\vmarkedCount\"1\n" +
 	"\x16DeleteInboxItemRequest\x12\x17\n" +
 	"\aitem_id\x18\x01 \x01(\tR\x06itemId\"\x19\n" +
-	"\x17DeleteInboxItemResponse\";\n" +
-	"\x15GetPreferencesRequest\x12\"\n" +
-	"\rscope_team_id\x18\x01 \x01(\tR\vscopeTeamId\"\xae\x01\n" +
-	"\x16GetPreferencesResponse\x12D\n" +
-	"\x05items\x18\x01 \x03(\v2..memoh.notifications.v1.NotificationPreferenceR\x05items\x12N\n" +
-	"\n" +
-	"categories\x18\x02 \x03(\v2..memoh.notifications.v1.PreferenceCategoryMetaR\n" +
-	"categories\"\xab\x01\n" +
-	"\x18UpdatePreferencesRequest\x12\"\n" +
-	"\rscope_team_id\x18\x01 \x01(\tR\vscopeTeamId\x12A\n" +
-	"\apatches\x18\x02 \x03(\v2'.memoh.notifications.v1.PreferencePatchR\apatches\x12(\n" +
-	"\x10reset_to_default\x18\x03 \x01(\bR\x0eresetToDefault\"\xb1\x01\n" +
-	"\x19UpdatePreferencesResponse\x12D\n" +
-	"\x05items\x18\x01 \x03(\v2..memoh.notifications.v1.NotificationPreferenceR\x05items\x12N\n" +
-	"\n" +
-	"categories\x18\x02 \x03(\v2..memoh.notifications.v1.PreferenceCategoryMetaR\n" +
-	"categories\" \n" +
-	"\x1eListActiveAnnouncementsRequest\"]\n" +
-	"\x1fListActiveAnnouncementsResponse\x12:\n" +
-	"\x05items\x18\x01 \x03(\v2$.memoh.notifications.v1.AnnouncementR\x05items\"E\n" +
-	"\x1aDismissAnnouncementRequest\x12'\n" +
-	"\x0fannouncement_id\x18\x01 \x01(\tR\x0eannouncementId\"\x1d\n" +
-	"\x1bDismissAnnouncementResponse2\xc3\t\n" +
+	"\x17DeleteInboxItemResponse\"R\n" +
+	"\x15GetPreferencesRequest\x12'\n" +
+	"\rscope_team_id\x18\x01 \x01(\tH\x00R\vscopeTeamId\x88\x01\x01B\x10\n" +
+	"\x0e_scope_team_id\"f\n" +
+	"\x16GetPreferencesResponse\x12L\n" +
+	"\vpreferences\x18\x01 \x03(\v2*.memoh.notifications.v1.CategoryPreferenceR\vpreferences\"\x9f\x01\n" +
+	"\x18UpdatePreferencesRequest\x12'\n" +
+	"\rscope_team_id\x18\x01 \x01(\tH\x00R\vscopeTeamId\x88\x01\x01\x12H\n" +
+	"\apatches\x18\x02 \x03(\v2..memoh.notifications.v1.ChannelPreferencePatchR\apatchesB\x10\n" +
+	"\x0e_scope_team_id\"i\n" +
+	"\x19UpdatePreferencesResponse\x12L\n" +
+	"\vpreferences\x18\x01 \x03(\v2*.memoh.notifications.v1.CategoryPreferenceR\vpreferences\"\x82\x01\n" +
+	"\x17ResetPreferencesRequest\x12'\n" +
+	"\rscope_team_id\x18\x01 \x01(\tH\x00R\vscopeTeamId\x88\x01\x01\x12\x1f\n" +
+	"\bcategory\x18\x02 \x01(\tH\x01R\bcategory\x88\x01\x01B\x10\n" +
+	"\x0e_scope_team_idB\v\n" +
+	"\t_category\"h\n" +
+	"\x18ResetPreferencesResponse\x12L\n" +
+	"\vpreferences\x18\x01 \x03(\v2*.memoh.notifications.v1.CategoryPreferenceR\vpreferences2\xa1\b\n" +
 	"\x13NotificationService\x12|\n" +
 	"\x0eGetUnreadCount\x12-.memoh.notifications.v1.GetUnreadCountRequest\x1a..memoh.notifications.v1.GetUnreadCountResponse\"\v\x8a\xb5\x18\x04\b\x02\x10\x01\x90\x02\x01\x12|\n" +
 	"\x0eListInboxItems\x12-.memoh.notifications.v1.ListInboxItemsRequest\x1a..memoh.notifications.v1.ListInboxItemsResponse\"\v\x8a\xb5\x18\x04\b\x02\x10\x01\x90\x02\x01\x12\x82\x01\n" +
@@ -956,9 +862,8 @@ const file_memoh_notifications_v1_notification_proto_rawDesc = "" +
 	"\x10MarkAllInboxRead\x12/.memoh.notifications.v1.MarkAllInboxReadRequest\x1a0.memoh.notifications.v1.MarkAllInboxReadResponse\"\b\x8a\xb5\x18\x04\b\x02\x10\x01\x12|\n" +
 	"\x0fDeleteInboxItem\x12..memoh.notifications.v1.DeleteInboxItemRequest\x1a/.memoh.notifications.v1.DeleteInboxItemResponse\"\b\x8a\xb5\x18\x04\b\x02\x10\x01\x12|\n" +
 	"\x0eGetPreferences\x12-.memoh.notifications.v1.GetPreferencesRequest\x1a..memoh.notifications.v1.GetPreferencesResponse\"\v\x8a\xb5\x18\x04\b\x02\x10\x01\x90\x02\x01\x12\x82\x01\n" +
-	"\x11UpdatePreferences\x120.memoh.notifications.v1.UpdatePreferencesRequest\x1a1.memoh.notifications.v1.UpdatePreferencesResponse\"\b\x8a\xb5\x18\x04\b\x02\x10\x01\x12\x95\x01\n" +
-	"\x17ListActiveAnnouncements\x126.memoh.notifications.v1.ListActiveAnnouncementsRequest\x1a7.memoh.notifications.v1.ListActiveAnnouncementsResponse\"\t\x8a\xb5\x18\x02\b\x01\x90\x02\x01\x12\x88\x01\n" +
-	"\x13DismissAnnouncement\x122.memoh.notifications.v1.DismissAnnouncementRequest\x1a3.memoh.notifications.v1.DismissAnnouncementResponse\"\b\x8a\xb5\x18\x04\b\x02\x10\x01\x1a\x06\x8a\xb5\x18\x02\b\x01BPZNgithub.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1;notificationsv1b\x06proto3"
+	"\x11UpdatePreferences\x120.memoh.notifications.v1.UpdatePreferencesRequest\x1a1.memoh.notifications.v1.UpdatePreferencesResponse\"\b\x8a\xb5\x18\x04\b\x02\x10\x01\x12\x7f\n" +
+	"\x10ResetPreferences\x12/.memoh.notifications.v1.ResetPreferencesRequest\x1a0.memoh.notifications.v1.ResetPreferencesResponse\"\b\x8a\xb5\x18\x04\b\x02\x10\x01\x1a\x06\x8a\xb5\x18\x02\b\x01BPZNgithub.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1;notificationsv1b\x06proto3"
 
 var (
 	file_memoh_notifications_v1_notification_proto_rawDescOnce sync.Once
@@ -972,41 +877,39 @@ func file_memoh_notifications_v1_notification_proto_rawDescGZIP() []byte {
 	return file_memoh_notifications_v1_notification_proto_rawDescData
 }
 
-var file_memoh_notifications_v1_notification_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
+var file_memoh_notifications_v1_notification_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_memoh_notifications_v1_notification_proto_goTypes = []any{
-	(*GetUnreadCountRequest)(nil),           // 0: memoh.notifications.v1.GetUnreadCountRequest
-	(*GetUnreadCountResponse)(nil),          // 1: memoh.notifications.v1.GetUnreadCountResponse
-	(*ListInboxItemsRequest)(nil),           // 2: memoh.notifications.v1.ListInboxItemsRequest
-	(*ListInboxItemsResponse)(nil),          // 3: memoh.notifications.v1.ListInboxItemsResponse
-	(*MarkInboxItemReadRequest)(nil),        // 4: memoh.notifications.v1.MarkInboxItemReadRequest
-	(*MarkInboxItemReadResponse)(nil),       // 5: memoh.notifications.v1.MarkInboxItemReadResponse
-	(*MarkAllInboxReadRequest)(nil),         // 6: memoh.notifications.v1.MarkAllInboxReadRequest
-	(*MarkAllInboxReadResponse)(nil),        // 7: memoh.notifications.v1.MarkAllInboxReadResponse
-	(*DeleteInboxItemRequest)(nil),          // 8: memoh.notifications.v1.DeleteInboxItemRequest
-	(*DeleteInboxItemResponse)(nil),         // 9: memoh.notifications.v1.DeleteInboxItemResponse
-	(*GetPreferencesRequest)(nil),           // 10: memoh.notifications.v1.GetPreferencesRequest
-	(*GetPreferencesResponse)(nil),          // 11: memoh.notifications.v1.GetPreferencesResponse
-	(*UpdatePreferencesRequest)(nil),        // 12: memoh.notifications.v1.UpdatePreferencesRequest
-	(*UpdatePreferencesResponse)(nil),       // 13: memoh.notifications.v1.UpdatePreferencesResponse
-	(*ListActiveAnnouncementsRequest)(nil),  // 14: memoh.notifications.v1.ListActiveAnnouncementsRequest
-	(*ListActiveAnnouncementsResponse)(nil), // 15: memoh.notifications.v1.ListActiveAnnouncementsResponse
-	(*DismissAnnouncementRequest)(nil),      // 16: memoh.notifications.v1.DismissAnnouncementRequest
-	(*DismissAnnouncementResponse)(nil),     // 17: memoh.notifications.v1.DismissAnnouncementResponse
-	(*InboxItem)(nil),                       // 18: memoh.notifications.v1.InboxItem
-	(*NotificationPreference)(nil),          // 19: memoh.notifications.v1.NotificationPreference
-	(*PreferenceCategoryMeta)(nil),          // 20: memoh.notifications.v1.PreferenceCategoryMeta
-	(*PreferencePatch)(nil),                 // 21: memoh.notifications.v1.PreferencePatch
-	(*Announcement)(nil),                    // 22: memoh.notifications.v1.Announcement
+	(*GetUnreadCountRequest)(nil),     // 0: memoh.notifications.v1.GetUnreadCountRequest
+	(*GetUnreadCountResponse)(nil),    // 1: memoh.notifications.v1.GetUnreadCountResponse
+	(*ListInboxItemsRequest)(nil),     // 2: memoh.notifications.v1.ListInboxItemsRequest
+	(*ListInboxItemsResponse)(nil),    // 3: memoh.notifications.v1.ListInboxItemsResponse
+	(*MarkInboxItemReadRequest)(nil),  // 4: memoh.notifications.v1.MarkInboxItemReadRequest
+	(*MarkInboxItemReadResponse)(nil), // 5: memoh.notifications.v1.MarkInboxItemReadResponse
+	(*MarkAllInboxReadRequest)(nil),   // 6: memoh.notifications.v1.MarkAllInboxReadRequest
+	(*MarkAllInboxReadResponse)(nil),  // 7: memoh.notifications.v1.MarkAllInboxReadResponse
+	(*DeleteInboxItemRequest)(nil),    // 8: memoh.notifications.v1.DeleteInboxItemRequest
+	(*DeleteInboxItemResponse)(nil),   // 9: memoh.notifications.v1.DeleteInboxItemResponse
+	(*GetPreferencesRequest)(nil),     // 10: memoh.notifications.v1.GetPreferencesRequest
+	(*GetPreferencesResponse)(nil),    // 11: memoh.notifications.v1.GetPreferencesResponse
+	(*UpdatePreferencesRequest)(nil),  // 12: memoh.notifications.v1.UpdatePreferencesRequest
+	(*UpdatePreferencesResponse)(nil), // 13: memoh.notifications.v1.UpdatePreferencesResponse
+	(*ResetPreferencesRequest)(nil),   // 14: memoh.notifications.v1.ResetPreferencesRequest
+	(*ResetPreferencesResponse)(nil),  // 15: memoh.notifications.v1.ResetPreferencesResponse
+	(ReadStateFilter)(0),              // 16: memoh.notifications.v1.ReadStateFilter
+	(Severity)(0),                     // 17: memoh.notifications.v1.Severity
+	(*InboxItem)(nil),                 // 18: memoh.notifications.v1.InboxItem
+	(*CategoryPreference)(nil),        // 19: memoh.notifications.v1.CategoryPreference
+	(*ChannelPreferencePatch)(nil),    // 20: memoh.notifications.v1.ChannelPreferencePatch
 }
 var file_memoh_notifications_v1_notification_proto_depIdxs = []int32{
-	18, // 0: memoh.notifications.v1.ListInboxItemsResponse.items:type_name -> memoh.notifications.v1.InboxItem
-	18, // 1: memoh.notifications.v1.MarkInboxItemReadResponse.item:type_name -> memoh.notifications.v1.InboxItem
-	19, // 2: memoh.notifications.v1.GetPreferencesResponse.items:type_name -> memoh.notifications.v1.NotificationPreference
-	20, // 3: memoh.notifications.v1.GetPreferencesResponse.categories:type_name -> memoh.notifications.v1.PreferenceCategoryMeta
-	21, // 4: memoh.notifications.v1.UpdatePreferencesRequest.patches:type_name -> memoh.notifications.v1.PreferencePatch
-	19, // 5: memoh.notifications.v1.UpdatePreferencesResponse.items:type_name -> memoh.notifications.v1.NotificationPreference
-	20, // 6: memoh.notifications.v1.UpdatePreferencesResponse.categories:type_name -> memoh.notifications.v1.PreferenceCategoryMeta
-	22, // 7: memoh.notifications.v1.ListActiveAnnouncementsResponse.items:type_name -> memoh.notifications.v1.Announcement
+	16, // 0: memoh.notifications.v1.ListInboxItemsRequest.read_state:type_name -> memoh.notifications.v1.ReadStateFilter
+	17, // 1: memoh.notifications.v1.ListInboxItemsRequest.severities:type_name -> memoh.notifications.v1.Severity
+	18, // 2: memoh.notifications.v1.ListInboxItemsResponse.items:type_name -> memoh.notifications.v1.InboxItem
+	18, // 3: memoh.notifications.v1.MarkInboxItemReadResponse.item:type_name -> memoh.notifications.v1.InboxItem
+	19, // 4: memoh.notifications.v1.GetPreferencesResponse.preferences:type_name -> memoh.notifications.v1.CategoryPreference
+	20, // 5: memoh.notifications.v1.UpdatePreferencesRequest.patches:type_name -> memoh.notifications.v1.ChannelPreferencePatch
+	19, // 6: memoh.notifications.v1.UpdatePreferencesResponse.preferences:type_name -> memoh.notifications.v1.CategoryPreference
+	19, // 7: memoh.notifications.v1.ResetPreferencesResponse.preferences:type_name -> memoh.notifications.v1.CategoryPreference
 	0,  // 8: memoh.notifications.v1.NotificationService.GetUnreadCount:input_type -> memoh.notifications.v1.GetUnreadCountRequest
 	2,  // 9: memoh.notifications.v1.NotificationService.ListInboxItems:input_type -> memoh.notifications.v1.ListInboxItemsRequest
 	4,  // 10: memoh.notifications.v1.NotificationService.MarkInboxItemRead:input_type -> memoh.notifications.v1.MarkInboxItemReadRequest
@@ -1014,19 +917,17 @@ var file_memoh_notifications_v1_notification_proto_depIdxs = []int32{
 	8,  // 12: memoh.notifications.v1.NotificationService.DeleteInboxItem:input_type -> memoh.notifications.v1.DeleteInboxItemRequest
 	10, // 13: memoh.notifications.v1.NotificationService.GetPreferences:input_type -> memoh.notifications.v1.GetPreferencesRequest
 	12, // 14: memoh.notifications.v1.NotificationService.UpdatePreferences:input_type -> memoh.notifications.v1.UpdatePreferencesRequest
-	14, // 15: memoh.notifications.v1.NotificationService.ListActiveAnnouncements:input_type -> memoh.notifications.v1.ListActiveAnnouncementsRequest
-	16, // 16: memoh.notifications.v1.NotificationService.DismissAnnouncement:input_type -> memoh.notifications.v1.DismissAnnouncementRequest
-	1,  // 17: memoh.notifications.v1.NotificationService.GetUnreadCount:output_type -> memoh.notifications.v1.GetUnreadCountResponse
-	3,  // 18: memoh.notifications.v1.NotificationService.ListInboxItems:output_type -> memoh.notifications.v1.ListInboxItemsResponse
-	5,  // 19: memoh.notifications.v1.NotificationService.MarkInboxItemRead:output_type -> memoh.notifications.v1.MarkInboxItemReadResponse
-	7,  // 20: memoh.notifications.v1.NotificationService.MarkAllInboxRead:output_type -> memoh.notifications.v1.MarkAllInboxReadResponse
-	9,  // 21: memoh.notifications.v1.NotificationService.DeleteInboxItem:output_type -> memoh.notifications.v1.DeleteInboxItemResponse
-	11, // 22: memoh.notifications.v1.NotificationService.GetPreferences:output_type -> memoh.notifications.v1.GetPreferencesResponse
-	13, // 23: memoh.notifications.v1.NotificationService.UpdatePreferences:output_type -> memoh.notifications.v1.UpdatePreferencesResponse
-	15, // 24: memoh.notifications.v1.NotificationService.ListActiveAnnouncements:output_type -> memoh.notifications.v1.ListActiveAnnouncementsResponse
-	17, // 25: memoh.notifications.v1.NotificationService.DismissAnnouncement:output_type -> memoh.notifications.v1.DismissAnnouncementResponse
-	17, // [17:26] is the sub-list for method output_type
-	8,  // [8:17] is the sub-list for method input_type
+	14, // 15: memoh.notifications.v1.NotificationService.ResetPreferences:input_type -> memoh.notifications.v1.ResetPreferencesRequest
+	1,  // 16: memoh.notifications.v1.NotificationService.GetUnreadCount:output_type -> memoh.notifications.v1.GetUnreadCountResponse
+	3,  // 17: memoh.notifications.v1.NotificationService.ListInboxItems:output_type -> memoh.notifications.v1.ListInboxItemsResponse
+	5,  // 18: memoh.notifications.v1.NotificationService.MarkInboxItemRead:output_type -> memoh.notifications.v1.MarkInboxItemReadResponse
+	7,  // 19: memoh.notifications.v1.NotificationService.MarkAllInboxRead:output_type -> memoh.notifications.v1.MarkAllInboxReadResponse
+	9,  // 20: memoh.notifications.v1.NotificationService.DeleteInboxItem:output_type -> memoh.notifications.v1.DeleteInboxItemResponse
+	11, // 21: memoh.notifications.v1.NotificationService.GetPreferences:output_type -> memoh.notifications.v1.GetPreferencesResponse
+	13, // 22: memoh.notifications.v1.NotificationService.UpdatePreferences:output_type -> memoh.notifications.v1.UpdatePreferencesResponse
+	15, // 23: memoh.notifications.v1.NotificationService.ResetPreferences:output_type -> memoh.notifications.v1.ResetPreferencesResponse
+	16, // [16:24] is the sub-list for method output_type
+	8,  // [8:16] is the sub-list for method input_type
 	8,  // [8:8] is the sub-list for extension type_name
 	8,  // [8:8] is the sub-list for extension extendee
 	0,  // [0:8] is the sub-list for field type_name
@@ -1038,14 +939,19 @@ func file_memoh_notifications_v1_notification_proto_init() {
 		return
 	}
 	file_memoh_notifications_v1_types_proto_init()
+	file_memoh_notifications_v1_notification_proto_msgTypes[0].OneofWrappers = []any{}
 	file_memoh_notifications_v1_notification_proto_msgTypes[2].OneofWrappers = []any{}
+	file_memoh_notifications_v1_notification_proto_msgTypes[6].OneofWrappers = []any{}
+	file_memoh_notifications_v1_notification_proto_msgTypes[10].OneofWrappers = []any{}
+	file_memoh_notifications_v1_notification_proto_msgTypes[12].OneofWrappers = []any{}
+	file_memoh_notifications_v1_notification_proto_msgTypes[14].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_memoh_notifications_v1_notification_proto_rawDesc), len(file_memoh_notifications_v1_notification_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   18,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

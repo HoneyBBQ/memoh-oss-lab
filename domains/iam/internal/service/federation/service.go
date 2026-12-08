@@ -35,7 +35,7 @@ type Deps struct {
 	IdentitySvc      *identity.Service
 	Sessions         *shared.SessionHelper
 	Security         *shared.SecurityRecorder
-	Mailer           *shared.CriticalMailer
+	Mailer           *shared.OutboundMailer
 	Rates            *shared.RateGuard
 	Policy           *shared.Policy
 	Metrics          *metrics.Recorder
@@ -62,7 +62,7 @@ type Service struct {
 	identitySvc      *identity.Service
 	sessions         *shared.SessionHelper
 	security         *shared.SecurityRecorder
-	mailer           *shared.CriticalMailer
+	mailer           *shared.OutboundMailer
 	rates            *shared.RateGuard
 	policy           *shared.Policy
 	metrics          *metrics.Recorder

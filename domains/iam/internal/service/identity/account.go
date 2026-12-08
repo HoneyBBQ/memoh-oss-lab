@@ -28,6 +28,7 @@ func (s *Service) GetMe(ctx context.Context, actor public.UserID, sessionID uuid
 	var (
 		user            public.User
 		stepUpExpiresAt *time.Time
+		sessionAAL      string
 	)
 	err := s.sessions.WithinActorRead(ctx, actor, func(txCtx context.Context, r db.GlobalReader) error {
 		var err error
@@ -52,11 +53,19 @@ func (s *Service) GetMe(ctx context.Context, actor public.UserID, sessionID uuid
 				exp = sess.ExpiresAt.UTC()
 			}
 			stepUpExpiresAt = &exp
+			sessionAAL = sess.AAL
 		}
 		return nil
 	})
 	if err != nil {
 		return public.User{}, nil, err
+	}
+	suppress, strongErr := s.shouldSuppressAAL1StepUp(ctx, actor, sessionAAL, stepUpExpiresAt)
+	if strongErr != nil {
+		return public.User{}, nil, strongErr
+	}
+	if suppress {
+		stepUpExpiresAt = nil
 	}
 	return user, stepUpExpiresAt, nil
 }
@@ -108,7 +117,7 @@ func (s *Service) DeleteMyAccount(ctx context.Context, actor public.SessionActor
 	}
 	err := s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, session public.Session) error {
 		now := s.clock.Now()
-		if err := domain.CheckStepUp(session.StepUpVerifiedAt, s.settings.StepUpWindow, now); err != nil {
+		if err := s.sessions.CheckSessionStepUp(txCtx, tx, user.ID, session, now); err != nil {
 			return err
 		}
 		soleOwned, err := s.removeCustomerMemberships(txCtx, tx, user.ID, now)
@@ -205,4 +214,22 @@ func (s *Service) removeCustomerFromTeam(ctx context.Context, tx db.Tx, actor pu
 		}
 	}
 	return false, s.teamSvc.RemoveMemberTx(ctx, tx, actor, actor.ActorID, shared.AuditMemberRemovedOnAccountDelete)
+}
+
+func (s *Service) shouldSuppressAAL1StepUp(
+	ctx context.Context,
+	actor public.UserID,
+	sessionAAL string,
+	stepUpExpiresAt *time.Time,
+) (bool, error) {
+	if stepUpExpiresAt == nil || sessionAAL == shared.AAL2 {
+		return false, nil
+	}
+	var hasStrong bool
+	err := s.sessions.WithinGlobal(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
+		var facErr error
+		hasStrong, facErr = s.sessions.HasStrongFactor(txCtx, tx, actor)
+		return facErr
+	})
+	return hasStrong, err
 }

@@ -27,10 +27,14 @@ type Config struct {
 	SupportedLocales []string `json:"supported_locales"`
 	// WaitlistEnabled sets the static fallback waitlist flag when no dynamic resolver is injected.
 	WaitlistEnabled bool `json:"waitlist_enabled,omitzero"`
-	// AuthMethods lists the advertised authentication methods (defaults to [email_otp]).
+	// AuthMethods lists the advertised authentication methods (empty remains empty; never fabricated).
 	AuthMethods []string `json:"auth_methods"`
 	// Features lists static capability feature identifiers merged with module-contributed features.
 	Features []string `json:"features,omitzero"`
+	// TenancyMode advertises whether the deployment runs in single-tenant or multi-tenant topology.
+	TenancyMode sitepub.TenancyMode `json:"tenancy_mode,omitzero"`
+	// AdmissionMode advertises the active customer signup admission policy (OPEN, INVITE_ONLY, or WAITLIST).
+	AdmissionMode sitepub.AdmissionMode `json:"admission_mode,omitzero"`
 	// ErrorTracking configures optional public client-side error tracking settings.
 	ErrorTracking *sitepub.ErrorTrackingConfig `json:"error_tracking,omitempty"`
 }
@@ -41,7 +45,6 @@ func DefaultConfig() Config {
 		Edition:          DefaultEdition,
 		DefaultLocale:    i18n.LocaleEnUS,
 		SupportedLocales: []string{i18n.LocaleEnUS, i18n.LocaleZhCN},
-		AuthMethods:      []string{"email_otp"},
 	}
 }
 
@@ -59,6 +62,12 @@ func (c Config) Validate() error {
 		errs = append(errs, errors.New("site: default_locale is required"))
 	} else if len(c.SupportedLocales) > 0 && !containsFoldTrimmed(c.SupportedLocales, defaultLocale) {
 		errs = append(errs, fmt.Errorf("site: default_locale %q must be present in supported_locales", c.DefaultLocale))
+	}
+	if c.TenancyMode != "" && !c.TenancyMode.Valid() {
+		errs = append(errs, fmt.Errorf("site: invalid tenancy_mode %q", c.TenancyMode))
+	}
+	if c.AdmissionMode != "" && !c.AdmissionMode.Valid() {
+		errs = append(errs, fmt.Errorf("site: invalid admission_mode %q", c.AdmissionMode))
 	}
 	if c.ErrorTracking != nil {
 		if c.ErrorTracking.SampleRate < 0 || c.ErrorTracking.SampleRate > 1 {

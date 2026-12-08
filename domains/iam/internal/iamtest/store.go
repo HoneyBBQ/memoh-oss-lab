@@ -27,6 +27,8 @@ type MemStore struct {
 	SecurityEvents     *SecurityEventRepo
 	Passkeys           *PasskeyRepo
 	MFA                *MFARepo
+	Passwords          *PasswordRepo
+	InstanceState      *InstanceStateRepo
 	Teams              *TeamRepo
 	Invitations        *InvitationRepo
 	Waitlist           *WaitlistRepo
@@ -47,11 +49,16 @@ type MemStore struct {
 // NewMemStore initializes a complete MemStore with zero nil-interface fields.
 func NewMemStore() *MemStore {
 	passkeys := NewPasskeyRepo()
+	passwords := NewPasswordRepo()
+	mfa := NewMFARepo(passkeys)
+	mfa.SetPasswordRepo(passwords)
 	return &MemStore{
 		Users:              NewUserRepo(),
 		SecurityEvents:     NewSecurityEventRepo(),
 		Passkeys:           passkeys,
-		MFA:                NewMFARepo(passkeys),
+		MFA:                mfa,
+		Passwords:          passwords,
+		InstanceState:      NewInstanceStateRepo(),
 		Teams:              NewTeamRepo(),
 		Invitations:        NewInvitationRepo(),
 		Waitlist:           NewWaitlistRepo(),
@@ -84,6 +91,8 @@ func (s *MemStore) Repositories() ports.Repositories {
 		SecurityEvents:     s.SecurityEvents,
 		Passkeys:           s.Passkeys,
 		MFA:                s.MFA,
+		Passwords:          s.Passwords,
+		InstanceState:      s.InstanceState,
 		Teams:              s.Teams,
 		TeamMembers:        s.Teams,
 		TeamPurge:          s.Teams,

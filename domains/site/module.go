@@ -2,6 +2,7 @@ package site
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"go.opentelemetry.io/otel/metric"
@@ -27,6 +28,10 @@ type Dependencies struct {
 	Features []string
 	// WaitlistEnabled optionally overrides static Config.WaitlistEnabled dynamically per request.
 	WaitlistEnabled func(context.Context) bool
+	// AdmissionMode optionally overrides static Config.AdmissionMode dynamically per request.
+	AdmissionMode func(context.Context) sitepub.AdmissionMode
+	// NeedsInitialSetup dynamically reports whether a single-tenant deployment is awaiting initial owner setup.
+	NeedsInitialSetup func(context.Context) (bool, error)
 	// MeterProvider optionally overrides the OpenTelemetry MeterProvider used for site discovery metrics.
 	MeterProvider metric.MeterProvider
 }
@@ -37,7 +42,8 @@ type Module struct {
 	handler *transport.Handler
 }
 
-// New constructs a standalone site Module, applying DefaultConfig fallbacks for omitted fields.
+// New constructs a standalone site Module, applying DefaultConfig fallbacks for omitted edition and locale fields.
+// Empty AuthMethods are preserved verbatim and never fabricated.
 func New(cfg Config, deps Dependencies) *Module {
 	defaults := DefaultConfig()
 	edition := strings.TrimSpace(cfg.Edition)
@@ -52,10 +58,6 @@ func New(cfg Config, deps Dependencies) *Module {
 	if len(supportedLocales) == 0 {
 		supportedLocales = defaults.SupportedLocales
 	}
-	authMethods := cfg.AuthMethods
-	if len(authMethods) == 0 {
-		authMethods = defaults.AuthMethods
-	}
 
 	baseMeta := sitepub.Meta{
 		Edition:          edition,
@@ -64,14 +66,22 @@ func New(cfg Config, deps Dependencies) *Module {
 		SupportedLocales: supportedLocales,
 		Capabilities: sitepub.Capabilities{
 			WaitlistEnabled: cfg.WaitlistEnabled,
-			AuthMethods:     authMethods,
+			AuthMethods:     slices.Clone(cfg.AuthMethods),
 			Features:        cfg.Features,
+			TenancyMode:     cfg.TenancyMode,
+			AdmissionMode:   cfg.AdmissionMode,
 		},
 		ErrorTracking: cfg.ErrorTracking,
 	}
 
 	recorder := metrics.NewRecorder(deps.MeterProvider)
-	svc := meta.NewService(baseMeta, deps.Features, deps.WaitlistEnabled, recorder)
+	svc := meta.NewService(baseMeta, meta.Options{
+		ExtraFeatures:     deps.Features,
+		WaitlistEnabled:   deps.WaitlistEnabled,
+		AdmissionMode:     deps.AdmissionMode,
+		NeedsInitialSetup: deps.NeedsInitialSetup,
+		Metrics:           recorder,
+	})
 	return &Module{
 		svc:     svc,
 		handler: transport.NewHandler(svc),

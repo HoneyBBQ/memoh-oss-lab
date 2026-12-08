@@ -12,8 +12,8 @@ type seedCounts = seedlib.CoreCounts
 
 type seedURLs struct {
 	PublicAPI   string `json:"public_api"`
-	AdminAPI    string `json:"admin_api"`
-	InternalRPC string `json:"internal_rpc"`
+	AdminAPI    string `json:"admin_api,omitzero"`
+	InternalRPC string `json:"internal_rpc,omitzero"`
 	Pprof       string `json:"pprof,omitzero"`
 	Mailpit     string `json:"mailpit"`
 	S3Console   string `json:"s3_console"`
@@ -26,7 +26,7 @@ type seedCredentials struct {
 	CustomerSessionToken  string `json:"customer_session_token"`
 	PersonalAccessToken   string `json:"personal_access_token"`
 	TeamAPIKey            string `json:"team_api_key"`
-	SuperadminStaffToken  string `json:"superadmin_staff_token"`
+	SuperadminStaffToken  string `json:"superadmin_staff_token,omitzero"`
 	OpsStaffToken         string `json:"ops_staff_token,omitzero"`
 	ReadOnlyStaffToken    string `json:"readonly_staff_token,omitzero"`
 }
@@ -40,9 +40,9 @@ type seedReport struct {
 	DevTeamID         string          `json:"dev_team_id"`
 	DevTeamUUID       uuid.UUID       `json:"dev_team_uuid"`
 	DevTeamSlug       string          `json:"dev_team_slug"`
-	SuperadminStaffID uuid.UUID       `json:"superadmin_staff_id"`
-	SuperadminEmail   string          `json:"superadmin_email"`
-	SuperadminRole    string          `json:"superadmin_role"`
+	SuperadminStaffID uuid.UUID       `json:"superadmin_staff_id,omitzero"`
+	SuperadminEmail   string          `json:"superadmin_email,omitzero"`
+	SuperadminRole    string          `json:"superadmin_role,omitzero"`
 	CredentialEnv     string          `json:"credential_env"`
 	URLs              seedURLs        `json:"urls"`
 	Credentials       seedCredentials `json:"credentials"`
@@ -53,8 +53,12 @@ func writeCheatSheet(w io.Writer, report seedReport) error {
 	headerLines := []string{
 		fmt.Sprintf("Profile:       %s (env=%s)", report.Profile, report.Env),
 		"Public API:    " + report.URLs.PublicAPI,
-		"Admin API:     " + report.URLs.AdminAPI,
-		"Internal RPC:  " + report.URLs.InternalRPC,
+	}
+	if report.URLs.AdminAPI != "" {
+		headerLines = append(headerLines, "Admin API:     "+report.URLs.AdminAPI)
+	}
+	if report.URLs.InternalRPC != "" {
+		headerLines = append(headerLines, "Internal RPC:  "+report.URLs.InternalRPC)
 	}
 	if report.URLs.Pprof != "" {
 		headerLines = append(headerLines, "Pprof:         "+report.URLs.Pprof)
@@ -66,12 +70,22 @@ func writeCheatSheet(w io.Writer, report seedReport) error {
 		"Grafana LGTM:  "+report.URLs.Grafana+" (with obs profile)",
 	)
 
+	identityLines := []string{
+		fmt.Sprintf("Founder User:  %s  (%s / %s)", report.FounderEmail, report.FounderUserID, report.FounderUserUUID),
+		fmt.Sprintf("Primary Team:  %s  (%s / %s)", report.DevTeamSlug, report.DevTeamID, report.DevTeamUUID),
+	}
+	if report.SuperadminEmail != "" {
+		identityLines = append(identityLines, fmt.Sprintf("Superadmin:    %s  (%s, role=%s)", report.SuperadminEmail, report.SuperadminStaffID, report.SuperadminRole))
+	}
+
 	credLines := []string{
 		"Customer Cookie (HTTP):  Cookie: " + report.Credentials.CustomerSessionCookie,
 		"Personal Access Token:   Authorization: Bearer " + report.Credentials.PersonalAccessToken,
 		"Team API Key:            Authorization: Bearer " + report.Credentials.TeamAPIKey,
 		"Team Header:             X-Memoh-Team-ID: " + report.DevTeamID,
-		"Superadmin Staff Bearer: Authorization: Bearer " + report.Credentials.SuperadminStaffToken,
+	}
+	if report.Credentials.SuperadminStaffToken != "" {
+		credLines = append(credLines, "Superadmin Staff Bearer: Authorization: Bearer "+report.Credentials.SuperadminStaffToken)
 	}
 	if report.Credentials.OpsStaffToken != "" {
 		credLines = append(credLines, "Ops Staff Bearer:        Authorization: Bearer "+report.Credentials.OpsStaffToken)
@@ -87,11 +101,7 @@ func writeCheatSheet(w io.Writer, report seedReport) error {
 			{Lines: headerLines},
 			{
 				Header: "--- Seeded Identities ---",
-				Lines: []string{
-					fmt.Sprintf("Founder User:  %s  (%s / %s)", report.FounderEmail, report.FounderUserID, report.FounderUserUUID),
-					fmt.Sprintf("Primary Team:  %s  (%s / %s)", report.DevTeamSlug, report.DevTeamID, report.DevTeamUUID),
-					fmt.Sprintf("Superadmin:    %s  (%s, role=%s)", report.SuperadminEmail, report.SuperadminStaffID, report.SuperadminRole),
-				},
+				Lines:  identityLines,
 			},
 			{
 				Header: "--- Real DB-Hashed Dev Credentials ---",

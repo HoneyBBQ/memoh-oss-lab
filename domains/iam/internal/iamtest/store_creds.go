@@ -194,6 +194,18 @@ func (r *SessionRepo) VerifySessionStepUp(_ context.Context, _ db.GlobalTx, id u
 	return nil
 }
 
+func (r *SessionRepo) ClearOtherSessionsStepUp(_ context.Context, _ db.GlobalTx, userID public.UserID, keepID uuid.UUID) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, s := range r.byID {
+		if s.UserID == userID && id != keepID && s.RevokedAt == nil && s.StepUpVerifiedAt != nil {
+			s.StepUpVerifiedAt = nil
+			r.byID[id] = s
+		}
+	}
+	return nil
+}
+
 func (r *SessionRepo) RotateSessionDigest(_ context.Context, _ db.GlobalTx, id uuid.UUID, digest []byte) ([]byte, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -40,6 +40,7 @@ func TestOSSConfigSchemaExportPropertiesAndDeterministic(t *testing.T) {
 		"notifications",
 		"public_http",
 		"redis",
+		"security",
 		"storage",
 		"telemetry",
 		"worker",
@@ -50,6 +51,20 @@ func TestOSSConfigSchemaExportPropertiesAndDeterministic(t *testing.T) {
 		t.Fatalf("AllInOneConfig top-level properties = %v, want %v", gotTopLevelKeys, wantTopLevelKeys)
 	}
 
+	secProps := doc.Defs["SecurityConfig"].Properties
+	if secKey := secProps["secret_key"]; secKey == nil || secKey.Type != "string" || !secKey.WriteOnly {
+		t.Fatalf("expected write-only security.secret_key, got %+v", secKey)
+	}
+	if transport := secProps["transport_mode"]; transport == nil || !slices.Equal(transport.Enum, []string{"strict_tls", "private_network"}) {
+		t.Fatalf("expected security.transport_mode enum, got %+v", transport)
+	}
+	if adminProps := doc.Defs["AdminServerConfig"].Properties; adminProps["enabled"] == nil || adminProps["enabled"].Type != "boolean" || adminProps["addr"] == nil {
+		t.Fatalf("expected AdminServerConfig enabled+addr properties, got %+v", adminProps)
+	}
+	if rpcProps := doc.Defs["RpckitServerConfig"].Properties; rpcProps["enabled"] == nil || rpcProps["enabled"].Type != "boolean" {
+		t.Fatalf("expected RpckitServerConfig enabled property, got %+v", rpcProps)
+	}
+
 	iam := doc.Defs["IamConfig"].Properties
 	if pepper := iam["otp_pepper"]; pepper == nil || pepper.Type != "string" || !pepper.WriteOnly {
 		t.Fatalf("expected a write-only secret for IAM OTP pepper, got %+v", pepper)
@@ -57,13 +72,31 @@ func TestOSSConfigSchemaExportPropertiesAndDeterministic(t *testing.T) {
 	if mode := iam["admission_mode"]; mode == nil || !slices.Equal(mode.Enum, []string{"OPEN", "WAITLIST", "INVITE_ONLY"}) {
 		t.Fatalf("expected the IAM admission mode enum, got %+v", mode)
 	}
-	email := doc.Defs["NotificationsConfig"].Properties["provider"]
-	if email == nil || email.WriteOnly || email.Type != "string" {
-		t.Fatalf("expected a non-secret open-set email provider string, got %+v", email)
+	if tenancy := doc.Defs["IamTenancyConfig"].Properties["mode"]; tenancy == nil || !slices.Equal(tenancy.Enum, []string{"single_tenant", "multi_tenant"}) {
+		t.Fatalf("expected IAM tenancy.mode enum, got %+v", tenancy)
 	}
-	tlsPolicy := doc.Defs["NotificationsSMTPConfig"].Properties["tls_policy"]
-	if tlsPolicy == nil || !slices.Equal(tlsPolicy.Enum, []string{"none", "opportunistic", "mandatory"}) {
-		t.Fatalf("expected SMTP tls_policy enum, got %+v", tlsPolicy)
+	if localPW := doc.Defs["IamLocalPasswordConfig"].Properties["enabled"]; localPW == nil || localPW.Type != "boolean" {
+		t.Fatalf("expected IAM local_password.enabled boolean, got %+v", localPW)
+	}
+	if oidcProps := doc.Defs["IamCustomerOIDCConfig"].Properties; oidcProps["display_name"] != nil {
+		t.Fatalf("unwired iam.oauth.oidc.display_name must not appear in OSS config schema, got %+v", oidcProps["display_name"])
+	}
+	notifProps := doc.Defs["NotificationsConfig"].Properties
+	wantNotifKeys := []string{
+		"app_name",
+		"default_page_size",
+		"locale_override_dir",
+		"max_page_size",
+		"templates_override_dir",
+	}
+	if gotNotifKeys := slices.Sorted(maps.Keys(notifProps)); !slices.Equal(gotNotifKeys, wantNotifKeys) {
+		t.Fatalf("NotificationsConfig properties = %v, want %v", gotNotifKeys, wantNotifKeys)
+	}
+	if appName := notifProps["app_name"]; appName == nil || appName.WriteOnly || appName.Type != "string" {
+		t.Fatalf("expected non-secret notifications app_name string, got %+v", appName)
+	}
+	if _, hasSMTP := doc.Defs["NotificationsSMTPConfig"]; hasSMTP {
+		t.Fatal("pure OSS config schema must not define NotificationsSMTPConfig")
 	}
 
 	dirA := t.TempDir()

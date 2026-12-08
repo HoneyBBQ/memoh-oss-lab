@@ -78,6 +78,56 @@ func (OtpOutcome) EnumDescriptor() ([]byte, []int) {
 	return file_memoh_iam_v1_types_proto_rawDescGZIP(), []int{0}
 }
 
+// InvitationDeliveryMode reports how an invitation link was delivered to the invitee.
+type InvitationDeliveryMode int32
+
+const (
+	InvitationDeliveryMode_INVITATION_DELIVERY_MODE_UNSPECIFIED InvitationDeliveryMode = 0
+	InvitationDeliveryMode_INVITATION_DELIVERY_MODE_EMAIL       InvitationDeliveryMode = 1
+	InvitationDeliveryMode_INVITATION_DELIVERY_MODE_MANUAL_LINK InvitationDeliveryMode = 2
+)
+
+// Enum value maps for InvitationDeliveryMode.
+var (
+	InvitationDeliveryMode_name = map[int32]string{
+		0: "INVITATION_DELIVERY_MODE_UNSPECIFIED",
+		1: "INVITATION_DELIVERY_MODE_EMAIL",
+		2: "INVITATION_DELIVERY_MODE_MANUAL_LINK",
+	}
+	InvitationDeliveryMode_value = map[string]int32{
+		"INVITATION_DELIVERY_MODE_UNSPECIFIED": 0,
+		"INVITATION_DELIVERY_MODE_EMAIL":       1,
+		"INVITATION_DELIVERY_MODE_MANUAL_LINK": 2,
+	}
+)
+
+func (x InvitationDeliveryMode) Enum() *InvitationDeliveryMode {
+	p := new(InvitationDeliveryMode)
+	*p = x
+	return p
+}
+
+func (x InvitationDeliveryMode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (InvitationDeliveryMode) Descriptor() protoreflect.EnumDescriptor {
+	return file_memoh_iam_v1_types_proto_enumTypes[1].Descriptor()
+}
+
+func (InvitationDeliveryMode) Type() protoreflect.EnumType {
+	return &file_memoh_iam_v1_types_proto_enumTypes[1]
+}
+
+func (x InvitationDeliveryMode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use InvitationDeliveryMode.Descriptor instead.
+func (InvitationDeliveryMode) EnumDescriptor() ([]byte, []int) {
+	return file_memoh_iam_v1_types_proto_rawDescGZIP(), []int{1}
+}
+
 // User represents a global customer identity.
 type User struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1286,7 +1336,11 @@ const file_memoh_iam_v1_types_proto_rawDesc = "" +
 	"\x19OTP_OUTCOME_AUTHENTICATED\x10\x01\x12!\n" +
 	"\x1dOTP_OUTCOME_WAITLIST_REQUIRED\x10\x02\x12\x1f\n" +
 	"\x1bOTP_OUTCOME_INVITE_REQUIRED\x10\x03\x12\x1c\n" +
-	"\x18OTP_OUTCOME_MFA_REQUIRED\x10\x04B<Z:github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1;iamv1b\x06proto3"
+	"\x18OTP_OUTCOME_MFA_REQUIRED\x10\x04*\x90\x01\n" +
+	"\x16InvitationDeliveryMode\x12(\n" +
+	"$INVITATION_DELIVERY_MODE_UNSPECIFIED\x10\x00\x12\"\n" +
+	"\x1eINVITATION_DELIVERY_MODE_EMAIL\x10\x01\x12(\n" +
+	"$INVITATION_DELIVERY_MODE_MANUAL_LINK\x10\x02B<Z:github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1;iamv1b\x06proto3"
 
 var (
 	file_memoh_iam_v1_types_proto_rawDescOnce sync.Once
@@ -1300,54 +1354,55 @@ func file_memoh_iam_v1_types_proto_rawDescGZIP() []byte {
 	return file_memoh_iam_v1_types_proto_rawDescData
 }
 
-var file_memoh_iam_v1_types_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_memoh_iam_v1_types_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
 var file_memoh_iam_v1_types_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_memoh_iam_v1_types_proto_goTypes = []any{
 	(OtpOutcome)(0),               // 0: memoh.iam.v1.OtpOutcome
-	(*User)(nil),                  // 1: memoh.iam.v1.User
-	(*Team)(nil),                  // 2: memoh.iam.v1.Team
-	(*TeamMember)(nil),            // 3: memoh.iam.v1.TeamMember
-	(*TeamMembership)(nil),        // 4: memoh.iam.v1.TeamMembership
-	(*Session)(nil),               // 5: memoh.iam.v1.Session
-	(*Passkey)(nil),               // 6: memoh.iam.v1.Passkey
-	(*TeamInvitation)(nil),        // 7: memoh.iam.v1.TeamInvitation
-	(*TeamAPIKey)(nil),            // 8: memoh.iam.v1.TeamAPIKey
-	(*PersonalAccessToken)(nil),   // 9: memoh.iam.v1.PersonalAccessToken
-	(*OAuthIdentity)(nil),         // 10: memoh.iam.v1.OAuthIdentity
-	(*PendingEmailChange)(nil),    // 11: memoh.iam.v1.PendingEmailChange
-	(*timestamppb.Timestamp)(nil), // 12: google.protobuf.Timestamp
+	(InvitationDeliveryMode)(0),   // 1: memoh.iam.v1.InvitationDeliveryMode
+	(*User)(nil),                  // 2: memoh.iam.v1.User
+	(*Team)(nil),                  // 3: memoh.iam.v1.Team
+	(*TeamMember)(nil),            // 4: memoh.iam.v1.TeamMember
+	(*TeamMembership)(nil),        // 5: memoh.iam.v1.TeamMembership
+	(*Session)(nil),               // 6: memoh.iam.v1.Session
+	(*Passkey)(nil),               // 7: memoh.iam.v1.Passkey
+	(*TeamInvitation)(nil),        // 8: memoh.iam.v1.TeamInvitation
+	(*TeamAPIKey)(nil),            // 9: memoh.iam.v1.TeamAPIKey
+	(*PersonalAccessToken)(nil),   // 10: memoh.iam.v1.PersonalAccessToken
+	(*OAuthIdentity)(nil),         // 11: memoh.iam.v1.OAuthIdentity
+	(*PendingEmailChange)(nil),    // 12: memoh.iam.v1.PendingEmailChange
+	(*timestamppb.Timestamp)(nil), // 13: google.protobuf.Timestamp
 }
 var file_memoh_iam_v1_types_proto_depIdxs = []int32{
-	12, // 0: memoh.iam.v1.User.created_at:type_name -> google.protobuf.Timestamp
-	12, // 1: memoh.iam.v1.Team.created_at:type_name -> google.protobuf.Timestamp
-	12, // 2: memoh.iam.v1.Team.delete_after:type_name -> google.protobuf.Timestamp
-	12, // 3: memoh.iam.v1.TeamMember.joined_at:type_name -> google.protobuf.Timestamp
-	2,  // 4: memoh.iam.v1.TeamMembership.team:type_name -> memoh.iam.v1.Team
-	3,  // 5: memoh.iam.v1.TeamMembership.member:type_name -> memoh.iam.v1.TeamMember
-	12, // 6: memoh.iam.v1.Session.created_at:type_name -> google.protobuf.Timestamp
-	12, // 7: memoh.iam.v1.Session.last_seen_at:type_name -> google.protobuf.Timestamp
-	12, // 8: memoh.iam.v1.Session.expires_at:type_name -> google.protobuf.Timestamp
-	12, // 9: memoh.iam.v1.Passkey.created_at:type_name -> google.protobuf.Timestamp
-	12, // 10: memoh.iam.v1.Passkey.last_used_at:type_name -> google.protobuf.Timestamp
-	12, // 11: memoh.iam.v1.TeamInvitation.expires_at:type_name -> google.protobuf.Timestamp
-	12, // 12: memoh.iam.v1.TeamInvitation.accepted_at:type_name -> google.protobuf.Timestamp
-	12, // 13: memoh.iam.v1.TeamInvitation.created_at:type_name -> google.protobuf.Timestamp
-	12, // 14: memoh.iam.v1.TeamAPIKey.expires_at:type_name -> google.protobuf.Timestamp
-	12, // 15: memoh.iam.v1.TeamAPIKey.grace_ends_at:type_name -> google.protobuf.Timestamp
-	12, // 16: memoh.iam.v1.TeamAPIKey.last_used_at:type_name -> google.protobuf.Timestamp
-	12, // 17: memoh.iam.v1.TeamAPIKey.revoked_at:type_name -> google.protobuf.Timestamp
-	12, // 18: memoh.iam.v1.TeamAPIKey.created_at:type_name -> google.protobuf.Timestamp
-	12, // 19: memoh.iam.v1.PersonalAccessToken.expires_at:type_name -> google.protobuf.Timestamp
-	12, // 20: memoh.iam.v1.PersonalAccessToken.grace_ends_at:type_name -> google.protobuf.Timestamp
-	12, // 21: memoh.iam.v1.PersonalAccessToken.last_used_at:type_name -> google.protobuf.Timestamp
-	12, // 22: memoh.iam.v1.PersonalAccessToken.revoked_at:type_name -> google.protobuf.Timestamp
-	12, // 23: memoh.iam.v1.PersonalAccessToken.created_at:type_name -> google.protobuf.Timestamp
-	12, // 24: memoh.iam.v1.OAuthIdentity.created_at:type_name -> google.protobuf.Timestamp
-	12, // 25: memoh.iam.v1.OAuthIdentity.last_used_at:type_name -> google.protobuf.Timestamp
-	12, // 26: memoh.iam.v1.PendingEmailChange.old_email_confirmed_at:type_name -> google.protobuf.Timestamp
-	12, // 27: memoh.iam.v1.PendingEmailChange.new_email_confirmed_at:type_name -> google.protobuf.Timestamp
-	12, // 28: memoh.iam.v1.PendingEmailChange.expires_at:type_name -> google.protobuf.Timestamp
-	12, // 29: memoh.iam.v1.PendingEmailChange.created_at:type_name -> google.protobuf.Timestamp
+	13, // 0: memoh.iam.v1.User.created_at:type_name -> google.protobuf.Timestamp
+	13, // 1: memoh.iam.v1.Team.created_at:type_name -> google.protobuf.Timestamp
+	13, // 2: memoh.iam.v1.Team.delete_after:type_name -> google.protobuf.Timestamp
+	13, // 3: memoh.iam.v1.TeamMember.joined_at:type_name -> google.protobuf.Timestamp
+	3,  // 4: memoh.iam.v1.TeamMembership.team:type_name -> memoh.iam.v1.Team
+	4,  // 5: memoh.iam.v1.TeamMembership.member:type_name -> memoh.iam.v1.TeamMember
+	13, // 6: memoh.iam.v1.Session.created_at:type_name -> google.protobuf.Timestamp
+	13, // 7: memoh.iam.v1.Session.last_seen_at:type_name -> google.protobuf.Timestamp
+	13, // 8: memoh.iam.v1.Session.expires_at:type_name -> google.protobuf.Timestamp
+	13, // 9: memoh.iam.v1.Passkey.created_at:type_name -> google.protobuf.Timestamp
+	13, // 10: memoh.iam.v1.Passkey.last_used_at:type_name -> google.protobuf.Timestamp
+	13, // 11: memoh.iam.v1.TeamInvitation.expires_at:type_name -> google.protobuf.Timestamp
+	13, // 12: memoh.iam.v1.TeamInvitation.accepted_at:type_name -> google.protobuf.Timestamp
+	13, // 13: memoh.iam.v1.TeamInvitation.created_at:type_name -> google.protobuf.Timestamp
+	13, // 14: memoh.iam.v1.TeamAPIKey.expires_at:type_name -> google.protobuf.Timestamp
+	13, // 15: memoh.iam.v1.TeamAPIKey.grace_ends_at:type_name -> google.protobuf.Timestamp
+	13, // 16: memoh.iam.v1.TeamAPIKey.last_used_at:type_name -> google.protobuf.Timestamp
+	13, // 17: memoh.iam.v1.TeamAPIKey.revoked_at:type_name -> google.protobuf.Timestamp
+	13, // 18: memoh.iam.v1.TeamAPIKey.created_at:type_name -> google.protobuf.Timestamp
+	13, // 19: memoh.iam.v1.PersonalAccessToken.expires_at:type_name -> google.protobuf.Timestamp
+	13, // 20: memoh.iam.v1.PersonalAccessToken.grace_ends_at:type_name -> google.protobuf.Timestamp
+	13, // 21: memoh.iam.v1.PersonalAccessToken.last_used_at:type_name -> google.protobuf.Timestamp
+	13, // 22: memoh.iam.v1.PersonalAccessToken.revoked_at:type_name -> google.protobuf.Timestamp
+	13, // 23: memoh.iam.v1.PersonalAccessToken.created_at:type_name -> google.protobuf.Timestamp
+	13, // 24: memoh.iam.v1.OAuthIdentity.created_at:type_name -> google.protobuf.Timestamp
+	13, // 25: memoh.iam.v1.OAuthIdentity.last_used_at:type_name -> google.protobuf.Timestamp
+	13, // 26: memoh.iam.v1.PendingEmailChange.old_email_confirmed_at:type_name -> google.protobuf.Timestamp
+	13, // 27: memoh.iam.v1.PendingEmailChange.new_email_confirmed_at:type_name -> google.protobuf.Timestamp
+	13, // 28: memoh.iam.v1.PendingEmailChange.expires_at:type_name -> google.protobuf.Timestamp
+	13, // 29: memoh.iam.v1.PendingEmailChange.created_at:type_name -> google.protobuf.Timestamp
 	30, // [30:30] is the sub-list for method output_type
 	30, // [30:30] is the sub-list for method input_type
 	30, // [30:30] is the sub-list for extension type_name
@@ -1365,7 +1420,7 @@ func file_memoh_iam_v1_types_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_memoh_iam_v1_types_proto_rawDesc), len(file_memoh_iam_v1_types_proto_rawDesc)),
-			NumEnums:      1,
+			NumEnums:      2,
 			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   0,

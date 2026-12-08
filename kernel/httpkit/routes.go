@@ -514,7 +514,7 @@ func writeRedirectResponse(
 func writeRedirectCookie(w http.ResponseWriter, r *http.Request, cookie *http.Cookie) {
 	ck := *cookie
 	ck.HttpOnly = true
-	localPlainHTTP := r != nil && RequestMetaFromContext(r.Context()).LocalPlainHTTP && isLocalPlainHTTP(r)
+	localPlainHTTP := r != nil && RequestMetaFromContext(r.Context()).LocalPlainHTTP && isPlainHTTPPrivateOrLoopbackPeer(r)
 	if ck.SameSite == http.SameSiteNoneMode || !localPlainHTTP || strings.HasPrefix(ck.Name, HostCookiePrefix) || strings.HasPrefix(ck.Name, SecureCookiePrefix) {
 		ck.Secure = true
 	}

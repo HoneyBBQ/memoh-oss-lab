@@ -57,6 +57,8 @@ const (
 	HeaderForwardedFor = "X-Forwarded-For"
 	// HeaderForwardedProto is the reverse-proxy forwarded scheme header name.
 	HeaderForwardedProto = "X-Forwarded-Proto"
+	// HeaderForwardedHost is the reverse-proxy forwarded host header name.
+	HeaderForwardedHost = "X-Forwarded-Host"
 	// HeaderConnectProtocolVersion is the ConnectRPC protocol version header name.
 	HeaderConnectProtocolVersion = "Connect-Protocol-Version"
 

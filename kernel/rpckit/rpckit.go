@@ -24,18 +24,21 @@ const (
 	millisPerSecond   = 1000
 )
 
-// ServerConfig configures an internal ConnectRPC H2C listener and optional shared workload secret.
+// ServerConfig configures an optional internal ConnectRPC H2C listener and shared workload secret.
 type ServerConfig struct {
+	// Enabled controls whether the internal ConnectRPC H2C listener (:19090) is mounted and started.
+	Enabled bool `json:"enabled,omitzero" doc:"Enable the internal ConnectRPC H2C listener (:19090); defaults to false in standalone OSS"`
 	// HTTP configures the internal H2C HTTP server listener and timeouts.
 	HTTP httpkit.ServerConfig `json:"http"`
 	// SharedSecret holds the shared token required from internal callers.
 	SharedSecret config.Secret `json:"shared_secret,omitzero"`
 }
 
-// DefaultServerConfig returns production-safe H2C ConnectRPC server defaults for addr.
+// DefaultServerConfig returns production-safe H2C ConnectRPC server defaults for addr (disabled by default).
 func DefaultServerConfig(addr string) ServerConfig {
 	return ServerConfig{
-		HTTP: httpkit.DefaultServerConfig(addr),
+		Enabled: false,
+		HTTP:    httpkit.DefaultServerConfig(addr),
 	}
 }
 
@@ -73,8 +76,11 @@ func ExtractErrorDetail(err error) (*commonv1.ErrorDetail, bool) {
 	return nil, false
 }
 
-// Validate enforces internal RPC HTTP listener configuration invariants.
+// Validate enforces internal RPC HTTP listener configuration invariants when enabled.
 func (c ServerConfig) Validate() error {
+	if !c.Enabled {
+		return nil
+	}
 	return c.HTTP.Validate()
 }
 

@@ -1,1 +1,0 @@
-{{ if .InviterName }}{{ t "email.team_invited.subject_with_inviter" "inviter_name" .InviterName "team_name" .TeamName "app_name" .AppName }}{{ else }}{{ t "email.team_invited.subject_no_inviter" "team_name" .TeamName "app_name" .AppName }}{{ end }}

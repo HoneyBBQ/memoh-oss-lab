@@ -32,8 +32,8 @@ func (s *Service) BeginTOTPEnrollment(ctx context.Context, actor public.SessionA
 			return facErr
 		}
 		now := s.clock.Now()
-		if enrollErr := domain.CheckEnrollment(
-			session.CreatedAt, session.StepUpVerifiedAt,
+		if enrollErr := domain.CheckEnrollmentForAssurance(
+			session.CreatedAt, session.AAL, session.StepUpVerifiedAt,
 			len(keys) > 0 || factor.VerifiedAt != nil,
 			s.settings.FirstFactorWindowOrDefault(), s.settings.StepUpWindow,
 			now,
@@ -43,8 +43,8 @@ func (s *Service) BeginTOTPEnrollment(ctx context.Context, actor public.SessionA
 		if factor.VerifiedAt != nil {
 			return apperr.New(apperr.KindConflict, public.CodeTOTPAlreadyEnabled, "TOTP is already enabled")
 		}
-		if s.settings.OTPPepper.IsEmpty() {
-			return shared.NotConfigured("recovery code pepper")
+		if _, pepErr := s.recoveryCodePepper(); pepErr != nil {
+			return pepErr
 		}
 		secretBase32, otpauthURI, err := domain.GenerateTOTPSecret(s.settings.TOTPIssuer, user.Email)
 		if err != nil {
@@ -84,8 +84,8 @@ func (s *Service) ConfirmTOTPEnrollment(ctx context.Context, actor public.Sessio
 			return facErr
 		}
 		now := s.clock.Now()
-		if enrollErr := domain.CheckEnrollment(
-			session.CreatedAt, session.StepUpVerifiedAt,
+		if enrollErr := domain.CheckEnrollmentForAssurance(
+			session.CreatedAt, session.AAL, session.StepUpVerifiedAt,
 			len(keys) > 0 || factor.VerifiedAt != nil,
 			s.settings.FirstFactorWindowOrDefault(), s.settings.StepUpWindow,
 			now,
@@ -109,6 +109,9 @@ func (s *Service) ConfirmTOTPEnrollment(ctx context.Context, actor public.Sessio
 		if err := s.sessionRepo.VerifySessionStepUp(txCtx, tx, session.ID, shared.AAL2, now); err != nil {
 			return err
 		}
+		if err := s.sessionRepo.ClearOtherSessionsStepUp(txCtx, tx, user.ID, session.ID); err != nil {
+			return err
+		}
 		return s.security.EmitFactorAlert(txCtx, tx, user, shared.AuditTOTPEnable, shared.AuditTargetTOTPFactor, user.ID.UUID(), public.SecurityAlertTOTPEnabled, "", "", now)
 	})
 	if err != nil {
@@ -121,7 +124,7 @@ func (s *Service) ConfirmTOTPEnrollment(ctx context.Context, actor public.Sessio
 func (s *Service) DisableTOTP(ctx context.Context, actor public.SessionActor) error {
 	return s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, session public.Session) error {
 		now := s.clock.Now()
-		if err := domain.CheckStepUp(session.StepUpVerifiedAt, s.settings.StepUpWindow, now); err != nil {
+		if err := s.sessions.CheckSessionStepUp(txCtx, tx, user.ID, session, now); err != nil {
 			return err
 		}
 		factors, err := s.sessions.LoadEnrolledFactors(txCtx, tx, user)
@@ -166,7 +169,7 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, actor public.Sess
 	var codes []string
 	err := s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, session public.Session) error {
 		now := s.clock.Now()
-		if err := domain.CheckStepUp(session.StepUpVerifiedAt, s.settings.StepUpWindow, now); err != nil {
+		if err := s.sessions.CheckSessionStepUp(txCtx, tx, user.ID, session, now); err != nil {
 			return err
 		}
 		keys, factor, err := s.customerFactors(txCtx, tx, user.ID)
@@ -200,18 +203,28 @@ func (s *Service) verifyTOTP(ctx context.Context, tx db.GlobalTx, factor ports.T
 	return true, s.mfa.RecordTOTPStep(ctx, tx, factor.UserID, step, now)
 }
 
-func (s *Service) replaceRecoveryCodes(ctx context.Context, tx db.GlobalTx, user public.UserID, now time.Time) ([]string, error) {
-	if s.settings.OTPPepper.IsEmpty() {
-		return nil, shared.NotConfigured("recovery code pepper")
+func (s *Service) recoveryCodePepper() ([]byte, error) {
+	if !s.settings.OTPPepper.IsEmpty() {
+		return []byte(s.settings.OTPPepper.ExposeSecret()), nil
 	}
-	if err := s.mfa.DeleteRecoveryCodes(ctx, tx, user, false); err != nil {
+	if !s.settings.TOTPEncryptionKey.IsEmpty() {
+		return domain.DeriveRecoveryCodePepper(s.settings.TOTPEncryptionKey.ExposeSecret())
+	}
+	return nil, shared.NotConfigured("recovery code pepper")
+}
+
+func (s *Service) replaceRecoveryCodes(ctx context.Context, tx db.GlobalTx, user public.UserID, now time.Time) ([]string, error) {
+	pepper, err := s.recoveryCodePepper()
+	if err != nil {
 		return nil, err
+	}
+	if delErr := s.mfa.DeleteRecoveryCodes(ctx, tx, user, false); delErr != nil {
+		return nil, delErr
 	}
 	pairs, err := domain.GenerateRecoveryCodes(domain.DefaultRecoveryCodeCount)
 	if err != nil {
 		return nil, err
 	}
-	pepper := []byte(s.settings.OTPPepper.ExposeSecret())
 	codes := make([]string, 0, len(pairs))
 	for _, pair := range pairs {
 		if err := s.mfa.InsertRecoveryCode(ctx, tx, user, ports.RecoveryCode{
@@ -226,8 +239,9 @@ func (s *Service) replaceRecoveryCodes(ctx context.Context, tx db.GlobalTx, user
 }
 
 func (s *Service) verifyRecoveryCode(ctx context.Context, tx db.GlobalTx, user public.UserID, code string, now time.Time) (bool, error) {
-	if s.settings.OTPPepper.IsEmpty() {
-		return false, shared.NotConfigured("recovery code pepper")
+	pepper, err := s.recoveryCodePepper()
+	if err != nil {
+		return false, err
 	}
 	normalized, ok := domain.NormalizeRecoveryCode(code)
 	if !ok {
@@ -237,7 +251,7 @@ func (s *Service) verifyRecoveryCode(ctx context.Context, tx db.GlobalTx, user p
 	if err != nil {
 		return false, err
 	}
-	digest := domain.RecoveryCodeHMAC([]byte(s.settings.OTPPepper.ExposeSecret()), user, normalized)
+	digest := domain.RecoveryCodeHMAC(pepper, user, normalized)
 	var match uuid.UUID
 	for _, row := range rows {
 		if crypto.ConstantTimeEqual(row.HMAC, digest) {

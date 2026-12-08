@@ -30,6 +30,7 @@ const (
 	providerGoogle      = "google"
 	providerGitHub      = "github"
 	providerApple       = "apple"
+	providerOIDC        = "oidc"
 )
 
 func buildFederationWiring(
@@ -112,6 +113,16 @@ func registerBuiltInProviders(reg *iamspi.IdentityProviderRegistry, cfg Config, 
 			RedirectURL: cfg.PublicBaseURL + transport.CustomerOAuthPath + "/" + providerApple + oauthCallbackSuffix,
 			TeamID:      a.TeamID, KeyID: a.KeyID, PrivateKey: key,
 			AllowedAuthorizeOrigins: a.AllowedAuthorizeOrigins, AllowedSigningAlgs: a.AllowedSigningAlgs,
+			CommonOptions: common,
+		}))
+	}
+	if co := cfg.OAuth.OIDC; co.Enabled {
+		register(oauthprov.NewOIDC(oauthprov.OIDCConfig{
+			Name: providerOIDC, Plane: iamspi.IdentityPlaneCustomer, Issuer: co.IssuerURL,
+			ClientID: co.ClientID, ClientSecret: co.ClientSecret,
+			RedirectURL: cfg.PublicBaseURL + transport.CustomerOAuthPath + "/" + providerOIDC + oauthCallbackSuffix,
+			Scopes:      co.Scopes, AuthoritativeEmail: true, AllowsAutoLink: true,
+			AllowedAuthorizeOrigins: co.AllowedAuthorizeOrigins, AllowedSigningAlgs: co.AllowedSigningAlgs,
 			CommonOptions: common,
 		}))
 	}

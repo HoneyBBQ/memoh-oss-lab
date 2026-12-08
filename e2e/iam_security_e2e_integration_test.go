@@ -15,14 +15,11 @@ import (
 	"connectrpc.com/connect"
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
 	iamadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
-	notificationsadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/admin/v1"
-	"github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/admin/v1/notificationsadminv1connect"
 	notificationsv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1/notificationsv1connect"
 	"github.com/felinics/memoh/v2/bootstrap"
@@ -49,15 +46,14 @@ const (
 )
 
 type securityE2EFixture struct {
-	cfg        iam.Config
-	provider   *testOAuthProvider
-	pg         *pgx.Conn
-	adminRW    *db.Pool
-	public     *httptest.Server
-	admin      *httptest.Server
-	mail       func() []string
-	staff      harness.StaffClients
-	adminNotif notificationsadminv1connect.NotificationServiceClient
+	cfg      iam.Config
+	provider *testOAuthProvider
+	pg       *pgx.Conn
+	adminRW  *db.Pool
+	public   *httptest.Server
+	admin    *httptest.Server
+	mailer   *harness.MemoryMailer
+	staff    harness.StaffClients
 }
 
 func TestOSSSecurityAndIAMBlindspotsPostgres18(t *testing.T) {
@@ -74,7 +70,7 @@ func newSecurityE2EFixture(t *testing.T) securityE2EFixture {
 	var provider *testOAuthProvider
 	app := harness.StartOSSApp(
 		t,
-		harness.WithSMTP(),
+		harness.WithMemoryMailer(),
 		harness.WithWorker(),
 		harness.WithConfigMutator(func(apiCfg *bootstrap.APIConfig) {
 			cfg := &apiCfg.IAM
@@ -113,15 +109,14 @@ func newSecurityE2EFixture(t *testing.T) securityE2EFixture {
 	)
 
 	return securityE2EFixture{
-		cfg:        app.Stack.API.IAM,
-		provider:   provider,
-		pg:         app.OpenMigrator(t),
-		adminRW:    app.Deps.AdminRWPool,
-		public:     app.Public,
-		admin:      app.Admin,
-		mail:       app.Mail,
-		staff:      app.Staff,
-		adminNotif: notificationsadminv1connect.NewNotificationServiceClient(app.Admin.Client(), app.Admin.URL),
+		cfg:      app.Stack.API.IAM,
+		provider: provider,
+		pg:       app.OpenMigrator(t),
+		adminRW:  app.Deps.AdminRWPool,
+		public:   app.Public,
+		admin:    app.Admin,
+		mailer:   app.Mailer,
+		staff:    app.Staff,
 	}
 }
 
@@ -130,7 +125,7 @@ func (f securityE2EFixture) testPasskeyCeremonyAndCloneDefense(t *testing.T) {
 	const email = "sec-passkey@example.com"
 
 	owner := harness.NewBrowser(t, f.public)
-	signed := harness.Login(t, owner, f.mail, email, "")
+	signed := harness.LoginWithMailer(t, owner, f.mailer, email, "")
 	userID := signed.GetUser().GetId()
 
 	// 1. Register a real software ECDSA P-256 non-backup-eligible passkey (signCount=5).
@@ -168,7 +163,7 @@ func (f securityE2EFixture) testPasskeyCeremonyAndCloneDefense(t *testing.T) {
 
 	// 3. Passkey MFA challenge (Email OTP -> MFA_REQUIRED -> Begin/FinishPasskeyMFAChallenge with signCount=7).
 	mfaBrowser := harness.NewBrowser(t, f.public)
-	ticket := beginMFALogin(t, mfaBrowser, f.mail, email, []string{"passkey"})
+	ticket := beginMFALogin(t, mfaBrowser, f.mailer, email, []string{"passkey"})
 	beginMFA, err := mfaBrowser.BeginPasskeyMFAChallenge(ctx, harness.BrowserRequest(mfaBrowser, &iamv1.BeginPasskeyMFAChallengeRequest{
 		MfaTicket: ticket,
 	}))
@@ -393,7 +388,7 @@ func (f securityE2EFixture) testOAuthInviteAndEmailChange(t *testing.T) {
 	const victimName = "Victim Owner"
 
 	owner := harness.NewBrowser(t, f.public)
-	ch := harness.Challenge(t, owner, f.mail, victimEmail, "")
+	ch := harness.ChallengeWithMailer(t, owner, f.mailer, victimEmail, "")
 	ch.UserDisplayName = victimName
 	signed := harness.Complete(t, owner, ch)
 	victimUUID := customerUserUUID(t, signed.GetUser())
@@ -435,7 +430,7 @@ func (f securityE2EFixture) testOAuthInviteAndEmailChange(t *testing.T) {
 	}
 
 	// 2. AbortPendingEmailChange cancels caller's pending email change WITHOUT revoking active browser session.
-	stepProof := beginEmailStepUp(t, owner, f.mail, victimEmail)
+	stepProof := beginEmailStepUp(t, owner, f.mailer, victimEmail)
 	stepResp, err := owner.VerifyStepUp(ctx, harness.BrowserRequest(owner, stepProof))
 	harness.Must(t, stepResp, err)
 	beginChangeResp, err := owner.BeginEmailChange(ctx, harness.BrowserRequest(owner, &iamv1.BeginEmailChangeRequest{
@@ -461,24 +456,24 @@ func (f securityE2EFixture) testOAuthInviteAndEmailChange(t *testing.T) {
 	// 3. Duplicate PENDING invitation -> CodeAlreadyExists; ResendTeamInvitation rotates token & invalidates old token.
 	const inviteeEmail = "sec-invitee@example.com"
 	const inviteeName = "Invited Teammate"
-	beforeFirst := len(f.mail())
+	beforeFirst := f.mailer.Count()
 	invResp, err := owner.CreateTeamInvitation(ctx, harness.BrowserTeamRequest(owner, teamID, &iamv1.CreateTeamInvitationRequest{
 		Email: inviteeEmail, Role: string(iampub.RoleMember), Locale: "en-US",
 	}))
 	invID := harness.Must(t, invResp, err).GetInvitation().GetId()
-	oldToken := harness.WaitMail(t, f.mail, beforeFirst, inviteeEmail, inviteTokenPattern)
+	oldToken := extractInviteToken(t, f.mailer.WaitTeamInvitation(t, beforeFirst, inviteeEmail).ActionPath)
 
 	_, err = owner.CreateTeamInvitation(ctx, harness.BrowserTeamRequest(owner, teamID, &iamv1.CreateTeamInvitationRequest{
 		Email: strings.ToUpper(inviteeEmail), Role: string(iampub.RoleAdmin), Locale: "en-US",
 	}))
 	harness.AssertCode(t, err, connect.CodeAlreadyExists, iampub.CodeInvitationAlreadyPending)
 
-	beforeResend := len(f.mail())
+	beforeResend := f.mailer.Count()
 	resendResp, err := owner.ResendTeamInvitation(ctx, harness.BrowserTeamRequest(owner, teamID, &iamv1.ResendTeamInvitationRequest{
 		InvitationId: invID, Locale: "en-US",
 	}))
 	harness.Must(t, resendResp, err)
-	newToken := harness.WaitMail(t, f.mail, beforeResend, inviteeEmail, inviteTokenPattern)
+	newToken := extractInviteToken(t, f.mailer.WaitTeamInvitation(t, beforeResend, inviteeEmail).ActionPath)
 	if newToken == "" || newToken == oldToken {
 		t.Fatalf("ResendTeamInvitation did not rotate invitation token (old=%q new=%q)", oldToken, newToken)
 	}
@@ -491,7 +486,7 @@ func (f securityE2EFixture) testOAuthInviteAndEmailChange(t *testing.T) {
 	}
 
 	invitee := harness.NewBrowser(t, f.public)
-	invCh := harness.Challenge(t, invitee, f.mail, inviteeEmail, "")
+	invCh := harness.ChallengeWithMailer(t, invitee, f.mailer, inviteeEmail, "")
 	invCh.UserDisplayName = inviteeName
 	harness.Complete(t, invitee, invCh)
 	_, err = invitee.AcceptInvitation(ctx, harness.BrowserRequest(invitee, &iamv1.AcceptInvitationRequest{InviteToken: oldToken}))
@@ -539,11 +534,11 @@ func (f securityE2EFixture) testCredentialsCSRFHygieneAndNotifications(t *testin
 	staffAuth := harness.IssueStaffSession(t, f.adminRW, "sec-hygiene-ops@memoh.test", iampub.StaffOps)
 
 	userA := harness.NewBrowser(t, f.public)
-	signedA := harness.Login(t, userA, f.mail, "sec-pat-a@example.com", "")
+	signedA := harness.LoginWithMailer(t, userA, f.mailer, "sec-pat-a@example.com", "")
 	userAID, teamA := signedA.GetUser().GetId(), signedA.GetActiveTeamId()
 
 	userB := harness.NewBrowser(t, f.public)
-	signedB := harness.Login(t, userB, f.mail, "sec-pat-b@example.com", "")
+	signedB := harness.LoginWithMailer(t, userB, f.mailer, "sec-pat-b@example.com", "")
 	teamB := signedB.GetActiveTeamId()
 
 	// 1. Narrow-scope PAT (iam:team:read only) & cross-team / cross-plane denial.
@@ -630,8 +625,8 @@ func (f securityE2EFixture) testCredentialsCSRFHygieneAndNotifications(t *testin
 	_, err = userB.ListTeamMembers(ctx, harness.BrowserTeamRequest(userB, teamB, &iamv1.ListTeamMembersRequest{Limit: -1}))
 	harness.AssertCode(t, err, connect.CodeInvalidArgument, pagination.CodeInvalidLimit)
 
-	// 8. Notifications hardening: fabricated channel key, ListAnnouncements lifecycleState, per-user DismissAnnouncement.
-	f.assertNotificationsHardening(t, staffAuth, userB)
+	// 8. Notifications hardening: fabricated channel key, mandatory category protection, and per-user preference isolation.
+	f.assertNotificationsHardening(t, userB)
 }
 
 func (f securityE2EFixture) assertOTPRateLimits(t *testing.T) {
@@ -716,91 +711,64 @@ func (f securityE2EFixture) assertCSRFRejected(t *testing.T, browser harness.Bro
 	}
 }
 
-func (f securityE2EFixture) assertNotificationsHardening(t *testing.T, staffAuth string, userB harness.Browser) {
+func (f securityE2EFixture) assertNotificationsHardening(t *testing.T, userB harness.Browser) {
 	t.Helper()
 	ctx := t.Context()
 
 	userC := harness.NewBrowser(t, f.public)
-	harness.Login(t, userC, f.mail, "sec-notif-c@example.com", "")
+	harness.LoginWithMailer(t, userC, f.mailer, "sec-notif-c@example.com", "")
 
 	notifB := notificationsv1connect.NewNotificationServiceClient(userB.Client, f.public.URL)
 	notifC := notificationsv1connect.NewNotificationServiceClient(userC.Client, f.public.URL)
 
 	// Fabricated channel key MUST be rejected with CodeInvalidArgument.
 	_, err := notifB.UpdatePreferences(ctx, harness.BrowserRequest(userB, &notificationsv1.UpdatePreferencesRequest{
-		Patches: []*notificationsv1.PreferencePatch{
+		Patches: []*notificationsv1.ChannelPreferencePatch{
 			{
 				Category: string(notifpub.CategoryTeam),
-				Channels: map[string]bool{"evil_key": true},
+				Channel:  "evil_key",
+				Action:   &notificationsv1.ChannelPreferencePatch_Enabled{Enabled: true},
 			},
 		},
 	}))
 	harness.AssertCode(t, err, connect.CodeInvalidArgument, notifpub.CodeInvalidInput)
 
-	// Create one ACTIVE banner and one DISABLED banner; verify ListAnnouncements(lifecycleState) filtering.
-	now := time.Now().UTC()
-	activeResp, err := f.adminNotif.CreateAnnouncement(ctx, harness.StaffRequest(staffAuth, &notificationsadminv1.CreateAnnouncementRequest{
-		Severity: string(notifpub.SeverityInfo),
-		Locales: map[string]*notificationsv1.LocalizedAnnouncementText{
-			"en-US": {Title: "Active Security Banner", Body: "Visible to users until dismissed."},
+	// Mandatory SECURITY category cannot be disabled on in_app.
+	_, err = notifB.UpdatePreferences(ctx, harness.BrowserRequest(userB, &notificationsv1.UpdatePreferencesRequest{
+		Patches: []*notificationsv1.ChannelPreferencePatch{
+			{
+				Category: string(notifpub.CategorySecurity),
+				Channel:  string(notifpub.ChannelInApp),
+				Action:   &notificationsv1.ChannelPreferencePatch_Enabled{Enabled: false},
+			},
 		},
-		ActionPath: "/status",
-		StartsAt:   timestamppb.New(now.Add(-5 * time.Minute)),
-		EndsAt:     timestamppb.New(now.Add(2 * time.Hour)),
-		Reason:     secAuditReason,
 	}))
-	activeID := harness.Must(t, activeResp, err).GetAnnouncement().GetId()
+	harness.AssertCode(t, err, connect.CodeInvalidArgument, notifpub.CodeMandatoryCategory)
 
-	toDisableResp, err := f.adminNotif.CreateAnnouncement(ctx, harness.StaffRequest(staffAuth, &notificationsadminv1.CreateAnnouncementRequest{
-		Severity: string(notifpub.SeverityWarning),
-		Locales: map[string]*notificationsv1.LocalizedAnnouncementText{
-			"en-US": {Title: "Disabled Security Banner", Body: "Must be excluded from ACTIVE filter."},
+	// User B disabling TEAM in_app preference MUST NOT affect User C (actor RLS isolation).
+	updatedB, err := notifB.UpdatePreferences(ctx, harness.BrowserRequest(userB, &notificationsv1.UpdatePreferencesRequest{
+		Patches: []*notificationsv1.ChannelPreferencePatch{
+			{
+				Category: string(notifpub.CategoryTeam),
+				Channel:  string(notifpub.ChannelInApp),
+				Action:   &notificationsv1.ChannelPreferencePatch_Enabled{Enabled: false},
+			},
 		},
-		ActionPath: "/status",
-		StartsAt:   timestamppb.New(now.Add(-5 * time.Minute)),
-		EndsAt:     timestamppb.New(now.Add(2 * time.Hour)),
-		Reason:     secAuditReason,
 	}))
-	disabledID := harness.Must(t, toDisableResp, err).GetAnnouncement().GetId()
-	disabledResp, err := f.adminNotif.DisableAnnouncement(ctx, harness.StaffRequest(staffAuth, &notificationsadminv1.DisableAnnouncementRequest{
-		AnnouncementId: disabledID,
-		Reason:         secAuditReason,
-	}))
-	harness.Must(t, disabledResp, err)
-
-	listActiveResp, err := f.adminNotif.ListAnnouncements(ctx, harness.StaffRequest(staffAuth, &notificationsadminv1.ListAnnouncementsRequest{
-		LifecycleState: "ACTIVE",
-	}))
-	activeIDs := announcementIDs(harness.Must(t, listActiveResp, err).GetItems())
-	if !slices.Contains(activeIDs, activeID) || slices.Contains(activeIDs, disabledID) {
-		t.Fatalf("ListAnnouncements(ACTIVE) = %v, want contains %s and excludes %s", activeIDs, activeID, disabledID)
+	if findChannelEnabled(t, harness.Must(t, updatedB, err).GetPreferences(), string(notifpub.CategoryTeam), string(notifpub.ChannelInApp)) {
+		t.Fatal("User B TEAM/in_app preference remained enabled after disabling")
 	}
 
-	listDisabledResp, err := f.adminNotif.ListAnnouncements(ctx, harness.StaffRequest(staffAuth, &notificationsadminv1.ListAnnouncementsRequest{
-		LifecycleState: "DISABLED",
-	}))
-	disabledIDs := announcementIDs(harness.Must(t, listDisabledResp, err).GetItems())
-	if !slices.Contains(disabledIDs, disabledID) || slices.Contains(disabledIDs, activeID) {
-		t.Fatalf("ListAnnouncements(DISABLED) = %v, want contains %s and excludes %s", disabledIDs, disabledID, activeID)
+	prefsC, err := notifC.GetPreferences(ctx, harness.BrowserRequest(userC, &notificationsv1.GetPreferencesRequest{}))
+	if !findChannelEnabled(t, harness.Must(t, prefsC, err).GetPreferences(), string(notifpub.CategoryTeam), string(notifpub.ChannelInApp)) {
+		t.Fatal("User C TEAM/in_app preference unexpectedly changed after User B update")
 	}
 
-	// DismissAnnouncement hides banner for User B while keeping it visible for User C.
-	beforeB, err := notifB.ListActiveAnnouncements(ctx, harness.BrowserRequest(userB, &notificationsv1.ListActiveAnnouncementsRequest{}))
-	if ids := announcementIDs(harness.Must(t, beforeB, err).GetItems()); !slices.Contains(ids, activeID) || slices.Contains(ids, disabledID) {
-		t.Fatalf("User B initial ListActiveAnnouncements = %v, want contains %s and excludes %s", ids, activeID, disabledID)
-	}
-	dismissResp, err := notifB.DismissAnnouncement(ctx, harness.BrowserRequest(userB, &notificationsv1.DismissAnnouncementRequest{
-		AnnouncementId: activeID,
+	resetB, err := notifB.ResetPreferences(ctx, harness.BrowserRequest(userB, &notificationsv1.ResetPreferencesRequest{
+		Category: new(string(notifpub.CategoryTeam)),
 	}))
-	harness.Must(t, dismissResp, err)
-
-	afterB, err := notifB.ListActiveAnnouncements(ctx, harness.BrowserRequest(userB, &notificationsv1.ListActiveAnnouncementsRequest{}))
-	if ids := announcementIDs(harness.Must(t, afterB, err).GetItems()); slices.Contains(ids, activeID) {
-		t.Fatalf("User B still saw dismissed announcement %s: %v", activeID, ids)
-	}
-	afterC, err := notifC.ListActiveAnnouncements(ctx, harness.BrowserRequest(userC, &notificationsv1.ListActiveAnnouncementsRequest{}))
-	if ids := announcementIDs(harness.Must(t, afterC, err).GetItems()); !slices.Contains(ids, activeID) {
-		t.Fatalf("User C unexpectedly lost visibility of %s after User B dismissed it: %v", activeID, ids)
+	if !findChannelEnabled(t, harness.Must(t, resetB, err).GetPreferences(), string(notifpub.CategoryTeam), string(notifpub.ChannelInApp)) {
+		t.Fatal("User B TEAM/in_app preference did not reset to default enabled")
 	}
 }
 
@@ -878,10 +846,18 @@ func assertConnectJSONErrorDetail(t *testing.T, label string, body []byte, wantC
 	t.Fatalf("%s connect JSON details missing %q (body=%s)", label, wantDetailCode, string(body))
 }
 
-func announcementIDs(items []*notificationsv1.Announcement) []string {
-	out := make([]string, 0, len(items))
-	for _, item := range items {
-		out = append(out, item.GetId())
+func findChannelEnabled(t *testing.T, prefs []*notificationsv1.CategoryPreference, category, channel string) bool {
+	t.Helper()
+	for _, cat := range prefs {
+		if cat.GetCategory() != category {
+			continue
+		}
+		for _, ch := range cat.GetChannels() {
+			if ch.GetChannel() == channel {
+				return ch.GetEnabled()
+			}
+		}
 	}
-	return out
+	t.Fatalf("notification preference (%s, %s) not found in %+v", category, channel, prefs)
+	return false
 }

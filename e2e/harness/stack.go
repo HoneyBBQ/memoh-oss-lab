@@ -6,11 +6,8 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
-	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +18,9 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/felinics/memoh/v2/bootstrap"
+	"github.com/felinics/memoh/v2/domains/iam"
+	iampub "github.com/felinics/memoh/v2/domains/iam/public"
+	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
@@ -34,9 +34,11 @@ import (
 const RequireIntegrationEnv = "MEMOH_REQUIRE_INTEGRATION"
 
 const (
-	infraStartTimeout    = 2 * time.Minute
-	infraCloseTimeout    = 30 * time.Second
-	testRolePoolMaxConns = int32(8)
+	infraStartTimeout         = 2 * time.Minute
+	infraCloseTimeout         = 30 * time.Second
+	testRolePoolMaxConns      = int32(8)
+	defaultTestFrontendOrigin = "http://localhost:3000"
+	defaultTestLoopbackOrigin = "http://127.0.0.1:3000"
 )
 
 var sharedInfra = &sharedInfraState{}
@@ -73,21 +75,21 @@ type OSSApp struct {
 	Staff StaffClients
 	// Flags is the mutable in-memory feature flag store wired into Deps.Flags.
 	Flags *flags.Store
-	// Mail returns a snapshot of raw SMTP messages received by the loopback SMTP server when WithSMTP is enabled.
-	Mail func() []string
+	// Mailer captures IAM transactional emails delivered through River when WithMemoryMailer is enabled.
+	Mailer *MemoryMailer
 }
 
 // OSSAppOption customizes StartOSSApp boot behavior.
 type OSSAppOption func(*ossAppOptions)
 
 type ossAppOptions struct {
-	withSMTP               bool
-	withWorker             bool
-	plainHTTP              bool
-	liveNotifPublicBaseURL bool
-	configMutators         []func(*bootstrap.APIConfig)
-	meterProvider          metric.MeterProvider
-	tracerProvider         trace.TracerProvider
+	withMemoryMailer  bool
+	withWorker        bool
+	plainHTTP         bool
+	noviceOSSDefaults bool
+	configMutators    []func(*bootstrap.APIConfig)
+	meterProvider     metric.MeterProvider
+	tracerProvider    trace.TracerProvider
 }
 
 type sharedInfraState struct {
@@ -101,10 +103,12 @@ type sharedInfraState struct {
 	preMigrated bool
 }
 
-// WithSMTP starts a loopback SMTP server, configures Notifications.SMTP.Host/Port, and populates OSSApp.Mail.
-func WithSMTP() OSSAppOption {
+// WithMemoryMailer injects a test-only transactional MemoryMailer via IAM SPI and registers its
+// River worker task so OSS IAM tests can exercise OTP, email-change, break-glass, and invitation flows
+// without external email providers or notifications dependencies.
+func WithMemoryMailer() OSSAppOption {
 	return func(o *ossAppOptions) {
-		o.withSMTP = true
+		o.withMemoryMailer = true
 	}
 }
 
@@ -145,10 +149,13 @@ func WithPlainHTTP() OSSAppOption {
 	}
 }
 
-// WithLiveNotificationsPublicBaseURL binds Notifications.PublicBaseURL to the running Public test server URL before assembly.
-func WithLiveNotificationsPublicBaseURL() OSSAppOption {
+// WithNoviceOSSDefaults boots the OSS stack from pure novice self-hosting defaults:
+// env=production, security.transport_mode=private_network, single security.secret_key (HKDF),
+// admin_http.enabled=false, internal_rpc.enabled=false, tenancy.mode=single_tenant,
+// admission_mode=INVITE_ONLY, local_password.enabled=true, WebAuthn disabled, and zero Redis.
+func WithNoviceOSSDefaults() OSSAppOption {
 	return func(o *ossAppOptions) {
-		o.liveNotifPublicBaseURL = true
+		o.noviceOSSDefaults = true
 	}
 }
 
@@ -188,14 +195,14 @@ func StartEmpty(t *testing.T) Stack {
 }
 
 // StartOSSApp boots a complete live OSS API stack (migrated database, role pools, Redis, flags store,
-// assembled modules, Public and Admin HTTP test servers, plus optional loopback SMTP and River worker)
+// assembled modules, Public and Admin HTTP test servers, plus optional MemoryMailer and River worker)
 // and registers all shutdown hooks on t.Cleanup.
 func StartOSSApp(t *testing.T, opts ...OSSAppOption) *OSSApp {
 	t.Helper()
 
 	cfg := parseOSSAppOptions(opts)
 	stack := Start(t)
-	mail, pubSrv, setPubHandler := configureOSSAppStack(t, &stack, cfg)
+	configureOSSAppStack(t, &stack, cfg)
 
 	deps := OpenAPI(t, stack.API)
 	modes := flags.NewStore(nil)
@@ -203,16 +210,35 @@ func StartOSSApp(t *testing.T, opts ...OSSAppOption) *OSSApp {
 	deps.MeterProvider = cfg.meterProvider
 	deps.TracerProvider = cfg.tracerProvider
 
-	asm, err := bootstrap.Assemble(stack.API, deps)
+	var (
+		ext    bootstrap.Extension
+		mailer *MemoryMailer
+	)
+	if cfg.withMemoryMailer {
+		mailer = NewMemoryMailer()
+		ext = bootstrap.Extension{
+			IAM:          iamspi.Extension{Mailer: mailer},
+			ExtraWorkers: mailer.RegisterWorker,
+		}
+	}
+
+	asm, err := bootstrap.AssembleWithExtension(stack.API, deps, ext)
 	if err != nil {
-		t.Fatalf("harness: bootstrap.Assemble: %v", err)
+		t.Fatalf("harness: bootstrap.AssembleWithExtension: %v", err)
 	}
 	t.Cleanup(func() { _ = asm.Close() })
 
 	servers := bootstrap.NewHTTPServers(stack.API, asm, nil)
-	pubSrv, adminSrv := startOSSAppServers(t, servers, pubSrv, setPubHandler, cfg.plainHTTP)
+	pubSrv, adminSrv := startOSSAppServers(t, servers, cfg.plainHTTP)
+	var staffClients StaffClients
+	if adminSrv != nil {
+		staffClients = NewStaffClients(adminSrv.Client(), adminSrv.URL)
+	}
 	if cfg.withWorker {
-		startWorkerWithTelemetry(t, stack, bootstrap.AssembleWorkers, cfg.meterProvider, cfg.tracerProvider)
+		assembleWorkers := func(d bootstrap.InfraDeps) (*bootstrap.WorkerAssembly, error) {
+			return bootstrap.AssembleWorkersWithExtension(d, ext)
+		}
+		startWorkerWithTelemetry(t, stack, assembleWorkers, cfg.meterProvider, cfg.tracerProvider)
 	}
 
 	return &OSSApp{
@@ -222,9 +248,9 @@ func StartOSSApp(t *testing.T, opts ...OSSAppOption) *OSSApp {
 		Servers:  servers,
 		Public:   pubSrv,
 		Admin:    adminSrv,
-		Staff:    NewStaffClients(adminSrv.Client(), adminSrv.URL),
+		Staff:    staffClients,
 		Flags:    modes,
-		Mail:     mail,
+		Mailer:   mailer,
 	}
 }
 
@@ -238,63 +264,53 @@ func parseOSSAppOptions(opts []OSSAppOption) ossAppOptions {
 	return cfg
 }
 
-func configureOSSAppStack(
-	t *testing.T,
-	stack *Stack,
-	cfg ossAppOptions,
-) (func() []string, *httptest.Server, func(http.Handler)) {
+func configureOSSAppStack(t *testing.T, stack *Stack, cfg ossAppOptions) {
 	t.Helper()
 
-	var mail func() []string
-	if cfg.withSMTP {
-		host, port, snapshot := StartSMTP(t)
-		stack.API.Notifications.SMTP.Host = host
-		stack.API.Notifications.SMTP.Port = port
-		mail = snapshot
+	if cfg.noviceOSSDefaults {
+		novice := bootstrap.DefaultAllInOneConfig().ToAPIConfig()
+		novice.Env = "production"
+		novice.Security = bootstrap.SecurityConfig{
+			SecretKey:     config.NewSecret("novice-selfhost-master-key-32-chars-minimum!"),
+			TransportMode: bootstrap.TransportModePrivateNetwork,
+		}
+		novice.DB = stack.DB.PoolConfig(dbtest.RoleAppTenant, testRolePoolMaxConns)
+		novice.AdminDB = db.PoolConfig{}
+		novice.AdminRWDB = db.PoolConfig{}
+		novice.Redis = redis.Config{}
+		novice.Edge.TrustedOrigins = []string{defaultTestFrontendOrigin, defaultTestLoopbackOrigin}
+		novice.Edge.AllowLocalPlainHTTP = true
+		novice.IAM.PublicBaseURL = "http://localhost:18080"
+		novice.IAM.FrontendBaseURL = defaultTestFrontendOrigin
+		stack.API = novice
 	}
 	if cfg.plainHTTP {
 		stack.API.Edge.AllowLocalPlainHTTP = true
 	}
-
-	var (
-		pubSrv     *httptest.Server
-		pubHandler http.Handler
-	)
-	if cfg.liveNotifPublicBaseURL {
-		pubSrv = httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			pubHandler.ServeHTTP(w, r)
-		}))
-		startTestServer(pubSrv, cfg.plainHTTP)
-		stack.API.Notifications.PublicBaseURL = pubSrv.URL
-	}
-
 	for _, mutate := range cfg.configMutators {
 		mutate(&stack.API)
+	}
+	if cfg.noviceOSSDefaults {
+		if err := stack.API.Validate(); err != nil {
+			t.Fatalf("harness: novice APIConfig.Validate: %v", err)
+		}
 	}
 	if !stack.PreMigrated {
 		if err := bootstrap.RunMigrations(t.Context(), stack.Migrator); err != nil {
 			t.Fatalf("harness: run migrations: %v", err)
 		}
 	}
-	return mail, pubSrv, func(h http.Handler) { pubHandler = h }
 }
 
-func startOSSAppServers(
-	t *testing.T,
-	servers bootstrap.HTTPServers,
-	pubSrv *httptest.Server,
-	setPubHandler func(http.Handler),
-	plainHTTP bool,
-) (*httptest.Server, *httptest.Server) {
+func startOSSAppServers(t *testing.T, servers bootstrap.HTTPServers, plainHTTP bool) (*httptest.Server, *httptest.Server) {
 	t.Helper()
-	if pubSrv != nil {
-		setPubHandler(servers.Public.Handler)
-	} else {
-		pubSrv = httptest.NewTestServer(t, servers.Public.Handler)
-		startTestServer(pubSrv, plainHTTP)
+	pubSrv := httptest.NewTestServer(t, servers.Public.Handler)
+	startTestServer(pubSrv, plainHTTP)
+	var adminSrv *httptest.Server
+	if servers.Admin != nil {
+		adminSrv = httptest.NewTestServer(t, servers.Admin.Handler)
+		startTestServer(adminSrv, plainHTTP)
 	}
-	adminSrv := httptest.NewTestServer(t, servers.Admin.Handler)
-	startTestServer(adminSrv, plainHTTP)
 	return pubSrv, adminSrv
 }
 
@@ -310,7 +326,7 @@ func (a *OSSApp) OpenMigrator(t *testing.T) *pgx.Conn {
 	return OpenMigrator(t, a.Stack.Migrator)
 }
 
-// OpenAPI opens real tenant, admin RO/RW pools plus Redis for bootstrap assembly.
+// OpenAPI opens real tenant and optional admin RO/RW pools plus optional Redis for bootstrap assembly.
 func OpenAPI(t *testing.T, cfg bootstrap.APIConfig) bootstrap.InfraDeps {
 	t.Helper()
 	testDB := &dbtest.TestDatabase{
@@ -319,16 +335,14 @@ func OpenAPI(t *testing.T, cfg bootstrap.APIConfig) bootstrap.InfraDeps {
 		AdminRW: cfg.AdminRWDB.DSN.ExposeSecret(),
 	}
 	pool := testDB.OpenRolePool(t, dbtest.RoleAppTenant, cfg.DB.MaxConns)
-	adminRO := testDB.OpenRolePool(t, dbtest.RoleAdminRO, cfg.AdminDB.MaxConns)
-	adminRW := testDB.OpenRolePool(t, dbtest.RoleAdminRW, cfg.AdminRWDB.MaxConns)
-	client, err := redis.Open(cfg.Redis)
-	if err != nil {
-		t.Fatal(err)
+	var adminRO, adminRW *db.Pool
+	if !cfg.AdminDB.DSN.IsEmpty() {
+		adminRO = testDB.OpenRolePool(t, dbtest.RoleAdminRO, cfg.AdminDB.MaxConns)
 	}
-	t.Cleanup(func() { _ = client.Close() })
-	if pingErr := client.Ping(t.Context()); pingErr != nil {
-		t.Fatalf("ping Redis: %v", pingErr)
+	if !cfg.AdminRWDB.DSN.IsEmpty() {
+		adminRW = testDB.OpenRolePool(t, dbtest.RoleAdminRW, cfg.AdminRWDB.MaxConns)
 	}
+	client := openOptionalTestRedis(t, cfg.Redis, true)
 	enq, err := jobs.NewEnqueuer(pool)
 	if err != nil {
 		t.Fatal(err)
@@ -375,11 +389,7 @@ func startWorkerWithTelemetry(
 	workerCfg.DrainTimeout = 5 * time.Second
 	workerCfg.MeterProvider = mp
 	workerCfg.TracerProvider = tp
-	client, err := redis.Open(cfg.API.Redis)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = client.Close() })
+	client := openOptionalTestRedis(t, cfg.API.Redis, false)
 	wa, err := assemble(bootstrap.InfraDeps{
 		Pool:           pool,
 		WorkerPool:     pool,
@@ -418,6 +428,24 @@ func startWorkerWithTelemetry(
 func OpenMigrator(t *testing.T, cfg db.MigrateConfig) *pgx.Conn {
 	t.Helper()
 	return (&dbtest.TestDatabase{Name: "migrator", Migrator: cfg.DSN.ExposeSecret()}).OpenMigrator(t)
+}
+
+func openOptionalTestRedis(t *testing.T, cfg redis.Config, ping bool) *redis.Client {
+	t.Helper()
+	if !cfg.Enabled() {
+		return nil
+	}
+	client, err := redis.Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	if ping {
+		if pingErr := client.Ping(t.Context()); pingErr != nil {
+			t.Fatalf("ping Redis: %v", pingErr)
+		}
+	}
+	return client
 }
 
 func startTestServer(srv *httptest.Server, plainHTTP bool) {
@@ -542,31 +570,33 @@ func closeInfraPair(ctx context.Context, pg *dbtest.TemplateCluster, rd *rediste
 	wg.Wait()
 }
 
-func resolveOSSConfigsDir(t *testing.T) string {
-	t.Helper()
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("resolve harness source directory")
-	}
-	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "deploy", "configs"))
-}
-
 func buildStackConfig(t *testing.T, testDB *dbtest.TestDatabase, redisCfg redis.Config, preMigrated bool) Stack {
 	t.Helper()
-	configsDir := resolveOSSConfigsDir(t)
-	all, err := config.Load(bootstrap.DefaultAllInOneConfig(), []string{filepath.Join(configsDir, "oss.yaml")}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	all := bootstrap.DefaultAllInOneConfig()
+	all.Env = "test"
+	all.Security.TransportMode = bootstrap.TransportModePrivateNetwork
+	all.Edge.TrustedOrigins = []string{defaultTestFrontendOrigin, defaultTestLoopbackOrigin}
+	all.Edge.AllowLocalPlainHTTP = true
+	all.AdminHTTP.Enabled = true
+	all.InternalRPC.Enabled = true
+	all.InternalRPC.SharedSecret = config.NewSecret(uuid.NewV4().String())
 	all.DB = testDB.PoolConfig(dbtest.RoleAppTenant, testRolePoolMaxConns)
 	all.AdminDB = testDB.PoolConfig(dbtest.RoleAdminRO, testRolePoolMaxConns)
 	all.AdminRWDB = testDB.PoolConfig(dbtest.RoleAdminRW, testRolePoolMaxConns)
 	all.WorkerDB = testDB.PoolConfig(dbtest.RoleWorker, testRolePoolMaxConns)
 	all.Migrator.DSN = config.NewSecret(testDB.Migrator)
 	all.Redis = redisCfg
-	all.Env = "test"
+	all.IAM.Tenancy.Mode = iampub.TenancyModeMulti
+	all.IAM.AdmissionMode = iampub.AdmissionOpen
+	all.IAM.LocalPassword.Enabled = false
+	all.IAM.WebAuthn = iam.WebAuthnConfig{
+		RPID:             "localhost",
+		RPDisplayName:    "Memoh",
+		RPOrigins:        []string{defaultTestFrontendOrigin},
+		AllowLegacyES256: new(true),
+	}
+	all.IAM.TOTPEncryptionKey = config.NewSecret("dev-only-totp-encryption-key-32bytes!")
 	all.IAM.OTPPepper = config.NewSecret(uuid.NewV4().String())
-	all.InternalRPC.SharedSecret = config.NewSecret(uuid.NewV4().String())
 	return Stack{
 		API:         all.ToAPIConfig(),
 		Migrator:    all.Migrator,

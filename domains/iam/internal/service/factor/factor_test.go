@@ -36,6 +36,7 @@ func TestUnifiedPasskeyMFARecoveryDeferredOAuthLinkAndRateLimit(t *testing.T) {
 	})
 	sess := iamtest.NewTestSession(user.ID, func(s *public.Session) {
 		s.ExpiresAt = now.Add(time.Hour)
+		s.AAL = shared.AAL2
 		s.StepUpVerifiedAt = &now
 	})
 
@@ -274,8 +275,18 @@ func TestTOTPEnrollmentUsesKeyringAndSurvivesKeyRotation(t *testing.T) {
 		t.Fatalf("totp.GenerateCode: %v", err)
 	}
 	rotatedSvc := buildSvc(krV2, config.NewSecret(keyV2), config.NewSecret(keyV1))
+	// Before TOTP is verified and with Mailer == nil, email-only BeginStepUp fails cleanly with CodeEmailDeliveryUnavailable.
+	_, stepUpErr := rotatedSvc.BeginStepUp(t.Context(), public.SessionActor{UserID: user.ID, SessionID: sess.ID}, "198.51.100.1")
+	_ = apperrtest.RequireError(t, stepUpErr, apperr.KindPrecondition, public.CodeEmailDeliveryUnavailable)
+
 	codes, err := rotatedSvc.ConfirmTOTPEnrollment(t.Context(), public.SessionActor{UserID: user.ID, SessionID: sess.ID}, code)
 	if err != nil || len(codes) == 0 {
 		t.Fatalf("ConfirmTOTPEnrollment after key rotation failed: codes=%d err=%v", len(codes), err)
+	}
+
+	// Once TOTP is verified, BeginStepUp succeeds with strong methods even when Mailer == nil.
+	opts, err := rotatedSvc.BeginStepUp(t.Context(), public.SessionActor{UserID: user.ID, SessionID: sess.ID}, "198.51.100.1")
+	if err != nil || len(opts.Methods) != 1 || opts.Methods[0] != shared.MethodTOTP {
+		t.Fatalf("BeginStepUp with TOTP and nil Mailer = (%+v, %v), want [totp]", opts, err)
 	}
 }

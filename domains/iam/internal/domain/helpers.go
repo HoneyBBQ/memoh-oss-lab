@@ -204,3 +204,23 @@ func PasskeyNotFound() error {
 func DeviceExpired() error {
 	return apperr.New(apperr.KindInvalidInput, public.CodeDeviceExpiredToken, "invalid or expired device code")
 }
+
+// InvalidCredentials constructs an unauthenticated error for failed local email/password checks.
+func InvalidCredentials() error {
+	return apperr.New(apperr.KindUnauthenticated, public.CodeInvalidCredentials, "invalid email or password")
+}
+
+// AuthMethodDisabled constructs a precondition error when a disabled authentication method is invoked.
+func AuthMethodDisabled(message string) error {
+	return apperr.New(apperr.KindPrecondition, public.CodeAuthMethodDisabled, message)
+}
+
+// SingleTenantMode constructs a precondition error when a multi-tenant team operation is called in single_tenant mode.
+func SingleTenantMode(message string) error {
+	return apperr.New(apperr.KindPrecondition, public.CodeSingleTenantMode, message)
+}
+
+// WaitlistDisabled constructs a precondition error when waitlist submission is invoked while admission_mode != WAITLIST.
+func WaitlistDisabled() error {
+	return apperr.New(apperr.KindPrecondition, public.CodeWaitlistDisabled, "waitlist is not active")
+}

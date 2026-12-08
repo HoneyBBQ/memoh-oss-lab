@@ -150,7 +150,8 @@ func TestEmailChangeCancelGetIsNonMutatingAndPostCancels(t *testing.T) {
 	}
 	stub := &stubTransportService{}
 	h := transport.New(stub.services(nil), transport.Options{
-		FrontendBaseURL: "https://app.example.com",
+		FrontendBaseURL:    "https://app.example.com",
+		EmailChangeEnabled: true,
 	})
 	srv := rpckittest.NewEdgeServer(t, h.RegisterPublic, rpckittest.WithPlane(commonv1.Plane_PLANE_CUSTOMER))
 	noRedirect := &http.Client{

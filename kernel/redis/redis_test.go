@@ -124,6 +124,27 @@ func TestRedisConfigValidateEnv(t *testing.T) {
 			t.Fatalf("expected ValidateEnv(false) to reject loopback addr %q", loopbackAddr)
 		}
 	}
+
+	// Optional Redis: empty Addrs disables Redis cleanly even in non-dev strict TLS mode.
+	disabledCfg := redis.DefaultConfig()
+	disabledCfg.Addrs = nil
+	if disabledCfg.Enabled() {
+		t.Fatal("expected Enabled()=false when Addrs is empty")
+	}
+	if err := disabledCfg.ValidateOptionalEnv(false, true); err != nil {
+		t.Fatalf("disabled Redis ValidateOptionalEnv(false, true) failed: %v", err)
+	}
+
+	// Configured Redis in private_network (strictTLS=false) allows non-TLS container/LAN endpoints.
+	privateCfg := redis.DefaultConfig()
+	privateCfg.Addrs = []string{"redis:6379"}
+	privateCfg.TLSEnabled = false
+	if err := privateCfg.ValidateOptionalEnv(false, false); err != nil {
+		t.Fatalf("private_network Redis ValidateOptionalEnv(false, false) failed: %v", err)
+	}
+	if err := privateCfg.ValidateOptionalEnv(false, true); err == nil {
+		t.Fatal("expected strictTLS=true to reject non-TLS Redis outside dev")
+	}
 }
 
 func TestRedisOTelTracingRedactsRawCommandValues(t *testing.T) {

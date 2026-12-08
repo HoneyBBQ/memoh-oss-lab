@@ -663,4 +663,22 @@ func TestConfigResolve(t *testing.T) {
 	if !slices.Equal(resolved.AllowedContentTypes, []string{"image/png"}) {
 		t.Fatalf("partial Resolve().AllowedContentTypes was aliased or altered: %v", resolved.AllowedContentTypes)
 	}
+
+	// private_network allows plain HTTP container/LAN endpoints outside dev while still rejecting weak credentials.
+	lanStorage := storage.DefaultConfig()
+	lanStorage.Endpoint = "http://rustfs:9000"
+	lanStorage.Bucket = "selfhost-assets"
+	lanStorage.AccessKeyID = "AKIASELFHOST12345678"
+	lanStorage.SecretAccessKey = config.NewSecret("strong-selfhost-storage-secret-key-9876")
+	if err := lanStorage.ValidateEnvWithTransport(false, true); err != nil {
+		t.Fatalf("ValidateEnvWithTransport(false, true) rejected valid LAN storage: %v", err)
+	}
+	if err := lanStorage.ValidateEnvWithTransport(false, false); err == nil {
+		t.Fatal("expected strict TLS ValidateEnvWithTransport(false, false) to reject plain HTTP endpoint")
+	}
+	weakCredStorage := lanStorage
+	weakCredStorage.SecretAccessKey = config.NewSecret("changeme")
+	if err := weakCredStorage.ValidateEnvWithTransport(false, true); err == nil {
+		t.Fatal("expected ValidateEnvWithTransport(false, true) to still reject weak credentials outside dev")
+	}
 }

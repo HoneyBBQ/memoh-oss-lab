@@ -27,6 +27,10 @@ const (
 // ScheduleTeamDeletion disables team access and queues irreversible deletion after the grace period,
 // passing active tx directly to SPI DeleteTeam guards.
 func (s *Service) ScheduleTeamDeletion(ctx context.Context, actor public.TeamActor) (public.Team, error) {
+	if err := s.requireMultiTenant(ctx, "schedule_team_deletion"); err != nil {
+		s.metrics.RecordTeamLifecycle(ctx, metricTeamActionScheduleDeletion, metrics.OutcomeDenied)
+		return public.Team{}, err
+	}
 	if s.jobs == nil || s.settings.TeamDeletionGrace <= 0 {
 		return public.Team{}, shared.NotConfigured("team deletion scheduling")
 	}
@@ -88,6 +92,10 @@ func (s *Service) scheduleTeamDeletionTx(ctx context.Context, actor public.TeamA
 
 // RestoreTeam reactivates a pending team only while its owner can still intervene.
 func (s *Service) RestoreTeam(ctx context.Context, actor public.TeamActor) (public.Team, error) {
+	if err := s.requireMultiTenant(ctx, "restore_team"); err != nil {
+		s.metrics.RecordTeamLifecycle(ctx, metricTeamActionRestore, metrics.OutcomeDenied)
+		return public.Team{}, err
+	}
 	if err := s.checkTeamActor(actor); err != nil {
 		return public.Team{}, err
 	}
@@ -232,6 +240,10 @@ func (s *Service) listExpiredPendingDeletionTeamsGlobal(
 	limit int32,
 ) ([]ports.ExpiredPendingDeletionTeam, error) {
 	if s.crossRead == nil {
+		// Single-tenant deployments forbid ScheduleTeamDeletion; treat an omitted worker/admin reader as an empty scan.
+		if s.settings.IsSingleTenant() {
+			return nil, nil
+		}
 		return nil, shared.NotConfigured("team global reader")
 	}
 	var rows []ports.ExpiredPendingDeletionTeam
@@ -351,5 +363,5 @@ func (s *Service) verifyActiveSessionStepUp(ctx context.Context, tx db.GlobalTx,
 	if session.UserID != user.ID {
 		return apperr.New(apperr.KindUnauthenticated, public.CodeSessionNotFound, "session is not active")
 	}
-	return domain.CheckStepUp(session.StepUpVerifiedAt, s.settings.StepUpWindow, s.clock.Now())
+	return s.sessions.CheckSessionStepUp(ctx, tx, user.ID, session, s.clock.Now())
 }

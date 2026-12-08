@@ -3,13 +3,14 @@ package shared
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
 	"github.com/felinics/memoh/v2/domains/iam/internal/metrics"
 	"github.com/felinics/memoh/v2/domains/iam/public"
-	notif "github.com/felinics/memoh/v2/domains/notifications/public"
+	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db"
@@ -39,10 +40,12 @@ type RateGuard struct {
 	settings RateLimitSettings
 }
 
-// CriticalMailer enqueues critical transactional emails either atomically inside a PG tx or deferred post-commit.
-type CriticalMailer struct {
-	critical notif.CriticalDispatcher
-	jobs     jobs.Enqueuer
+// OutboundMailer prepares and enqueues IAM transactional emails atomically inside a PostgreSQL transaction
+// through an injected iamspi.OutboundMailer adapter and kernel/jobs Enqueuer.
+type OutboundMailer struct {
+	mailer iamspi.OutboundMailer
+	jobs   jobs.Enqueuer
+	logger *slog.Logger
 }
 
 // NewClock builds a Clock defaulting to time.Now().UTC().
@@ -126,47 +129,188 @@ func (g *RateGuard) AuthActionLimit() int64 { return g.settings.AuthActionOrDefa
 // InviteLimit returns the configured team invitation rate limit.
 func (g *RateGuard) InviteLimit() int64 { return g.settings.InviteOrDefault() }
 
-// NewCriticalMailer constructs a CriticalMailer.
-func NewCriticalMailer(critical notif.CriticalDispatcher, enq jobs.Enqueuer) *CriticalMailer {
-	return &CriticalMailer{critical: critical, jobs: enq}
-}
-
-// Configured reports whether a CriticalDispatcher is available.
-func (m *CriticalMailer) Configured() bool {
-	return m != nil && m.critical != nil
-}
-
-// EnqueueInTx enqueues msg atomically inside tx when jobs is wired, otherwise stages it in deferred.
-func (m *CriticalMailer) EnqueueInTx(ctx context.Context, tx db.GlobalTx, msg notif.CriticalMessage, deferred *[]notif.CriticalMessage) error {
-	if m == nil || m.critical == nil {
-		return NotConfigured("critical notification enqueuer")
+// NewOutboundMailer constructs an OutboundMailer from an optional SPI adapter, job enqueuer, and logger.
+func NewOutboundMailer(mailer iamspi.OutboundMailer, enq jobs.Enqueuer, logger *slog.Logger) *OutboundMailer {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
 	}
-	if m.jobs != nil {
-		item, err := m.critical.PrepareCritical(ctx, msg)
+	return &OutboundMailer{mailer: mailer, jobs: enq, logger: logger}
+}
+
+// Configured reports whether an iamspi.OutboundMailer adapter is wired into IAM.
+func (m *OutboundMailer) Configured() bool {
+	return m != nil && m.mailer != nil
+}
+
+// CanEnqueue reports whether both an iamspi.OutboundMailer adapter and a jobs.Enqueuer are wired
+// so outbound transactional mail can be atomically persisted inside IAM database transactions.
+func (m *OutboundMailer) CanEnqueue() bool {
+	return m != nil && m.mailer != nil && m.jobs != nil
+}
+
+// LogUnavailable emits a structured warning without PII when an email-dependent flow is invoked
+// without a configured outbound mailer or job enqueuer.
+func (m *OutboundMailer) LogUnavailable(ctx context.Context, operation string, extra ...slog.Attr) {
+	if m == nil || m.logger == nil {
+		return
+	}
+	attrs := make([]slog.Attr, 0, 3+len(extra))
+	attrs = append(attrs,
+		slog.String("operation", operation),
+		slog.Bool("mailer_wired", m.mailer != nil),
+		slog.Bool("jobs_wired", m.jobs != nil),
+	)
+	attrs = append(attrs, extra...)
+	m.logger.LogAttrs(ctx, slog.LevelWarn, "outbound_mailer_unavailable", attrs...)
+}
+
+// EnqueueAuthOTPTx prepares and atomically enqueues an AuthOTPMail inside tx.
+func (m *OutboundMailer) EnqueueAuthOTPTx(ctx context.Context, tx db.WriteTx, operation string, mail iamspi.AuthOTPMail) error {
+	if err := m.requireReady(ctx, operation); err != nil {
+		return err
+	}
+	item, err := m.mailer.PrepareAuthOTP(ctx, mail)
+	if err != nil {
+		m.logPrepareFailed(ctx, operation, mail.DedupKey, err)
+		return err
+	}
+	return m.insertItemsTx(ctx, tx, operation, []jobs.BatchItem{item})
+}
+
+// EnqueueEmailChangeBundleTx prepares and atomically enqueues the new-mailbox confirmation email
+// together with the old-mailbox confirmation or security alert email inside tx.
+func (m *OutboundMailer) EnqueueEmailChangeBundleTx(
+	ctx context.Context,
+	tx db.WriteTx,
+	operation string,
+	newConfirm iamspi.EmailChangeConfirmMail,
+	oldConfirm *iamspi.EmailChangeConfirmMail,
+	oldAlert *iamspi.SecurityAlertMail,
+) error {
+	if err := m.requireReady(ctx, operation); err != nil {
+		return err
+	}
+	items := make([]jobs.BatchItem, 0, 2)
+	newItem, err := m.mailer.PrepareEmailChangeConfirm(ctx, newConfirm)
+	if err != nil {
+		m.logPrepareFailed(ctx, operation, newConfirm.DedupKey, err)
+		return err
+	}
+	items = append(items, newItem)
+	switch {
+	case oldConfirm != nil:
+		oldItem, oldErr := m.mailer.PrepareEmailChangeConfirm(ctx, *oldConfirm)
+		if oldErr != nil {
+			m.logPrepareFailed(ctx, operation, oldConfirm.DedupKey, oldErr)
+			return oldErr
+		}
+		items = append(items, oldItem)
+	case oldAlert != nil:
+		oldItem, oldErr := m.mailer.PrepareSecurityAlert(ctx, *oldAlert)
+		if oldErr != nil {
+			m.logPrepareFailed(ctx, operation, oldAlert.DedupKey, oldErr)
+			return oldErr
+		}
+		items = append(items, oldItem)
+	}
+	return m.insertItemsTx(ctx, tx, operation, items)
+}
+
+// EnqueueSecurityAlertTx prepares and atomically enqueues a direct SecurityAlertMail inside tx.
+func (m *OutboundMailer) EnqueueSecurityAlertTx(ctx context.Context, tx db.WriteTx, operation string, mail iamspi.SecurityAlertMail) error {
+	if err := m.requireReady(ctx, operation); err != nil {
+		return err
+	}
+	item, err := m.mailer.PrepareSecurityAlert(ctx, mail)
+	if err != nil {
+		m.logPrepareFailed(ctx, operation, mail.DedupKey, err)
+		return err
+	}
+	return m.insertItemsTx(ctx, tx, operation, []jobs.BatchItem{item})
+}
+
+// EnqueueBreakGlassAlertsTx prepares and atomically enqueues break-glass emergency alert emails inside tx.
+func (m *OutboundMailer) EnqueueBreakGlassAlertsTx(ctx context.Context, tx db.WriteTx, operation string, mails []iamspi.BreakGlassAlertMail) error {
+	if len(mails) == 0 {
+		return nil
+	}
+	if err := m.requireReady(ctx, operation); err != nil {
+		return err
+	}
+	items := make([]jobs.BatchItem, 0, len(mails))
+	for _, mail := range mails {
+		item, err := m.mailer.PrepareBreakGlassAlert(ctx, mail)
 		if err != nil {
+			m.logPrepareFailed(ctx, operation, mail.DedupKey, err)
 			return err
 		}
-		return m.jobs.InsertTx(ctx, tx, item.Args, item.Opts)
+		items = append(items, item)
 	}
-	*deferred = append(*deferred, msg)
+	return m.insertItemsTx(ctx, tx, operation, items)
+}
+
+// EnqueueTeamInvitationTx prepares and atomically enqueues a TeamInvitationMail inside tx.
+func (m *OutboundMailer) EnqueueTeamInvitationTx(ctx context.Context, tx db.WriteTx, operation string, mail iamspi.TeamInvitationMail) error {
+	if err := m.requireReady(ctx, operation); err != nil {
+		return err
+	}
+	item, err := m.mailer.PrepareTeamInvitation(ctx, mail)
+	if err != nil {
+		m.logPrepareFailed(ctx, operation, mail.DedupKey, err)
+		return err
+	}
+	return m.insertItemsTx(ctx, tx, operation, []jobs.BatchItem{item})
+}
+
+func (m *OutboundMailer) requireReady(ctx context.Context, operation string) error {
+	if !m.CanEnqueue() {
+		m.LogUnavailable(ctx, operation)
+		return EmailDeliveryUnavailable(operation)
+	}
 	return nil
 }
 
-// FlushDeferred dispatches messages staged outside a job-enqueuer transaction.
-func (m *CriticalMailer) FlushDeferred(ctx context.Context, deferred []notif.CriticalMessage) error {
-	if len(deferred) == 0 {
-		return nil
+func (m *OutboundMailer) logPrepareFailed(ctx context.Context, operation, dedupKey string, err error) {
+	if m == nil || m.logger == nil {
+		return
 	}
-	if m == nil || m.critical == nil {
-		return NotConfigured("critical notification enqueuer")
-	}
-	var errs []error
-	for _, msg := range deferred {
-		if err := m.critical.EnqueueCritical(ctx, msg); err != nil {
-			errs = append(errs, err)
+	m.logger.ErrorContext(ctx, "outbound_mail_prepare_failed",
+		slog.String("operation", operation),
+		slog.String("dedup_key", dedupKey),
+		slog.String("error", err.Error()),
+	)
+}
+
+func (m *OutboundMailer) insertItemsTx(ctx context.Context, tx db.WriteTx, operation string, items []jobs.BatchItem) error {
+	for _, item := range items {
+		if item.Args == nil {
+			err := apperr.New(apperr.KindInternal, public.CodeStoreFailed, "outbound mailer prepared a nil job item")
+			m.logger.ErrorContext(ctx, "outbound_mail_invalid_batch_item",
+				slog.String("operation", operation),
+				slog.String("error", err.Error()),
+			)
+			return err
 		}
 	}
-	return errors.Join(errs...)
+	var err error
+	if len(items) == 1 {
+		err = m.jobs.InsertTx(ctx, tx, items[0].Args, items[0].Opts)
+	} else {
+		err = m.jobs.InsertManyTx(ctx, tx, items)
+	}
+	if err != nil {
+		m.logger.ErrorContext(ctx, "outbound_mail_enqueue_failed",
+			slog.String("operation", operation),
+			slog.Int("item_count", len(items)),
+			slog.String("error", err.Error()),
+		)
+		return err
+	}
+	m.logger.InfoContext(ctx, "outbound_mail_enqueued",
+		slog.String("operation", operation),
+		slog.Int("item_count", len(items)),
+	)
+	return nil
 }
 
 // ResolveAdmissionMode evaluates the live registration mode flag over the configured default.
@@ -226,4 +370,10 @@ func DedupeIDs[ID comparable](ids []ID, isZero func(ID) bool) []ID {
 // NotConfigured returns an internal configuration error for a missing port.
 func NotConfigured(port string) error {
 	return apperr.New(apperr.KindInternal, public.CodeStoreFailed, port+" is not configured")
+}
+
+// EmailDeliveryUnavailable returns a precondition domain error when an email-dependent flow
+// cannot proceed because no outbound mailer is configured.
+func EmailDeliveryUnavailable(feature string) error {
+	return apperr.New(apperr.KindPrecondition, public.CodeEmailDeliveryUnavailable, feature+" requires outbound email delivery")
 }

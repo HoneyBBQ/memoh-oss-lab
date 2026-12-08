@@ -2,6 +2,7 @@ package site_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -114,5 +115,69 @@ func TestSiteModuleAnnotationsCapabilitiesFeaturesAndNoBillingEnabledField(t *te
 	// Verify site.meta.requests counter recorded 2 calls.
 	if got := prov.CounterInt64(t, "site.meta.requests"); got != 2 {
 		t.Fatalf("site.meta.requests = %d, want 2", got)
+	}
+}
+
+func TestSiteModulePreservesEmptyAuthMethodsAndExposesTenancyAdmissionSetup(t *testing.T) {
+	t.Parallel()
+
+	// Empty AuthMethods MUST stay empty — never fabricate "email_otp".
+	cfg := site.DefaultConfig()
+	cfg.AuthMethods = nil
+	cfg.TenancyMode = sitepub.TenancyModeSingle
+	cfg.AdmissionMode = sitepub.AdmissionModeInviteOnly
+
+	needsSetup := true
+	var setupErr error
+	dynamicAdmission := sitepub.AdmissionModeInviteOnly
+
+	mod := site.New(cfg, site.Dependencies{
+		AdmissionMode: func(context.Context) sitepub.AdmissionMode { return dynamicAdmission },
+		NeedsInitialSetup: func(context.Context) (bool, error) {
+			return needsSetup, setupErr
+		},
+	})
+	t.Cleanup(func() { _ = mod.Close() })
+
+	srv := rpckittest.NewEdgeServer(t, mod.RegisterPublic, rpckittest.WithPlane(commonv1.Plane_PLANE_CUSTOMER))
+	cli := sitev1connect.NewSiteServiceClient(srv.Client(), srv.URL())
+
+	resp, err := cli.GetSiteMeta(t.Context(), connect.NewRequest(&sitev1.GetSiteMetaRequest{}))
+	msg := rpckittest.Must(t, resp, err)
+	caps := msg.GetCapabilities()
+	if len(caps.GetAuthMethods()) != 0 {
+		t.Fatalf("AuthMethods = %v, want empty (must never fabricate email_otp)", caps.GetAuthMethods())
+	}
+	if caps.GetTenancyMode() != sitev1.TenancyMode_TENANCY_MODE_SINGLE {
+		t.Fatalf("TenancyMode = %v, want TENANCY_MODE_SINGLE", caps.GetTenancyMode())
+	}
+	if caps.GetAdmissionMode() != sitev1.AdmissionMode_ADMISSION_MODE_INVITE_ONLY {
+		t.Fatalf("AdmissionMode = %v, want ADMISSION_MODE_INVITE_ONLY", caps.GetAdmissionMode())
+	}
+	if !caps.GetNeedsInitialSetup() {
+		t.Fatal("expected NeedsInitialSetup=true before initialization")
+	}
+	if caps.GetWaitlistEnabled() {
+		t.Fatal("expected WaitlistEnabled=false when admission mode is INVITE_ONLY")
+	}
+
+	// Flip dynamic resolvers to verify live updates.
+	needsSetup = false
+	dynamicAdmission = sitepub.AdmissionModeWaitlist
+	resp2, err := cli.GetSiteMeta(t.Context(), connect.NewRequest(&sitev1.GetSiteMetaRequest{}))
+	msg2 := rpckittest.Must(t, resp2, err)
+	caps2 := msg2.GetCapabilities()
+	if caps2.GetNeedsInitialSetup() {
+		t.Fatal("expected NeedsInitialSetup=false after initialization")
+	}
+	if caps2.GetAdmissionMode() != sitev1.AdmissionMode_ADMISSION_MODE_WAITLIST || !caps2.GetWaitlistEnabled() {
+		t.Fatalf("expected dynamic WAITLIST admission + WaitlistEnabled=true, got mode=%v waitlist=%v",
+			caps2.GetAdmissionMode(), caps2.GetWaitlistEnabled())
+	}
+
+	// Error from NeedsInitialSetup propagates fail-closed.
+	setupErr = errors.New("db unavailable")
+	if _, callErr := mod.GetSiteMeta(t.Context()); !errors.Is(callErr, setupErr) {
+		t.Fatalf("GetSiteMeta error = %v, want %v", callErr, setupErr)
 	}
 }

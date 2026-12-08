@@ -14,6 +14,7 @@ import (
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
+	"github.com/felinics/memoh/v2/kernel/i18n"
 	"github.com/felinics/memoh/v2/kernel/jobs"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
 )
@@ -31,51 +32,40 @@ type HTTPServers struct {
 	pprofSrv    *httpkit.ManagedServer
 }
 
-// NewHTTPServers constructs the public (:18080), admin (:18081), internal ConnectRPC H2C (:19090),
-// and optional fail-closed diagnostics pprof servers with all ServerConfig, EdgeConfig, reflection,
-// trusted proxy CIDRs, OTel, and SharedSecret fields wired strictly from explicit configuration.
+// NewHTTPServers constructs the public (:18080) listener, optional admin (:18081) and internal ConnectRPC H2C (:19090)
+// listeners (only when enabled in cfg), and optional fail-closed diagnostics pprof server with all ServerConfig,
+// EdgeConfig, reflection, trusted proxy CIDRs, OTel, and SharedSecret fields wired strictly from explicit configuration.
 func NewHTTPServers(cfg APIConfig, asm *Assembly, logger *slog.Logger) HTTPServers {
 	if asm == nil {
 		asm = &Assembly{}
 	}
-	mountReflectionIfEnabled(cfg.PublicHTTP.GRPCReflectionEnabled, asm.PublicRegistrar, asm.PublicRouter)
-	mountReflectionIfEnabled(cfg.AdminHTTP.GRPCReflectionEnabled, asm.AdminRegistrar, asm.AdminRouter)
-	mountReflectionIfEnabled(cfg.InternalRPC.HTTP.GRPCReflectionEnabled, asm.InternalRegistrar, asm.InternalRouter)
+	mountEnabledReflections(cfg, asm)
 
-	var (
-		resolver      iampub.CredentialResolver
-		staffResolver iampub.StaffSessionResolver
-	)
-	if asm.IAM != nil {
-		resolver = asm.IAM.CredentialResolver()
-		staffResolver = asm.IAM.StaffSessionResolver()
-	}
-	localeMatcher := BuildLocaleMatcher(cfg.I18N)
-	if asm.LocaleMatcher != nil {
-		localeMatcher = asm.LocaleMatcher
-	}
-
+	resolver, staffResolver, pubAuthOpts := resolveServerAuthenticators(asm)
+	localeMatcher := resolveServerLocaleMatcher(cfg, asm)
 	otelOpts := edgeOTelOptions(asm)
+	allowPrivatePlain := cfg.Security.IsPrivateNetwork()
+
 	pubEdge := cfg.Edge
 	pubEdge.LocaleMatcher = localeMatcher
-	publicHandler := httpkit.EdgeMiddleware(routerOrProbes(asm.PublicRouter), pubEdge, NewPublicAuthenticator(cfg, resolver), logger, otelOpts...)
+	pubEdge.AllowPrivateNetworkPlainHTTP = allowPrivatePlain
+	publicHandler := httpkit.EdgeMiddleware(routerOrProbes(asm.PublicRouter), pubEdge, NewPublicAuthenticator(cfg, resolver, pubAuthOpts...), logger, otelOpts...)
 
-	adminEdge := httpkit.DefaultEdgeConfig()
-	adminEdge.LocaleMatcher = localeMatcher
-	adminEdge.TrustedOrigins = adminTrustedOrigins(cfg.IAM.AdminFrontendBaseURL)
-	adminEdge.TrustedProxyCIDRs = slices.Clone(cfg.Edge.TrustedProxyCIDRs)
-	adminEdge.AllowLocalPlainHTTP = cfg.Edge.AllowLocalPlainHTTP
-	adminHandler := httpkit.EdgeMiddleware(routerOrProbes(asm.AdminRouter), adminEdge, NewAdminAuthenticator(cfg, staffResolver), logger, otelOpts...)
+	adminSrv := buildOptionalAdminServer(cfg, asm, staffResolver, localeMatcher, allowPrivatePlain, logger, otelOpts)
+	var internalSrv *http.Server
+	if cfg.InternalRPC.Enabled {
+		internalSrv = httpkit.NewHTTPServer(cfg.InternalRPC.HTTP, httpkit.InternalEdgeMiddleware(routerOrProbes(asm.InternalRouter), logger), true)
+	}
 
 	pprofManaged, pprofHTTP := optionalPprofServer(cfg.Diagnostics)
 	return HTTPServers{
 		Public:      httpkit.NewHTTPServer(cfg.PublicHTTP, withExplicitBearer(withMFATicketCookies(publicHandler)), false),
-		Admin:       httpkit.NewHTTPServer(cfg.AdminHTTP, withExplicitBearer(adminHandler), false),
-		InternalRPC: httpkit.NewHTTPServer(cfg.InternalRPC.HTTP, httpkit.InternalEdgeMiddleware(routerOrProbes(asm.InternalRouter), logger), true),
+		Admin:       adminSrv,
+		InternalRPC: internalSrv,
 		Pprof:       pprofHTTP,
 		asm:         asm,
 		publicCfg:   cfg.PublicHTTP,
-		adminCfg:    cfg.AdminHTTP,
+		adminCfg:    cfg.AdminHTTP.ServerConfig,
 		rpcCfg:      cfg.InternalRPC.HTTP,
 		pprofSrv:    pprofManaged,
 	}
@@ -93,13 +83,17 @@ func RunMigrations(ctx context.Context, mainMig db.MigrateConfig) error {
 	return nil
 }
 
-// StartAndServe starts all configured HTTP servers (including optional pprof diagnostics)
+// StartAndServe starts all enabled HTTP servers (including optional pprof diagnostics)
 // and drains/shuts them down gracefully via httpkit.RunServers.
 func (s HTTPServers) StartAndServe(ctx context.Context, logger *slog.Logger, onDrain func()) error {
 	managed := []httpkit.ManagedServer{
 		{Name: "public_http", Config: s.publicCfg, Server: s.Public},
-		{Name: "admin_http", Config: s.adminCfg, Server: s.Admin},
-		{Name: "internal_rpc", Config: s.rpcCfg, Server: s.InternalRPC},
+	}
+	if s.Admin != nil {
+		managed = append(managed, httpkit.ManagedServer{Name: "admin_http", Config: s.adminCfg, Server: s.Admin})
+	}
+	if s.InternalRPC != nil {
+		managed = append(managed, httpkit.ManagedServer{Name: "internal_rpc", Config: s.rpcCfg, Server: s.InternalRPC})
 	}
 	if s.pprofSrv != nil {
 		managed = append(managed, *s.pprofSrv)
@@ -125,6 +119,54 @@ func (s HTTPServers) StartAndServe(ctx context.Context, logger *slog.Logger, onD
 		},
 		managed...,
 	)
+}
+
+func mountEnabledReflections(cfg APIConfig, asm *Assembly) {
+	mountReflectionIfEnabled(cfg.PublicHTTP.GRPCReflectionEnabled, asm.PublicRegistrar, asm.PublicRouter)
+	if cfg.AdminHTTP.Enabled {
+		mountReflectionIfEnabled(cfg.AdminHTTP.GRPCReflectionEnabled, asm.AdminRegistrar, asm.AdminRouter)
+	}
+	if cfg.InternalRPC.Enabled {
+		mountReflectionIfEnabled(cfg.InternalRPC.HTTP.GRPCReflectionEnabled, asm.InternalRegistrar, asm.InternalRouter)
+	}
+}
+
+func resolveServerAuthenticators(asm *Assembly) (iampub.CredentialResolver, iampub.StaffSessionResolver, []PublicAuthOption) {
+	if asm == nil || asm.IAM == nil {
+		return nil, nil, nil
+	}
+	return asm.IAM.CredentialResolver(), asm.IAM.StaffSessionResolver(), []PublicAuthOption{
+		WithDefaultTeamResolver(asm.IAM.DefaultTeamID),
+	}
+}
+
+func resolveServerLocaleMatcher(cfg APIConfig, asm *Assembly) *i18n.Matcher {
+	if asm != nil && asm.LocaleMatcher != nil {
+		return asm.LocaleMatcher
+	}
+	return BuildLocaleMatcher(cfg.I18N)
+}
+
+func buildOptionalAdminServer(
+	cfg APIConfig,
+	asm *Assembly,
+	staffResolver iampub.StaffSessionResolver,
+	localeMatcher *i18n.Matcher,
+	allowPrivatePlain bool,
+	logger *slog.Logger,
+	otelOpts []otelhttp.Option,
+) *http.Server {
+	if !cfg.AdminHTTP.Enabled {
+		return nil
+	}
+	adminEdge := httpkit.DefaultEdgeConfig()
+	adminEdge.LocaleMatcher = localeMatcher
+	adminEdge.TrustedOrigins = adminTrustedOrigins(cfg.IAM.AdminFrontendBaseURL)
+	adminEdge.TrustedProxyCIDRs = slices.Clone(cfg.Edge.TrustedProxyCIDRs)
+	adminEdge.AllowLocalPlainHTTP = cfg.Edge.AllowLocalPlainHTTP
+	adminEdge.AllowPrivateNetworkPlainHTTP = allowPrivatePlain
+	adminHandler := httpkit.EdgeMiddleware(routerOrProbes(asm.AdminRouter), adminEdge, NewAdminAuthenticator(cfg, staffResolver), logger, otelOpts...)
+	return httpkit.NewHTTPServer(cfg.AdminHTTP.ServerConfig, withExplicitBearer(adminHandler), false)
 }
 
 func mountReflectionIfEnabled(enabled bool, reg *rpckit.ServiceRegistrar, router *httpkit.Router) {

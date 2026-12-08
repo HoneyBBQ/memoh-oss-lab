@@ -2,6 +2,7 @@ package identity
 
 import (
 	"context"
+	"log/slog"
 	"time"
 	"uuid"
 
@@ -9,7 +10,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/public"
-	notif "github.com/felinics/memoh/v2/domains/notifications/public"
+	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db"
@@ -32,7 +33,11 @@ const (
 // BeginEmailChange starts a strong or double-confirmation mailbox change after fresh step-up.
 // Rate-limiting happens before opening any PG FOR UPDATE transaction.
 func (s *Service) BeginEmailChange(ctx context.Context, actor public.SessionActor, rawEmail, clientIP string) (public.EmailChange, error) {
-	if s.emailChanges == nil || s.settings.OTPPepper.IsEmpty() || !s.mailer.Configured() || s.globalEvents == nil {
+	if !s.mailer.CanEnqueue() {
+		s.mailer.LogUnavailable(ctx, "begin_email_change", slog.String("user_id", actor.UserID.String()))
+		return public.EmailChange{}, shared.EmailDeliveryUnavailable("email change")
+	}
+	if s.emailChanges == nil || s.settings.OTPPepper.IsEmpty() || s.globalEvents == nil {
 		return public.EmailChange{}, shared.NotConfigured("email change")
 	}
 	email, err := domain.NormalizeIdentityEmail(rawEmail)
@@ -44,17 +49,12 @@ func (s *Service) BeginEmailChange(ctx context.Context, actor public.SessionActo
 		return public.EmailChange{}, rateErr
 	}
 	var out public.EmailChange
-	var deferred []notif.CriticalMessage
 	err = s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, session public.Session) error {
-		deferred = nil
 		var txErr error
-		out, txErr = s.beginEmailChangeTx(txCtx, tx, user, session, email, &deferred)
+		out, txErr = s.beginEmailChangeTx(txCtx, tx, user, session, email)
 		return txErr
 	})
 	if err != nil {
-		return public.EmailChange{}, err
-	}
-	if err := s.mailer.FlushDeferred(ctx, deferred); err != nil {
 		return public.EmailChange{}, err
 	}
 	return out, nil
@@ -66,10 +66,9 @@ func (s *Service) beginEmailChangeTx(
 	user public.User,
 	session public.Session,
 	email string,
-	deferred *[]notif.CriticalMessage,
 ) (public.EmailChange, error) {
 	now := s.clock.Now()
-	if err := domain.CheckStepUp(session.StepUpVerifiedAt, s.settings.StepUpWindow, now); err != nil {
+	if err := s.sessions.CheckSessionStepUp(txCtx, tx, user.ID, session, now); err != nil {
 		return public.EmailChange{}, err
 	}
 	ttl := s.settings.EmailChangeTTLOrDefault()
@@ -92,31 +91,24 @@ func (s *Service) beginEmailChangeTx(
 				UserID:     owner.ID.UUID(),
 				Locale:     s.locale.Normalize(owner.Locale),
 				AlertKind:  public.SecurityAlertEmailChangeCollision,
-				EmailOnly:  true,
 				OccurredAt: now,
 			},
 		})
 	}
-	pendingMsgs, err := s.stageEmailChange(txCtx, tx, user, changeAgg, ttl, now)
-	if err != nil {
+	if err := s.stageEmailChangeTx(txCtx, tx, user, changeAgg, ttl, now); err != nil {
 		return public.EmailChange{}, err
-	}
-	for _, msg := range pendingMsgs {
-		if err := s.mailer.EnqueueInTx(txCtx, tx, msg, deferred); err != nil {
-			return public.EmailChange{}, err
-		}
 	}
 	return out, nil
 }
 
-func (s *Service) stageEmailChange(ctx context.Context, tx db.GlobalTx, user public.User, changeAgg *domain.EmailChange, ttl time.Duration, now time.Time) ([]notif.CriticalMessage, error) {
+func (s *Service) stageEmailChangeTx(ctx context.Context, tx db.GlobalTx, user public.User, changeAgg *domain.EmailChange, ttl time.Duration, now time.Time) error {
 	newCode, err := crypto.RandomDigits(emailChangeCodeDigits)
 	if err != nil {
-		return nil, apperr.Wrap(err, apperr.KindInternal, public.CodeStoreFailed, "failed to generate email change code")
+		return apperr.Wrap(err, apperr.KindInternal, public.CodeStoreFailed, "failed to generate email change code")
 	}
 	token, _, digest, err := crypto.GenerateStructuredToken(emailChangeCancelPrefix, emailChangeCancelRandomLen)
 	if err != nil {
-		return nil, apperr.Wrap(err, apperr.KindInternal, public.CodeStoreFailed, "failed to generate email change cancel token")
+		return apperr.Wrap(err, apperr.KindInternal, public.CodeStoreFailed, "failed to generate email change cancel token")
 	}
 	change := changeAgg.Record
 	change.NewCodeHMAC = s.emailChangeHMAC(change.RequestID, emailChangeSideNew, change.NewEmail, newCode)
@@ -124,37 +116,63 @@ func (s *Service) stageEmailChange(ctx context.Context, tx db.GlobalTx, user pub
 
 	masked := domain.MaskEmail(change.NewEmail)
 	validMinutes := max(1, int(ttl/time.Minute))
+	locale := s.locale.Normalize(user.Locale)
 	cancelURL := s.settings.PublicBaseURL + s.settings.EmailChangeCancelPathOrDefault() + "#" + token
-	var oldPayload notif.CriticalPayload = notif.SecurityAlertPayload{
-		AlertKind: notif.SecurityAlertEmailChangeRequested, NewEmailMasked: masked, OccurredAtUTC: now.Format(time.RFC3339), CancelURL: crypto.NewBearer(cancelURL),
-	}
-	if change.RequiresOldEmailConfirmation {
-		oldCode, oldErr := crypto.RandomDigits(emailChangeCodeDigits)
-		if oldErr != nil {
-			return nil, apperr.Wrap(oldErr, apperr.KindInternal, public.CodeStoreFailed, "failed to generate email change code")
-		}
-		change.OldCodeHMAC = s.emailChangeHMAC(change.RequestID, emailChangeSideOld, user.EmailNormalized, oldCode)
-		oldPayload = notif.EmailChangeConfirmPayload{VerifyCode: crypto.NewBearer(oldCode), NewEmailMasked: masked, ValidMinutes: validMinutes, CancelURL: crypto.NewBearer(cancelURL)}
+
+	oldConfirm, oldAlert, err := s.prepareOldEmailChangeNotice(&change, user, locale, masked, cancelURL, validMinutes, now)
+	if err != nil {
+		return err
 	}
 	if err := s.emailChanges.InsertEmailChange(ctx, tx, change); err != nil {
-		return nil, err
+		return err
 	}
-	return []notif.CriticalMessage{
-		s.emailChangeMessage(change.EmailChange, emailChangeSideNew, change.NewEmail, user.Locale, notif.EmailChangeConfirmPayload{
-			VerifyCode: crypto.NewBearer(newCode), NewEmailMasked: masked, ValidMinutes: validMinutes,
-		}),
-		s.emailChangeMessage(change.EmailChange, emailChangeSideOld, user.Email, user.Locale, oldPayload),
-	}, nil
+	newConfirm := iamspi.EmailChangeConfirmMail{
+		DedupKey:       emailChangeDedupPrefix + change.RequestID.String() + ":" + emailChangeSideNew,
+		ToEmail:        change.NewEmail,
+		Locale:         locale,
+		NewEmailMasked: masked,
+		ExpiresAt:      change.ExpiresAt,
+		VerifyCode:     crypto.NewBearer(newCode),
+		ValidMinutes:   validMinutes,
+	}
+	return s.mailer.EnqueueEmailChangeBundleTx(ctx, tx, "begin_email_change", newConfirm, oldConfirm, oldAlert)
 }
 
-func (s *Service) emailChangeMessage(out public.EmailChange, side, email, locale string, payload notif.CriticalPayload) notif.CriticalMessage {
-	return notif.CriticalMessage{
-		DedupKey:  emailChangeDedupPrefix + out.RequestID.String() + ":" + side,
-		ToEmail:   email,
-		Locale:    s.locale.Normalize(locale),
-		ExpiresAt: out.ExpiresAt,
-		Payload:   payload,
+func (s *Service) prepareOldEmailChangeNotice(
+	change *domain.EmailChangeRecord,
+	user public.User,
+	locale, masked, cancelURL string,
+	validMinutes int,
+	now time.Time,
+) (*iamspi.EmailChangeConfirmMail, *iamspi.SecurityAlertMail, error) {
+	dedupKey := emailChangeDedupPrefix + change.RequestID.String() + ":" + emailChangeSideOld
+	if change.RequiresOldEmailConfirmation {
+		oldCode, err := crypto.RandomDigits(emailChangeCodeDigits)
+		if err != nil {
+			return nil, nil, apperr.Wrap(err, apperr.KindInternal, public.CodeStoreFailed, "failed to generate email change code")
+		}
+		change.OldCodeHMAC = s.emailChangeHMAC(change.RequestID, emailChangeSideOld, user.EmailNormalized, oldCode)
+		return &iamspi.EmailChangeConfirmMail{
+			DedupKey:       dedupKey,
+			ToEmail:        user.Email,
+			Locale:         locale,
+			NewEmailMasked: masked,
+			ExpiresAt:      change.ExpiresAt,
+			VerifyCode:     crypto.NewBearer(oldCode),
+			CancelURL:      crypto.NewBearer(cancelURL),
+			ValidMinutes:   validMinutes,
+		}, nil, nil
 	}
+	return nil, &iamspi.SecurityAlertMail{
+		DedupKey:       dedupKey,
+		ToEmail:        user.Email,
+		Locale:         locale,
+		AlertKind:      public.SecurityAlertEmailChangeRequested,
+		NewEmailMasked: masked,
+		OccurredAtUTC:  now.UTC().Format(time.RFC3339),
+		ExpiresAt:      change.ExpiresAt,
+		CancelURL:      crypto.NewBearer(cancelURL),
+	}, nil
 }
 
 // GetPendingEmailChange returns the authenticated customer's active, unexpired email change request.
@@ -182,16 +200,18 @@ func (s *Service) GetPendingEmailChange(ctx context.Context, userID public.UserI
 
 // ConfirmEmailChange verifies both required proofs and atomically cuts over email and sessions.
 func (s *Service) ConfirmEmailChange(ctx context.Context, actor public.SessionActor, proof public.EmailChangeProof) (public.RotatedSession, error) {
-	if s.emailChanges == nil || s.sessionRepo == nil || s.settings.OTPPepper.IsEmpty() || !s.mailer.Configured() {
+	if !s.mailer.CanEnqueue() {
+		s.mailer.LogUnavailable(ctx, "confirm_email_change", slog.String("user_id", actor.UserID.String()))
+		return public.RotatedSession{}, shared.EmailDeliveryUnavailable("email change")
+	}
+	if s.emailChanges == nil || s.sessionRepo == nil || s.settings.OTPPepper.IsEmpty() {
 		return public.RotatedSession{}, shared.NotConfigured("email change")
 	}
 	var (
-		out      public.RotatedSession
-		deferred []notif.CriticalMessage
-		denied   bool
+		out    public.RotatedSession
+		denied bool
 	)
 	err := s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, session public.Session) error {
-		deferred = nil
 		denied = false
 		row, lockErr := s.emailChanges.LockEmailChange(txCtx, tx, user.ID, proof.RequestID)
 		if shared.HasCode(lockErr, public.CodeEmailChangeInvalid) {
@@ -212,7 +232,7 @@ func (s *Service) ConfirmEmailChange(ctx context.Context, actor public.SessionAc
 			return s.emailChanges.IncrementEmailChangeAttempts(txCtx, tx, row.RequestID)
 		}
 		var cutErr error
-		out, cutErr = s.cutOverEmailChange(txCtx, tx, user, session, changeAgg.Record, now, &deferred)
+		out, cutErr = s.cutOverEmailChange(txCtx, tx, user, session, changeAgg.Record, now)
 		return cutErr
 	})
 	if err != nil {
@@ -220,9 +240,6 @@ func (s *Service) ConfirmEmailChange(ctx context.Context, actor public.SessionAc
 	}
 	if denied {
 		return public.RotatedSession{}, domain.EmailChangeInvalid()
-	}
-	if flushErr := s.mailer.FlushDeferred(ctx, deferred); flushErr != nil {
-		return public.RotatedSession{}, flushErr
 	}
 	return out, nil
 }
@@ -234,7 +251,6 @@ func (s *Service) cutOverEmailChange(
 	session public.Session,
 	change domain.EmailChangeRecord,
 	now time.Time,
-	deferred *[]notif.CriticalMessage,
 ) (public.RotatedSession, error) {
 	if err := s.emailChanges.CompleteEmailChange(ctx, tx, change, now); err != nil {
 		return public.RotatedSession{}, err
@@ -253,21 +269,19 @@ func (s *Service) cutOverEmailChange(
 	maskedNew := domain.MaskEmail(change.NewEmail)
 	// Deliver the email-changed security alert directly to the superseded old mailbox because
 	// CompleteEmailChange has already overwritten iam_users.email with change.NewEmail.
-	oldAlert := notif.CriticalMessage{
-		DedupKey:  emailChangeDedupPrefix + change.RequestID.String() + ":" + emailChangeSideChanged,
-		ToEmail:   user.Email,
-		Locale:    s.locale.Normalize(user.Locale),
-		ExpiresAt: now.Add(emailChangeAlertTTL),
-		Payload: notif.SecurityAlertPayload{
-			AlertKind:      notif.SecurityAlertEmailChanged,
-			NewEmailMasked: maskedNew,
-			OccurredAtUTC:  now.UTC().Format(time.RFC3339),
-		},
+	oldAlert := iamspi.SecurityAlertMail{
+		DedupKey:       emailChangeDedupPrefix + change.RequestID.String() + ":" + emailChangeSideChanged,
+		ToEmail:        user.Email,
+		Locale:         s.locale.Normalize(user.Locale),
+		AlertKind:      public.SecurityAlertEmailChanged,
+		NewEmailMasked: maskedNew,
+		OccurredAtUTC:  now.UTC().Format(time.RFC3339),
+		ExpiresAt:      now.Add(emailChangeAlertTTL),
 	}
-	if err := s.mailer.EnqueueInTx(ctx, tx, oldAlert, deferred); err != nil {
+	if err := s.mailer.EnqueueSecurityAlertTx(ctx, tx, "confirm_email_change", oldAlert); err != nil {
 		return public.RotatedSession{}, err
 	}
-	if err := s.security.EmitInboxFactorAlert(ctx, tx, user, shared.AuditUserEmailChanged, shared.AuditTargetEmailChange, change.RequestID,
+	if err := s.security.EmitFactorAlert(ctx, tx, user, shared.AuditUserEmailChanged, shared.AuditTargetEmailChange, change.RequestID,
 		public.SecurityAlertEmailChanged, "", maskedNew, now); err != nil {
 		return public.RotatedSession{}, err
 	}

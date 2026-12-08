@@ -103,6 +103,8 @@ message CreateTeamInvitationRequest {
 
 message CreateTeamInvitationResponse {
   TeamInvitation invitation = 1;
+  InvitationDeliveryMode delivery_mode = 2;
+  string manual_invite_path = 3;
 }
 
 message ListTeamInvitationsRequest {
@@ -132,6 +134,8 @@ message ResendTeamInvitationRequest {
 
 message ResendTeamInvitationResponse {
   TeamInvitation invitation = 1;
+  InvitationDeliveryMode delivery_mode = 2;
+  string manual_invite_path = 3;
 }
 
 message InspectInvitationRequest {

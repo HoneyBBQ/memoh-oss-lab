@@ -24,15 +24,14 @@ Thank you for your interest in contributing to Memoh. This guide describes the l
 
    Use `OBS=1 mise run up` to include Grafana OTEL-LGTM, `WATCH=0 mise run up` to run without Air, or `mise run worktree:env` to isolate ports for parallel Git worktrees.
 
-3. Inspect local endpoints, run scenarios, or audit email templates:
+3. Inspect local endpoints or run scenarios:
 
    ```sh
    mise run dev:urls
    mise run sim
-   mise run email:audit
    ```
 
-4. After modifying `.proto` files, SQL queries, email templates, or configuration structs, regenerate derived artifacts offline:
+4. After modifying `.proto` files, SQL queries, or configuration structs, regenerate derived artifacts offline:
 
    ```sh
    mise run gen
@@ -42,7 +41,7 @@ Thank you for your interest in contributing to Memoh. This guide describes the l
 
    ```sh
    mise run test:fast    # fast -short -race unit & policy tests (no Docker)
-   mise run check        # full mod-tidy, lint, proto, sqlc, config-schema, email, web, build & -race tests
+   mise run check        # full mod-tidy, lint, proto, sqlc, config-schema, web, build & -race tests
    ```
 
 ## Repository Standards
@@ -51,7 +50,7 @@ Thank you for your interest in contributing to Memoh. This guide describes the l
 
 - All source files (`.go`, `.proto`, `.sql`, `.ts`, `.tsx`, `.yaml`, `.yml`, `mise.toml`), code comments, and runtime log messages must be written in **English** (excluding localized message/template bundles under `locales/` or `dist/`).
 - All repository guidance, PR/issue templates, CI messages, and primary documentation files (`*.md`) must be written in **English**, except explicit localized mirrors such as `README_CN.md`.
-- Keep `docs/` strictly scoped to the 3 self-hosting guides ([`docs/self-hosting.md`](docs/self-hosting.md), [`docs/authentication.md`](docs/authentication.md), and [`docs/email-customization.md`](docs/email-customization.md)); do not add extra guides or generated schema dictionaries into `docs/`. The repository ships `tools/schemadoc` (`go run ./tools/schemadoc`) as a standalone pure-Go SQL schema dictionary and ERD generator when you want to inspect or validate migration schemas offline.
+- Keep `docs/` strictly scoped to the 3 self-hosting guides ([`docs/self-hosting.md`](docs/self-hosting.md), [`docs/authentication.md`](docs/authentication.md), and [`docs/notifications-and-inbox.md`](docs/notifications-and-inbox.md)); do not add extra guides or generated schema dictionaries into `docs/`. The repository ships `tools/schemadoc` (`go run ./tools/schemadoc`) as a standalone pure-Go SQL schema dictionary and ERD generator when you want to inspect or validate migration schemas offline.
 - Automated checks in `policy/docs_policy_test.go` enforce language hygiene and zero broken relative Markdown links.
 
 ### Architecture & Boundary Guardrails
@@ -73,8 +72,8 @@ We welcome thoughtful contributions regardless of whether you used AI coding too
 
 ## Pull Request Expectations
 
-- `mise run gen` produces zero uncommitted diff on generated files (Protobuf, Web SDK, `sqlc`, email templates, and config JSON schemas).
-- `mise run check` passes locally (linters, migration lint, email drift check, architecture boundary tests, docs policy tests, web checks, binary hygiene, and `-race` Go tests).
+- `mise run gen` produces zero uncommitted diff on generated files (Protobuf, Web SDK, `sqlc`, and config JSON schemas).
+- `mise run check` passes locally (linters, migration lint, architecture boundary tests, docs policy tests, web checks, binary hygiene, and `-race` Go tests).
 - New configuration keys include validation in `Validate()` and safe fail-closed defaults.
 - Relevant self-hosting guides under `docs/` are updated when user-facing behavior or configuration changes (while keeping `docs/` strictly to its 3 guides).
 - PR titles and commit messages use English Conventional Commits `<type>(<scope>):` prefixes (`feat(iam): ...`, `fix(notifications): ...`, `docs: ...`; never prefix PR titles with `wip:`). Commit summaries and PR bodies default to Chinese for Chinese-session and internal work, while external community PRs and commits in either Chinese or English are accepted.

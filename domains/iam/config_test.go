@@ -20,9 +20,16 @@ func devTestConfig() iam.Config {
 func TestConfigValidate(t *testing.T) {
 	t.Parallel()
 
-	// DefaultConfig intentionally ships empty secrets (DEV-03) and requires explicit secret provisioning.
-	if err := iam.DefaultConfig().Validate(); err == nil {
-		t.Fatal("expected DefaultConfig().Validate() to reject empty OTPPepper")
+	// DefaultConfig ships empty secrets (DEV-03): OTPPepper is optional without an outbound mailer,
+	// while EmailOTPEnabled=true or non-dev validation still requires explicit secrets.
+	if err := iam.DefaultConfig().Validate(); err != nil {
+		t.Fatalf("DefaultConfig().Validate() without email OTP failed: %v", err)
+	}
+	if err := iam.DefaultConfig().ValidateWithOptions(iam.ValidateOptions{IsDev: true, EmailOTPEnabled: true}); err == nil {
+		t.Fatal("expected ValidateWithOptions(EmailOTPEnabled=true) to reject empty OTPPepper")
+	}
+	if err := iam.DefaultConfig().ValidateEnv(false); err == nil {
+		t.Fatal("expected DefaultConfig().ValidateEnv(false) to reject empty TOTPEncryptionKey")
 	}
 
 	cfg := devTestConfig()
@@ -42,11 +49,23 @@ func TestConfigValidate(t *testing.T) {
 		t.Fatalf("expected zero SessionTTLHours to fail validation")
 	}
 
-	// MaxTeamsPerUser == 0 means unlimited (valid); negative values fail closed.
+	// MaxTeamsPerUser == 0 means unlimited (valid); positive values are rejected in single_tenant and allowed in multi_tenant.
 	unlimited := cfg
 	unlimited.MaxTeamsPerUser = 0
 	if err := unlimited.Validate(); err != nil {
 		t.Fatalf("expected MaxTeamsPerUser=0 (unlimited) to succeed: %v", err)
+	}
+	singleWithMax := cfg
+	singleWithMax.Tenancy.Mode = public.TenancyModeSingle
+	singleWithMax.MaxTeamsPerUser = 1
+	if err := singleWithMax.Validate(); err == nil {
+		t.Fatal("expected MaxTeamsPerUser > 0 in single_tenant mode to fail validation")
+	}
+	multiWithMax := cfg
+	multiWithMax.Tenancy.Mode = public.TenancyModeMulti
+	multiWithMax.MaxTeamsPerUser = 3
+	if err := multiWithMax.Validate(); err != nil {
+		t.Fatalf("expected MaxTeamsPerUser > 0 in multi_tenant mode to succeed: %v", err)
 	}
 	negMax := cfg
 	negMax.MaxTeamsPerUser = -1
@@ -270,9 +289,19 @@ func TestConfigValidateEnv(t *testing.T) {
 		t.Fatalf("ValidateEnv(isDev=true) failed on explicit dev secrets: %v", err)
 	}
 
-	// Non-dev must reject empty, dev-prefixed, change-me, and placeholder OTPPepper values.
+	// Non-dev allows empty OTPPepper when EmailOTPEnabled=false, but rejects dev/placeholder OTPPepper when set.
+	noPepperProd := cfg
+	noPepperProd.OTPPepper = config.Secret{}
+	noPepperProd.TOTPEncryptionKey = config.NewSecret(strings.Repeat("k", 32))
+	if err := noPepperProd.ValidateEnv(false); err != nil {
+		t.Fatalf("ValidateEnv(isDev=false) unexpectedly rejected empty OTPPepper when email OTP is off: %v", err)
+	}
+	if err := noPepperProd.ValidateWithOptions(iam.ValidateOptions{IsDev: false, EmailOTPEnabled: true}); err == nil {
+		t.Fatal("ValidateWithOptions(IsDev=false, EmailOTPEnabled=true) unexpectedly accepted empty OTPPepper")
+	}
+
+	// Non-dev must reject dev-prefixed, change-me, and placeholder OTPPepper values whenever supplied.
 	for _, weak := range []string{
-		"",
 		"dev-iam-otp-pepper-1234567890",
 		"prod-otp-change-me-1234567890",
 		"my-placeholder-secret-123456",
@@ -328,23 +357,32 @@ func TestConfigValidateEnv(t *testing.T) {
 func TestCustomerConfigDefaultsAndDocTags(t *testing.T) {
 	t.Parallel()
 	cfg := iam.DefaultConfig()
-	if cfg.AdmissionMode != public.AdmissionOpen || cfg.OTPTTLMinutes != 10 || cfg.OTPMaxAttempts != 5 ||
+	if cfg.Tenancy.Mode != public.TenancyModeSingle ||
+		cfg.Tenancy.SingleTenant.DefaultTeamName != "Workspace" ||
+		cfg.Tenancy.SingleTenant.DefaultTeamSlug != "workspace" ||
+		!cfg.LocalPassword.Enabled || cfg.LocalPassword.MinLength != 12 || cfg.LocalPassword.MaxLength != 128 ||
+		cfg.AdmissionMode != public.AdmissionInviteOnly || cfg.OTPTTLMinutes != 10 || cfg.OTPMaxAttempts != 5 ||
 		cfg.DefaultPATExpiryDays != 90 || cfg.MaxPATExpiryDays != 365 || cfg.TeamDeleteGraceDays != 7 ||
 		cfg.MaxTeamsPerUser != 0 || cfg.CredentialEnvironment != public.EnvLive ||
 		cfg.PATRotationGraceMinutes == nil || *cfg.PATRotationGraceMinutes != 5 ||
+		cfg.WebAuthn.Enabled() || cfg.WebAuthn.RPID != "" || cfg.WebAuthn.RPDisplayName != "" || len(cfg.WebAuthn.RPOrigins) != 0 ||
 		cfg.WebAuthn.AllowLegacyES256 == nil || !*cfg.WebAuthn.AllowLegacyES256 ||
 		cfg.TOTPKeyID != "v1" ||
 		!cfg.OTPPepper.IsEmpty() || !cfg.TOTPEncryptionKey.IsEmpty() {
 		t.Fatalf("unexpected IAM customer defaults: %+v", cfg)
 	}
 	cfgType := reflect.TypeFor[iam.Config]()
-	for _, fieldName := range []string{"TOTPEncryptionKey", "TOTPKeyID", "PreviousTOTPKeys"} {
+	for _, fieldName := range []string{"Tenancy", "LocalPassword", "TOTPEncryptionKey", "TOTPKeyID", "PreviousTOTPKeys"} {
 		field, ok := cfgType.FieldByName(fieldName)
 		if !ok || field.Tag.Get("doc") == "" {
 			t.Errorf("Config.%s is missing doc struct tag", fieldName)
 		}
 	}
 	for _, typ := range []reflect.Type{
+		reflect.TypeFor[iam.TenancyConfig](),
+		reflect.TypeFor[iam.SingleTenantConfig](),
+		reflect.TypeFor[iam.LocalPasswordConfig](),
+		reflect.TypeFor[iam.CustomerOIDCConfig](),
 		reflect.TypeFor[iam.RoutesConfig](),
 		reflect.TypeFor[iam.WebAuthnConfig](),
 		reflect.TypeFor[iam.StaffRoleConfig](),
@@ -354,5 +392,125 @@ func TestCustomerConfigDefaultsAndDocTags(t *testing.T) {
 				t.Errorf("%s.%s is missing doc struct tag", typ.Name(), field.Name)
 			}
 		}
+	}
+}
+
+func TestConfigValidateWithOptionsOrthogonalFlags(t *testing.T) {
+	t.Parallel()
+
+	prodSecret := config.NewSecret(strings.Repeat("k", 32))
+
+	// 1. AdminEnabled=false allows blank admin_base_url / admin_frontend_base_url and skips staff_auth validation.
+	noAdmin := iam.DefaultConfig()
+	noAdmin.TOTPEncryptionKey = prodSecret
+	noAdmin.AdminBaseURL = ""
+	noAdmin.AdminFrontendBaseURL = ""
+	noAdmin.StaffAuth.BreakGlass = iam.BreakGlassConfig{
+		Enabled:  true,
+		Accounts: []iam.BreakGlassAccountConfig{{Email: "broken", TokenSHA256Hex: "invalid"}},
+	}
+	if err := noAdmin.ValidateWithOptions(iam.ValidateOptions{
+		IsDev:                    false,
+		AdminEnabled:             false,
+		EmailOTPEnabled:          false,
+		RequirePrimaryAuthMethod: true,
+	}); err != nil {
+		t.Fatalf("ValidateWithOptions(AdminEnabled=false) failed: %v", err)
+	}
+	if err := noAdmin.ValidateWithOptions(iam.ValidateOptions{
+		IsDev:        false,
+		AdminEnabled: true,
+	}); err == nil {
+		t.Fatal("ValidateWithOptions(AdminEnabled=true) should fail on invalid staff_auth/admin URLs")
+	}
+
+	// 2. AllowPrivateHTTP permits private LAN HTTP URLs for self-hosted deployments while still rejecting public HTTP.
+	lanCfg := iam.DefaultConfig()
+	lanCfg.TOTPEncryptionKey = prodSecret
+	lanCfg.PublicBaseURL = "http://192.168.1.50:18080"
+	lanCfg.FrontendBaseURL = "http://192.168.1.50:3000"
+	lanCfg.OAuth.OIDC = iam.CustomerOIDCConfig{
+		Enabled:      true,
+		IssuerURL:    "http://192.168.1.10:8080/realms/home",
+		ClientID:     "memoh",
+		ClientSecret: config.NewSecret("oidc-client-secret"),
+		Scopes:       []string{"openid", "email", "profile"},
+	}
+	if err := lanCfg.ValidateWithOptions(iam.ValidateOptions{
+		IsDev:            false,
+		AdminEnabled:     false,
+		AllowPrivateHTTP: false,
+	}); err == nil {
+		t.Fatal("expected private LAN HTTP URLs to fail when AllowPrivateHTTP=false")
+	}
+	if err := lanCfg.ValidateWithOptions(iam.ValidateOptions{
+		IsDev:            false,
+		AdminEnabled:     false,
+		AllowPrivateHTTP: true,
+	}); err != nil {
+		t.Fatalf("expected private LAN HTTP URLs to succeed when AllowPrivateHTTP=true: %v", err)
+	}
+	badSchemeCfg := lanCfg
+	badSchemeCfg.PublicBaseURL = "ftp://192.168.1.50:18080"
+	if err := badSchemeCfg.ValidateWithOptions(iam.ValidateOptions{
+		IsDev:            false,
+		AdminEnabled:     false,
+		AllowPrivateHTTP: true,
+	}); err == nil {
+		t.Fatal("expected non-HTTP(S) scheme URL to fail even when AllowPrivateHTTP=true")
+	}
+
+	// 3. LocalPassword length bounds and primary auth fail-fast invariant (Passkey-only cannot register user #1).
+	weakMin := iam.DefaultConfig()
+	weakMin.LocalPassword.MinLength = 7
+	if err := weakMin.Validate(); err == nil {
+		t.Fatal("expected local_password.min_length < 8 to fail validation")
+	}
+	invertedBounds := iam.DefaultConfig()
+	invertedBounds.LocalPassword.MinLength = 32
+	invertedBounds.LocalPassword.MaxLength = 16
+	if err := invertedBounds.Validate(); err == nil {
+		t.Fatal("expected local_password.max_length < min_length to fail validation")
+	}
+
+	passkeyOnly := iam.DefaultConfig()
+	passkeyOnly.LocalPassword.Enabled = false
+	passkeyOnly.WebAuthn = iam.WebAuthnConfig{
+		RPID:          "localhost",
+		RPDisplayName: "Memoh",
+		RPOrigins:     []string{"http://localhost:3000"},
+	}
+	if err := passkeyOnly.ValidateWithOptions(iam.ValidateOptions{
+		IsDev:                    true,
+		EmailOTPEnabled:          false,
+		RequirePrimaryAuthMethod: true,
+	}); err == nil {
+		t.Fatal("expected passkey-only config with no email_otp/password/OAuth to fail primary auth invariant")
+	}
+	if err := passkeyOnly.ValidateWithOptions(iam.ValidateOptions{
+		IsDev:                    true,
+		EmailOTPEnabled:          true,
+		RequirePrimaryAuthMethod: true,
+	}); err == nil {
+		t.Fatal("expected EmailOTPEnabled=true with empty OTPPepper to fail")
+	}
+	passkeyOnly.OTPPepper = config.NewSecret("dev-otp-pepper-1234567890")
+	if err := passkeyOnly.ValidateWithOptions(iam.ValidateOptions{
+		IsDev:                    true,
+		EmailOTPEnabled:          true,
+		RequirePrimaryAuthMethod: true,
+	}); err != nil {
+		t.Fatalf("expected EmailOTPEnabled=true with OTPPepper to satisfy primary auth invariant: %v", err)
+	}
+
+	// 4. Customer OIDC scope validation rejects whitespace scopes.
+	badOIDCScopes := lanCfg
+	badOIDCScopes.OAuth.OIDC.Scopes = []string{"openid", "bad scope"}
+	if err := badOIDCScopes.ValidateWithOptions(iam.ValidateOptions{
+		IsDev:            false,
+		AdminEnabled:     false,
+		AllowPrivateHTTP: true,
+	}); err == nil {
+		t.Fatal("expected customer OIDC scope with whitespace to fail validation")
 	}
 }

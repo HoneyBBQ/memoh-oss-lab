@@ -24,10 +24,19 @@ const (
 	codeInvalidTeamHeader      = "auth.invalid_team_header"
 )
 
+// PublicAuthOption customizes PublicAuthenticator construction.
+type PublicAuthOption func(*PublicAuthenticator)
+
+type defaultTeamIDProvider interface {
+	DefaultTeamID(ctx context.Context) (uuid.UUID, bool, error)
+}
+
 // PublicAuthenticator routes browser cookies and structured machine bearer credentials before edge scrubbing.
 type PublicAuthenticator struct {
 	sessionCookieName string
 	teamHeader        string
+	singleTenant      bool
+	defaultTeamID     func(context.Context) (uuid.UUID, bool, error)
 	resolver          iampub.CredentialResolver
 }
 
@@ -41,17 +50,35 @@ type (
 	explicitBearerInterceptor struct{}
 )
 
+// WithDefaultTeamResolver injects the single-tenant default workspace ID lookup used when
+// authenticated callers omit X-Memoh-Team-ID in single_tenant mode.
+func WithDefaultTeamResolver(fn func(context.Context) (uuid.UUID, bool, error)) PublicAuthOption {
+	return func(a *PublicAuthenticator) {
+		a.defaultTeamID = fn
+	}
+}
+
 // NewPublicAuthenticator constructs an Authenticator restricted to Customer and Machine principals.
-func NewPublicAuthenticator(cfg APIConfig, resolver iampub.CredentialResolver) *PublicAuthenticator {
+func NewPublicAuthenticator(cfg APIConfig, resolver iampub.CredentialResolver, opts ...PublicAuthOption) *PublicAuthenticator {
 	teamHeader := strings.TrimSpace(cfg.Edge.TeamHeader)
 	if teamHeader == "" {
 		teamHeader = httpkit.DefaultTeamHeader
 	}
-	return &PublicAuthenticator{
+	a := &PublicAuthenticator{
 		sessionCookieName: cfg.IAM.SessionCookieName,
 		teamHeader:        teamHeader,
+		singleTenant:      cfg.IAM.Tenancy.Mode == iampub.TenancyModeSingle,
 		resolver:          resolver,
 	}
+	if provider, ok := resolver.(defaultTeamIDProvider); ok && provider != nil {
+		a.defaultTeamID = provider.DefaultTeamID
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(a)
+		}
+	}
+	return a
 }
 
 // NewAdminAuthenticator constructs an Authenticator restricted strictly to Staff principals.
@@ -73,6 +100,47 @@ func (a *PublicAuthenticator) Authenticate(r *http.Request) (authctx.AuthContext
 	if kind == "" || a.resolver == nil {
 		return authctx.AuthContext{}, apperr.New(apperr.KindUnauthenticated, errCodeUnauthenticatedCred, "invalid or expired credential")
 	}
+	if a.singleTenant && a.defaultTeamID != nil {
+		return a.authenticateSingleTenant(r, token, kind, teamID, supplied)
+	}
+	return a.resolveAndFinalize(r, token, kind, teamID, supplied)
+}
+
+func (a *PublicAuthenticator) authenticateSingleTenant(
+	r *http.Request,
+	token string,
+	kind authctx.CredentialKind,
+	teamID uuid.UUID,
+	supplied bool,
+) (authctx.AuthContext, error) {
+	defTeamID, initialized, err := a.defaultTeamID(r.Context())
+	if err != nil {
+		return authctx.AuthContext{}, err
+	}
+	if supplied {
+		if !initialized || defTeamID == uuid.Nil() || teamID != defTeamID {
+			// Authenticate the credential first so invalid/stale tokens never leak workspace existence
+			// and stale browser cookies still fall back cleanly on PUBLIC routes.
+			if _, authErr := a.resolveAndFinalize(r, token, kind, uuid.Nil(), false); authErr != nil {
+				return authctx.AuthContext{}, authErr
+			}
+			return authctx.AuthContext{}, apperr.New(apperr.KindPermissionDenied, iampub.CodeTeamForbidden, "team scope does not match single-tenant workspace")
+		}
+		return a.resolveAndFinalize(r, token, kind, defTeamID, true)
+	}
+	if initialized && defTeamID != uuid.Nil() {
+		return a.resolveAndFinalize(r, token, kind, defTeamID, true)
+	}
+	return a.resolveAndFinalize(r, token, kind, uuid.Nil(), false)
+}
+
+func (a *PublicAuthenticator) resolveAndFinalize(
+	r *http.Request,
+	token string,
+	kind authctx.CredentialKind,
+	teamID uuid.UUID,
+	supplied bool,
+) (authctx.AuthContext, error) {
 	ac, err := a.resolver.ResolveCredential(r.Context(), iampub.CredentialRequest{
 		Token:        token,
 		Kind:         kind,

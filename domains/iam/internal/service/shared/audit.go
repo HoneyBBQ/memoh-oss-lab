@@ -50,6 +50,11 @@ const (
 	AuditPasskeyDelete                = "iam.passkey.delete"     // #nosec G101 -- Audit vocabulary, not a credential.
 	AuditPasskeyCloneDetected         = "passkey_clone_detected" // #nosec G101 -- Audit vocabulary, not a credential.
 	AuditOTPVerify                    = "iam.otp.verify"
+	AuditPasswordRegister             = "iam.password.register"
+	AuditPasswordLogin                = "iam.password.login"
+	AuditPasswordChange               = "iam.password.change"
+	AuditPasswordReset                = "iam.password.reset"
+	AuditInstanceBootstrap            = "iam.instance.bootstrap"
 	AuditSessionRevoke                = "iam.session.revoke"
 	AuditSessionRevokeOthers          = "iam.session.revoke_others"
 	AuditSessionLogout                = "iam.session.logout"
@@ -69,6 +74,7 @@ const (
 	SecurityActorCustomer         = "customer"
 	SecurityActorAnonymous        = "anonymous"
 	SecurityActorStaff            = "staff"
+	SecurityActorSystem           = "system"
 	SecurityOutcomeSuccess        = "success"
 	SecurityOutcomeFailure        = "failure"
 	AuditTargetUser               = "user"
@@ -165,35 +171,6 @@ func (r *SecurityRecorder) EmitFactorAlert(
 	provider, newEmailMasked string,
 	now time.Time,
 ) error {
-	return r.emitFactorAlert(ctx, tx, user, action, targetType, id, kind, provider, newEmailMasked, false, now)
-}
-
-// EmitInboxFactorAlert records a customer security event and publishes an inbox-only zero-PII SecurityAlertV1
-// event when the companion email notification is dispatched directly (for example to a superseded email address).
-func (r *SecurityRecorder) EmitInboxFactorAlert(
-	ctx context.Context,
-	tx db.GlobalTx,
-	user public.User,
-	action, targetType string,
-	id uuid.UUID,
-	kind public.SecurityAlertKind,
-	provider, newEmailMasked string,
-	now time.Time,
-) error {
-	return r.emitFactorAlert(ctx, tx, user, action, targetType, id, kind, provider, newEmailMasked, true, now)
-}
-
-func (r *SecurityRecorder) emitFactorAlert(
-	ctx context.Context,
-	tx db.GlobalTx,
-	user public.User,
-	action, targetType string,
-	id uuid.UUID,
-	kind public.SecurityAlertKind,
-	provider, newEmailMasked string,
-	inboxOnly bool,
-	now time.Time,
-) error {
 	if r == nil || r.globalEvents == nil {
 		return NotConfigured("security alert event publisher")
 	}
@@ -214,7 +191,6 @@ func (r *SecurityRecorder) emitFactorAlert(
 			AlertKind:      kind,
 			Provider:       provider,
 			NewEmailMasked: newEmailMasked,
-			InboxOnly:      inboxOnly,
 			OccurredAt:     now,
 		},
 	})

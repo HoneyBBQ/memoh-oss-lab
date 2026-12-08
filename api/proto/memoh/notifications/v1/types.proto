@@ -6,65 +6,68 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1;notificationsv1";
 
+// Severity classifies display urgency for personal in-app inbox items.
+enum Severity {
+  SEVERITY_UNSPECIFIED = 0;
+  SEVERITY_INFO = 1;
+  SEVERITY_WARNING = 2;
+  SEVERITY_CRITICAL = 3;
+}
+
+// ReadStateFilter filters personal inbox items by read state.
+enum ReadStateFilter {
+  READ_STATE_FILTER_UNSPECIFIED = 0;
+  READ_STATE_FILTER_UNREAD = 1;
+  READ_STATE_FILTER_READ = 2;
+}
+
+// OptOutPolicy declares whether recipients may disable delivery for a notification category.
+enum OptOutPolicy {
+  OPT_OUT_POLICY_UNSPECIFIED = 0;
+  OPT_OUT_POLICY_REQUIRED = 1;
+  OPT_OUT_POLICY_CONFIGURABLE = 2;
+}
+
 // InboxItem represents a personal in-app notification item.
 message InboxItem {
   string id = 1;
   string recipient_user_id = 2;
-  string scope_team_id = 3;
+  optional string scope_team_id = 3;
   string category = 4;
-  string severity = 5;
+  Severity severity = 5;
   string title = 6;
   string body = 7;
-  string action_path = 8;
+  optional string action_path = 8;
   google.protobuf.Timestamp created_at = 9;
   google.protobuf.Timestamp read_at = 10;
-  reserved 11;
-  reserved "archived_at";
-  string locale = 12;
+  string locale = 11;
 }
 
-// NotificationPreference represents a user's per-channel delivery preferences for a non-mandatory category.
-message NotificationPreference {
-  string category = 1;
-  string scope_team_id = 2;
-  map<string, bool> channels = 3;
-  google.protobuf.Timestamp updated_at = 4;
-}
-
-// PreferencePatch updates or resets a single category's per-channel delivery toggles.
-message PreferencePatch {
-  string category = 1;
-  map<string, bool> channels = 2;
-  bool reset_to_default = 3;
-}
-
-// PreferenceCategoryMeta describes policy, supported channels, defaults, and inheritance state
-// for a registered notification category.
-message PreferenceCategoryMeta {
-  string category = 1;
-  bool mandatory = 2;
-  repeated string supported_channels = 3;
+// ChannelPreference represents the effective preference, default, and inheritance status
+// for one delivery channel within a notification category.
+message ChannelPreference {
+  string channel = 1;
+  bool enabled = 2;
+  bool default_enabled = 3;
   bool inherited = 4;
-  map<string, bool> default_channels = 5;
+  google.protobuf.Timestamp updated_at = 5;
 }
 
-// LocalizedAnnouncementText holds localized title and body copy for a single locale.
-message LocalizedAnnouncementText {
-  string title = 1;
-  string body = 2;
+// CategoryPreference pairs a registered notification category's opt-out policy
+// with per-channel effective preferences at the requested scope.
+message CategoryPreference {
+  string category = 1;
+  OptOutPolicy opt_out_policy = 2;
+  optional string scope_team_id = 3;
+  repeated ChannelPreference channels = 4;
 }
 
-// Announcement represents a site-wide maintenance or release banner.
-message Announcement {
-  string id = 1;
-  string severity = 2;
-  string title = 3;
-  string body = 4;
-  string resolved_locale = 5;
-  map<string, LocalizedAnnouncementText> locales = 6;
-  string action_path = 7;
-  google.protobuf.Timestamp starts_at = 8;
-  google.protobuf.Timestamp ends_at = 9;
-  bool enabled = 10;
-  google.protobuf.Timestamp created_at = 11;
+// ChannelPreferencePatch sets an explicit toggle or resets an override for one (category, channel) pair.
+message ChannelPreferencePatch {
+  string category = 1;
+  string channel = 2;
+  oneof action {
+    bool enabled = 3;
+    bool reset_to_default = 4;
+  }
 }

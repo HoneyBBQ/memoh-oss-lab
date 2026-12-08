@@ -58,6 +58,18 @@ const (
 	CodeLastOwner = "iam.last_owner"
 	// CodeUserInactive indicates the target user account is suspended or deleted.
 	CodeUserInactive = "iam.user_inactive"
+	// CodeSingleTenantMode indicates the operation is unavailable while the deployment runs in single-tenant mode.
+	CodeSingleTenantMode = "iam.single_tenant_mode"
+	// CodeAuthMethodDisabled indicates the requested authentication method is disabled by deployment configuration.
+	CodeAuthMethodDisabled = "iam.auth_method_disabled"
+	// CodeWaitlistDisabled indicates waitlist submission is disabled by deployment configuration.
+	CodeWaitlistDisabled = "iam.waitlist_disabled"
+	// CodeWeakPassword indicates the submitted password does not meet minimum strength requirements.
+	CodeWeakPassword = "iam.weak_password"
+	// CodeInvalidCredentials indicates the submitted email or password failed authentication.
+	CodeInvalidCredentials = "iam.invalid_credentials"
+	// CodeInitialSetupAlreadyDone indicates initial single-tenant instance setup has already been completed.
+	CodeInitialSetupAlreadyDone = "iam.initial_setup_already_done"
 )
 
 // Identity lifecycle, factor and assurance errors.
@@ -68,6 +80,8 @@ const (
 	CodeEmailChangeInvalid = "iam.email_change_invalid"
 	// CodeEmailUnavailable indicates the requested email address cannot be claimed.
 	CodeEmailUnavailable = "iam.email_unavailable"
+	// CodeEmailDeliveryUnavailable indicates an email-dependent flow cannot run because no outbound mailer is configured.
+	CodeEmailDeliveryUnavailable = "iam.email_delivery_unavailable"
 	// CodeTeamRestoreUnavailable indicates the team is outside its restoration grace window.
 	CodeTeamRestoreUnavailable = "iam.team_restore_unavailable"
 	// CodeTeamInvalidState indicates the team lifecycle state prohibits the operation.

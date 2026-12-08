@@ -1,8 +1,12 @@
 package inbox_test
 
 import (
-	"fmt"
-	"slices"
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -10,394 +14,599 @@ import (
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/domain"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/notiftest"
+	"github.com/felinics/memoh/v2/domains/notifications/internal/ports"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/service/inbox"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/templates"
 	"github.com/felinics/memoh/v2/domains/notifications/public"
+	notifspi "github.com/felinics/memoh/v2/domains/notifications/spi"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
-	"github.com/felinics/memoh/v2/kernel/authctx/authctxtest"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/i18n"
-	"github.com/felinics/memoh/v2/kernel/pagination"
-	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
-func TestInAppPreferenceEnforcementAndDedupKeyIdempotency(t *testing.T) {
-	t.Parallel()
-
-	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	st := notiftest.NewMemStore()
-	rend, err := templates.NewRenderer(templates.Options{})
+func newTestInboxService(
+	t *testing.T,
+	st *notiftest.MemStore,
+	teams iampub.TeamReader,
+	extraChannels ...notifspi.PreferenceChannel,
+) (*inbox.Service, *notiftest.RecordingMetrics) {
+	t.Helper()
+	eng, err := templates.NewEngine(templates.Options{AppName: "Memoh"})
 	if err != nil {
-		t.Fatalf("NewRenderer: %v", err)
+		t.Fatalf("templates.NewEngine: %v", err)
 	}
-	svc := inbox.New(inbox.Options{}, inbox.Dependencies{
-		GlobalTx:   &dbtest.FakeGlobalTransactor{},
-		GlobalRead: dbtest.FakeGlobalReader(),
+	channels, err := domain.NewChannelRegistry(extraChannels...)
+	if err != nil {
+		t.Fatalf("NewChannelRegistry: %v", err)
+	}
+	rec := notiftest.NewRecordingMetrics()
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	tx := st.NewRollbackTransactor()
+
+	svc := inbox.New(inbox.Options{DefaultPageSize: 10, MaxPageSize: 50}, inbox.Dependencies{
+		GlobalTx:   tx,
 		Store:      st,
-		Templates:  rend,
-		Now:        func() time.Time { return now },
-	})
-
-	userID := uuid.NewV7()
-	// Turn off in_app for TEAM category.
-	_, err = svc.UpdatePreferences(t.Context(), userID, nil, []public.PreferencePatch{{
-		Category: public.CategoryTeam,
-		Channels: map[string]bool{public.ChannelInApp: false},
-	}})
-	if err != nil {
-		t.Fatalf("UpdatePreferences: %v", err)
-	}
-
-	// Non-mandatory TEAM inbox item MUST be skipped!
-	ctxWithTags, bag := telemetry.WithDiagnosticTags(t.Context())
-	skipped, err := svc.CreateInboxItem(ctxWithTags, public.CreateInboxItemInput{
-		RecipientUserID: userID,
-		Category:        public.CategoryTeam,
-		Title:           "Team notice",
-		Body:            "Should be skipped",
-	})
-	if err != nil {
-		t.Fatalf("CreateInboxItem skipped: %v", err)
-	}
-	if !skipped.ID.IsZero() || len(st.InboxItems()) != 0 {
-		t.Fatalf("expected inbox item to be skipped when in_app=false, got %+v items=%d", skipped, len(st.InboxItems()))
-	}
-	if got := bag.Snapshot()["skip_reason"]; got != "in_app_preference_disabled" {
-		t.Fatalf("skip_reason = %q, want in_app_preference_disabled", got)
-	}
-
-	// Mandatory flag bypasses in_app opt-out, and DedupKey ensures idempotency.
-	first, err := svc.CreateInboxItem(t.Context(), public.CreateInboxItemInput{
-		RecipientUserID: userID,
-		Category:        public.CategoryTeam,
-		Title:           "Mandatory team alert",
-		Body:            "Must deliver",
-		Mandatory:       true,
-		DedupKey:        "alert:dedup:1",
-	})
-	if err != nil || first.ID.IsZero() {
-		t.Fatalf("mandatory CreateInboxItem failed: %+v err=%v", first, err)
-	}
-	second, err := svc.CreateInboxItem(t.Context(), public.CreateInboxItemInput{
-		RecipientUserID: userID,
-		Category:        public.CategoryTeam,
-		Title:           "Mandatory team alert",
-		Body:            "Must deliver",
-		Mandatory:       true,
-		DedupKey:        "alert:dedup:1",
-	})
-	if err != nil || second.ID != first.ID || len(st.InboxItems()) != 1 {
-		t.Fatalf("expected DedupKey idempotency returning same ID %s, got %s count=%d err=%v", first.ID, second.ID, len(st.InboxItems()), err)
-	}
-}
-
-func TestPreferencesTeamMembershipInheritanceAndUnsubscribeClear(t *testing.T) {
-	t.Parallel()
-
-	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	pepper := notiftest.TestPepper()
-	st := notiftest.NewMemStore()
-	userID := uuid.NewV7()
-	memberTeamID := uuid.NewV7()
-	foreignTeamID := uuid.NewV7()
-	otherOwnerID := uuid.NewV7()
-
-	emailHMAC := domain.RecipientHMAC(pepper, "alice@example.com")
-	st.SeedSuppressions(public.SuppressionRecord{
-		RecipientHMAC: emailHMAC,
-		Reason:        public.SuppressionUnsubscribe,
-		CreatedAt:     now,
-	})
-
-	users := notiftest.NewFakeDirectoryReader(iampub.User{
-		ID:              iampub.UserIDFromUUID(userID),
-		EmailNormalized: "alice@example.com",
-	})
-	teams := notiftest.NewFakeTeamReader(
-		iampub.TeamSummary{
-			Team:         iampub.Team{ID: iampub.TeamIDFromUUID(memberTeamID), Status: iampub.TeamActive},
-			PrimaryOwner: iampub.UserIDFromUUID(userID),
-		},
-		iampub.TeamSummary{
-			Team:         iampub.Team{ID: iampub.TeamIDFromUUID(foreignTeamID), Status: iampub.TeamActive},
-			PrimaryOwner: iampub.UserIDFromUUID(otherOwnerID),
-		},
-	)
-
-	svc := inbox.New(inbox.Options{SuppressionPepper: pepper}, inbox.Dependencies{
-		GlobalTx:   &dbtest.FakeGlobalTransactor{},
-		GlobalRead: dbtest.FakeGlobalReader(),
-		Store:      st,
-		Users:      users,
+		Templates:  eng,
+		Categories: domain.MustDefaultCategoryRegistry(),
+		Channels:   channels,
+		Metrics:    rec,
 		Teams:      teams,
 		Now:        func() time.Time { return now },
 	})
-
-	// Non-member team scope MUST be rejected with PermissionDenied/Forbidden.
-	_, err := svc.GetPreferences(t.Context(), userID, &foreignTeamID)
-	_ = apperrtest.RequireError(t, err, apperr.KindPermissionDenied, authctx.CodeForbidden)
-
-	// Global update disables email for TEAM; team-scoped GetPreferences inherits email=false!
-	if _, upErr := svc.UpdatePreferences(t.Context(), userID, nil, []public.PreferencePatch{{
-		Category: public.CategoryTeam,
-		Channels: map[string]bool{public.ChannelEmail: false},
-	}}); upErr != nil {
-		t.Fatalf("global UpdatePreferences: %v", upErr)
-	}
-	teamView, err := svc.GetPreferences(t.Context(), userID, &memberTeamID)
-	if err != nil {
-		t.Fatalf("team GetPreferences: %v", err)
-	}
-	var foundTeam bool
-	for _, p := range teamView.Items {
-		if p.Category == public.CategoryTeam {
-			foundTeam = true
-			if p.Channels[public.ChannelEmail] {
-				t.Fatalf("expected team scope to inherit global email=false, got %+v", p.Channels)
-			}
-		}
-	}
-	if !foundTeam {
-		t.Fatal("TEAM category missing from effective preferences")
-	}
-	// Metadata catalog includes mandatory categories and marks un-overridden TEAM as Inherited=true.
-	metaByCat := make(map[public.Category]public.PreferenceCategoryMeta, len(teamView.Categories))
-	for _, c := range teamView.Categories {
-		metaByCat[c.Category] = c
-	}
-	if !metaByCat[public.CategorySecurity].Mandatory || !metaByCat[public.CategoryTeam].Inherited {
-		t.Fatalf("unexpected category metadata before team override: %+v", metaByCat)
-	}
-
-	// Re-enabling email via canonical channel allowlist clears UNSUBSCRIBE suppression and flips TEAM Inherited=false!
-	updatedView, err := svc.UpdatePreferences(t.Context(), userID, &memberTeamID, []public.PreferencePatch{{
-		Category: public.CategoryTeam,
-		Channels: map[string]bool{public.ChannelEmail: true, public.ChannelInApp: true},
-	}})
-	if err != nil {
-		t.Fatalf("team UpdatePreferences re-enable email: %v", err)
-	}
-	if st.HasSuppression(emailHMAC) {
-		t.Fatal("expected UNSUBSCRIBE suppression to be cleared when user re-enables email")
-	}
-	for _, c := range updatedView.Categories {
-		if c.Category == public.CategoryTeam && c.Inherited {
-			t.Fatalf("expected TEAM Inherited=false after explicit team override, got %+v", c)
-		}
-	}
-
-	// Resetting team override restores Inherited=true and falls back to global email=false!
-	resetView, err := svc.ResetPreferences(t.Context(), userID, &memberTeamID)
-	if err != nil {
-		t.Fatalf("ResetPreferences: %v", err)
-	}
-	for _, p := range resetView.Items {
-		if p.Category == public.CategoryTeam && p.Channels[public.ChannelEmail] {
-			t.Fatalf("expected TEAM email=false inherited from global after reset, got %+v", p.Channels)
-		}
-	}
-	for _, c := range resetView.Categories {
-		if c.Category == public.CategoryTeam && !c.Inherited {
-			t.Fatalf("expected TEAM Inherited=true after reset, got %+v", c)
-		}
-	}
+	return svc, rec
 }
 
-func TestUpdatePreferencesRejectsFabricatedKeysAndSupportsPerCategoryReset(t *testing.T) {
+func TestInboxCreationDedupPreferenceEnforcementAndPagination(t *testing.T) {
 	t.Parallel()
 
-	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	ctx := t.Context()
 	st := notiftest.NewMemStore()
 	userID := uuid.NewV7()
 	teamID := uuid.NewV7()
-	svc := inbox.New(inbox.Options{}, inbox.Dependencies{
-		GlobalTx:   &dbtest.FakeGlobalTransactor{},
-		GlobalRead: dbtest.FakeGlobalReader(),
-		Store:      st,
-		Now:        func() time.Time { return now },
+	teams := notiftest.NewFakeTeamReader(iampub.TeamSummary{
+		Team:         iampub.Team{ID: iampub.TeamIDFromUUID(teamID), Status: iampub.TeamActive},
+		PrimaryOwner: iampub.UserIDFromUUID(userID),
 	})
+	teams.SetMember(iampub.TeamIDFromUUID(teamID), iampub.UserIDFromUUID(userID), true)
+	svc, rec := newTestInboxService(t, st, teams)
 
-	// Fabricated channel keys ("evil_key_1".."evil_key_150") MUST be rejected with KindInvalidInput (400).
-	evilChannels := make(map[string]bool, 150)
-	for i := 1; i <= 150; i++ {
-		evilChannels[fmt.Sprintf("evil_key_%d", i)] = true
-	}
-	_, err := svc.UpdatePreferences(t.Context(), userID, nil, []public.PreferencePatch{{
-		Category: public.CategoryTeam,
-		Channels: evilChannels,
-	}})
-	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
-
-	// Single fabricated channel key MUST be rejected with KindInvalidInput (400).
-	_, err = svc.UpdatePreferences(t.Context(), userID, nil, []public.PreferencePatch{{
-		Category: public.CategoryTeam,
-		Channels: map[string]bool{"evil_key_1": true},
-	}})
-	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
-
-	// Set global TEAM email=false, override team TEAM email=true, then reset ONLY TEAM via per-patch ResetToDefault.
-	if _, gErr := svc.UpdatePreferences(t.Context(), userID, nil, []public.PreferencePatch{{
-		Category: public.CategoryTeam,
-		Channels: map[string]bool{public.ChannelEmail: false},
-	}}); gErr != nil {
-		t.Fatalf("global UpdatePreferences: %v", gErr)
-	}
-	if _, tErr := svc.UpdatePreferences(t.Context(), userID, &teamID, []public.PreferencePatch{{
-		Category: public.CategoryTeam,
-		Channels: map[string]bool{public.ChannelEmail: true},
-	}}); tErr != nil {
-		t.Fatalf("team UpdatePreferences: %v", tErr)
-	}
-	afterReset, err := svc.UpdatePreferences(t.Context(), userID, &teamID, []public.PreferencePatch{{
-		Category:       public.CategoryTeam,
-		ResetToDefault: true,
-	}})
+	// 1. Create and deduplicate by DedupKey.
+	res1, err := svc.CreateInboxItem(ctx, public.CreateInboxItemInput{
+		RecipientUserID: userID,
+		ScopeTeamID:     &teamID,
+		Category:        public.CategoryAccount,
+		Severity:        public.SeverityInfo,
+		DedupKey:        "acct:welcome:1",
+		Title:           "Welcome",
+		Body:            "Your workspace is ready.",
+		ActionPath:      "/settings/profile",
+	})
 	if err != nil {
-		t.Fatalf("per-category ResetToDefault failed: %v", err)
+		t.Fatalf("CreateInboxItem(1): %v", err)
 	}
-	for _, p := range afterReset.Items {
-		if p.Category == public.CategoryTeam && p.Channels[public.ChannelEmail] {
-			t.Fatalf("expected TEAM email=false inherited after per-category reset, got %+v", p.Channels)
-		}
+	if res1.Outcome != public.InboxOutcomeCreated || res1.Item == nil {
+		t.Fatalf("unexpected res1: %+v", res1)
 	}
-	for _, c := range afterReset.Categories {
-		if c.Category == public.CategoryTeam && (!c.Inherited || !slices.Equal(c.SupportedChannels, []string{public.ChannelEmail, public.ChannelInApp})) {
-			t.Fatalf("unexpected TEAM metadata after reset: %+v", c)
-		}
-	}
-}
 
-func TestDismissAnnouncementIdempotencyAndCachedActiveFiltering(t *testing.T) {
-	t.Parallel()
-
-	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	st := notiftest.NewMemStore()
-	ann1 := notiftest.TestAnnouncement(public.SeverityWarning, "Banner 1", "Body 1", time.Time{}, time.Time{}, now)
-	ann2 := notiftest.TestAnnouncement(public.SeverityInfo, "Banner 2", "Body 2", time.Time{}, time.Time{}, now)
-	st.SeedAnnouncements(ann1, ann2)
-
-	// Enable banner cache (5s TTL) to verify per-user dismissal filtering never leaks across users or gets stale!
-	svc := inbox.New(inbox.Options{AnnouncementCacheTTL: 5 * time.Second}, inbox.Dependencies{
-		GlobalTx:      &dbtest.FakeGlobalTransactor{},
-		GlobalRead:    dbtest.FakeGlobalReader(),
-		Store:         st,
-		LocaleMatcher: i18n.DefaultMatcher(),
-		Now:           func() time.Time { return now },
+	res2, err := svc.CreateInboxItem(ctx, public.CreateInboxItemInput{
+		RecipientUserID: userID,
+		ScopeTeamID:     &teamID,
+		Category:        public.CategoryAccount,
+		Severity:        public.SeverityInfo,
+		DedupKey:        "acct:welcome:1",
+		Title:           "Welcome duplicate",
+		Body:            "Should deduplicate",
 	})
-
-	userA := uuid.NewV7()
-	userB := uuid.NewV7()
-	ctxA := authctxtest.WithCustomer(t.Context(), userA, uuid.Nil())
-	ctxB := authctxtest.WithCustomer(t.Context(), userB, uuid.Nil())
-
-	// Dismissing unknown announcement returns KindNotFound.
-	err := svc.DismissAnnouncement(ctxA, userA, public.NewAnnouncementID())
-	_ = apperrtest.RequireError(t, err, apperr.KindNotFound, public.CodeAnnouncementNotFound)
-
-	// Warm site-wide cache with anonymous call.
-	anonItems, err := svc.ListActiveAnnouncements(t.Context())
-	if err != nil || len(anonItems) != 2 {
-		t.Fatalf("anonymous ListActiveAnnouncements = (%d, %v), want 2", len(anonItems), err)
+	if err != nil {
+		t.Fatalf("CreateInboxItem(dedup): %v", err)
+	}
+	if res2.Outcome != public.InboxOutcomeDeduplicated || res2.Item == nil || res2.Item.ID != res1.Item.ID {
+		t.Fatalf("expected deduplicated result matching %s, got %+v", res1.Item.ID, res2)
 	}
 
-	// User A dismisses ann1 twice (idempotent).
-	if disErr := svc.DismissAnnouncement(ctxA, userA, ann1.ID); disErr != nil {
-		t.Fatalf("first DismissAnnouncement: %v", disErr)
+	// 2. Disable ACCOUNT/in_app at global scope -> configurable inbox item is skipped by preference.
+	if setErr := svc.SetChannelEnabled(ctx, userID, nil, public.CategoryAccount, public.ChannelInApp, false); setErr != nil {
+		t.Fatalf("SetChannelEnabled(ACCOUNT, in_app, false): %v", setErr)
 	}
-	if disErr := svc.DismissAnnouncement(ctxA, userA, ann1.ID); disErr != nil {
-		t.Fatalf("second idempotent DismissAnnouncement: %v", disErr)
+	skipped, err := svc.CreateInboxItem(ctx, public.CreateInboxItemInput{
+		RecipientUserID: userID,
+		Category:        public.CategoryAccount,
+		Severity:        public.SeverityInfo,
+		Title:           "Should skip",
+		Body:            "Opted out",
+	})
+	if err != nil {
+		t.Fatalf("CreateInboxItem(skipped): %v", err)
+	}
+	if skipped.Outcome != public.InboxOutcomeSkippedByPreference || skipped.Item != nil {
+		t.Fatalf("expected SKIPPED_BY_PREFERENCE with nil Item, got %+v", skipped)
+	}
+	if got := rec.InboxCount(public.CategoryAccount, public.InboxOutcomeSkippedByPreference); got != 1 {
+		t.Fatalf("skipped metric count = %d, want 1", got)
 	}
 
-	// User A immediately sees ONLY ann2 (even while banner cache is warm!), while User B and anonymous still see both!
-	itemsA, err := svc.ListActiveAnnouncements(ctxA)
-	if err != nil || len(itemsA) != 1 || itemsA[0].ID != ann2.ID {
-		t.Fatalf("user A ListActiveAnnouncements = (%+v, %v), want only ann2", itemsA, err)
+	// 3. Team override re-enables ACCOUNT/in_app for teamID -> team-scoped item is created.
+	if setErr := svc.SetChannelEnabled(ctx, userID, &teamID, public.CategoryAccount, public.ChannelInApp, true); setErr != nil {
+		t.Fatalf("SetChannelEnabled(team, ACCOUNT, in_app, true): %v", setErr)
 	}
-	itemsB, err := svc.ListActiveAnnouncements(ctxB)
-	if err != nil || len(itemsB) != 2 {
-		t.Fatalf("user B ListActiveAnnouncements = (%d, %v), want 2", len(itemsB), err)
-	}
-	anonAfter, err := svc.ListActiveAnnouncements(t.Context())
-	if err != nil || len(anonAfter) != 2 {
-		t.Fatalf("anonymous ListActiveAnnouncements after dismissal = (%d, %v), want 2", len(anonAfter), err)
-	}
-	if calls := st.ActiveAnnouncementCalls(); calls != 1 {
-		t.Fatalf("expected site-wide banner cache to serve all 4 calls from 1 DB fetch, got %d", calls)
-	}
-}
-
-func TestAnnouncementCacheDisabledAtZeroAndPagination(t *testing.T) {
-	t.Parallel()
-
-	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	st := notiftest.NewMemStore()
-	st.SeedAnnouncements(public.Announcement{
-		ID:       public.NewAnnouncementID(),
-		Severity: public.SeverityInfo,
-		Locales: map[string]public.LocalizedText{
-			i18n.LocaleEnUS: {Title: "Hello", Body: "World"},
-			i18n.LocaleZhCN: {Title: "Localized Title", Body: "Localized Body"},
+	teamRes, err := svc.CreateTemplatedInboxItem(ctx, public.CreateTemplatedInboxItemInput{
+		RecipientUserID: userID,
+		ScopeTeamID:     &teamID,
+		Category:        public.CategoryAccount,
+		Severity:        public.SeverityWarning,
+		Locale:          public.LocaleEnUS,
+		Payload: public.SystemNoticeInboxPayload{
+			Title: "Team notice",
+			Body:  "Re-enabled at team scope.",
 		},
-		Enabled: true,
 	})
-
-	// AnnouncementCacheTTL == 0 MUST disable caching (never silently overwritten to 5s).
-	svc := inbox.New(inbox.Options{AnnouncementCacheTTL: 0}, inbox.Dependencies{
-		GlobalTx:      &dbtest.FakeGlobalTransactor{},
-		GlobalRead:    dbtest.FakeGlobalReader(),
-		Store:         st,
-		LocaleMatcher: i18n.DefaultMatcher(),
-		Now:           func() time.Time { return now },
-	})
-	zhCtx := i18n.WithLocale(t.Context(), i18n.LocaleZhCN)
-	out1, err := svc.ListActiveAnnouncements(zhCtx)
-	if err != nil || len(out1) != 1 || out1[0].Title != "Localized Title" || out1[0].ResolvedLocale != i18n.LocaleZhCN {
-		t.Fatalf("unexpected localized announcement: %+v err=%v", out1, err)
-	}
-	if _, secErr := svc.ListActiveAnnouncements(zhCtx); secErr != nil {
-		t.Fatalf("second ListActiveAnnouncements: %v", secErr)
-	}
-	if calls := st.ActiveAnnouncementCalls(); calls != 2 {
-		t.Fatalf("activeAnnCalls = %d, want 2 when AnnouncementCacheTTL == 0", calls)
+	if err != nil || teamRes.Outcome != public.InboxOutcomeCreated || teamRes.Item == nil {
+		t.Fatalf("CreateTemplatedInboxItem(team override): res=%+v err=%v", teamRes, err)
 	}
 
-	// Paginated ListInboxItems with tri-state is_read and cursor.
-	uid := uuid.NewV7()
-	t1 := now
-	t2 := now.Add(-time.Minute)
-	t3 := now.Add(-2 * time.Minute)
-	st.SeedInboxItems(
-		public.InboxItem{ID: public.NewInboxItemID(), RecipientUserID: uid, Category: public.CategoryTeam, Severity: public.SeverityInfo, CreatedAt: t1},
-		public.InboxItem{ID: public.NewInboxItemID(), RecipientUserID: uid, Category: public.CategoryTeam, Severity: public.SeverityInfo, CreatedAt: t2},
-		public.InboxItem{ID: public.NewInboxItemID(), RecipientUserID: uid, Category: public.CategoryTeam, Severity: public.SeverityInfo, CreatedAt: t3},
-	)
-	isUnread := false
-	page1, err := svc.ListInboxItems(t.Context(), public.ListInboxItemsParams{
-		RecipientUserID: uid,
-		IsRead:          &isUnread,
-		Categories:      []public.Category{public.CategoryTeam},
-		Severities:      []public.Severity{public.SeverityInfo},
+	// 4. Required SECURITY item always persists regardless of preferences.
+	secRes, err := svc.CreateTemplatedInboxItem(ctx, public.CreateTemplatedInboxItemInput{
+		RecipientUserID: userID,
+		Category:        public.CategorySecurity,
+		Severity:        public.SeverityCritical,
+		Locale:          public.LocaleEnUS,
+		Payload: public.SecurityAlertInboxPayload{
+			AlertKind:     public.SecurityAlertPasskeyAdded,
+			OccurredAtUTC: "2026-12-07T12:00:00Z",
+		},
+	})
+	if err != nil || secRes.Outcome != public.InboxOutcomeCreated || secRes.Item == nil {
+		t.Fatalf("CreateTemplatedInboxItem(security): res=%+v err=%v", secRes, err)
+	}
+
+	// 5. Unread count, pagination, mark read, mark all read, delete.
+	unread, err := svc.GetUnreadCount(ctx, userID, nil)
+	if err != nil || unread != 3 {
+		t.Fatalf("GetUnreadCount = (%d, %v), want (3, nil)", unread, err)
+	}
+	page1, err := svc.ListInboxItems(ctx, public.ListInboxItemsParams{
+		RecipientUserID: userID,
+		ReadState:       public.ReadStateUnread,
 		Limit:           2,
 	})
 	if err != nil || len(page1.Items) != 2 || page1.NextPageToken == "" {
-		t.Fatalf("unexpected page1: %+v err=%v", page1, err)
+		t.Fatalf("page1 = (%d items, token=%q, err=%v)", len(page1.Items), page1.NextPageToken, err)
 	}
-	page2, err := svc.ListInboxItems(t.Context(), public.ListInboxItemsParams{
-		RecipientUserID: uid,
-		IsRead:          &isUnread,
-		PageToken:       page1.NextPageToken,
+	page2, err := svc.ListInboxItems(ctx, public.ListInboxItemsParams{
+		RecipientUserID: userID,
+		ReadState:       public.ReadStateUnread,
 		Limit:           2,
+		PageToken:       page1.NextPageToken,
 	})
 	if err != nil || len(page2.Items) != 1 || page2.NextPageToken != "" {
-		t.Fatalf("unexpected page2: %+v err=%v", page2, err)
+		t.Fatalf("page2 = (%d items, token=%q, err=%v)", len(page2.Items), page2.NextPageToken, err)
 	}
 
-	// Negative limit MUST return KindInvalidInput (400).
-	_, negErr := svc.ListInboxItems(t.Context(), public.ListInboxItemsParams{
-		RecipientUserID: uid,
-		Limit:           -5,
+	markedItem, err := svc.MarkInboxItemRead(ctx, userID, res1.Item.ID)
+	if err != nil || markedItem.ReadAt == nil {
+		t.Fatalf("MarkInboxItemRead: item=%+v err=%v", markedItem, err)
+	}
+	markedCount, err := svc.MarkAllInboxRead(ctx, userID, nil)
+	if err != nil || markedCount != 2 {
+		t.Fatalf("MarkAllInboxRead = (%d, %v), want (2, nil)", markedCount, err)
+	}
+	if err := svc.DeleteInboxItem(ctx, userID, res1.Item.ID); err != nil {
+		t.Fatalf("DeleteInboxItem: %v", err)
+	}
+	delErr := svc.DeleteInboxItem(ctx, userID, res1.Item.ID)
+	_ = apperrtest.RequireError(t, delErr, apperr.KindNotFound, public.CodeInboxItemNotFound)
+}
+
+func TestPreferencesFailClosedTeamMembershipChecks(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	userID := uuid.NewV7()
+	otherUserID := uuid.NewV7()
+	teamID := uuid.NewV7()
+
+	t.Run("nil team reader fails closed instead of allowing access", func(t *testing.T) {
+		t.Parallel()
+		st := notiftest.NewMemStore()
+		svc, _ := newTestInboxService(t, st, nil)
+
+		_, getErr := svc.GetPreferences(ctx, userID, &teamID)
+		_ = apperrtest.RequireError(t, getErr, apperr.KindInternal, public.CodePreconditionFailed)
+
+		_, updErr := svc.UpdatePreferences(ctx, userID, &teamID, []public.ChannelPreferencePatch{{
+			Category: public.CategoryAccount,
+			Channel:  public.ChannelInApp,
+			Enabled:  new(false),
+		}})
+		_ = apperrtest.RequireError(t, updErr, apperr.KindInternal, public.CodePreconditionFailed)
+
+		_, resetErr := svc.ResetPreferences(ctx, userID, &teamID, nil)
+		_ = apperrtest.RequireError(t, resetErr, apperr.KindInternal, public.CodePreconditionFailed)
+
+		// Global scope (nil team) still works without team reader.
+		views, err := svc.GetPreferences(ctx, userID, nil)
+		if err != nil || len(views) == 0 {
+			t.Fatalf("GetPreferences(global) failed: views=%d err=%v", len(views), err)
+		}
 	})
-	_ = apperrtest.RequireError(t, negErr, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
+
+	t.Run("rejects non-member inactive team and allows active non-owner member", func(t *testing.T) {
+		t.Parallel()
+		st := notiftest.NewMemStore()
+		deletedTeamID := uuid.NewV7()
+		teams := notiftest.NewFakeTeamReader(
+			iampub.TeamSummary{
+				Team:         iampub.Team{ID: iampub.TeamIDFromUUID(teamID), Status: iampub.TeamActive},
+				PrimaryOwner: iampub.UserIDFromUUID(otherUserID),
+			},
+			iampub.TeamSummary{
+				Team:         iampub.Team{ID: iampub.TeamIDFromUUID(deletedTeamID), Status: iampub.TeamDeleted},
+				PrimaryOwner: iampub.UserIDFromUUID(userID),
+			},
+		)
+		teams.SetMember(iampub.TeamIDFromUUID(deletedTeamID), iampub.UserIDFromUUID(userID), true)
+		svc, _ := newTestInboxService(t, st, teams)
+
+		// Non-member is denied even if team exists and is active.
+		_, deniedErr := svc.GetPreferences(ctx, userID, &teamID)
+		_ = apperrtest.RequireError(t, deniedErr, apperr.KindPermissionDenied, authctx.CodeForbidden)
+
+		// Inactive/deleted team is denied even for recorded members.
+		_, deletedErr := svc.GetPreferences(ctx, userID, &deletedTeamID)
+		_ = apperrtest.RequireError(t, deletedErr, apperr.KindPermissionDenied, authctx.CodeForbidden)
+
+		// Unknown team is denied.
+		unknownTeamID := uuid.NewV7()
+		_, unknownErr := svc.GetPreferences(ctx, userID, &unknownTeamID)
+		_ = apperrtest.RequireError(t, unknownErr, apperr.KindPermissionDenied, authctx.CodeForbidden)
+
+		// Non-owner active member succeeds without ambient X-Team-Id context.
+		teams.SetMember(iampub.TeamIDFromUUID(teamID), iampub.UserIDFromUUID(userID), true)
+		if _, err := svc.GetPreferences(ctx, userID, &teamID); err != nil {
+			t.Fatalf("GetPreferences(non-owner member) failed: %v", err)
+		}
+
+		// Underlying membership check error fails closed.
+		teams.SetCheckErr(apperr.New(apperr.KindInternal, public.CodeStoreFailed, "iam store unavailable"))
+		_, checkErr := svc.GetPreferences(ctx, userID, &teamID)
+		_ = apperrtest.RequireError(t, checkErr, apperr.KindInternal, public.CodeStoreFailed)
+	})
+}
+
+func TestPreferences4NFNoCrossChannelContaminationAndHooks(t *testing.T) {
+	t.Parallel()
+
+	const chPush public.Channel = "push"
+	ctx := t.Context()
+	st := notiftest.NewMemStore()
+	userID := uuid.NewV7()
+
+	var (
+		staticHookEvents []notifspi.PreferenceChangeEvent
+		extraHookEvents  []notifspi.PreferenceChangeEvent
+		hookErr          error
+	)
+
+	svc, rec := newTestInboxService(t, st, nil, notifspi.PreferenceChannel{
+		Channel:        chPush,
+		DefaultEnabled: true,
+		OnChanged: func(_ context.Context, evt notifspi.PreferenceChangeEvent) error {
+			staticHookEvents = append(staticHookEvents, evt)
+			return hookErr
+		},
+	})
+	if err := svc.RegisterPreferenceHook(chPush, func(_ context.Context, evt notifspi.PreferenceChangeEvent) error {
+		extraHookEvents = append(extraHookEvents, evt)
+		return nil
+	}); err != nil {
+		t.Fatalf("RegisterPreferenceHook: %v", err)
+	}
+
+	// 1. Update ONLY ACCOUNT/in_app = false -> push channel remains untouched and push hooks do NOT fire.
+	views, err := svc.UpdatePreferences(ctx, userID, nil, []public.ChannelPreferencePatch{{
+		Category: public.CategoryAccount,
+		Channel:  public.ChannelInApp,
+		Enabled:  new(false),
+	}})
+	if err != nil {
+		t.Fatalf("UpdatePreferences(in_app=false): %v", err)
+	}
+	assertChannelState(t, views, public.CategoryAccount, public.ChannelInApp, false, false)
+	assertChannelState(t, views, public.CategoryAccount, chPush, true, true)
+	assertChannelState(t, views, public.CategorySecurity, public.ChannelInApp, true, true)
+	if len(staticHookEvents) != 0 || len(extraHookEvents) != 0 {
+		t.Fatalf("push hooks should not fire on in_app update: static=%d extra=%d", len(staticHookEvents), len(extraHookEvents))
+	}
+
+	// 2. Update ONLY ACCOUNT/push = false -> in_app remains false (not reset/overwritten), both push hooks fire.
+	views, err = svc.UpdatePreferences(ctx, userID, nil, []public.ChannelPreferencePatch{{
+		Category: public.CategoryAccount,
+		Channel:  chPush,
+		Enabled:  new(false),
+	}})
+	if err != nil {
+		t.Fatalf("UpdatePreferences(push=false): %v", err)
+	}
+	assertChannelState(t, views, public.CategoryAccount, public.ChannelInApp, false, false)
+	assertChannelState(t, views, public.CategoryAccount, chPush, false, false)
+	if len(staticHookEvents) != 1 || staticHookEvents[0].Channel != chPush || staticHookEvents[0].Enabled || staticHookEvents[0].ResetToDefault {
+		t.Fatalf("unexpected staticHookEvents after set: %+v", staticHookEvents)
+	}
+	if len(extraHookEvents) != 1 {
+		t.Fatalf("unexpected extraHookEvents count = %d, want 1", len(extraHookEvents))
+	}
+
+	// 3. ResetPreferences for ACCOUNT only -> removes both ACCOUNT cells and fires push hook with ResetToDefault=true, Enabled=true.
+	catAccount := public.CategoryAccount
+	views, err = svc.ResetPreferences(ctx, userID, nil, &catAccount)
+	if err != nil {
+		t.Fatalf("ResetPreferences(ACCOUNT): %v", err)
+	}
+	assertChannelState(t, views, public.CategoryAccount, public.ChannelInApp, true, true)
+	assertChannelState(t, views, public.CategoryAccount, chPush, true, true)
+	if len(staticHookEvents) != 2 || !staticHookEvents[1].ResetToDefault || !staticHookEvents[1].Enabled {
+		t.Fatalf("unexpected staticHookEvents after reset: %+v", staticHookEvents)
+	}
+	if rec.PreferenceMutationCount(ports.PreferenceActionSet, chPush) != 1 ||
+		rec.PreferenceMutationCount(ports.PreferenceActionReset, chPush) != 1 {
+		t.Fatalf("unexpected mutation metrics for push channel")
+	}
+
+	// 4. Hook error is surfaced and increments hook_errors metric (while DB row already committed).
+	hookErr = errors.New("downstream sync failed")
+	err = svc.SetChannelEnabled(ctx, userID, nil, public.CategoryAccount, chPush, false)
+	if err == nil {
+		t.Fatal("expected hook error from SetChannelEnabled")
+	}
+	if rec.PreferenceHookErrorCount(chPush) != 1 {
+		t.Fatalf("hook error count = %d, want 1", rec.PreferenceHookErrorCount(chPush))
+	}
+	enabled, readErr := svc.IsChannelEnabled(ctx, userID, nil, public.CategoryAccount, chPush)
+	if readErr != nil || enabled {
+		t.Fatalf("IsChannelEnabled after post-commit hook error = (%v, %v), want (false, nil)", enabled, readErr)
+	}
+}
+
+func TestInboxHybridRenderAtReadAndSnapshotFallback(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	st := notiftest.NewMemStore()
+	eng, err := templates.NewEngine(templates.Options{AppName: "Memoh"})
+	if err != nil {
+		t.Fatalf("templates.NewEngine: %v", err)
+	}
+	userID := uuid.NewV7()
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+
+	sysReader := &dbtest.FakeSystemReadRunner{}
+	users := notiftest.NewFakeDirectoryReader(iampub.User{
+		ID:     iampub.UserIDFromUUID(userID),
+		Locale: public.LocaleZhCN,
+	}).WithSystemReader(sysReader)
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	svc := inbox.New(inbox.Options{DefaultPageSize: 20, MaxPageSize: 50}, inbox.Dependencies{
+		GlobalTx:   st.NewRollbackTransactor(),
+		Store:      st,
+		Templates:  eng,
+		Categories: domain.MustDefaultCategoryRegistry(),
+		Channels:   domain.MustDefaultChannelRegistry(),
+		Users:      users,
+		Logger:     logger,
+		Now:        func() time.Time { return now },
+	})
+
+	// 1. Free-text item persists empty template metadata and skips DirectoryReader lookups on read.
+	freeRes, err := svc.CreateInboxItem(ctx, public.CreateInboxItemInput{
+		RecipientUserID: userID,
+		Category:        public.CategoryAccount,
+		Severity:        public.SeverityInfo,
+		Locale:          public.LocaleEnUS,
+		Title:           "Free-text snapshot",
+		Body:            "Exact body preserved.",
+	})
+	if err != nil || freeRes.Item == nil {
+		t.Fatalf("CreateInboxItem(free-text): res=%+v err=%v", freeRes, err)
+	}
+	freePage, err := svc.ListInboxItems(ctx, public.ListInboxItemsParams{RecipientUserID: userID, Limit: 10})
+	if err != nil || len(freePage.Items) != 1 {
+		t.Fatalf("ListInboxItems(free-text only): page=%+v err=%v", freePage, err)
+	}
+	if freePage.Items[0].Title != "Free-text snapshot" || freePage.Items[0].Locale != public.LocaleEnUS {
+		t.Fatalf("free-text snapshot altered: %+v", freePage.Items[0])
+	}
+	if users.LookupCount() != 0 {
+		t.Fatalf("expected 0 DirectoryReader lookups when page has only free-text items, got %d", users.LookupCount())
+	}
+
+	// 2. Templated item persists template_id + template_params alongside write-time en-US snapshot.
+	tplRes, err := svc.CreateTemplatedInboxItem(ctx, public.CreateTemplatedInboxItemInput{
+		RecipientUserID: userID,
+		Category:        public.CategorySecurity,
+		Severity:        public.SeverityWarning,
+		Locale:          public.LocaleEnUS,
+		Payload: public.SecurityAlertInboxPayload{
+			AlertKind:     public.SecurityAlertPasskeyAdded,
+			OccurredAtUTC: "2026-12-07T12:00:00Z",
+		},
+	})
+	if err != nil || tplRes.Item == nil {
+		t.Fatalf("CreateTemplatedInboxItem: res=%+v err=%v", tplRes, err)
+	}
+	storedRows := st.StoredInboxItems()
+	var persistedTpl *ports.StoredInboxItem
+	var persistedFree *ports.StoredInboxItem
+	for i := range storedRows {
+		switch storedRows[i].Item.ID {
+		case tplRes.Item.ID:
+			persistedTpl = &storedRows[i]
+		case freeRes.Item.ID:
+			persistedFree = &storedRows[i]
+		}
+	}
+	if persistedFree == nil || persistedFree.TemplateID != "" || len(persistedFree.TemplateParams) != 0 {
+		t.Fatalf("expected empty template metadata on free-text row, got %+v", persistedFree)
+	}
+	if persistedTpl == nil || persistedTpl.TemplateID != public.TemplateInboxSecurityAlertV1 || len(persistedTpl.TemplateParams) == 0 {
+		t.Fatalf("expected persisted template metadata on templated row, got %+v", persistedTpl)
+	}
+
+	// 3. Reading with explicit request locale re-renders templated item on the fly while preserving free-text snapshot.
+	enTitle := tplRes.Item.Title
+	jaCtx := i18n.WithLocale(ctx, public.LocaleJaJP)
+	jaPage, err := svc.ListInboxItems(jaCtx, public.ListInboxItemsParams{RecipientUserID: userID, Limit: 10})
+	if err != nil || len(jaPage.Items) != 2 {
+		t.Fatalf("ListInboxItems(ja-JP): page=%+v err=%v", jaPage, err)
+	}
+	jaTpl := findInboxItemByID(t, jaPage.Items, tplRes.Item.ID)
+	jaFree := findInboxItemByID(t, jaPage.Items, freeRes.Item.ID)
+	if jaTpl.Locale != public.LocaleJaJP || jaTpl.Title == "" || jaTpl.Title == enTitle {
+		t.Fatalf("expected ja-JP re-rendered title distinct from en-US (%q), got %+v", enTitle, jaTpl)
+	}
+	if jaFree.Locale != public.LocaleEnUS || jaFree.Title != "Free-text snapshot" {
+		t.Fatalf("expected free-text snapshot unchanged under ja-JP read, got %+v", jaFree)
+	}
+	if users.LookupCount() != 0 {
+		t.Fatalf("expected 0 DirectoryReader lookups when context locale is set, got %d", users.LookupCount())
+	}
+
+	// 4. Reading without context locale falls back to persisted user profile locale (zh-CN) outside open tx.
+	zhPage, err := svc.ListInboxItems(ctx, public.ListInboxItemsParams{RecipientUserID: userID, Limit: 10})
+	if err != nil {
+		t.Fatalf("ListInboxItems(profile locale fallback): %v", err)
+	}
+	zhTpl := findInboxItemByID(t, zhPage.Items, tplRes.Item.ID)
+	if zhTpl.Locale != public.LocaleZhCN || zhTpl.Title == enTitle || zhTpl.Title == jaTpl.Title {
+		t.Fatalf("expected zh-CN profile locale re-render distinct from en/ja, got %+v", zhTpl)
+	}
+	if users.LookupCount() != 1 {
+		t.Fatalf("expected 1 DirectoryReader lookup for profile locale fallback, got %d", users.LookupCount())
+	}
+
+	// 5. MarkInboxItemRead also re-renders templated item in caller's active locale.
+	hkItem, err := svc.MarkInboxItemRead(i18n.WithLocale(ctx, public.LocaleZhHK), userID, tplRes.Item.ID)
+	if err != nil {
+		t.Fatalf("MarkInboxItemRead(zh-HK): %v", err)
+	}
+	if hkItem.Locale != public.LocaleZhHK || hkItem.ReadAt == nil || hkItem.Title == enTitle {
+		t.Fatalf("expected zh-HK re-rendered read item, got %+v", hkItem)
+	}
+
+	// 6. Retired template_id and corrupt template_params transparently fall back to DB snapshot with structured warn logs.
+	retiredID := public.NewInboxItemID()
+	corruptID := public.NewInboxItemID()
+	st.SeedStoredInboxItems(
+		ports.StoredInboxItem{
+			Item: public.InboxItem{
+				ID:              retiredID,
+				RecipientUserID: userID,
+				Category:        public.CategoryAccount,
+				Severity:        public.SeverityInfo,
+				Locale:          public.LocaleEnUS,
+				Title:           "Retired Snapshot Title",
+				Body:            "Retired Snapshot Body",
+				CreatedAt:       now.Add(time.Second),
+			},
+			TemplateID:     "inbox.retired_legacy.v1",
+			TemplateParams: []byte(`{"foo":"bar"}`),
+		},
+		ports.StoredInboxItem{
+			Item: public.InboxItem{
+				ID:              corruptID,
+				RecipientUserID: userID,
+				Category:        public.CategorySecurity,
+				Severity:        public.SeverityWarning,
+				Locale:          public.LocaleEnUS,
+				Title:           "Corrupt Snapshot Title",
+				Body:            "Corrupt Snapshot Body",
+				CreatedAt:       now.Add(2 * time.Second),
+			},
+			TemplateID:     public.TemplateInboxSecurityAlertV1,
+			TemplateParams: []byte(`{"alert_kind":"removed_variant"}`),
+		},
+	)
+
+	logBuf.Reset()
+	fallbackPage, err := svc.ListInboxItems(i18n.WithLocale(ctx, public.LocaleJaJP), public.ListInboxItemsParams{
+		RecipientUserID: userID,
+		Limit:           10,
+	})
+	if err != nil {
+		t.Fatalf("ListInboxItems(fallback) must never fail: %v", err)
+	}
+	gotRetired := findInboxItemByID(t, fallbackPage.Items, retiredID)
+	if gotRetired.Locale != public.LocaleEnUS || gotRetired.Title != "Retired Snapshot Title" || gotRetired.Body != "Retired Snapshot Body" {
+		t.Fatalf("retired template did not fall back to snapshot: %+v", gotRetired)
+	}
+	gotCorrupt := findInboxItemByID(t, fallbackPage.Items, corruptID)
+	if gotCorrupt.Locale != public.LocaleEnUS || gotCorrupt.Title != "Corrupt Snapshot Title" || gotCorrupt.Body != "Corrupt Snapshot Body" {
+		t.Fatalf("corrupt params did not fall back to snapshot: %+v", gotCorrupt)
+	}
+
+	assertFallbackWarnLog(t, logBuf.String(), retiredID.String(), "inbox.retired_legacy.v1", public.LocaleJaJP)
+	assertFallbackWarnLog(t, logBuf.String(), corruptID.String(), public.TemplateInboxSecurityAlertV1, public.LocaleJaJP)
+}
+
+func findInboxItemByID(t *testing.T, items []public.InboxItem, id public.InboxItemID) public.InboxItem {
+	t.Helper()
+	for _, it := range items {
+		if it.ID == id {
+			return it
+		}
+	}
+	t.Fatalf("inbox item %s not found in page of %d items", id, len(items))
+	return public.InboxItem{}
+}
+
+func assertFallbackWarnLog(t *testing.T, rawLogs, wantItemID, wantTemplateID, wantLocale string) {
+	t.Helper()
+	for line := range strings.SplitSeq(strings.TrimSpace(rawLogs), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("unmarshal log line %q: %v", line, err)
+		}
+		if rec["msg"] == "notifications_inbox_render_at_read_fallback" &&
+			rec["level"] == "WARN" &&
+			rec["inbox_item_id"] == wantItemID &&
+			rec["template_id"] == wantTemplateID &&
+			rec["requested_locale"] == wantLocale &&
+			rec["error"] != "" {
+			return
+		}
+	}
+	t.Fatalf("missing structured fallback warn log for item=%s template=%s locale=%s in:\n%s",
+		wantItemID, wantTemplateID, wantLocale, rawLogs)
+}
+
+func assertChannelState(
+	t *testing.T,
+	views []public.CategoryPreferenceView,
+	cat public.Category,
+	ch public.Channel,
+	wantEnabled, wantInherited bool,
+) {
+	t.Helper()
+	for _, v := range views {
+		if v.Category != cat {
+			continue
+		}
+		for _, cv := range v.Channels {
+			if cv.Channel == ch {
+				if cv.Enabled != wantEnabled || cv.Inherited != wantInherited {
+					t.Fatalf("(%s, %s) = (enabled=%v, inherited=%v), want (%v, %v)",
+						cat, ch, cv.Enabled, cv.Inherited, wantEnabled, wantInherited)
+				}
+				return
+			}
+		}
+	}
+	t.Fatalf("channel view (%s, %s) not found", cat, ch)
 }

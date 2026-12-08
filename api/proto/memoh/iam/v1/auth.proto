@@ -37,6 +37,36 @@ message VerifyEmailOTPResponse {
   repeated string mfa_methods = 6;
 }
 
+message RegisterWithPasswordRequest {
+  string email = 1;
+  string password = 2;
+  string display_name = 3;
+  string invite_token = 4;
+  string locale = 5;
+  string team_display_name = 6;
+}
+
+message RegisterWithPasswordResponse {
+  OtpOutcome outcome = 1;
+  User user = 2;
+  repeated TeamMembership teams = 3;
+  string active_team_id = 4;
+}
+
+message LoginWithPasswordRequest {
+  string email = 1;
+  string password = 2;
+}
+
+message LoginWithPasswordResponse {
+  OtpOutcome outcome = 1;
+  User user = 2;
+  repeated TeamMembership teams = 3;
+  string active_team_id = 4;
+  string mfa_ticket = 5;
+  repeated string mfa_methods = 6;
+}
+
 message BeginPasskeyLoginRequest {}
 
 message BeginPasskeyLoginResponse {
@@ -163,6 +193,14 @@ service AuthService {
   }
 
   rpc VerifyEmailOTP(VerifyEmailOTPRequest) returns (VerifyEmailOTPResponse) {
+    option (memoh.common.v1.method_auth) = {auth: AUTH_REQUIREMENT_PUBLIC};
+  }
+
+  rpc RegisterWithPassword(RegisterWithPasswordRequest) returns (RegisterWithPasswordResponse) {
+    option (memoh.common.v1.method_auth) = {auth: AUTH_REQUIREMENT_PUBLIC};
+  }
+
+  rpc LoginWithPassword(LoginWithPasswordRequest) returns (LoginWithPasswordResponse) {
     option (memoh.common.v1.method_auth) = {auth: AUTH_REQUIREMENT_PUBLIC};
   }
 

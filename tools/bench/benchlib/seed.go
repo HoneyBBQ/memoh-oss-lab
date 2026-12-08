@@ -70,20 +70,19 @@ type OSSSeedConfig struct {
 	MinActiveCredentials int
 	// SeedInboxItems controls whether synthetic notif_inbox_items rows are seeded per tenant.
 	SeedInboxItems bool
-	// SeedIdleMaintenanceRows seeds active non-expired invitations and cooldown rows (for S5 idle-scan benchmarks).
+	// SeedIdleMaintenanceRows seeds active non-expired invitations (for S5 idle-scan benchmarks).
 	SeedIdleMaintenanceRows bool
 }
 
 type ossSeedTables struct {
-	users     [][]any
-	teams     [][]any
-	members   [][]any
-	sessions  [][]any
-	pats      [][]any
-	teamKeys  [][]any
-	inbox     [][]any
-	invites   [][]any
-	cooldowns [][]any
+	users    [][]any
+	teams    [][]any
+	members  [][]any
+	sessions [][]any
+	pats     [][]any
+	teamKeys [][]any
+	inbox    [][]any
+	invites  [][]any
 }
 
 type tenantCredDigests struct {
@@ -246,9 +245,6 @@ func appendOptionalTenantFixtures(prefix string, idx int, st SeededTenant, now t
 			uuid.NewV7(), st.TeamID, fmt.Sprintf("%s-inv-%05d@bench.memoh.test", prefix, idx), "MEMBER",
 			invDigest[:], st.UserID, "PENDING", now.Add(48 * time.Hour), now,
 		})
-		t.cooldowns = append(t.cooldowns, []any{
-			fmt.Sprintf("%s:cd:%05d", prefix, idx), now.Add(24 * time.Hour),
-		})
 	}
 }
 
@@ -328,11 +324,6 @@ func copyOSSTenantRows(ctx context.Context, conn *pgx.Conn, t ossSeedTables) err
 			pgx.Identifier{"iam_team_invitations"},
 			[]string{"id", colTeamID, "email_normalized", "role", colTokenSHA256, "invited_by_user_id", colStatus, colExpiresAt, colCreatedAt},
 			t.invites,
-		},
-		{
-			pgx.Identifier{"notif_cooldowns"},
-			[]string{"cooldown_key", colExpiresAt},
-			t.cooldowns,
 		},
 	}
 	for _, c := range copies {

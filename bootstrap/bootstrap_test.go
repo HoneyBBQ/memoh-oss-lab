@@ -28,15 +28,12 @@ import (
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/authz/v1/iamauthzv1connect"
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
-	notificationsadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/admin/v1"
-	"github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/admin/v1/notificationsadminv1connect"
+	"github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1/notificationsv1connect"
 	sitev1 "github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1/sitev1connect"
 	"github.com/felinics/memoh/v2/bootstrap"
 	"github.com/felinics/memoh/v2/domains/iam"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
-	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
-	"github.com/felinics/memoh/v2/domains/notifications"
 	notifpub "github.com/felinics/memoh/v2/domains/notifications/public"
 	notifspi "github.com/felinics/memoh/v2/domains/notifications/spi"
 	"github.com/felinics/memoh/v2/kernel/apperr"
@@ -65,18 +62,37 @@ type stubWorkerCloser struct {
 	closed atomic.Int32
 }
 
-type overlayStaffAuditorStub struct {
-	calls atomic.Int32
-	err   error
-}
-
 func TestOfflineRouterRegistrarAndWorkerContracts(t *testing.T) {
 	t.Parallel()
 
-	asm, err := bootstrap.BuildOfflineRoutersAndWorkers(bootstrap.DefaultAPIConfig())
+	// 1. Default OSS APIConfig keeps admin_http and internal_rpc disabled (nil routers/registrars/servers).
+	defaultCfg := bootstrap.DefaultAPIConfig()
+	defaultAsm, err := bootstrap.BuildOfflineRoutersAndWorkers(defaultCfg)
 	if err != nil {
-		t.Fatalf("BuildOfflineRoutersAndWorkers: %v", err)
+		t.Fatalf("BuildOfflineRoutersAndWorkers(default): %v", err)
 	}
+	t.Cleanup(func() { _ = defaultAsm.Close() })
+	if defaultAsm.AdminRouter != nil || defaultAsm.AdminRegistrar != nil {
+		t.Fatal("expected nil AdminRouter and AdminRegistrar when admin_http.enabled=false")
+	}
+	if defaultAsm.InternalRouter != nil || defaultAsm.InternalRegistrar != nil {
+		t.Fatal("expected nil InternalRouter and InternalRegistrar when internal_rpc.enabled=false")
+	}
+	defaultServers := bootstrap.NewHTTPServers(defaultCfg, defaultAsm, nil)
+	if defaultServers.Public == nil || defaultServers.Admin != nil || defaultServers.InternalRPC != nil {
+		t.Fatalf("unexpected default HTTPServers: public=%v admin=%v internal=%v",
+			defaultServers.Public != nil, defaultServers.Admin != nil, defaultServers.InternalRPC != nil)
+	}
+
+	// 2. Opt-in all-planes APIConfig mounts public, admin, and internal planes cleanly.
+	allPlanesCfg := bootstrap.DefaultAPIConfig()
+	allPlanesCfg.AdminHTTP.Enabled = true
+	allPlanesCfg.InternalRPC.Enabled = true
+	asm, err := bootstrap.BuildOfflineRoutersAndWorkers(allPlanesCfg)
+	if err != nil {
+		t.Fatalf("BuildOfflineRoutersAndWorkers(allPlanes): %v", err)
+	}
+	t.Cleanup(func() { _ = asm.Close() })
 
 	if valErr := asm.PublicRegistrar.ValidateAllAnnotated(); valErr != nil {
 		t.Fatalf("PublicRegistrar.ValidateAllAnnotated() failed: %v", valErr)
@@ -131,29 +147,17 @@ func TestOfflineRouterRegistrarAndWorkerContracts(t *testing.T) {
 
 	// Verify River queue and consumer registration (zero orphan queues).
 	queues := asm.Workers.Queues()
-	for _, wantQueue := range []string{
-		bootstrap.DomainEventsQueue,
-		notifpub.CriticalQueue,
-		notifpub.DefaultQueue,
-	} {
-		if maxW, ok := queues[wantQueue]; !ok || maxW <= 0 {
-			t.Fatalf("expected queue %q registered on Workers, got %v", wantQueue, queues)
-		}
+	if maxW, ok := queues[bootstrap.DomainEventsQueue]; !ok || maxW <= 0 {
+		t.Fatalf("expected queue %q registered on Workers, got %v", bootstrap.DomainEventsQueue, queues)
 	}
-	for _, wantKind := range []string{
-		(events.DeliverEventJobArgs{}).Kind(),
-		"notifications.send_critical_email",
-		"notifications.send_default_email",
-	} {
-		if !slices.Contains(asm.Workers.Kinds(), wantKind) {
-			t.Fatalf("expected worker kind %q registered on Workers, got %v", wantKind, asm.Workers.Kinds())
-		}
+	if !slices.Contains(asm.Workers.Kinds(), (events.DeliverEventJobArgs{}).Kind()) {
+		t.Fatalf("expected worker kind %q registered on Workers, got %v", (events.DeliverEventJobArgs{}).Kind(), asm.Workers.Kinds())
 	}
 	if slices.Contains(asm.Workers.Kinds(), "kernel.domain_event_fanout") {
 		t.Fatalf("did not expect obsolete kernel.domain_event_fanout worker on Workers, got %v", asm.Workers.Kinds())
 	}
-	if asm.Notifications == nil || asm.Notifications.CriticalDispatcher() == nil {
-		t.Fatal("expected non-nil Notifications module and CriticalDispatcher on Assembly")
+	if asm.Notifications == nil || asm.Notifications.InAppWriter() == nil || asm.Notifications.PreferenceReader() == nil {
+		t.Fatal("expected non-nil Notifications module, InAppWriter, and PreferenceReader on Assembly")
 	}
 
 	// Verify custom subscriber queues declared via Extension.RegisterEventSubscribers are auto-registered on Workers.
@@ -183,9 +187,9 @@ func TestOfflineRouterRegistrarAndWorkerContracts(t *testing.T) {
 	}
 
 	pubSrv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(
-		asm.PublicRouter,
-		bootstrap.DefaultAPIConfig().Edge,
-		bootstrap.NewPublicAuthenticator(bootstrap.DefaultAPIConfig(), nil),
+		defaultAsm.PublicRouter,
+		defaultCfg.Edge,
+		bootstrap.NewPublicAuthenticator(defaultCfg, nil),
 		nil,
 	))
 	pubSrv.Start()
@@ -195,9 +199,13 @@ func TestOfflineRouterRegistrarAndWorkerContracts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SiteService.GetSiteMeta failed on OSS public router: %v", err)
 	}
+	caps := metaResp.Msg.GetCapabilities()
 	if metaResp.Msg.GetEdition() != "oss" ||
-		len(metaResp.Msg.GetCapabilities().GetFeatures()) != 0 ||
-		metaResp.Msg.GetCapabilities().GetWaitlistEnabled() ||
+		caps.GetWaitlistEnabled() ||
+		caps.GetTenancyMode() != sitev1.TenancyMode_TENANCY_MODE_SINGLE ||
+		caps.GetAdmissionMode() != sitev1.AdmissionMode_ADMISSION_MODE_INVITE_ONLY ||
+		!slices.Equal(caps.GetAuthMethods(), []string{"password"}) ||
+		!slices.Equal(caps.GetFeatures(), []string{"iam.invite_link", "iam.totp", "notifications.in_app"}) ||
 		metaResp.Msg.GetDefaultLocale() != "en-US" ||
 		!slices.Equal(metaResp.Msg.GetSupportedLocales(), []string{"en-US", "zh-CN", "zh-HK", "ja-JP"}) {
 		t.Fatalf("unexpected OSS SiteMeta: %+v", metaResp.Msg)
@@ -328,13 +336,13 @@ func TestGlobalDomainErrorCodeUniqueness(t *testing.T) {
 		iampub.CodeMemberAlreadyExists,
 		iampub.CodeTeamForbidden,
 		iampub.CodeRegistrationDisabled,
+		iampub.CodeEmailDeliveryUnavailable,
 		iampub.CodeStoreFailed,
 		notifpub.CodeInvalidInput,
 		notifpub.CodeInboxItemNotFound,
 		notifpub.CodeMandatoryCategory,
-		notifpub.CodeInvalidUnsubscribeToken,
+		notifpub.CodePreconditionFailed,
 		notifpub.CodeStoreFailed,
-		notifpub.CodeDeliveryFailed,
 	}
 	seenExplicit := make(map[string]bool, len(explicitCodes))
 	for _, code := range explicitCodes {
@@ -424,11 +432,33 @@ func TestAllDevConfigsLoadAndValidateCleanly(t *testing.T) {
 			if loadErr != nil {
 				return loadErr
 			}
-			if cfg.Migrator.DSN.IsEmpty() || cfg.AdminRWDB.DSN.IsEmpty() || cfg.WorkerDB.DSN.IsEmpty() {
-				t.Fatal("expected non-empty migrator, admin_rw_db, and worker_db DSNs in oss.yaml")
+			if cfg.DB.DSN.IsEmpty() || cfg.Migrator.DSN.IsEmpty() {
+				t.Fatal("expected non-empty db.dsn and migrator.dsn in oss.yaml")
+			}
+			if cfg.AdminHTTP.Enabled || cfg.InternalRPC.Enabled {
+				t.Fatalf("expected admin_http and internal_rpc disabled by default in oss.yaml, got admin=%v internal=%v",
+					cfg.AdminHTTP.Enabled, cfg.InternalRPC.Enabled)
+			}
+			if cfg.Redis.Enabled() {
+				t.Fatalf("expected zero-Redis default in oss.yaml, got addrs=%v", cfg.Redis.Addrs)
+			}
+			if !cfg.Security.IsPrivateNetwork() {
+				t.Fatalf("expected security.transport_mode=private_network in oss.yaml, got %q", cfg.Security.TransportMode)
 			}
 			if cfg.PublicHTTP.Addr != ":18080" || cfg.AdminHTTP.Addr != ":18081" || cfg.InternalRPC.HTTP.Addr != ":19090" {
 				t.Fatalf("unexpected listener addrs in oss.yaml: %+v", cfg)
+			}
+			return nil
+		},
+		"oss.selfhost.example.yaml": func(p string) error {
+			// Production template intentionally omits secrets (supplied via MEMOH_* env vars),
+			// so loading without env must fail on missing db.dsn/secret rather than unknown YAML keys.
+			_, loadErr := config.Load(bootstrap.DefaultAllInOneConfig(), []string{p}, "")
+			if loadErr == nil {
+				t.Fatal("expected oss.selfhost.example.yaml without env secrets to fail Validate()")
+			}
+			if strings.Contains(loadErr.Error(), "config: decode:") {
+				return loadErr
 			}
 			return nil
 		},
@@ -456,7 +486,7 @@ func TestAllDevConfigsLoadAndValidateCleanly(t *testing.T) {
 		}
 	}
 
-	// Least-privilege separation check: loading oss.yaml (containing migrator & worker sections)
+	// Least-privilege separation check: loading oss.yaml (containing migrator section)
 	// into APIConfig or WorkerProcessConfig MUST fail fast via ErrorUnused!
 	ossPath := filepath.Join(configsDir, "oss.yaml")
 	if _, err := config.Load(bootstrap.DefaultAPIConfig(), []string{ossPath}, ""); err == nil {
@@ -464,6 +494,24 @@ func TestAllDevConfigsLoadAndValidateCleanly(t *testing.T) {
 	}
 	if _, err := config.Load(bootstrap.DefaultWorkerProcessConfig(), []string{ossPath}, ""); err == nil {
 		t.Fatal("expected WorkerProcessConfig to reject API/migrator keys in oss.yaml via ErrorUnused")
+	}
+}
+
+func TestSelfHostExampleConfigValidatesWithTwoEnvVars(t *testing.T) {
+	t.Setenv("SELFHOST_TEST_SECURITY__SECRET_KEY", "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")
+	t.Setenv("SELFHOST_TEST_DB__DSN", "postgres://memoh:StrongSelfHostPass#2026@postgres:5432/memoh?sslmode=disable")
+
+	examplePath := filepath.Join("..", "deploy", "configs", "oss.selfhost.example.yaml")
+	cfg, err := config.Load(bootstrap.DefaultAllInOneConfig(), []string{examplePath}, "SELFHOST_TEST_")
+	if err != nil {
+		t.Fatalf("load oss.selfhost.example.yaml with 2 env vars failed: %v", err)
+	}
+	if cfg.Env != "production" || !cfg.Security.IsPrivateNetwork() || cfg.AdminHTTP.Enabled || cfg.InternalRPC.Enabled || cfg.Redis.Enabled() {
+		t.Fatalf("unexpected selfhost example config: env=%q transport=%q admin=%v internal=%v redis=%v",
+			cfg.Env, cfg.Security.TransportMode, cfg.AdminHTTP.Enabled, cfg.InternalRPC.Enabled, cfg.Redis.Enabled())
+	}
+	if !cfg.Migrator.DSN.IsEmpty() || cfg.EffectiveMigratorConfig().DSN.ExposeSecret() != cfg.DB.DSN.ExposeSecret() {
+		t.Fatal("expected oss.selfhost.example.yaml to rely on single-DSN migrator fallback")
 	}
 }
 
@@ -652,6 +700,8 @@ func corruptCredentialCRC(token string) string {
 func TestPublicAuthProtectedConnectPrecheck(t *testing.T) {
 	t.Parallel()
 	cfg := bootstrap.DefaultAPIConfig()
+	cfg.AdminHTTP.Enabled = true
+	cfg.InternalRPC.Enabled = true
 	asm, err := bootstrap.BuildOfflineRoutersAndWorkers(cfg)
 	if err != nil {
 		t.Fatalf("BuildOfflineRoutersAndWorkers: %v", err)
@@ -685,7 +735,7 @@ func TestStaffAuthPreservesResolverPermissions(t *testing.T) {
 		Plane:       authctx.PlaneStaff,
 		ActorID:     staffID,
 		StaffRole:   "OPS",
-		Permissions: []authctx.Permission{authctx.StaffReadOnly, iampub.PermStaffWrite, notifpub.PermStaffWrite},
+		Permissions: []authctx.Permission{authctx.StaffReadOnly, iampub.PermStaffWrite},
 	}
 	resolver := staffResolverFunc(func(_ context.Context, tok string) (authctx.AuthContext, error) {
 		if tok != "real-staff-session-token" {
@@ -710,6 +760,7 @@ func TestStaffAuthCustomRolesStartupValidation(t *testing.T) {
 	t.Run("valid custom role passes", func(t *testing.T) {
 		t.Parallel()
 		cfg := bootstrap.DefaultAPIConfig()
+		cfg.AdminHTTP.Enabled = true
 		cfg.IAM.StaffAuth.OIDC.Enabled = true
 		cfg.IAM.StaffAuth.OIDC.IssuerURL = "https://idp.memoh.example"
 		cfg.IAM.StaffAuth.OIDC.ClientID = "staff-client"
@@ -718,7 +769,7 @@ func TestStaffAuthCustomRolesStartupValidation(t *testing.T) {
 			{
 				Name:        "SUPPORT_AGENT",
 				Priority:    40,
-				Permissions: []string{"staff:read", "staff:notifications:write"},
+				Permissions: []string{"staff:read", "staff:iam:write"},
 			},
 		}
 		cfg.IAM.StaffAuth.OIDC.GroupRoleMapping = map[string]string{
@@ -753,6 +804,7 @@ func TestStaffAuthCustomRolesStartupValidation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			cfg := bootstrap.DefaultAPIConfig()
+			cfg.AdminHTTP.Enabled = true
 			mutate(&cfg)
 			if _, err := bootstrap.AssembleWithExtension(cfg, bootstrap.InfraDeps{}, bootstrap.Extension{}); err == nil {
 				t.Fatalf("expected AssembleWithExtension to fail fast for %s", name)
@@ -766,6 +818,7 @@ func TestMergeExtensionsExternalFlagsRegistryAndAdminEdgeProxy(t *testing.T) {
 
 	cfg := bootstrap.DefaultAPIConfig()
 	cfg.Env = "local"
+	cfg.AdminHTTP.Enabled = true
 	cfg.IAM.AdmissionMode = iampub.AdmissionWaitlist
 	cfg.Edge.TrustedProxyCIDRs = []string{"127.0.0.1/32"}
 	cfg.Edge.AllowLocalPlainHTTP = true
@@ -795,7 +848,11 @@ func TestMergeExtensionsExternalFlagsRegistryAndAdminEdgeProxy(t *testing.T) {
 		},
 		Notifications: notifspi.Extension{
 			ExtraCategories: []notifspi.CategorySpec{
-				{Category: "TEST_BASE", DefaultEmailEnabled: true},
+				{
+					Category:        "TEST_BASE",
+					OptOutPolicy:    notifpub.OptOutConfigurable,
+					DefaultChannels: map[notifpub.Channel]bool{notifpub.ChannelInApp: true},
+				},
 			},
 		},
 		BuildOverlay: func(rt bootstrap.CoreRuntime) bootstrap.Extension {
@@ -981,7 +1038,11 @@ func TestPublicAuthExplicitInvalidBearerDoesNotInvokePublicRPC(t *testing.T) {
 
 func TestOfflineHTTPServersWithMissingAssembly(t *testing.T) {
 	t.Parallel()
-	servers := bootstrap.NewHTTPServers(bootstrap.DefaultAPIConfig(), nil, nil)
+
+	cfg := bootstrap.DefaultAPIConfig()
+	cfg.AdminHTTP.Enabled = true
+	cfg.InternalRPC.Enabled = true
+	servers := bootstrap.NewHTTPServers(cfg, nil, nil)
 	for _, srv := range []*http.Server{servers.Public, servers.Admin, servers.InternalRPC} {
 		for _, path := range []string{"/healthz", "/readyz"} {
 			recorder := httptest.NewRecorder()
@@ -999,32 +1060,29 @@ func TestNonDevConfigValidationFailClosed(t *testing.T) {
 	prodBase := func() bootstrap.APIConfig {
 		cfg := bootstrap.DefaultAPIConfig()
 		cfg.Env = "production"
+		cfg.AdminHTTP.Enabled = true
+		cfg.InternalRPC.Enabled = true
 		cfg.DB.DSN = config.NewSecret("postgres://role_app_tenant:prod-tenant-secret@db.memoh.example:5432/memoh?sslmode=require")
 		cfg.AdminDB.DSN = config.NewSecret("postgres://role_admin_ro:prod-admin-secret@db.memoh.example:5432/memoh?sslmode=require")
 		cfg.AdminRWDB.DSN = config.NewSecret("postgres://role_admin_rw:prod-admin-rw-secret@db.memoh.example:5432/memoh?sslmode=require")
 		cfg.Redis.Addrs = []string{"redis.memoh.example:6379"}
 		cfg.Redis.TLSEnabled = true
 		cfg.InternalRPC.SharedSecret = config.NewSecret("prod-internal-rpc-secret-minimum-length")
+		cfg.IAM.Tenancy.Mode = iampub.TenancyModeMulti
+		cfg.IAM.AdmissionMode = iampub.AdmissionOpen
 		cfg.IAM.PublicBaseURL = "https://api.memoh.example"
 		cfg.IAM.AdminBaseURL = "https://admin-api.memoh.example"
 		cfg.IAM.FrontendBaseURL = "https://app.memoh.example"
 		cfg.IAM.AdminFrontendBaseURL = "https://admin.memoh.example"
 		cfg.IAM.WebAuthn.RPID = "app.memoh.example"
+		cfg.IAM.WebAuthn.RPDisplayName = "Memoh"
 		cfg.IAM.WebAuthn.RPOrigins = []string{"https://app.memoh.example"}
 		cfg.IAM.OTPPepper = config.NewSecret("prod-otp-pepper-minimum-16-chars")
 		cfg.IAM.TOTPEncryptionKey = config.NewSecret("prod-totp-encryption-key-32-chars")
-		cfg.Notifications.PublicBaseURL = "https://api.memoh.example"
-		cfg.Notifications.FrontendBaseURL = "https://app.memoh.example"
-		cfg.Notifications.SuppressionPepper = config.NewSecret("prod-suppression-pepper-secret-32")
-		cfg.Notifications.UnsubscribeSecret = config.NewSecret("prod-unsubscribe-secret-32-chars")
-		cfg.Notifications.JobPayloadEncryptionKey = config.NewSecret("prod-job-payload-encryption-key-32")
-		cfg.Notifications.SMTP.Host = "smtp.memoh.example"
-		cfg.Notifications.SMTP.Port = 587
-		cfg.Notifications.SMTP.TLSPolicy = notifications.SMTPTLSMandatory
 		return cfg
 	}
 
-	if err := prodBase().Validate(); err != nil {
+	if err := prodBase().ValidateWithOptions(bootstrap.ValidateOptions{EmailOTPEnabled: true}); err != nil {
 		t.Fatalf("expected valid prod APIConfig to pass, got: %v", err)
 	}
 
@@ -1036,34 +1094,18 @@ func TestNonDevConfigValidationFailClosed(t *testing.T) {
 		"dev_totp_key": func(c *bootstrap.APIConfig) {
 			c.IAM.TOTPEncryptionKey = config.NewSecret("dev-totp-encryption-key-32-chars")
 		},
-		"empty_totp_key": func(c *bootstrap.APIConfig) { c.IAM.TOTPEncryptionKey = config.Secret{} },
-		"dev_suppression_pepper": func(c *bootstrap.APIConfig) {
-			c.Notifications.SuppressionPepper = config.NewSecret("dev-suppression-pepper-32-chars!!")
-		},
-		"dev_unsubscribe_secret": func(c *bootstrap.APIConfig) {
-			c.Notifications.UnsubscribeSecret = config.NewSecret("dev-unsubscribe-secret-32-chars!!")
-		},
-		"dev_job_payload_encryption_key": func(c *bootstrap.APIConfig) {
-			c.Notifications.JobPayloadEncryptionKey = config.NewSecret("dev-job-payload-encryption-key-32!!")
-		},
-		"empty_job_payload_encryption_key": func(c *bootstrap.APIConfig) {
-			c.Notifications.JobPayloadEncryptionKey = config.Secret{}
-		},
-		"localhost_rpid":           func(c *bootstrap.APIConfig) { c.IAM.WebAuthn.RPID = "localhost" },
-		"localhost_rp_origin":      func(c *bootstrap.APIConfig) { c.IAM.WebAuthn.RPOrigins = []string{"https://localhost:3000"} },
-		"http_rp_origin":           func(c *bootstrap.APIConfig) { c.IAM.WebAuthn.RPOrigins = []string{"http://app.memoh.example"} },
-		"localhost_frontend_url":   func(c *bootstrap.APIConfig) { c.IAM.FrontendBaseURL = "http://localhost:3000" },
-		"http_public_base_url":     func(c *bootstrap.APIConfig) { c.IAM.PublicBaseURL = "http://api.memoh.example" },
-		"http_admin_base_url":      func(c *bootstrap.APIConfig) { c.IAM.AdminBaseURL = "http://admin-api.memoh.example" },
-		"http_frontend_url":        func(c *bootstrap.APIConfig) { c.IAM.FrontendBaseURL = "http://app.memoh.example" },
-		"http_admin_frontend_url":  func(c *bootstrap.APIConfig) { c.IAM.AdminFrontendBaseURL = "http://admin.memoh.example" },
-		"localhost_notif_base_url": func(c *bootstrap.APIConfig) { c.Notifications.PublicBaseURL = "http://localhost:18080" },
-		"http_notif_base_url":      func(c *bootstrap.APIConfig) { c.Notifications.PublicBaseURL = "http://api.memoh.example" },
-		"http_notif_frontend_url":  func(c *bootstrap.APIConfig) { c.Notifications.FrontendBaseURL = "http://app.memoh.example" },
-		"smtp_tls_policy_none":     func(c *bootstrap.APIConfig) { c.Notifications.SMTP.TLSPolicy = notifications.SMTPTLSNone },
-		"edge_allow_local_http":    func(c *bootstrap.APIConfig) { c.Edge.AllowLocalPlainHTTP = true },
-		"redis_tls_disabled":       func(c *bootstrap.APIConfig) { c.Redis.TLSEnabled = false },
-		"redis_loopback_addr":      func(c *bootstrap.APIConfig) { c.Redis.Addrs = []string{"127.0.0.1:6379"} },
+		"empty_totp_key":          func(c *bootstrap.APIConfig) { c.IAM.TOTPEncryptionKey = config.Secret{} },
+		"localhost_rpid":          func(c *bootstrap.APIConfig) { c.IAM.WebAuthn.RPID = "localhost" },
+		"localhost_rp_origin":     func(c *bootstrap.APIConfig) { c.IAM.WebAuthn.RPOrigins = []string{"https://localhost:3000"} },
+		"http_rp_origin":          func(c *bootstrap.APIConfig) { c.IAM.WebAuthn.RPOrigins = []string{"http://app.memoh.example"} },
+		"localhost_frontend_url":  func(c *bootstrap.APIConfig) { c.IAM.FrontendBaseURL = "http://localhost:3000" },
+		"http_public_base_url":    func(c *bootstrap.APIConfig) { c.IAM.PublicBaseURL = "http://api.memoh.example" },
+		"http_admin_base_url":     func(c *bootstrap.APIConfig) { c.IAM.AdminBaseURL = "http://admin-api.memoh.example" },
+		"http_frontend_url":       func(c *bootstrap.APIConfig) { c.IAM.FrontendBaseURL = "http://app.memoh.example" },
+		"http_admin_frontend_url": func(c *bootstrap.APIConfig) { c.IAM.AdminFrontendBaseURL = "http://admin.memoh.example" },
+		"edge_allow_local_http":   func(c *bootstrap.APIConfig) { c.Edge.AllowLocalPlainHTTP = true },
+		"redis_tls_disabled":      func(c *bootstrap.APIConfig) { c.Redis.TLSEnabled = false },
+		"redis_loopback_addr":     func(c *bootstrap.APIConfig) { c.Redis.Addrs = []string{"127.0.0.1:6379"} },
 		"storage_http_endpoint": func(c *bootstrap.APIConfig) {
 			c.Storage = storage.Config{
 				Endpoint:        "http://minio.memoh.example:9000",
@@ -1103,18 +1145,15 @@ func TestNonDevConfigValidationFailClosed(t *testing.T) {
 		"admin_rw_db_dev_password": func(c *bootstrap.APIConfig) {
 			c.AdminRWDB.DSN = config.NewSecret("postgres://role_admin_rw:admin_rw_dev@db.memoh.example:5432/memoh?sslmode=require")
 		},
-		"local_mailpit_smtp": func(c *bootstrap.APIConfig) {
-			c.Notifications.SMTP.Host = "127.0.0.1"
-			c.Notifications.SMTP.Port = 11025
-		},
-		"missing_notif_provider": func(c *bootstrap.APIConfig) { c.Notifications.Provider = "" },
-		"bad_admin_origin":       func(c *bootstrap.APIConfig) { c.IAM.AdminFrontendBaseURL = "https://admin.memoh.example/subpath" },
+		"bad_notif_app_name":  func(c *bootstrap.APIConfig) { c.Notifications.AppName = "Bad\r\nName" },
+		"bad_notif_page_size": func(c *bootstrap.APIConfig) { c.Notifications.DefaultPageSize = 0 },
+		"bad_admin_origin":    func(c *bootstrap.APIConfig) { c.IAM.AdminFrontendBaseURL = "https://admin.memoh.example/subpath" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			cfg := prodBase()
 			mutate(&cfg)
-			if err := cfg.Validate(); err == nil {
+			if err := cfg.ValidateWithOptions(bootstrap.ValidateOptions{EmailOTPEnabled: true}); err == nil {
 				t.Fatalf("expected prod validation error for %s", name)
 			}
 		})
@@ -1140,12 +1179,13 @@ func TestNonDevConfigValidationFailClosed(t *testing.T) {
 	allCfg := bootstrap.DefaultAllInOneConfig()
 	base := prodBase()
 	allCfg.Env = base.Env
+	allCfg.AdminHTTP = base.AdminHTTP
+	allCfg.InternalRPC = base.InternalRPC
 	allCfg.DB = base.DB
 	allCfg.AdminDB = base.AdminDB
 	allCfg.AdminRWDB = base.AdminRWDB
 	allCfg.WorkerDB.DSN = config.NewSecret("postgres://role_worker:worker_dev@db.memoh.example:5432/memoh?sslmode=require")
 	allCfg.Redis = base.Redis
-	allCfg.InternalRPC = base.InternalRPC
 	allCfg.IAM = base.IAM
 	allCfg.Notifications = base.Notifications
 	allCfg.Migrator.DSN = config.NewSecret("postgres://role_migrator:prod-migrator-secret@db.memoh.example:5432/memoh?sslmode=require")
@@ -1172,6 +1212,7 @@ func TestDuplicateAndMalformedTeamHeaderReturns400AndIsolatesAdminOrigins(t *tes
 
 	cfg := bootstrap.DefaultAPIConfig()
 	cfg.Env = "local"
+	cfg.AdminHTTP.Enabled = true
 	cfg.Edge.TrustedOrigins = []string{"https://customer-app.memoh.example"}
 	cfg.IAM.AdminFrontendBaseURL = "https://admin.memoh.example"
 	asm, err := bootstrap.BuildOfflineRoutersAndWorkers(cfg)
@@ -1229,6 +1270,8 @@ func TestBootstrapInternalSiteAndNotificationStaffRoutes(t *testing.T) {
 	t.Parallel()
 
 	cfg := bootstrap.DefaultAPIConfig()
+	cfg.AdminHTTP.Enabled = true
+	cfg.InternalRPC.Enabled = true
 	asm, err := bootstrap.BuildOfflineRoutersAndWorkers(cfg)
 	if err != nil {
 		t.Fatalf("BuildOfflineRoutersAndWorkers: %v", err)
@@ -1245,23 +1288,28 @@ func TestBootstrapInternalSiteAndNotificationStaffRoutes(t *testing.T) {
 	}
 
 	wantAdmin := map[string]authctx.Permission{
-		iamadminv1connect.TeamServiceGetTeamProcedure:                               authctx.StaffReadOnly,
-		iamadminv1connect.TeamServiceSuspendTeamProcedure:                           iampub.PermStaffWrite,
-		iamadminv1connect.TeamServiceUnsuspendTeamProcedure:                         iampub.PermStaffWrite,
-		iamadminv1connect.AccountServiceSuspendUserProcedure:                        iampub.PermStaffWrite,
-		iamadminv1connect.AccountServiceUnsuspendUserProcedure:                      iampub.PermStaffWrite,
-		iamadminv1connect.AccountServiceRevokeUserSessionsProcedure:                 iampub.PermStaffWrite,
-		iamadminv1connect.AuthServiceListAuthSecurityEventsProcedure:                authctx.StaffReadOnly,
-		notificationsadminv1connect.NotificationServiceListAnnouncementsProcedure:   authctx.StaffReadOnly,
-		notificationsadminv1connect.NotificationServiceDisableAnnouncementProcedure: notifpub.PermStaffWrite,
-		notificationsadminv1connect.NotificationServiceListDeliveriesProcedure:      authctx.StaffReadOnly,
-		notificationsadminv1connect.NotificationServiceDeleteSuppressionProcedure:   notifpub.PermStaffWrite,
+		iamadminv1connect.TeamServiceGetTeamProcedure:                authctx.StaffReadOnly,
+		iamadminv1connect.TeamServiceSuspendTeamProcedure:            iampub.PermStaffWrite,
+		iamadminv1connect.TeamServiceUnsuspendTeamProcedure:          iampub.PermStaffWrite,
+		iamadminv1connect.AccountServiceSuspendUserProcedure:         iampub.PermStaffWrite,
+		iamadminv1connect.AccountServiceUnsuspendUserProcedure:       iampub.PermStaffWrite,
+		iamadminv1connect.AccountServiceRevokeUserSessionsProcedure:  iampub.PermStaffWrite,
+		iamadminv1connect.AuthServiceListAuthSecurityEventsProcedure: authctx.StaffReadOnly,
 	}
 	for proc, wantPerm := range wantAdmin {
-		r, ok := asm.AdminRegistrar.RuleForProcedure(proc)
-		if !ok || r.Plane != commonv1.Plane_PLANE_STAFF || r.Auth != commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED || r.Permission != wantPerm {
-			t.Errorf("admin rule %s = (%+v, ok=%v), want (PLANE_STAFF, REQUIRED, %s)", proc, r, ok, wantPerm)
+		r, found := asm.AdminRegistrar.RuleForProcedure(proc)
+		if !found || r.Plane != commonv1.Plane_PLANE_STAFF || r.Auth != commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED || r.Permission != wantPerm {
+			t.Errorf("admin rule %s = (%+v, ok=%v), want (PLANE_STAFF, REQUIRED, %s)", proc, r, found, wantPerm)
 		}
+	}
+	for _, proc := range asm.AdminRegistrar.Procedures() {
+		if strings.HasPrefix(proc.Procedure, "/memoh.notifications.") {
+			t.Errorf("OSS notifications must not mount staff admin procedure %s", proc.Procedure)
+		}
+	}
+	notifRule, ok := asm.PublicRegistrar.RuleForProcedure(notificationsv1connect.NotificationServiceGetPreferencesProcedure)
+	if !ok || notifRule.Plane != commonv1.Plane_PLANE_CUSTOMER || notifRule.Auth != commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED {
+		t.Errorf("public rule GetPreferences = (%+v, ok=%v), want PLANE_CUSTOMER AUTH_REQUIREMENT_REQUIRED", notifRule, ok)
 	}
 }
 
@@ -1271,6 +1319,8 @@ func TestNewHTTPServersReflectionAndPprofConfigDriven(t *testing.T) {
 	// Default config even in env=local MUST keep reflection disabled (404) and pprof nil.
 	offCfg := bootstrap.DefaultAPIConfig()
 	offCfg.Env = "local"
+	offCfg.AdminHTTP.Enabled = true
+	offCfg.InternalRPC.Enabled = true
 	offAsm, err := bootstrap.BuildOfflineRoutersAndWorkers(offCfg)
 	if err != nil {
 		t.Fatalf("BuildOfflineRoutersAndWorkers(off): %v", err)
@@ -1310,6 +1360,8 @@ func TestNewHTTPServersReflectionAndPprofConfigDriven(t *testing.T) {
 	// Explicit config enables reflection v1 on public/admin/internal and mounts dedicated pprof server.
 	onCfg := bootstrap.DefaultAPIConfig()
 	onCfg.Env = "local"
+	onCfg.AdminHTTP.Enabled = true
+	onCfg.InternalRPC.Enabled = true
 	onCfg.PublicHTTP.GRPCReflectionEnabled = true
 	onCfg.AdminHTTP.GRPCReflectionEnabled = true
 	onCfg.InternalRPC.HTTP.GRPCReflectionEnabled = true
@@ -1402,14 +1454,8 @@ func TestAssembleWorkersReturnsClosableAssemblyWithoutDuplicateStateGauges(t *te
 	if wa == nil || wa.Registry == nil {
 		t.Fatal("expected non-nil WorkerAssembly and Registry")
 	}
-	for _, wantQueue := range []string{
-		bootstrap.DomainEventsQueue,
-		notifpub.CriticalQueue,
-		notifpub.DefaultQueue,
-	} {
-		if wa.Registry.Queues()[wantQueue] <= 0 {
-			t.Fatalf("expected queue %q registered on WorkerAssembly.Registry, got %v", wantQueue, wa.Registry.Queues())
-		}
+	if wa.Registry.Queues()[bootstrap.DomainEventsQueue] <= 0 {
+		t.Fatalf("expected queue %q registered on WorkerAssembly.Registry, got %v", bootstrap.DomainEventsQueue, wa.Registry.Queues())
 	}
 
 	// Closing the API assembly while WorkerAssembly is still open must leave zero observable state gauges
@@ -1418,8 +1464,6 @@ func TestAssembleWorkersReturnsClosableAssemblyWithoutDuplicateStateGauges(t *te
 		t.Fatalf("asm.Close: %v", err)
 	}
 	for _, gaugeName := range []string{
-		"notifications.suppressions.active",
-		"notifications.announcements.active",
 		"iam.waitlist.entries",
 		"iam.waitlist.oldest_waiting_age_seconds",
 		"iam.teams.count",
@@ -1438,27 +1482,35 @@ func TestAssembleWorkersReturnsClosableAssemblyWithoutDuplicateStateGauges(t *te
 	}
 }
 
-func (a *overlayStaffAuditorStub) WithAdminAuditScope(_ context.Context, _ authctx.AdminAuditInput, _ func(context.Context) error) error {
-	a.calls.Add(1)
-	return a.err
-}
-
-func TestBuildOverlayStaffAuditorPropagatesImmutablyToNotifications(t *testing.T) {
+func TestBuildOverlayCanAttachNotificationsPreferenceHook(t *testing.T) {
 	t.Parallel()
 
+	const customChannel notifpub.Channel = "push"
 	cfg := bootstrap.DefaultAPIConfig()
 	cfg.Env = "local"
 	cfg.Edge.AllowLocalPlainHTTP = true
-	cfg.Notifications.JobPayloadEncryptionKey = config.NewSecret("test-notifications-job-payload-key-0123")
 
-	auditor := &overlayStaffAuditorStub{
-		err: apperr.New(apperr.KindPermissionDenied, "audit.overlay_rejected", "overlay auditor intercepted"),
-	}
+	var hookRegistered bool
 	asm, err := bootstrap.AssembleWithExtension(cfg, bootstrap.InfraDeps{}, bootstrap.Extension{
-		BuildOverlay: func(bootstrap.CoreRuntime) bootstrap.Extension {
-			return bootstrap.Extension{
-				IAM: iamspi.Extension{StaffAuditor: auditor},
+		Notifications: notifspi.Extension{
+			ExtraChannels: []notifspi.PreferenceChannel{{
+				Channel:        customChannel,
+				DefaultEnabled: true,
+			}},
+		},
+		BuildOverlay: func(rt bootstrap.CoreRuntime) bootstrap.Extension {
+			if rt.Notifications == nil {
+				t.Error("expected CoreRuntime.Notifications to be non-nil")
+				return bootstrap.Extension{}
 			}
+			if hookErr := rt.Notifications.RegisterPreferenceHook(customChannel, func(context.Context, notifspi.PreferenceChangeEvent) error {
+				return nil
+			}); hookErr != nil {
+				t.Errorf("RegisterPreferenceHook failed: %v", hookErr)
+			} else {
+				hookRegistered = true
+			}
+			return bootstrap.Extension{}
 		},
 	})
 	if err != nil {
@@ -1466,34 +1518,11 @@ func TestBuildOverlayStaffAuditorPropagatesImmutablyToNotifications(t *testing.T
 	}
 	t.Cleanup(func() { _ = asm.Close() })
 
-	adminEdge := httpkit.DefaultEdgeConfig()
-	adminEdge.AllowLocalPlainHTTP = true
-	adminSrv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(
-		asm.AdminRouter,
-		adminEdge,
-		httpkit.AuthenticatorFunc(func(*http.Request) (authctx.AuthContext, error) {
-			return authctx.AuthContext{
-				Plane:          authctx.PlaneStaff,
-				CredentialKind: authctx.CredentialStaffSession,
-				ActorID:        uuid.NewV7(),
-				StaffRole:      iampub.StaffOps,
-				Permissions:    []authctx.Permission{authctx.StaffReadOnly, notifpub.PermStaffWrite},
-			}, nil
-		}),
-		nil,
-	))
-	adminSrv.Start()
-
-	client := notificationsadminv1connect.NewNotificationServiceClient(adminSrv.Client(), adminSrv.URL)
-	_, callErr := client.SendOperationalNotice(t.Context(), connect.NewRequest(&notificationsadminv1.SendOperationalNoticeRequest{
-		Title:           "Overlay Audit Probe",
-		MarkdownBody:    "Body",
-		RecipientEmails: []string{"ops@example.com"},
-		IdempotencyKey:  "overlay-audit-probe-1",
-		Reason:          "CHG-9999 verify overlay staff auditor",
-	}))
-	if connect.CodeOf(callErr) != connect.CodePermissionDenied || auditor.calls.Load() != 1 {
-		t.Fatalf("expected overlay StaffAuditor to intercept Notifications RPC once: calls=%d err=%v", auditor.calls.Load(), callErr)
+	if !hookRegistered {
+		t.Fatal("expected BuildOverlay to attach preference hook on CoreRuntime.Notifications")
+	}
+	if _, ok := asm.Notifications.ChannelRegistry().Lookup(customChannel); !ok {
+		t.Fatalf("expected custom channel %q registered on assembly Notifications module", customChannel)
 	}
 }
 
@@ -1580,5 +1609,109 @@ func TestNewHTTPServersPropagatesAssemblyTelemetryProviders(t *testing.T) {
 	}
 	if !prov.HasMetric(t, "http.server.request.duration") {
 		t.Fatal("expected NewHTTPServers Public EdgeMiddleware to emit http.server.request.duration to Assembly MeterProvider")
+	}
+}
+
+func TestPublicAuthenticatorSingleTenantImplicitAndForeignTeamGuard(t *testing.T) {
+	t.Parallel()
+
+	defaultTeam := uuid.NewV7()
+	foreignTeam := uuid.NewV7()
+	actorID := uuid.NewV7()
+	validSession := strings.Repeat("S", iampub.SessionTokenLength)
+
+	cfg := bootstrap.DefaultAPIConfig()
+	cfg.Env = "production"
+	cfg.IAM.Tenancy.Mode = iampub.TenancyModeSingle
+
+	initialized := true
+	var observedReq iampub.CredentialRequest
+	resolver := credentialResolverFunc(func(_ context.Context, in iampub.CredentialRequest) (authctx.AuthContext, error) {
+		observedReq = in
+		if in.Token != validSession {
+			return authctx.AuthContext{}, apperr.New(apperr.KindUnauthenticated, authctx.CodeInvalidToken, "invalid session")
+		}
+		ac := authctx.AuthContext{
+			Plane:          authctx.PlaneCustomer,
+			ActorID:        actorID,
+			CredentialKind: authctx.CredentialSession,
+			Permissions:    []authctx.Permission{authctx.SelfRead},
+		}
+		if in.TeamSupplied && in.TeamID == defaultTeam {
+			ac.TeamID = defaultTeam
+			ac.Permissions = append(ac.Permissions, iampub.PermTeamRead)
+		}
+		return ac, nil
+	})
+	authn := bootstrap.NewPublicAuthenticator(cfg, resolver, bootstrap.WithDefaultTeamResolver(func(context.Context) (uuid.UUID, bool, error) {
+		return defaultTeam, initialized, nil
+	}))
+
+	// 1. Omitted X-Memoh-Team-ID resolves defaultTeam and sends TeamSupplied=true through CredentialResolver (FORCE RLS path).
+	reqOmitted := httptest.NewRequestWithContext(t.Context(), http.MethodPost, iamv1connect.TeamServiceGetCurrentTeamProcedure, nil)
+	reqOmitted.Header.Set("Cookie", "__Host-memoh_sid="+validSession)
+	ac, err := authn.Authenticate(reqOmitted)
+	if err != nil {
+		t.Fatalf("Authenticate(omitted team header) failed: %v", err)
+	}
+	if !observedReq.TeamSupplied || observedReq.TeamID != defaultTeam || ac.TeamID != defaultTeam {
+		t.Fatalf("expected implicit defaultTeam=%s, observed=%+v ac=%+v", defaultTeam, observedReq, ac)
+	}
+
+	// 2. Explicit matching X-Memoh-Team-ID succeeds cleanly.
+	reqMatching := httptest.NewRequestWithContext(t.Context(), http.MethodPost, iamv1connect.TeamServiceGetCurrentTeamProcedure, nil)
+	reqMatching.Header.Set("Cookie", "__Host-memoh_sid="+validSession)
+	reqMatching.Header.Set(httpkit.DefaultTeamHeader, iampub.TeamIDFromUUID(defaultTeam).String())
+	acMatch, err := authn.Authenticate(reqMatching)
+	if err != nil || acMatch.TeamID != defaultTeam {
+		t.Fatalf("Authenticate(matching team header) = (%+v, %v), want TeamID=%s", acMatch, err, defaultTeam)
+	}
+
+	// 3. Explicit foreign X-Memoh-Team-ID returns PermissionDenied (zero RLS bypass).
+	reqForeign := httptest.NewRequestWithContext(t.Context(), http.MethodPost, iamv1connect.TeamServiceGetCurrentTeamProcedure, nil)
+	reqForeign.Header.Set("Cookie", "__Host-memoh_sid="+validSession)
+	reqForeign.Header.Set(httpkit.DefaultTeamHeader, iampub.TeamIDFromUUID(foreignTeam).String())
+	_, err = authn.Authenticate(reqForeign)
+	ae, ok := errors.AsType[*apperr.Error](err)
+	if !ok || ae.Kind != apperr.KindPermissionDenied {
+		t.Fatalf("expected PermissionDenied for foreign team header in single_tenant, got %v", err)
+	}
+
+	// 4. Stale/invalid cookie + foreign X-Memoh-Team-ID returns Unauthenticated (no workspace existence oracle).
+	reqStaleForeign := httptest.NewRequestWithContext(t.Context(), http.MethodPost, iamv1connect.TeamServiceGetCurrentTeamProcedure, nil)
+	reqStaleForeign.Header.Set("Cookie", "__Host-memoh_sid="+strings.Repeat("Z", iampub.SessionTokenLength))
+	reqStaleForeign.Header.Set(httpkit.DefaultTeamHeader, iampub.TeamIDFromUUID(foreignTeam).String())
+	_, err = authn.Authenticate(reqStaleForeign)
+	aeStale, ok := errors.AsType[*apperr.Error](err)
+	if !ok || aeStale.Kind != apperr.KindUnauthenticated {
+		t.Fatalf("expected Unauthenticated for invalid cookie + foreign team header, got %v", err)
+	}
+
+	// 5. Before initialization (initialized=false), omitted header resolves account-only; explicit header fails PermissionDenied.
+	initialized = false
+	acPreInit, err := authn.Authenticate(reqOmitted)
+	if err != nil || acPreInit.TeamID != uuid.Nil() {
+		t.Fatalf("pre-init omitted header = (%+v, %v), want nil TeamID", acPreInit, err)
+	}
+	_, err = authn.Authenticate(reqMatching)
+	aePreInit, ok := errors.AsType[*apperr.Error](err)
+	if !ok || aePreInit.Kind != apperr.KindPermissionDenied {
+		t.Fatalf("expected PermissionDenied for explicit team header before single-tenant init, got %v", err)
+	}
+}
+
+func TestAssembleFailsFastWhenZeroPrimaryAuthMethodsEnabled(t *testing.T) {
+	t.Parallel()
+
+	cfg := bootstrap.DefaultAPIConfig()
+	cfg.IAM.LocalPassword.Enabled = false
+	// Passkey alone cannot register user #1, so zero primary auth methods must fail fast.
+	cfg.IAM.WebAuthn = iam.WebAuthnConfig{
+		RPID:          "localhost",
+		RPDisplayName: "Memoh",
+		RPOrigins:     []string{"http://localhost:3000"},
+	}
+	if _, err := bootstrap.Assemble(cfg, bootstrap.InfraDeps{}); err == nil {
+		t.Fatal("expected Assemble to fail fast when zero primary auth methods are enabled")
 	}
 }

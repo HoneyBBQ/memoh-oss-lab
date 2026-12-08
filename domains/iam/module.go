@@ -2,6 +2,7 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -29,7 +30,6 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/webauthn"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
-	notif "github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/app"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/config"
@@ -50,6 +50,7 @@ var (
 	_ app.InternalMounter    = (*Module)(nil)
 	_ app.WorkerRegistrar    = (*Module)(nil)
 	_ app.FlagRegistrar      = (*Module)(nil)
+	_ app.FeatureProvider    = (*Module)(nil)
 	_ app.MetricRunner       = (*Module)(nil)
 	_ app.Closer             = (*Module)(nil)
 	_ public.TeamReader      = (*Module)(nil)
@@ -80,7 +81,7 @@ type serviceWiringDeps struct {
 	custSettings shared.CustomerSettings
 	fedSettings  shared.FederationSettings
 	rates        *shared.RateGuard
-	mailer       *shared.CriticalMailer
+	mailer       *shared.OutboundMailer
 	security     *shared.SecurityRecorder
 	sessions     *shared.SessionHelper
 	providers    *iamspi.IdentityProviderRegistry
@@ -140,33 +141,33 @@ type Dependencies struct {
 	Logger *slog.Logger
 	// Now optionally overrides the UTC clock (defaults to time.Now().UTC()).
 	Now func() time.Time
-	// Extension injects SPI team admission middlewares, extra identity providers, permission contributors, and staff auditor.
+	// Extension injects SPI team admission middlewares, extra identity providers, permission contributors,
+	// outbound transactional mailer, and staff auditor.
 	Extension iamspi.Extension
-	// Critical dispatches critical transactional auth emails (OTP, step-up, email change).
-	Critical notif.CriticalDispatcher
-	// Default dispatches standard transactional emails (team invitations).
-	Default notif.DefaultDispatcher
 }
 
 // Module wires IAM persistence, orthogonal domain services, metrics, workers, and ConnectRPC transport.
 type Module struct {
-	admissionMode      public.AdmissionMode
-	webAuthnEnabled    bool
-	clock              shared.Clock
-	policy             *shared.Policy
-	providers          *iamspi.IdentityProviderRegistry
-	staffAuth          StaffAuthConfig
-	baseStaffRoles     map[public.StaffRole]struct{}
-	staffAuthMu        sync.Mutex
-	customRolesApplied bool
-	teamSvc            *team.Service
-	credSvc            *credential.Service
-	identitySvc        *identity.Service
-	federationSvc      *federation.Service
-	adminSvc           *admin.Service
-	metricsRec         *metrics.Recorder
-	handlers           *transport.Handlers
-	jobOpts            iamjobs.Options
+	tenancyMode          public.TenancyMode
+	admissionMode        public.AdmissionMode
+	emailOTPEnabled      bool
+	localPasswordEnabled bool
+	webAuthnEnabled      bool
+	clock                shared.Clock
+	policy               *shared.Policy
+	providers            *iamspi.IdentityProviderRegistry
+	staffAuth            StaffAuthConfig
+	baseStaffRoles       map[public.StaffRole]struct{}
+	staffAuthMu          sync.Mutex
+	customRolesApplied   bool
+	teamSvc              *team.Service
+	credSvc              *credential.Service
+	identitySvc          *identity.Service
+	federationSvc        *federation.Service
+	adminSvc             *admin.Service
+	metricsRec           *metrics.Recorder
+	handlers             *transport.Handlers
+	jobOpts              iamjobs.Options
 }
 
 // New constructs IAM with explicit dependencies and an orthogonal, acyclic service graph (Rules A–G).
@@ -179,12 +180,13 @@ func New(cfg Config, deps Dependencies) *Module {
 	policy := shared.NewPolicy(deps.Extension.PermissionContributors, strings.TrimSpace(cfg.CredentialEnvironment))
 	custSettings, rateSettings := buildSettings(cfg)
 	rates := shared.NewRateGuard(infra.limiter, rec, rateSettings)
-	mailer := shared.NewCriticalMailer(deps.Critical, deps.Jobs)
+	mailer := shared.NewOutboundMailer(deps.Extension.Mailer, deps.Jobs, deps.Logger)
 	security := shared.NewSecurityRecorder(repos.SecurityEvents, deps.Events, infra.globalEvents, deps.LocaleMatcher, rec, clock)
 	sessions := shared.NewSessionHelper(infra.globalTx, repos, security, mailer, rates, clock, custSettings)
 	providers, fedSettings, transportOpts := buildFederationWiring(
 		cfg, deps.Extension.IdentityProviders, deps.MeterProvider, deps.TracerProvider, deps.Logger, deps.Now,
 	)
+	transportOpts.EmailChangeEnabled = mailer.Configured()
 
 	svcs := wireServices(serviceWiringDeps{
 		cfg: cfg, deps: deps, infra: infra, repos: repos, metrics: rec, policy: policy,
@@ -200,20 +202,23 @@ func New(cfg Config, deps Dependencies) *Module {
 	}, transportOpts)
 
 	return &Module{
-		admissionMode:   cfg.AdmissionMode,
-		webAuthnEnabled: cfg.WebAuthn.enabled(),
-		clock:           clock,
-		policy:          policy,
-		providers:       providers,
-		staffAuth:       cloneStaffAuthConfig(cfg.StaffAuth),
-		baseStaffRoles:  snapshotStaffRoleNames(policy.StaffRoles),
-		teamSvc:         svcs.team,
-		credSvc:         svcs.credential,
-		identitySvc:     svcs.identity,
-		federationSvc:   svcs.federation,
-		adminSvc:        svcs.admin,
-		metricsRec:      rec,
-		handlers:        handlers,
+		tenancyMode:          cfg.Tenancy.Mode,
+		admissionMode:        cfg.AdmissionMode,
+		emailOTPEnabled:      mailer.Configured(),
+		localPasswordEnabled: cfg.LocalPassword.Enabled,
+		webAuthnEnabled:      cfg.WebAuthn.Enabled(),
+		clock:                clock,
+		policy:               policy,
+		providers:            providers,
+		staffAuth:            cloneStaffAuthConfig(cfg.StaffAuth),
+		baseStaffRoles:       snapshotStaffRoleNames(policy.StaffRoles),
+		teamSvc:              svcs.team,
+		credSvc:              svcs.credential,
+		identitySvc:          svcs.identity,
+		federationSvc:        svcs.federation,
+		adminSvc:             svcs.admin,
+		metricsRec:           rec,
+		handlers:             handlers,
 		jobOpts: iamjobs.Options{
 			Enqueuer:        deps.Jobs,
 			CleanupInterval: cfg.CleanupInterval,
@@ -278,15 +283,15 @@ func wireServices(w serviceWiringDeps) wiredServices {
 	teamSvc := team.New(team.Deps{
 		Tx: w.infra.teamTx, SystemReader: w.infra.sysReader, AdminReader: w.deps.AdminReader,
 		Teams: w.repos.Teams, TeamMembers: w.repos.TeamMembers, TeamPurge: w.repos.TeamPurge, Invitations: w.repos.Invitations,
-		Events: w.deps.Events, Jobs: w.deps.Jobs, Flags: w.deps.Flags, DefaultMail: w.deps.Default,
+		Events: w.deps.Events, Jobs: w.deps.Jobs, Flags: w.deps.Flags, Mailer: w.mailer,
 		Middlewares: w.deps.Extension.TeamMiddlewares, Sessions: w.sessions, Security: w.security,
-		Rates: w.rates, Policy: w.policy, Metrics: w.metrics, Locale: w.deps.LocaleMatcher, Clock: w.clock, Settings: w.custSettings,
+		Rates: w.rates, Policy: w.policy, Metrics: w.metrics, Locale: w.deps.LocaleMatcher, Logger: w.deps.Logger, Clock: w.clock, Settings: w.custSettings,
 	})
 	factorSvc := factor.New(factor.Deps{
-		Passkeys: w.repos.Passkeys, MFA: w.repos.MFA, SessionRepo: w.repos.Sessions,
+		Passkeys: w.repos.Passkeys, MFA: w.repos.MFA, Passwords: w.repos.Passwords, SessionRepo: w.repos.Sessions,
 		OTP: w.repos.OTP, WebAuthnChallenges: w.repos.WebAuthnChallenges, MFAChallenges: w.repos.MFAChallenges, OAuth: w.repos.OAuth,
 		WebAuthn: wa, PendingOAuthLinks: pendingLinks, Sessions: w.sessions, Security: w.security,
-		Mailer: w.mailer, Rates: w.rates, Metrics: w.metrics, Locale: w.deps.LocaleMatcher, Clock: w.clock, Settings: w.custSettings,
+		Mailer: w.mailer, Rates: w.rates, Metrics: w.metrics, Locale: w.deps.LocaleMatcher, Logger: w.deps.Logger, Clock: w.clock, Settings: w.custSettings,
 	})
 	credSvc := credential.New(credential.Deps{
 		Tx: w.infra.teamTx, GlobalTx: w.infra.globalTx, GlobalRead: w.infra.globalRead, GlobalExec: w.infra.globalExec,
@@ -297,11 +302,12 @@ func wireServices(w serviceWiringDeps) wiredServices {
 	identitySvc := identity.New(identity.Deps{
 		Tx: w.infra.teamTx, GlobalRead: w.infra.globalRead, GlobalExec: w.infra.globalExec,
 		SystemReader: w.infra.sysReader, AdminReader: w.deps.AdminReader,
-		Users: w.repos.Users, Teams: w.repos.Teams, TeamMembers: w.repos.TeamMembers, Waitlist: w.repos.Waitlist,
+		Users: w.repos.Users, Passwords: w.repos.Passwords, InstanceState: w.repos.InstanceState,
+		Teams: w.repos.Teams, TeamMembers: w.repos.TeamMembers, Waitlist: w.repos.Waitlist,
 		SessionRepo: w.repos.Sessions, OTP: w.repos.OTP, EmailChanges: w.repos.EmailChanges, Maintenance: w.repos.Maintenance,
 		Events: w.deps.Events, GlobalEvents: w.infra.globalEvents, Flags: w.deps.Flags, Middlewares: w.deps.Extension.TeamMiddlewares,
 		TeamSvc: teamSvc, FactorSvc: factorSvc, Sessions: w.sessions, Security: w.security,
-		Mailer: w.mailer, Rates: w.rates, Policy: w.policy, Metrics: w.metrics, Locale: w.deps.LocaleMatcher, Clock: w.clock, Settings: w.custSettings,
+		Mailer: w.mailer, Rates: w.rates, Policy: w.policy, Metrics: w.metrics, Locale: w.deps.LocaleMatcher, Logger: w.deps.Logger, Clock: w.clock, Settings: w.custSettings,
 	})
 	fedSvc := federation.New(federation.Deps{
 		AdminWriter: w.infra.adminWriter, Teams: w.repos.Teams, TeamMembers: w.repos.TeamMembers, Waitlist: w.repos.Waitlist,
@@ -311,7 +317,7 @@ func wireServices(w serviceWiringDeps) wiredServices {
 		Locale: w.deps.LocaleMatcher, Logger: w.deps.Logger, Clock: w.clock, CustomerSettings: w.custSettings, Settings: w.fedSettings,
 	})
 	adminSvc := admin.New(admin.Deps{
-		AdminReader: w.deps.AdminReader, AdminWriter: w.infra.adminWriter, SystemReader: w.infra.sysReader,
+		AdminReader: w.deps.AdminReader, AdminWriter: w.infra.adminWriter, SystemReader: w.infra.sysReader, GlobalTx: w.infra.globalTx,
 		Users: w.repos.Users, SecurityEvents: w.repos.SecurityEvents, Teams: w.repos.Teams, TeamMembers: w.repos.TeamMembers,
 		Waitlist: w.repos.Waitlist, SessionRepo: w.repos.Sessions, Staff: w.repos.Staff,
 		GlobalEvents: w.infra.globalEvents, Auditor: w.infra.auditor, Security: w.security,
@@ -345,7 +351,13 @@ func buildSettings(cfg Config) (shared.CustomerSettings, shared.RateLimitSetting
 	totpKeyring, legacyTOTPKeys := buildTOTPKeyring(cfg)
 	cust := shared.CustomerSettings{
 		PublicBaseURL:           cfg.PublicBaseURL,
+		TenancyMode:             cfg.Tenancy.Mode,
+		SingleTenantTeamName:    cfg.Tenancy.SingleTenant.DefaultTeamName,
+		SingleTenantTeamSlug:    cfg.Tenancy.SingleTenant.DefaultTeamSlug,
 		AdmissionMode:           cfg.AdmissionMode,
+		LocalPasswordEnabled:    cfg.LocalPassword.Enabled,
+		PasswordMinLength:       cfg.LocalPassword.MinLength,
+		PasswordMaxLength:       cfg.LocalPassword.MaxLength,
 		OTPPepper:               cfg.OTPPepper,
 		OTPTTL:                  time.Duration(cfg.OTPTTLMinutes) * time.Minute,
 		OTPMaxAttempts:          cfg.OTPMaxAttempts,
@@ -357,6 +369,7 @@ func buildSettings(cfg Config) (shared.CustomerSettings, shared.RateLimitSetting
 		PATRotationGraceSet:     cfg.PATRotationGraceMinutes != nil,
 		PATMaxRotationGrace:     time.Duration(cfg.PATMaxRotationGraceHours) * time.Hour,
 		TOTPIssuer:              cfg.TOTPIssuer,
+		TOTPEncryptionKey:       cfg.TOTPEncryptionKey,
 		TOTPKeyring:             totpKeyring,
 		LegacyTOTPKeys:          legacyTOTPKeys,
 		StepUpWindow:            time.Duration(cfg.StepUpWindowMinutes) * time.Minute,
@@ -432,12 +445,18 @@ func (m *Module) RegisteredOAuthProviders() []string {
 }
 
 // CustomerAuthMethods returns the deterministic list of customer sign-in methods
-// advertised by this IAM module (email_otp, optional passkey, and oauth_<provider>
-// for every registered customer-plane IdentityProvider).
+// advertised by this IAM module (optional email_otp when an outbound mailer is wired,
+// optional password, optional passkey, and oauth_<provider> for every registered customer-plane IdentityProvider).
 func (m *Module) CustomerAuthMethods() []string {
-	methods := []string{metrics.AuthnMethodEmailOTP}
 	if m == nil {
-		return methods
+		return nil
+	}
+	methods := make([]string, 0, 3+len(m.RegisteredOAuthProviders()))
+	if m.emailOTPEnabled {
+		methods = append(methods, metrics.AuthnMethodEmailOTP)
+	}
+	if m.localPasswordEnabled {
+		methods = append(methods, metrics.AuthnMethodPassword)
 	}
 	if m.webAuthnEnabled {
 		methods = append(methods, metrics.AuthnMethodPasskey)
@@ -446,6 +465,85 @@ func (m *Module) CustomerAuthMethods() []string {
 		methods = append(methods, metrics.AuthnMethodOAuthPrefix+name)
 	}
 	return methods
+}
+
+// ValidatePrimaryAuth enforces the fail-fast invariant that at least one primary
+// registration/login method (email_otp, local_password, or a customer OAuth/OIDC provider)
+// is active. Passkey-only deployments cannot register user #1 and therefore fail fast.
+func (m *Module) ValidatePrimaryAuth() error {
+	if m == nil {
+		return errors.New("iam: module is nil")
+	}
+	if m.emailOTPEnabled || m.localPasswordEnabled || len(m.RegisteredOAuthProviders()) > 0 {
+		return nil
+	}
+	return errors.New("iam: at least one primary customer authentication method must be enabled (configure an outbound mailer for email_otp, enable iam.local_password, or configure a customer OAuth/OIDC provider)")
+}
+
+// NeedsInitialSetup reports whether a single_tenant deployment has not yet bootstrapped its initial owner and default workspace.
+func (m *Module) NeedsInitialSetup(ctx context.Context) (bool, error) {
+	if m == nil || m.identitySvc == nil {
+		return false, nil
+	}
+	return m.identitySvc.NeedsInitialSetup(ctx)
+}
+
+// DefaultTeamID returns the unique default workspace UUID in single_tenant mode once initialized.
+func (m *Module) DefaultTeamID(ctx context.Context) (uuid.UUID, bool, error) {
+	if m == nil || m.identitySvc == nil {
+		return uuid.Nil(), false, nil
+	}
+	return m.identitySvc.DefaultTeamID(ctx)
+}
+
+// ResetPasswordByEmail replaces a customer's local password and revokes all active browser sessions.
+// Intended for operator CLI recovery workflows such as `memoh-oss reset-password`.
+func (m *Module) ResetPasswordByEmail(ctx context.Context, email, newPassword string) error {
+	if m == nil || m.identitySvc == nil {
+		return shared.NotConfigured("identity service")
+	}
+	return m.identitySvc.ResetPasswordByEmail(ctx, email, newPassword)
+}
+
+// SiteFeatures implements app.FeatureProvider and reports the active customer-discoverable IAM capability identifiers.
+func (m *Module) SiteFeatures() []string {
+	if m == nil {
+		return nil
+	}
+	features := make([]string, 0, 6)
+	if m.emailOTPEnabled {
+		features = append(features, "iam.email_change", "iam.invite_email")
+	} else {
+		features = append(features, "iam.invite_link")
+	}
+	if m.tenancyMode == public.TenancyModeMulti {
+		features = append(features, "iam.multi_team")
+	}
+	if m.webAuthnEnabled {
+		features = append(features, "iam.passkey")
+	}
+	features = append(features, "iam.totp")
+	if m.admissionMode == public.AdmissionWaitlist {
+		features = append(features, "iam.waitlist")
+	}
+	slices.Sort(features)
+	return features
+}
+
+// TenancyMode returns the effective IAM tenancy topology (single_tenant or multi_tenant).
+func (m *Module) TenancyMode() public.TenancyMode {
+	if m == nil {
+		return ""
+	}
+	return m.tenancyMode
+}
+
+// AdmissionMode returns the configured IAM signup admission mode (OPEN, WAITLIST, or INVITE_ONLY).
+func (m *Module) AdmissionMode() public.AdmissionMode {
+	if m == nil {
+		return ""
+	}
+	return m.admissionMode
 }
 
 // GetTeamSummary retrieves both the Team record and its primary OWNER inside a single team-scoped FORCE RLS read transaction.
@@ -472,6 +570,11 @@ func (m *Module) ListTeamsByIDsGlobal(ctx context.Context, teamIDs []public.Team
 // GetTeamPrimaryOwner returns the primary OWNER UserID for teamID.
 func (m *Module) GetTeamPrimaryOwner(ctx context.Context, teamID public.TeamID) (public.UserID, error) {
 	return m.teamSvc.GetTeamPrimaryOwner(ctx, teamID)
+}
+
+// IsTeamMember reports whether userID is an active member of an ACTIVE teamID.
+func (m *Module) IsTeamMember(ctx context.Context, teamID public.TeamID, userID public.UserID) (bool, error) {
+	return m.teamSvc.IsTeamMember(ctx, teamID, userID)
 }
 
 // ListOwnedActiveTeams returns all non-deleted teams owned by ownerUserID using actor-scoped RLS.

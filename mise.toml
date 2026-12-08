@@ -200,10 +200,8 @@ MEMOH_ADMIN_RW_DB__DSN=postgres://role_admin_rw:admin_rw_dev@127.0.0.1:${pg_port
 MEMOH_WORKER_DB__DSN=postgres://role_worker:worker_dev@127.0.0.1:${pg_port}/memoh?sslmode=disable
 MEMOH_MIGRATOR__DSN=postgres://role_migrator:migrator_dev@127.0.0.1:${pg_port}/memoh?sslmode=disable
 MEMOH_REDIS__ADDRS=127.0.0.1:${redis_port}
-MEMOH_NOTIFICATIONS__SMTP__PORT=${mailpit_smtp_port}
 MEMOH_IAM__PUBLIC_BASE_URL=http://localhost:${public_port}
 MEMOH_IAM__ADMIN_BASE_URL=http://localhost:${admin_port}
-MEMOH_NOTIFICATIONS__PUBLIC_BASE_URL=http://localhost:${public_port}
 EOF
 
 echo "Wrote .worktree.env (project=${project_name}, slot=${slot}, public=:${public_port}, pg=:${pg_port}, mailpit=:${mailpit_http_port})"
@@ -369,11 +367,11 @@ docker compose -f deploy/dev/compose.yaml exec -T \
 '''
 
 # ---------------------------------------------------------------------------
-# Simulator & Email Pipeline
+# Simulator & Benchmarks
 # ---------------------------------------------------------------------------
 
 [tasks.sim]
-description = "Run devsim scenarios against local stack (SCENARIO=all|auth-onboarding|email-gallery, JSON=1)"
+description = "Run devsim scenarios against local stack (SCENARIO=all|auth-onboarding, JSON=1)"
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
@@ -458,53 +456,15 @@ fi
 exec go run golang.org/x/perf/cmd/benchstat@v0.0.0-20261117185222-4febdb082b2c "$@"
 '''
 
-[tasks."email:gen"]
-description = "Compile email templates with deterministic CSS inlining"
-sources = [
-  "domains/notifications/internal/templates/src/**/*",
-  "tools/emailcompile/**/*.go",
-]
-outputs = ["domains/notifications/internal/templates/dist/**/*"]
-run = "go run ./tools/emailcompile -src domains/notifications/internal/templates/src -out domains/notifications/internal/templates/dist"
-
-[tasks."email:check"]
-description = "Verify compiled email templates have zero drift"
-run = "go run ./tools/emailcompile -check -src domains/notifications/internal/templates/src -out domains/notifications/internal/templates/dist"
-
-[tasks."email:audit"]
-description = "Render all built-in emails to Mailpit and run caniemail HTML compatibility checks"
-run = '''
-#!/usr/bin/env bash
-set -euo pipefail
-
-cfg="${CONFIG:-}"
-if [ -z "${cfg}" ]; then
-  if [ -f deploy/configs/oss.local.yaml ]; then
-    cfg="deploy/configs/oss.local.yaml"
-  else
-    cfg="deploy/configs/oss.yaml"
-  fi
-fi
-
-go run ./tools/devsim \
-  -scenario=email-gallery \
-  -json \
-  -config="${cfg}" \
-  -min-html-score="${MIN_HTML_SCORE:-85}" \
-  -mailpit-url="http://127.0.0.1:${DEV_MAILPIT_HTTP_PORT:-18025}" \
-  -smtp-addr="127.0.0.1:${DEV_MAILPIT_SMTP_PORT:-11025}"
-'''
-
 # ---------------------------------------------------------------------------
 # Code Generation & Scaffolding
 # ---------------------------------------------------------------------------
 
 [tasks.gen]
-description = "Regenerate Protobuf, Web SDK, sqlc, email templates, and config JSON schemas"
+description = "Regenerate Protobuf, Web SDK, sqlc, and config JSON schemas"
 run = [
   { task = "proto:gen" },
   { task = "sqlc:gen" },
-  { task = "email:gen" },
   { task = "config-schema:gen" },
 ]
 
@@ -792,7 +752,7 @@ fi
 # ---------------------------------------------------------------------------
 
 [tasks."check:static"]
-description = "Run all fast static, format, lint, contract, schema, email, web, and CI hygiene gates (no Docker)"
+description = "Run all fast static, format, lint, contract, schema, web, and CI hygiene gates (no Docker)"
 run = [
   { task = "mod-tidy:check" },
   { task = "fmt:check" },
@@ -800,7 +760,6 @@ run = [
   { task = "proto:check" },
   { task = "sqlc:check" },
   { task = "config-schema:check" },
-  { task = "email:check" },
   { task = "web:check" },
   { task = "ci:lint" },
 ]

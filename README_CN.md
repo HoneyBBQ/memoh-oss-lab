@@ -2,15 +2,28 @@
 
 [English](README.md)
 
-Memoh 是一个可自托管的开源平台，提供无密码身份认证、多租户团队访问控制与事务型通知能力。单一 `memoh-oss` 二进制同时承载公网客户接口（`:18080`）、隔离职员管理面（`:18081`）、内网工作负载 RPC（`:19090`）以及基于 PostgreSQL 18 与 Redis 的后台异步作业。
+Memoh 是一个可自托管的开源平台，提供身份认证、团队访问控制与个人站内信通知能力。单一 `memoh-oss` 二进制仅需 **PostgreSQL 18** 即可启动（Redis 可选），默认以单租户模式仅监听公网客户接口（`:18080`），并支持按需开启多租户团队、隔离职员管理面（`:18081`）与内网工作负载 RPC（`:19090`）。
 
 ## 核心能力
 
-- **无密码优先的身份与多因素认证**：支持邮箱 OTP、WebAuthn 通行密钥（Passkey）、TOTP 验证器与恢复码、Google / GitHub / Apple OAuth、通用 OIDC 职员单点登录（支持声明式自定义角色）及离线 Break-Glass 应急恢复。
-- **多租户强隔离**：以团队为根租户，依托 PostgreSQL 18 `FORCE ROW LEVEL SECURITY` 与最小权限数据库角色（零 `BYPASSRLS`）实现行级隔离。
+- **1 分钟自托管与灵活认证**：默认内置可选 Argon2id 本地密码与首次 Web Setup 向导（零 SMTP / 零外部 IdP 开箱即用），同时支持 WebAuthn 通行密钥（Passkey）、TOTP 验证器与恢复码、Google / GitHub / Apple OAuth、客户通用 OIDC（Keycloak、Authelia、Pocket ID、Zitadel）、可选宿主注入邮箱 OTP（`iam/spi.OutboundMailer`）及一次性可复制团队邀请链接（`MANUAL_LINK`）。
+- **零 RLS 退化的单租户与多租户**：默认运行于单一默认工作区（`public.iam_instance_state`）并全程坚守 PostgreSQL 18 `FORCE ROW LEVEL SECURITY` 与最小权限角色（零 `BYPASSRLS`），未来可零数据迁移切换至多租户团队。
+- **可选零 Redis 与纯环境变量启动**：支持免 YAML 文件纯 `MEMOH_*` 环境变量启动（仅需 `MEMOH_DB__DSN` 与 `MEMOH_SECURITY__SECRET_KEY`，经 HKDF 自动派生子密钥），省略 `redis.addrs` 时平滑降级至进程内存限流。
 - **机器凭证与 CLI 授权**：支持作用域受限的个人访问令牌（PAT）、团队 API Key、可配置轮换宽限期以及 RFC 8628 CLI 设备授权流。
-- **事务型通知系统**：物理隔离的高优认证队列与常规投递队列、内置 SMTP 投递、纯 Go 离线编译的多语言邮件与站内信模板（`kernel/i18n`）、运行时模板覆写目录及 RFC 8058 一键退订。
+- **个人站内信与 4NF 渠道偏好**：基于 `FORCE RLS` 强隔离的个人收件箱（`public.notif_inbox_items`）、4NF 单渠道原子偏好继承（`public.notif_preferences`）、纯文本 `text/template` + `kernel/i18n` 多语言词包、运行时覆写目录与开放 `spi.Extension` 扩展缝。
 - **强类型接口契约**：基于 ConnectRPC v2 与 Protobuf（`memoh.*`），提供离线确定性的 Go 与 TypeScript SDK（`@memoh/api-sdk`）代码生成。
+
+## 快速自托管（双容器 Docker Compose）
+
+通过 [`deploy/compose.yaml`](deploy/compose.yaml) 仅需两个容器（`memoh-oss` + PostgreSQL 18，零 Redis、零 SMTP、免配置文件）即可启动：
+
+```sh
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+export MEMOH_SECRET_KEY="$(openssl rand -hex 32)"
+docker compose -f deploy/compose.yaml up -d
+```
+
+更多关于 `strict_tls`、自定义域名、可选 Redis、多租户切换与 `memoh-oss reset-password` 应急重置请见 [Self-Hosting Guide](docs/self-hosting.md)。
 
 ## 本地快速启动
 
@@ -28,9 +41,8 @@ mise run up
 ```sh
 mise run dev:urls       # 查看本地全部服务端点（自动适配 .worktree.env）
 mise run seed           # 写入确定性的本地开发测试数据（PROFILE=rich|minimal，JSON=1）
-mise run sim            # 运行本地 devsim 认证引导与邮件渲染仿真场景
-mise run email:audit    # 将全部内置邮件渲染至 Mailpit 并执行 caniemail HTML 兼容性审计
-mise run gen            # 重生成 Protobuf、Web SDK、sqlc、邮件模板与配置 JSON Schema
+mise run sim            # 运行本地 devsim 认证引导与安全仿真场景
+mise run gen            # 重生成 Protobuf、Web SDK、sqlc 与配置 JSON Schema
 mise run check          # 运行静态检查、生成物漂移校验、前端校验、编译与竞态测试
 mise run worktree:env   # 为并行 Git worktree 在 .worktree.env 生成无冲突隔离端口
 mise run dev:down       # 停止本地依赖容器
@@ -38,9 +50,9 @@ mise run dev:down       # 停止本地依赖容器
 
 ## 文档导航（英文主文档）
 
-- **[Self-Hosting Guide](docs/self-hosting.md)** — 自托管部署架构、PostgreSQL 18 角色初始化、配置参考、诊断端点开关与 TLS/PQC 加固。
-- **[Authentication & Access Control](docs/authentication.md)** — OTP、Passkey、TOTP MFA、OAuth / 通用 OIDC、自定义职员角色、Break-Glass 与机器凭证配置。
-- **[Email & Localization Customization](docs/email-customization.md)** — SMTP 投递配置、纯 Go 模板编译、运行时模板覆写（`templates_override_dir`）与扩展多语言词包。
+- **[Self-Hosting Guide](docs/self-hosting.md)** — 双容器 Docker Compose 快速部署、纯环境变量零文件启动、`private_network` 与 `strict_tls`、可选零 Redis、单/多租户开关、应急密码重置与 PostgreSQL 18 加固。
+- **[Authentication & Access Control](docs/authentication.md)** — `SiteService/GetSiteMeta` 能力发现、Argon2id 本地密码与首次 Setup、客户通用 OIDC、Passkey、TOTP MFA、`MANUAL_LINK` 邀请、宿主注入 OTP、按需职员角色与机器凭证。
+- **[Personal Inbox, Preferences & Localization](docs/notifications-and-inbox.md)** — 个人站内信收件箱、4NF 单渠道偏好继承、纯文本模板覆写与扩展多语言词包。
 
 ## 社区、Agent 与安全
 

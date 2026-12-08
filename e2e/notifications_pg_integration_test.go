@@ -1,375 +1,450 @@
 package e2e_test
 
 import (
-	"encoding/json/v2"
-	"fmt"
-	"net/http"
-	"regexp"
-	"strings"
-	"sync"
+	"context"
 	"testing"
 	"time"
+	"uuid"
 
 	"connectrpc.com/connect"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
-	notificationsadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/admin/v1"
-	"github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/admin/v1/notificationsadminv1connect"
+	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
 	notificationsv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1/notificationsv1connect"
 	"github.com/felinics/memoh/v2/bootstrap"
-	"github.com/felinics/memoh/v2/domains/notifications"
+	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	notifpub "github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/e2e/harness"
 	"github.com/felinics/memoh/v2/kernel/config"
-	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/events"
 )
 
-var reListUnsubURL = regexp.MustCompile(`(?i)List-Unsubscribe:\s*<([^>]+)>`)
-
-func TestNotificationsPostgres18RiverAndLoopbackSMTPIntegration(t *testing.T) {
+func TestNotificationsPersonalInboxAnd4NFPreferencesPG18Integration(t *testing.T) {
 	ctx := t.Context()
 
 	app := harness.StartOSSApp(
 		t,
-		harness.WithSMTP(),
 		harness.WithWorker(),
 		harness.WithPlainHTTP(),
-		harness.WithLiveNotificationsPublicBaseURL(),
 		harness.WithConfigMutator(func(cfg *bootstrap.APIConfig) {
 			cfg.InternalRPC.SharedSecret = config.NewSecret(bootstrap.DevInternalRPCSharedSecret)
+			cfg.IAM.LocalPassword.Enabled = true
 			cfg.IAM.OTPPepper = config.NewSecret("dev-otp-pepper-16chars-minimum")
-			cfg.Notifications.Provider = notifications.ProviderSMTP
-			cfg.Notifications.FrontendBaseURL = "http://localhost:3000"
-			cfg.Notifications.SuppressionPepper = config.NewSecret("dev-suppression-pepper-32-chars!!")
-			cfg.Notifications.UnsubscribeSecret = config.NewSecret("dev-unsubscribe-secret-32-chars!!")
-			cfg.Notifications.JobPayloadEncryptionKey = config.NewSecret("dev-job-payload-encryption-key-32!!")
-			cfg.Notifications.SMTP.TLSPolicy = notifications.SMTPTLSNone
 			if err := cfg.Validate(); err != nil {
 				t.Fatalf("cfg.Validate failed: %v", err)
 			}
 		}),
 	)
-	smtpMessages := app.Mail
+
 	pool := app.Deps.Pool
-	adminROPool := app.Deps.AdminROPool
-	adminRWPool := app.Deps.AdminRWPool
 	asm := app.Assembly
 	pubSrv := app.Public
-	adminSrv := app.Admin
 
-	// -------------------------------------------------------------------------
-	// EnqueueCritical (AuthOTPPayload) -> River -> Loopback SMTP
-	// -------------------------------------------------------------------------
-	const otpSecret = "048291"
-	err := asm.Notifications.CriticalDispatcher().EnqueueCritical(ctx, notifpub.CriticalMessage{
-		DedupKey:  "iam:otp:live_pg_1",
-		ToEmail:   "Alice@Example.com",
-		Locale:    notifpub.LocaleEnUS,
-		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
-		Payload: notifpub.AuthOTPPayload{
-			Code:         crypto.NewBearer(otpSecret),
-			ValidMinutes: 10,
-		},
-	})
-	if err != nil {
-		t.Fatalf("EnqueueCritical failed: %v", err)
-	}
-
-	waitForRiverQueueCompleted(t, adminROPool, notifpub.CriticalQueue, 1)
-
-	gotMails := smtpMessages()
-	if len(gotMails) != 1 {
-		t.Fatalf("expected 1 SMTP message after critical OTP, got %d", len(gotMails))
-	}
-	rawOTPMail := gotMails[0]
-	if !strings.Contains(strings.ToLower(rawOTPMail), "multipart/alternative") || !strings.Contains(rawOTPMail, otpSecret) {
-		t.Fatalf("expected multipart/alternative email containing OTP %q, got:\n%s", otpSecret, rawOTPMail)
-	}
-	if strings.Contains(strings.ToLower(rawOTPMail), "list-unsubscribe") {
-		t.Fatalf("critical_auth OTP email MUST NOT contain List-Unsubscribe header:\n%s", rawOTPMail)
-	}
-
-	// Verify notif_deliveries stores ONLY masked recipient and 0 occurrences of plaintext OTP or raw email!
-	var (
-		gotStream, gotMasked, gotTpl, gotStatus, gotMeta string
-		gotHMAC                                          []byte
-	)
-	err = adminROPool.RawPool().QueryRow(
-		ctx,
-		`SELECT stream, recipient_hmac, recipient_masked, template_id, template_meta::text, status
-		   FROM notif_deliveries
-		  LIMIT 1`,
-	).Scan(&gotStream, &gotHMAC, &gotMasked, &gotTpl, &gotMeta, &gotStatus)
-	if err != nil {
-		t.Fatalf("query notif_deliveries failed: %v", err)
-	}
-	if gotStream != string(notifpub.StreamCriticalAuth) ||
-		len(gotHMAC) != 32 ||
-		gotMasked != "a***@example.com" ||
-		gotTpl != notifpub.TemplateAuthOTPV1 ||
-		gotStatus != string(notifpub.DeliverySent) {
-		t.Fatalf("unexpected notif_deliveries row: stream=%q hmacLen=%d masked=%q tpl=%q status=%q",
-			gotStream, len(gotHMAC), gotMasked, gotTpl, gotStatus)
-	}
-
-	harness.AssertCount(t, adminROPool.RawPool().QueryRow(
-		ctx,
-		`SELECT count(*)
-		   FROM notif_deliveries
-		  WHERE recipient_masked ILIKE '%alice@example.com%'
-		     OR template_meta::text LIKE '%' || $1 || '%'
-		     OR provider_message_id LIKE '%' || $1 || '%'
-		     OR error_code LIKE '%' || $1 || '%'`,
-		otpSecret,
-	), 0)
-
-	// Verify river_job.args stores encrypted sealed payloads with 0 occurrences of plaintext email or OTP!
-	harness.AssertCount(t, adminROPool.RawPool().QueryRow(
-		ctx,
-		`SELECT count(*)
-		   FROM river_job
-		  WHERE queue = $1
-		    AND (args::text ILIKE '%alice@example.com%' OR args::text LIKE '%' || $2 || '%')`,
-		notifpub.CriticalQueue,
-		otpSecret,
-	), 0)
-
-	// -------------------------------------------------------------------------
-	// Expired CriticalMessage (ExpiresAt in the past) is dropped without SMTP I/O.
-	// -------------------------------------------------------------------------
-	const expiredOTP = "999888"
-	err = asm.Notifications.CriticalDispatcher().EnqueueCritical(ctx, notifpub.CriticalMessage{
-		DedupKey:  "iam:otp:expired_pg_2",
-		ToEmail:   "alice@example.com",
-		Locale:    notifpub.LocaleZhCN,
-		ExpiresAt: time.Now().UTC().Add(-2 * time.Minute),
-		Payload: notifpub.AuthOTPPayload{
-			Code:         crypto.NewBearer(expiredOTP),
-			ValidMinutes: 5,
-		},
-	})
-	if err != nil {
-		t.Fatalf("EnqueueCritical(expired) failed: %v", err)
-	}
-
-	waitForRiverQueueCompleted(t, adminROPool, notifpub.CriticalQueue, 2)
-	if len(smtpMessages()) != 1 {
-		t.Fatalf("expired CriticalMessage MUST NOT send SMTP email, got %d total SMTP messages", len(smtpMessages()))
-	}
-
-	// -------------------------------------------------------------------------
-	// Atomic notif_cooldowns deduplicates 20 concurrent triggers to 1 winner.
-	// -------------------------------------------------------------------------
-	var wg sync.WaitGroup
-	for i := range 20 {
-		wg.Go(func() {
-			if cdErr := asm.Notifications.DefaultDispatcher().EnqueueDefault(ctx, notifpub.DefaultEmailMessage{
-				DedupKey:    fmt.Sprintf("ops:cooldown:2026-12:%d", i),
-				ToEmail:     "cooldown-check@acme.example.com",
-				Locale:      notifpub.LocaleEnUS,
-				Category:    notifpub.CategoryOperational,
-				CooldownKey: "team:tm_demo:credit_80pct:2026-12",
-				CooldownTTL: 10 * time.Minute,
-				Payload: notifpub.OperationalNoticePayload{
-					Title:        "Quota Notice",
-					MarkdownBody: "Approaching threshold.",
-					ActionPath:   "/settings/billing",
-				},
-			}); cdErr != nil {
-				t.Errorf("EnqueueDefault cooldown error: %v", cdErr)
-			}
-		})
-	}
-	wg.Wait()
-	waitForRiverQueueCompleted(t, adminROPool, notifpub.DefaultQueue, 20)
-	if got := len(smtpMessages()); got != 2 {
-		t.Fatalf("expected 1 SMTP winner out of 20 cooldown triggers (total 2), got %d", got)
-	}
-
-	// -------------------------------------------------------------------------
-	// Operational email + RFC 8058 One-Click Unsubscribe + Inbox & Announcements RPCs
-	// -------------------------------------------------------------------------
 	pubIAM := harness.NewPublicClients(pubSrv.Client(), pubSrv.URL)
-	carolRes := provisionTeamViaConnectRPC(t, pool, pubSrv.URL, pubIAM, "carol@acme.example.com", "Carol Acme", "acme-notif", "Acme Notif")
-	carolUUID := carolRes.User.ID.UUID()
-	teamUUID := carolRes.Team.ID.UUID()
+	carol := provisionTeamViaConnectRPC(t, pool, pubSrv.URL, pubIAM, "carol@acme.example.com", "Carol Acme", "acme-carol", "Acme Carol")
+	dave := provisionTeamViaConnectRPC(t, pool, pubSrv.URL, pubIAM, "dave@bravo.example.com", "Dave Bravo", "bravo-dave", "Bravo Dave")
 
-	err = asm.Notifications.DefaultDispatcher().EnqueueDefault(ctx, notifpub.DefaultEmailMessage{
-		DedupKey:        "ops:notice:carol:1",
-		RecipientUserID: &carolUUID,
-		ToEmail:         "carol@acme.example.com",
-		Locale:          notifpub.LocaleEnUS,
-		Category:        notifpub.CategoryOperational,
-		Payload: notifpub.OperationalNoticePayload{
-			Title:        "API Deprecation Window",
-			MarkdownBody: "Please migrate to **new API endpoints** before `2027-01-15`.\n\n<script>evil()</script>",
-			ActionPath:   "/settings/api-keys",
-		},
-	})
-	if err != nil {
-		t.Fatalf("EnqueueDefault failed: %v", err)
-	}
-
-	waitForRiverQueueCompleted(t, adminROPool, notifpub.DefaultQueue, 21)
-
-	allMails := smtpMessages()
-	if len(allMails) != 3 {
-		t.Fatalf("expected 3 SMTP messages after operational notice, got %d", len(allMails))
-	}
-	opsMail := allMails[2]
-	_, htmlSection, hasHTML := strings.Cut(opsMail, "Content-Type: text/html")
-	if !hasHTML || strings.Contains(htmlSection, "<script>") {
-		t.Fatalf("expected text/html part with raw <script> stripped:\n%s", opsMail)
-	}
-	if !strings.Contains(opsMail, "List-Unsubscribe-Post: List-Unsubscribe=One-Click") {
-		t.Fatalf("missing List-Unsubscribe-Post header on operational email:\n%s", opsMail)
-	}
-	match := reListUnsubURL.FindStringSubmatch(opsMail)
-	if len(match) < 2 {
-		t.Fatalf("failed to extract List-Unsubscribe URL from operational email:\n%s", opsMail)
-	}
-	unsubURL := strings.TrimSpace(match[1])
-
-	// Execute real RFC 8058 One-Click POST against PublicRouter EdgeMiddleware!
-	unsubReq, err := http.NewRequestWithContext(ctx, http.MethodPost, unsubURL, strings.NewReader("List-Unsubscribe=One-Click"))
-	if err != nil {
-		t.Fatalf("build unsubscribe HTTP request: %v", err)
-	}
-	unsubReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	unsubResp, err := pubSrv.Client().Do(unsubReq)
-	if err != nil {
-		t.Fatalf("POST unsubscribe failed: %v", err)
-	}
-	defer func() { _ = unsubResp.Body.Close() }()
-	if unsubResp.StatusCode != http.StatusOK {
-		t.Fatalf("POST unsubscribe status = %d, want 200", unsubResp.StatusCode)
-	}
-	var reply struct {
-		Status string `json:"status"`
-	}
-	if decErr := json.UnmarshalRead(unsubResp.Body, &reply); decErr != nil || reply.Status != "accepted" {
-		t.Fatalf("invalid unsubscribe reply: %+v (err=%v)", reply, decErr)
-	}
-
-	// Verify authenticated user unsubscribe updated ONLY notif_preferences (NEVER notif_suppressions)!
-	harness.AssertCount(t, adminROPool.RawPool().QueryRow(ctx, `SELECT count(*) FROM notif_suppressions`), 0)
+	carolUUID := carol.User.ID.UUID()
+	carolTeamUUID := carol.Team.ID.UUID()
+	carolTeamStr := carol.Team.ID.String()
+	daveUUID := dave.User.ID.UUID()
+	daveTeamStr := dave.Team.ID.String()
 
 	notifClient := notificationsv1connect.NewNotificationServiceClient(pubSrv.Client(), pubSrv.URL)
-	prefsResp, err := notifClient.GetPreferences(ctx, customerRequest(carolRes.SessionCookie, pubSrv.URL, "", &notificationsv1.GetPreferencesRequest{}))
-	if err != nil {
-		t.Fatalf("NotificationService.GetPreferences failed: %v", err)
-	}
-	foundOpsDisabled := false
-	for _, p := range prefsResp.Msg.GetItems() {
-		if p.GetCategory() == string(notifpub.CategoryOperational) && !p.GetChannels()[string(notifpub.ChannelEmail)] {
-			foundOpsDisabled = true
-		}
-	}
-	if !foundOpsDisabled {
-		t.Fatalf("expected OPERATIONAL email channel=false after RFC 8058 unsubscribe, got %+v", prefsResp.Msg.GetItems())
-	}
 
-	// Verify FORCE RLS blocks un-scoped role_app_tenant reads on notif_inbox_items and notif_preferences.
-	harness.AssertCount(t, pool.RawPool().QueryRow(ctx, `SELECT count(*) FROM notif_preferences`), 0)
-
-	// Attempting to disable SECURITY via UpdatePreferences must return CodeInvalidArgument + CodeMandatoryCategory!
-	badPrefReq := customerRequest(carolRes.SessionCookie, pubSrv.URL, "", &notificationsv1.UpdatePreferencesRequest{
-		Patches: []*notificationsv1.PreferencePatch{
-			{
-				Category: string(notifpub.CategorySecurity),
-				Channels: map[string]bool{
-					string(notifpub.ChannelEmail): false,
-					string(notifpub.ChannelInApp): false,
-				},
-			},
-		},
-	})
-	_, badPrefErr := notifClient.UpdatePreferences(ctx, badPrefReq)
-	harness.AssertCode(t, badPrefErr, connect.CodeInvalidArgument, notifpub.CodeMandatoryCategory)
-
-	// Personal Inbox end-to-end check: CreateInboxItem -> GetUnreadCount -> MarkInboxItemRead.
-	createdInbox, err := asm.Notifications.InAppWriter().CreateInboxItem(ctx, notifpub.CreateInboxItemInput{
+	// -------------------------------------------------------------------------
+	// 1. Personal Inbox Create, Dedup, UnreadCount, Filter, MarkRead, Delete & FORCE RLS
+	// -------------------------------------------------------------------------
+	res1, err := asm.Notifications.InAppWriter().CreateInboxItem(ctx, notifpub.CreateInboxItemInput{
 		RecipientUserID: carolUUID,
-		ScopeTeamID:     &teamUUID,
+		ScopeTeamID:     &carolTeamUUID,
 		Category:        notifpub.CategoryOperational,
+		DedupKey:        "ops:monthly-summary:2026-12",
 		Severity:        notifpub.SeverityInfo,
-		Title:           "Quota report ready",
-		Body:            "Your monthly operational summary is ready.",
+		Locale:          notifpub.LocaleEnUS,
+		Title:           "Monthly summary ready",
+		Body:            "Your December operational report is ready.",
 		ActionPath:      "/settings/usage",
 	})
-	if err != nil {
-		t.Fatalf("CreateInboxItem failed: %v", err)
+	if err != nil || res1.Outcome != notifpub.InboxOutcomeCreated || res1.Item == nil {
+		t.Fatalf("CreateInboxItem(1): res=%+v err=%v", res1, err)
+	}
+	resDup, err := asm.Notifications.InAppWriter().CreateInboxItem(ctx, notifpub.CreateInboxItemInput{
+		RecipientUserID: carolUUID,
+		ScopeTeamID:     &carolTeamUUID,
+		Category:        notifpub.CategoryOperational,
+		DedupKey:        "ops:monthly-summary:2026-12",
+		Severity:        notifpub.SeverityInfo,
+		Locale:          notifpub.LocaleEnUS,
+		Title:           "Duplicate summary",
+		Body:            "Should deduplicate",
+	})
+	if err != nil || resDup.Outcome != notifpub.InboxOutcomeDeduplicated || resDup.Item == nil || resDup.Item.ID != res1.Item.ID {
+		t.Fatalf("CreateInboxItem(dedup): res=%+v err=%v", resDup, err)
 	}
 
-	unreadResp, err := notifClient.GetUnreadCount(ctx, customerRequest(carolRes.SessionCookie, pubSrv.URL, "", &notificationsv1.GetUnreadCountRequest{}))
+	// Bare role_app_tenant reads must see 0 rows under FORCE RLS.
+	harness.AssertCount(t, pool.RawPool().QueryRow(ctx, `SELECT count(*) FROM public.notif_inbox_items`), 0)
+
+	unreadResp, err := notifClient.GetUnreadCount(ctx, customerRequest(carol.SessionCookie, pubSrv.URL, "", &notificationsv1.GetUnreadCountRequest{}))
 	if err != nil || unreadResp.Msg.GetUnreadCount() != 1 {
-		t.Fatalf("GetUnreadCount = (%+v, %v), want 1", unreadResp, err)
+		t.Fatalf("GetUnreadCount(carol) = (%+v, %v), want 1", unreadResp, err)
 	}
 
-	markReq := customerRequest(carolRes.SessionCookie, pubSrv.URL, "", &notificationsv1.MarkInboxItemReadRequest{ItemId: createdInbox.ID.String()})
-	if _, markErr := notifClient.MarkInboxItemRead(ctx, markReq); markErr != nil {
-		t.Fatalf("MarkInboxItemRead failed: %v", markErr)
+	// Cross-user isolation: Dave cannot mark read or delete Carol's item.
+	_, crossMarkErr := notifClient.MarkInboxItemRead(ctx, customerRequest(dave.SessionCookie, pubSrv.URL, "", &notificationsv1.MarkInboxItemReadRequest{
+		ItemId: res1.Item.ID.String(),
+	}))
+	harness.AssertCode(t, crossMarkErr, connect.CodeNotFound, notifpub.CodeInboxItemNotFound)
+
+	markResp, err := notifClient.MarkInboxItemRead(ctx, customerRequest(carol.SessionCookie, pubSrv.URL, "", &notificationsv1.MarkInboxItemReadRequest{
+		ItemId: res1.Item.ID.String(),
+	}))
+	if err != nil || markResp.Msg.GetItem().GetReadAt() == nil {
+		t.Fatalf("MarkInboxItemRead(carol) failed: resp=%+v err=%v", markResp, err)
 	}
 
-	unreadAfter, err := notifClient.GetUnreadCount(ctx, customerRequest(carolRes.SessionCookie, pubSrv.URL, "", &notificationsv1.GetUnreadCountRequest{}))
+	unreadAfter, err := notifClient.GetUnreadCount(ctx, customerRequest(carol.SessionCookie, pubSrv.URL, "", &notificationsv1.GetUnreadCountRequest{}))
 	if err != nil || unreadAfter.Msg.GetUnreadCount() != 0 {
 		t.Fatalf("GetUnreadCount after mark-read = (%+v, %v), want 0", unreadAfter, err)
 	}
 
-	// Staff Announcements end-to-end check: READONLY denied, OPS succeeds, Public ListActiveAnnouncements sees banner!
-	adminNotifClient := notificationsadminv1connect.NewNotificationServiceClient(adminSrv.Client(), adminSrv.URL)
-	annMsg := &notificationsadminv1.CreateAnnouncementRequest{
-		Severity: string(notifpub.SeverityWarning),
-		Locales: map[string]*notificationsv1.LocalizedAnnouncementText{
-			"zh-CN": {Title: "数据库维护通知", Body: "今晚 02:00 UTC 进行例行升级"},
-			"en-US": {Title: "Scheduled Maintenance", Body: "Routine upgrade at 02:00 UTC tonight"},
-		},
-		ActionPath: "/status",
-		StartsAt:   timestamppb.New(time.Now().UTC().Add(-5 * time.Minute)),
-		EndsAt:     timestamppb.New(time.Now().UTC().Add(2 * time.Hour)),
-		Reason:     "CHG-2026-1201 planned maintenance window",
+	// -------------------------------------------------------------------------
+	// 2. 4NF Preferences: Global vs Team Inheritance, OptOutRequired, Fail-Closed Membership, Reset
+	// -------------------------------------------------------------------------
+	// Required SECURITY category cannot be disabled.
+	_, mandErr := notifClient.UpdatePreferences(ctx, customerRequest(carol.SessionCookie, pubSrv.URL, "", &notificationsv1.UpdatePreferencesRequest{
+		Patches: []*notificationsv1.ChannelPreferencePatch{{
+			Category: string(notifpub.CategorySecurity),
+			Channel:  string(notifpub.ChannelInApp),
+			Action:   &notificationsv1.ChannelPreferencePatch_Enabled{Enabled: false},
+		}},
+	}))
+	harness.AssertCode(t, mandErr, connect.CodeInvalidArgument, notifpub.CodeMandatoryCategory)
+
+	// Fail-closed team membership check: Carol cannot access Dave's team preferences.
+	_, crossTeamPrefErr := notifClient.GetPreferences(ctx, customerRequest(carol.SessionCookie, pubSrv.URL, "", &notificationsv1.GetPreferencesRequest{
+		ScopeTeamId: &daveTeamStr,
+	}))
+	harness.AssertCode(t, crossTeamPrefErr, connect.CodePermissionDenied, "")
+
+	// Disable ACCOUNT/in_app globally -> global ACCOUNT inbox item skipped by preference.
+	updGlobal, err := notifClient.UpdatePreferences(ctx, customerRequest(carol.SessionCookie, pubSrv.URL, "", &notificationsv1.UpdatePreferencesRequest{
+		Patches: []*notificationsv1.ChannelPreferencePatch{{
+			Category: string(notifpub.CategoryAccount),
+			Channel:  string(notifpub.ChannelInApp),
+			Action:   &notificationsv1.ChannelPreferencePatch_Enabled{Enabled: false},
+		}},
+	}))
+	if err != nil {
+		t.Fatalf("UpdatePreferences(global ACCOUNT in_app=false): %v", err)
+	}
+	assertE2EInAppPref(t, updGlobal.Msg.GetPreferences(), string(notifpub.CategoryAccount), false, false)
+	harness.AssertCount(t, pool.RawPool().QueryRow(ctx, `SELECT count(*) FROM public.notif_preferences`), 0)
+
+	skippedRes, err := asm.Notifications.InAppWriter().CreateInboxItem(ctx, notifpub.CreateInboxItemInput{
+		RecipientUserID: carolUUID,
+		Category:        notifpub.CategoryAccount,
+		Severity:        notifpub.SeverityInfo,
+		Locale:          notifpub.LocaleEnUS,
+		Title:           "Account update",
+		Body:            "Should be skipped by global opt-out",
+	})
+	if err != nil || skippedRes.Outcome != notifpub.InboxOutcomeSkippedByPreference || skippedRes.Item != nil {
+		t.Fatalf("expected SKIPPED_BY_PREFERENCE, got res=%+v err=%v", skippedRes, err)
 	}
 
-	readOnlyAuth := harness.IssueStaffSession(t, adminRWPool, "readonly-notif@memoh.test", "READONLY")
-	if _, roErr := adminNotifClient.CreateAnnouncement(ctx, harness.StaffRequest(readOnlyAuth, annMsg)); connect.CodeOf(roErr) != connect.CodePermissionDenied {
-		t.Fatalf("expected READONLY staff role to be denied CreateAnnouncement, got %v", roErr)
+	// Re-enable ACCOUNT/in_app at Carol's team scope -> team-scoped ACCOUNT item persists.
+	updTeam, err := notifClient.UpdatePreferences(ctx, customerRequest(carol.SessionCookie, pubSrv.URL, "", &notificationsv1.UpdatePreferencesRequest{
+		ScopeTeamId: &carolTeamStr,
+		Patches: []*notificationsv1.ChannelPreferencePatch{{
+			Category: string(notifpub.CategoryAccount),
+			Channel:  string(notifpub.ChannelInApp),
+			Action:   &notificationsv1.ChannelPreferencePatch_Enabled{Enabled: true},
+		}},
+	}))
+	if err != nil {
+		t.Fatalf("UpdatePreferences(team ACCOUNT in_app=true): %v", err)
+	}
+	assertE2EInAppPref(t, updTeam.Msg.GetPreferences(), string(notifpub.CategoryAccount), true, false)
+
+	teamAllowedRes, err := asm.Notifications.InAppWriter().CreateInboxItem(ctx, notifpub.CreateInboxItemInput{
+		RecipientUserID: carolUUID,
+		ScopeTeamID:     &carolTeamUUID,
+		Category:        notifpub.CategoryAccount,
+		Severity:        notifpub.SeverityInfo,
+		Locale:          notifpub.LocaleEnUS,
+		Title:           "Team account update",
+		Body:            "Allowed by team override",
+	})
+	if err != nil || teamAllowedRes.Outcome != notifpub.InboxOutcomeCreated || teamAllowedRes.Item == nil {
+		t.Fatalf("expected team override item CREATED, got res=%+v err=%v", teamAllowedRes, err)
 	}
 
-	opsAuth := harness.IssueStaffSession(t, adminRWPool, "ops-notif@memoh.test", "OPS")
-	if _, opsErr := adminNotifClient.CreateAnnouncement(ctx, harness.StaffRequest(opsAuth, annMsg)); opsErr != nil {
-		t.Fatalf("OPS CreateAnnouncement failed: %v", opsErr)
+	// ResetPreferences at Carol's team scope falls back to global false (Inherited=true).
+	resetTeam, err := notifClient.ResetPreferences(ctx, customerRequest(carol.SessionCookie, pubSrv.URL, "", &notificationsv1.ResetPreferencesRequest{
+		ScopeTeamId: &carolTeamStr,
+		Category:    new(string(notifpub.CategoryAccount)),
+	}))
+	if err != nil {
+		t.Fatalf("ResetPreferences(team ACCOUNT): %v", err)
+	}
+	assertE2EInAppPref(t, resetTeam.Msg.GetPreferences(), string(notifpub.CategoryAccount), false, true)
+
+	// Verify real IAM IsTeamMember authorization across non-owner MEMBER, removed member, and deleted team.
+	assertTeamScopedPreferenceMembershipEnforcement(t, pool, pubSrv.URL, pubIAM, notifClient, carol, dave)
+
+	// -------------------------------------------------------------------------
+	// 3. Domain Events over River: iam.security.alert.v1 -> inbox & iam.user.deleted.v1 -> erasure
+	// -------------------------------------------------------------------------
+	globalPub, ok := asm.Publisher.(events.GlobalPublisher)
+	if !ok {
+		t.Fatalf("expected GlobalPublisher, got %T", asm.Publisher)
 	}
 
-	activeResp, err := notifClient.ListActiveAnnouncements(ctx, connect.NewRequest(&notificationsv1.ListActiveAnnouncementsRequest{}))
-	if err != nil || len(activeResp.Msg.GetItems()) != 1 ||
-		activeResp.Msg.GetItems()[0].GetTitle() != "Scheduled Maintenance" ||
-		activeResp.Msg.GetItems()[0].GetResolvedLocale() != "en-US" {
-		t.Fatalf("ListActiveAnnouncements = (%+v, %v), want 1 active banner in en-US", activeResp, err)
+	alertID := uuid.NewV7()
+	if pubErr := pool.WithinGlobalTx(ctx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
+		return globalPub.PublishGlobalTx(txCtx, tx, events.Envelope{
+			ID:      uuid.NewV7(),
+			Source:  "domains/iam",
+			Type:    iampub.EventSecurityAlertV1,
+			Subject: carol.User.ID.String(),
+			Data: iampub.SecurityAlertV1{
+				AlertID:    alertID,
+				UserID:     carolUUID,
+				AlertKind:  iampub.SecurityAlertPasskeyAdded,
+				OccurredAt: time.Now().UTC(),
+			},
+		})
+	}); pubErr != nil {
+		t.Fatalf("publish iam.security.alert.v1: %v", pubErr)
 	}
-	zhReq := connect.NewRequest(&notificationsv1.ListActiveAnnouncementsRequest{})
-	zhReq.Header().Set("Accept-Language", "zh-CN")
-	zhActiveResp, err := notifClient.ListActiveAnnouncements(ctx, zhReq)
-	if err != nil || len(zhActiveResp.Msg.GetItems()) != 1 ||
-		zhActiveResp.Msg.GetItems()[0].GetTitle() != "数据库维护通知" ||
-		zhActiveResp.Msg.GetItems()[0].GetResolvedLocale() != "zh-CN" {
-		t.Fatalf("ListActiveAnnouncements(zh-CN) = (%+v, %v), want 1 active banner in zh-CN", zhActiveResp, err)
+
+	harness.Eventually(t, "security alert inbox item created via River", func() bool {
+		resp, listErr := notifClient.ListInboxItems(ctx, customerRequest(carol.SessionCookie, pubSrv.URL, "", &notificationsv1.ListInboxItemsRequest{
+			Categories: []string{string(notifpub.CategorySecurity)},
+			Limit:      10,
+		}))
+		return listErr == nil && len(resp.Msg.GetItems()) == 1
+	})
+
+	// -------------------------------------------------------------------------
+	// 4. Hybrid Render-at-Read: Retired template gracefully falls back to PG snapshot
+	// -------------------------------------------------------------------------
+	retiredID := uuid.NewV7()
+	retiredTx, txErr := pool.RawPool().Begin(ctx)
+	if txErr != nil {
+		t.Fatalf("begin retired template tx: %v", txErr)
 	}
+	if _, setErr := retiredTx.Exec(ctx, `SELECT set_config('app.actor_id', $1, true)`, carolUUID.String()); setErr != nil {
+		_ = retiredTx.Rollback(ctx)
+		t.Fatalf("set_config app.actor_id: %v", setErr)
+	}
+	if _, insErr := retiredTx.Exec(ctx, `
+INSERT INTO public.notif_inbox_items
+  (created_at, id, recipient_user_id, category, severity, locale, title, body, template_id, template_params, action_path)
+VALUES ($1, $2, $3, 'SYSTEM', 'INFO', 'en-US', 'Retired Snapshot Title', 'Retired Snapshot Body', 'inbox.retired_legacy.v1', '{"v":1}'::jsonb, NULL)`,
+		time.Now().UTC(), retiredID, carolUUID,
+	); insErr != nil {
+		_ = retiredTx.Rollback(ctx)
+		t.Fatalf("insert retired template inbox item: %v", insErr)
+	}
+	if commitErr := retiredTx.Commit(ctx); commitErr != nil {
+		t.Fatalf("commit retired template tx: %v", commitErr)
+	}
+	fallbackReq := customerRequest(carol.SessionCookie, pubSrv.URL, "", &notificationsv1.ListInboxItemsRequest{
+		Categories: []string{string(notifpub.CategorySystem)},
+		Limit:      10,
+	})
+	fallbackReq.Header().Set("Accept-Language", "ja-JP,ja;q=0.9")
+	fallbackResp, err := notifClient.ListInboxItems(ctx, fallbackReq)
+	if err != nil || len(fallbackResp.Msg.GetItems()) != 1 {
+		t.Fatalf("ListInboxItems(retired fallback): resp=%+v err=%v", fallbackResp, err)
+	}
+	gotRetired := fallbackResp.Msg.GetItems()[0]
+	if gotRetired.GetLocale() != notifpub.LocaleEnUS || gotRetired.GetTitle() != "Retired Snapshot Title" || gotRetired.GetBody() != "Retired Snapshot Body" {
+		t.Fatalf("retired template did not fall back to PG snapshot: %+v", gotRetired)
+	}
+
+	// Seed an inbox item and preference for Dave, then publish iam.user.deleted.v1 and confirm complete erasure.
+	if _, err := asm.Notifications.InAppWriter().CreateInboxItem(ctx, notifpub.CreateInboxItemInput{
+		RecipientUserID: daveUUID,
+		Category:        notifpub.CategorySystem,
+		Severity:        notifpub.SeverityInfo,
+		Locale:          notifpub.LocaleEnUS,
+		Title:           "Dave notice",
+		Body:            "To be erased",
+	}); err != nil {
+		t.Fatalf("seed dave inbox item: %v", err)
+	}
+	if err := asm.Notifications.ChannelPreferenceWriter().SetChannelEnabled(ctx, daveUUID, nil, notifpub.CategorySystem, notifpub.ChannelInApp, false); err != nil {
+		t.Fatalf("seed dave preference: %v", err)
+	}
+
+	if pubErr := pool.WithinGlobalTx(ctx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
+		return globalPub.PublishGlobalTx(txCtx, tx, events.Envelope{
+			ID:      uuid.NewV7(),
+			Source:  "domains/iam",
+			Type:    iampub.EventUserDeletedV1,
+			Subject: dave.User.ID.String(),
+			Data:    iampub.UserDeletedV1{UserID: daveUUID},
+		})
+	}); pubErr != nil {
+		t.Fatalf("publish iam.user.deleted.v1: %v", pubErr)
+	}
+
+	harness.Eventually(t, "dave notifications erased via River", func() bool {
+		var inboxCnt, prefCnt int
+		_ = app.Deps.AdminROPool.RawPool().QueryRow(ctx, `SELECT count(*) FROM public.notif_inbox_items WHERE recipient_user_id = $1`, daveUUID).Scan(&inboxCnt)
+		_ = app.Deps.AdminROPool.RawPool().QueryRow(ctx, `SELECT count(*) FROM public.notif_preferences WHERE user_id = $1`, daveUUID).Scan(&prefCnt)
+		return inboxCnt == 0 && prefCnt == 0
+	})
 }
 
-func waitForRiverQueueCompleted(t *testing.T, pool *db.Pool, queue string, wantAtLeast int) {
+func assertE2EInAppPref(
+	t *testing.T,
+	prefs []*notificationsv1.CategoryPreference,
+	category string,
+	wantEnabled, wantInherited bool,
+) {
+	t.Helper()
+	const channel = string(notifpub.ChannelInApp)
+	for _, cat := range prefs {
+		if cat.GetCategory() != category {
+			continue
+		}
+		for _, ch := range cat.GetChannels() {
+			if ch.GetChannel() == channel {
+				if ch.GetEnabled() != wantEnabled || ch.GetInherited() != wantInherited {
+					t.Fatalf("(%s, %s) = (enabled=%v, inherited=%v), want (%v, %v)",
+						category, channel, ch.GetEnabled(), ch.GetInherited(), wantEnabled, wantInherited)
+				}
+				return
+			}
+		}
+	}
+	t.Fatalf("preference (%s, %s) not found", category, channel)
+}
+
+func assertTeamScopedPreferenceMembershipEnforcement(
+	t *testing.T,
+	pool *db.Pool,
+	pubURL string,
+	pubIAM harness.PublicClients,
+	notifClient notificationsv1connect.NotificationServiceClient,
+	ownerTeam, otherTeam bootstrappedTeam,
+) {
 	t.Helper()
 	ctx := t.Context()
-	harness.Eventually(t, fmt.Sprintf(">=%d completed River jobs on %s", wantAtLeast, queue), func() bool {
-		var completed int
-		if err := pool.RawPool().QueryRow(
-			ctx,
-			`SELECT count(*) FROM river_job WHERE queue = $1 AND state = 'completed'`,
-			queue,
-		).Scan(&completed); err != nil {
-			t.Fatalf("query river_job (%s): %v", queue, err)
-		}
-		return completed >= wantAtLeast
-	})
+	teamUUID := ownerTeam.Team.ID.UUID()
+	teamStr := ownerTeam.Team.ID.String()
+
+	// 1. Add non-owner MEMBER (Eve) to ownerTeam.
+	eve := insertTestUser(t, pool, "eve-member@acme.example.com", "Eve Member")
+	eveCookie := harness.IssueCustomerSessionCookie(t, pool, eve.ID, iampub.LocalSessionCookieName)
+	addTx, err := pool.RawPool().Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin add member tx: %v", err)
+	}
+	if _, setErr := addTx.Exec(ctx, `SELECT set_config('app.team_id', $1, true)`, teamUUID.String()); setErr != nil {
+		_ = addTx.Rollback(ctx)
+		t.Fatalf("set_config app.team_id: %v", setErr)
+	}
+	if _, insErr := addTx.Exec(ctx, `
+INSERT INTO public.iam_team_members (team_id, user_id, role, joined_at)
+VALUES ($1, $2, 'MEMBER', $3)`, teamUUID, eve.ID.UUID(), time.Now().UTC()); insErr != nil {
+		_ = addTx.Rollback(ctx)
+		t.Fatalf("insert non-owner member: %v", insErr)
+	}
+	if commitErr := addTx.Commit(ctx); commitErr != nil {
+		t.Fatalf("commit add member tx: %v", commitErr)
+	}
+
+	// 2. Non-owner MEMBER succeeds on Get/Update/ResetPreferences WITHOUT X-Team-Id header (AUTH_SCOPE_ACCOUNT).
+	getMemberResp, err := notifClient.GetPreferences(ctx, customerRequest(eveCookie, pubURL, "", &notificationsv1.GetPreferencesRequest{
+		ScopeTeamId: &teamStr,
+	}))
+	if err != nil {
+		t.Fatalf("GetPreferences(non-owner MEMBER) failed: %v", err)
+	}
+	assertE2EInAppPref(t, getMemberResp.Msg.GetPreferences(), string(notifpub.CategoryAccount), true, true)
+	assertE2EInAppPref(t, getMemberResp.Msg.GetPreferences(), string(notifpub.CategorySecurity), true, true)
+
+	updMemberResp, err := notifClient.UpdatePreferences(ctx, customerRequest(eveCookie, pubURL, "", &notificationsv1.UpdatePreferencesRequest{
+		ScopeTeamId: &teamStr,
+		Patches: []*notificationsv1.ChannelPreferencePatch{{
+			Category: string(notifpub.CategoryAccount),
+			Channel:  string(notifpub.ChannelInApp),
+			Action:   &notificationsv1.ChannelPreferencePatch_Enabled{Enabled: false},
+		}},
+	}))
+	if err != nil {
+		t.Fatalf("UpdatePreferences(non-owner MEMBER) failed: %v", err)
+	}
+	assertE2EInAppPref(t, updMemberResp.Msg.GetPreferences(), string(notifpub.CategoryAccount), false, false)
+
+	resetMemberResp, err := notifClient.ResetPreferences(ctx, customerRequest(eveCookie, pubURL, "", &notificationsv1.ResetPreferencesRequest{
+		ScopeTeamId: &teamStr,
+		Category:    new(string(notifpub.CategoryAccount)),
+	}))
+	if err != nil {
+		t.Fatalf("ResetPreferences(non-owner MEMBER) failed: %v", err)
+	}
+	assertE2EInAppPref(t, resetMemberResp.Msg.GetPreferences(), string(notifpub.CategoryAccount), true, true)
+
+	// 3. Non-member (otherTeam's owner) gets PERMISSION_DENIED on team-scoped preferences.
+	_, nonMemberErr := notifClient.UpdatePreferences(ctx, customerRequest(otherTeam.SessionCookie, pubURL, "", &notificationsv1.UpdatePreferencesRequest{
+		ScopeTeamId: &teamStr,
+		Patches: []*notificationsv1.ChannelPreferencePatch{{
+			Category: string(notifpub.CategoryAccount),
+			Channel:  string(notifpub.ChannelInApp),
+			Action:   &notificationsv1.ChannelPreferencePatch_Enabled{Enabled: false},
+		}},
+	}))
+	harness.AssertCode(t, nonMemberErr, connect.CodePermissionDenied, "")
+
+	// 4. Remove Eve from ownerTeam -> immediate PERMISSION_DENIED on Get/UpdatePreferences.
+	if _, remErr := pubIAM.RemoveTeamMember(ctx, customerRequest(ownerTeam.SessionCookie, pubURL, teamStr, &iamv1.RemoveTeamMemberRequest{
+		UserId: eve.ID.String(),
+	})); remErr != nil {
+		t.Fatalf("RemoveTeamMember(eve): %v", remErr)
+	}
+	_, removedGetErr := notifClient.GetPreferences(ctx, customerRequest(eveCookie, pubURL, "", &notificationsv1.GetPreferencesRequest{
+		ScopeTeamId: &teamStr,
+	}))
+	harness.AssertCode(t, removedGetErr, connect.CodePermissionDenied, "")
+	_, removedUpdErr := notifClient.UpdatePreferences(ctx, customerRequest(eveCookie, pubURL, "", &notificationsv1.UpdatePreferencesRequest{
+		ScopeTeamId: &teamStr,
+		Patches: []*notificationsv1.ChannelPreferencePatch{{
+			Category: string(notifpub.CategoryAccount),
+			Channel:  string(notifpub.ChannelInApp),
+			Action:   &notificationsv1.ChannelPreferencePatch_Enabled{Enabled: false},
+		}},
+	}))
+	harness.AssertCode(t, removedUpdErr, connect.CodePermissionDenied, "")
+
+	// 5. Deleted/inactive team denies even its primary owner on team-scoped preferences.
+	ephemeral := provisionTeamViaConnectRPC(t, pool, pubURL, pubIAM, "frank-deleted@acme.example.com", "Frank Ephemeral", "acme-ephemeral", "Acme Ephemeral")
+	ephemeralTeamStr := ephemeral.Team.ID.String()
+	delTx, delTxErr := pool.RawPool().Begin(ctx)
+	if delTxErr != nil {
+		t.Fatalf("begin mark ephemeral team DELETED tx: %v", delTxErr)
+	}
+	if _, setErr := delTx.Exec(ctx, `SELECT set_config('app.team_id', $1, true)`, ephemeral.Team.ID.UUID().String()); setErr != nil {
+		_ = delTx.Rollback(ctx)
+		t.Fatalf("set_config app.team_id: %v", setErr)
+	}
+	tag, delErr := delTx.Exec(ctx, `UPDATE public.iam_teams SET status = 'DELETED' WHERE id = $1`, ephemeral.Team.ID.UUID())
+	if delErr != nil || tag.RowsAffected() != 1 {
+		_ = delTx.Rollback(ctx)
+		t.Fatalf("mark ephemeral team DELETED: rows=%d err=%v", tag.RowsAffected(), delErr)
+	}
+	if commitErr := delTx.Commit(ctx); commitErr != nil {
+		t.Fatalf("commit mark ephemeral team DELETED tx: %v", commitErr)
+	}
+	_, deletedTeamErr := notifClient.GetPreferences(ctx, customerRequest(ephemeral.SessionCookie, pubURL, "", &notificationsv1.GetPreferencesRequest{
+		ScopeTeamId: &ephemeralTeamStr,
+	}))
+	harness.AssertCode(t, deletedTeamErr, connect.CodePermissionDenied, "")
 }

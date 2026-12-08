@@ -75,8 +75,8 @@ func TestOSSIdleTenantMaintenanceZeroWriteAmplification(t *testing.T) {
 	t.Cleanup(func() { _ = wa.Close() })
 
 	periodicIDs := wa.Registry.PeriodicIDs()
-	if len(periodicIDs) < 3 {
-		t.Fatalf("expected >= 3 OSS periodic maintenance jobs, got %v", periodicIDs)
+	if len(periodicIDs) < 2 {
+		t.Fatalf("expected >= 2 OSS periodic maintenance jobs, got %v", periodicIDs)
 	}
 	t.Logf("executing OSS periodic maintenance jobs: %v", periodicIDs)
 
@@ -88,16 +88,16 @@ func TestOSSIdleTenantMaintenanceZeroWriteAmplification(t *testing.T) {
 		}
 	}
 
-	// Pass 1: 500 idle tenants + 2 dirty tenants (2 expired OTPs, 2 expired sessions, 2 past-due invites, 2 expired cooldowns).
+	// Pass 1: 500 idle tenants + 2 dirty tenants (2 expired OTPs, 2 expired sessions, 2 past-due invites).
 	pass1 := harness.MeasureBudget(t, providers, migratorConn, []*db.Pool{workerPool}, runAllPeriodic)
 	t.Logf("idle-maintenance pass1 (500 idle + 2 dirty): %s", pass1.Summary())
 
 	pass1.AssertMaxTx(t, harness.SpanWithinTeamTx, 0)
 	pass1.AssertMaxTx(t, harness.SpanWithinTeamRead, 0)
 	pass1.AssertMaxWrites(t, 20)
-	pass1.AssertZeroIdleWrites(t, "iam_otp_challenges", "iam_sessions", "iam_team_invitations", "notif_cooldowns")
-	if pass1.TotalWrites() < int64(dirtyTenantCount*4) {
-		t.Fatalf("expected at least %d dirty tuple cleanups in pass1, got %d (%s)", dirtyTenantCount*4, pass1.TotalWrites(), pass1.Summary())
+	pass1.AssertZeroIdleWrites(t, "iam_otp_challenges", "iam_sessions", "iam_team_invitations")
+	if pass1.TotalWrites() < int64(dirtyTenantCount*3) {
+		t.Fatalf("expected at least %d dirty tuple cleanups in pass1, got %d (%s)", dirtyTenantCount*3, pass1.TotalWrites(), pass1.Summary())
 	}
 
 	// Verify all 500 idle tenants' active rows survived untouched (using role_admin_ro for FORCE RLS tables).
@@ -106,7 +106,6 @@ func TestOSSIdleTenantMaintenanceZeroWriteAmplification(t *testing.T) {
 	harness.AssertCount(t, migratorConn.QueryRow(ctx, `SELECT count(*) FROM iam_otp_challenges`), 0)
 	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_team_invitations WHERE status = 'PENDING'`), idleTenantCount)
 	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_team_invitations WHERE status = 'EXPIRED'`), dirtyTenantCount)
-	harness.AssertCount(t, migratorConn.QueryRow(ctx, `SELECT count(*) FROM notif_cooldowns`), idleTenantCount)
 
 	// Pass 2: all 502 tenants are now idle; periodic maintenance MUST write zero tuples and open zero tenant RLS transactions.
 	pass2 := harness.MeasureBudget(t, providers, migratorConn, []*db.Pool{workerPool}, runAllPeriodic)
@@ -140,6 +139,7 @@ func TestOSSHotPathQueryAndWriteBudgets(t *testing.T) {
 	cfg := stack.API
 	cfg.Env = "test"
 	cfg.Edge.AllowLocalPlainHTTP = true
+	cfg.IAM.LocalPassword.Enabled = true
 	cfg.IAM.CredentialEnvironment = "live"
 
 	asm, err := bootstrap.Assemble(cfg, bootstrap.InfraDeps{
@@ -372,7 +372,6 @@ func seedIdleAndDirtyTenants(t *testing.T, superDSN string, idleCount, dirtyCoun
 	sessionRows := make([][]any, 0, total)
 	inviteRows := make([][]any, 0, total)
 	otpRows := make([][]any, 0, dirtyCount)
-	cooldownRows := make([][]any, 0, total)
 
 	for i := range total {
 		uid := uuid.NewV7()
@@ -393,11 +392,10 @@ func seedIdleAndDirtyTenants(t *testing.T, superDSN string, idleCount, dirtyCoun
 				uuid.NewV7(), tid, fmt.Sprintf("idle-inv-%04d@example.test", i), "MEMBER",
 				deterministicDigest("idle-inv", i), uid, "PENDING", now.Add(48 * time.Hour), now,
 			})
-			cooldownRows = append(cooldownRows, []any{fmt.Sprintf("idle:cd:%04d", i), now.Add(24 * time.Hour)})
 			continue
 		}
 
-		// Dirty tenant: expired OTP, expired session, past-due invitation, and expired cooldown.
+		// Dirty tenant: expired OTP, expired session, and past-due invitation.
 		otpRows = append(otpRows, []any{
 			uuid.NewV7(), email, "LOGIN", deterministicDigest("dirty-otp", i), 0, 5,
 			now.Add(-2 * time.Hour), (*time.Time)(nil), "127.0.0.0", "en-US", now.Add(-3 * time.Hour),
@@ -410,7 +408,6 @@ func seedIdleAndDirtyTenants(t *testing.T, superDSN string, idleCount, dirtyCoun
 			uuid.NewV7(), tid, fmt.Sprintf("dirty-inv-%04d@example.test", i), "MEMBER",
 			deterministicDigest("dirty-inv", i), uid, "PENDING", now.Add(-2 * time.Hour), now.Add(-24 * time.Hour),
 		})
-		cooldownRows = append(cooldownRows, []any{fmt.Sprintf("dirty:cd:%04d", i), now.Add(-2 * time.Hour)})
 	}
 
 	copyTable(t, conn, "iam_users", []string{"id", "email", "email_normalized", "display_name", "status", "locale", "created_at", "updated_at"}, userRows)
@@ -419,7 +416,6 @@ func seedIdleAndDirtyTenants(t *testing.T, superDSN string, idleCount, dirtyCoun
 	copyTable(t, conn, "iam_sessions", []string{"id", "user_id", "token_sha256", "user_agent_summary", "ip_masked", "aal", "created_at", "last_seen_at", "expires_at", "revoked_at"}, sessionRows)
 	copyTable(t, conn, "iam_team_invitations", []string{"id", "team_id", "email_normalized", "role", "token_sha256", "invited_by_user_id", "status", "expires_at", "created_at"}, inviteRows)
 	copyTable(t, conn, "iam_otp_challenges", []string{"id", "email_normalized", "purpose", "code_hmac", "attempts", "max_attempts", "expires_at", "consumed_at", "requester_ip_masked", "locale", "created_at"}, otpRows)
-	copyTable(t, conn, "notif_cooldowns", []string{"cooldown_key", "expires_at"}, cooldownRows)
 
 	if _, err := conn.Exec(ctx, "ANALYZE"); err != nil {
 		t.Fatalf("ANALYZE idle-tenant seed: %v", err)

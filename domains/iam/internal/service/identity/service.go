@@ -4,7 +4,10 @@ package identity
 
 import (
 	"context"
+	"log/slog"
+	"sync/atomic"
 	"time"
+	"uuid"
 
 	"github.com/felinics/memoh/v2/domains/iam/internal/metrics"
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
@@ -20,65 +23,73 @@ import (
 
 // Deps bundles the narrow dependencies required by the identity service.
 type Deps struct {
-	Tx           db.TeamTransactor
-	GlobalRead   db.GlobalReader
-	GlobalExec   db.GlobalExec
-	SystemReader db.SystemReadRunner
-	AdminReader  db.GlobalReader
-	Users        ports.UserCoreRepository
-	Teams        ports.TeamCoreRepository
-	TeamMembers  ports.TeamMemberRepository
-	Waitlist     ports.WaitlistRepository
-	SessionRepo  ports.SessionRepository
-	OTP          ports.OTPRepository
-	EmailChanges ports.EmailChangeRepository
-	Maintenance  ports.MaintenanceRepository
-	Events       events.Publisher
-	GlobalEvents events.GlobalPublisher
-	Flags        flags.Evaluator
-	Middlewares  iamspi.TeamAdmissionMiddlewares
-	TeamSvc      *team.Service
-	FactorSvc    *factor.Service
-	Sessions     *shared.SessionHelper
-	Security     *shared.SecurityRecorder
-	Mailer       *shared.CriticalMailer
-	Rates        *shared.RateGuard
-	Policy       *shared.Policy
-	Metrics      *metrics.Recorder
-	Locale       *i18n.Matcher
-	Clock        shared.Clock
-	Settings     shared.CustomerSettings
+	Tx            db.TeamTransactor
+	GlobalRead    db.GlobalReader
+	GlobalExec    db.GlobalExec
+	SystemReader  db.SystemReadRunner
+	AdminReader   db.GlobalReader
+	Users         ports.UserCoreRepository
+	Passwords     ports.PasswordRepository
+	InstanceState ports.InstanceStateRepository
+	Teams         ports.TeamCoreRepository
+	TeamMembers   ports.TeamMemberRepository
+	Waitlist      ports.WaitlistRepository
+	SessionRepo   ports.SessionRepository
+	OTP           ports.OTPRepository
+	EmailChanges  ports.EmailChangeRepository
+	Maintenance   ports.MaintenanceRepository
+	Events        events.Publisher
+	GlobalEvents  events.GlobalPublisher
+	Flags         flags.Evaluator
+	Middlewares   iamspi.TeamAdmissionMiddlewares
+	TeamSvc       *team.Service
+	FactorSvc     *factor.Service
+	Sessions      *shared.SessionHelper
+	Security      *shared.SecurityRecorder
+	Mailer        *shared.OutboundMailer
+	Rates         *shared.RateGuard
+	Policy        *shared.Policy
+	Metrics       *metrics.Recorder
+	Locale        *i18n.Matcher
+	Logger        *slog.Logger
+	Clock         shared.Clock
+	Settings      shared.CustomerSettings
 }
 
-// Service orchestrates customer OTP, waitlist, profile, email change, sessions, erasure, and cleanup.
+// Service orchestrates customer OTP, local passwords, single-tenant bootstrap, waitlist, profile, email change, sessions, erasure, and cleanup.
 type Service struct {
-	tx           db.TeamTransactor
-	globalRead   db.GlobalReader
-	globalExec   db.GlobalExec
-	crossRead    db.CrossTenantReader
-	users        ports.UserCoreRepository
-	teams        ports.TeamCoreRepository
-	teamMembers  ports.TeamMemberRepository
-	waitlist     ports.WaitlistRepository
-	sessionRepo  ports.SessionRepository
-	otp          ports.OTPRepository
-	emailChanges ports.EmailChangeRepository
-	maintenance  ports.MaintenanceRepository
-	events       events.Publisher
-	globalEvents events.GlobalPublisher
-	flags        flags.Evaluator
-	middlewares  iamspi.TeamAdmissionMiddlewares
-	teamSvc      *team.Service
-	factorSvc    *factor.Service
-	sessions     *shared.SessionHelper
-	security     *shared.SecurityRecorder
-	mailer       *shared.CriticalMailer
-	rates        *shared.RateGuard
-	policy       *shared.Policy
-	metrics      *metrics.Recorder
-	locale       *i18n.Matcher
-	clock        shared.Clock
-	settings     shared.CustomerSettings
+	tx                  db.TeamTransactor
+	globalRead          db.GlobalReader
+	globalExec          db.GlobalExec
+	crossRead           db.CrossTenantReader
+	users               ports.UserCoreRepository
+	passwords           ports.PasswordRepository
+	instanceState       ports.InstanceStateRepository
+	teams               ports.TeamCoreRepository
+	teamMembers         ports.TeamMemberRepository
+	waitlist            ports.WaitlistRepository
+	sessionRepo         ports.SessionRepository
+	otp                 ports.OTPRepository
+	emailChanges        ports.EmailChangeRepository
+	maintenance         ports.MaintenanceRepository
+	events              events.Publisher
+	globalEvents        events.GlobalPublisher
+	flags               flags.Evaluator
+	middlewares         iamspi.TeamAdmissionMiddlewares
+	teamSvc             *team.Service
+	factorSvc           *factor.Service
+	sessions            *shared.SessionHelper
+	security            *shared.SecurityRecorder
+	mailer              *shared.OutboundMailer
+	rates               *shared.RateGuard
+	policy              *shared.Policy
+	metrics             *metrics.Recorder
+	locale              *i18n.Matcher
+	logger              *slog.Logger
+	clock               shared.Clock
+	settings            shared.CustomerSettings
+	instanceInitialized atomic.Bool
+	defaultTeamID       atomic.Pointer[uuid.UUID]
 }
 
 // New constructs an identity Service.
@@ -87,34 +98,41 @@ func New(d Deps) *Service {
 	if loc == nil {
 		loc = i18n.DefaultMatcher()
 	}
+	logger := d.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	return &Service{
-		tx:           d.Tx,
-		globalRead:   d.GlobalRead,
-		globalExec:   d.GlobalExec,
-		crossRead:    shared.NewCrossTenantReader(d.SystemReader, d.AdminReader),
-		users:        d.Users,
-		teams:        d.Teams,
-		teamMembers:  d.TeamMembers,
-		waitlist:     d.Waitlist,
-		sessionRepo:  d.SessionRepo,
-		otp:          d.OTP,
-		emailChanges: d.EmailChanges,
-		maintenance:  d.Maintenance,
-		events:       d.Events,
-		globalEvents: d.GlobalEvents,
-		flags:        d.Flags,
-		middlewares:  d.Middlewares,
-		teamSvc:      d.TeamSvc,
-		factorSvc:    d.FactorSvc,
-		sessions:     d.Sessions,
-		security:     d.Security,
-		mailer:       d.Mailer,
-		rates:        d.Rates,
-		policy:       d.Policy,
-		metrics:      d.Metrics,
-		locale:       loc,
-		clock:        d.Clock,
-		settings:     d.Settings,
+		tx:            d.Tx,
+		globalRead:    d.GlobalRead,
+		globalExec:    d.GlobalExec,
+		crossRead:     shared.NewCrossTenantReader(d.SystemReader, d.AdminReader),
+		users:         d.Users,
+		passwords:     d.Passwords,
+		instanceState: d.InstanceState,
+		teams:         d.Teams,
+		teamMembers:   d.TeamMembers,
+		waitlist:      d.Waitlist,
+		sessionRepo:   d.SessionRepo,
+		otp:           d.OTP,
+		emailChanges:  d.EmailChanges,
+		maintenance:   d.Maintenance,
+		events:        d.Events,
+		globalEvents:  d.GlobalEvents,
+		flags:         d.Flags,
+		middlewares:   d.Middlewares,
+		teamSvc:       d.TeamSvc,
+		factorSvc:     d.FactorSvc,
+		sessions:      d.Sessions,
+		security:      d.Security,
+		mailer:        d.Mailer,
+		rates:         d.Rates,
+		policy:        d.Policy,
+		metrics:       d.Metrics,
+		locale:        loc,
+		logger:        logger,
+		clock:         d.Clock,
+		settings:      d.Settings,
 	}
 }
 

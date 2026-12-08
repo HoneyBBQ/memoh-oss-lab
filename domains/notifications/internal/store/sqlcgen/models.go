@@ -10,44 +10,6 @@ import (
 	"uuid"
 )
 
-type NotifAnnouncement struct {
-	ID               uuid.UUID
-	Severity         string
-	Locales          []byte
-	ActionPath       string
-	StartsAt         time.Time
-	EndsAt           time.Time
-	Enabled          bool
-	CreatedByStaffID uuid.UUID
-	CreatedAt        time.Time
-}
-
-type NotifCooldown struct {
-	CooldownKey string
-	ExpiresAt   time.Time
-}
-
-type NotifDelivery struct {
-	CreatedAt         time.Time
-	ID                uuid.UUID
-	Stream            string
-	RecipientHmac     []byte
-	RecipientMasked   string
-	TemplateID        string
-	TemplateMeta      []byte
-	ProviderMessageID string
-	Status            string
-	ErrorCode         string
-}
-
-type NotifDeliveryDedup struct {
-	DedupKey   string
-	DeliveryID uuid.UUID
-	Status     string
-	CreatedAt  time.Time
-	UpdatedAt  time.Time
-}
-
 type NotifInboxItem struct {
 	CreatedAt       time.Time
 	ID              uuid.UUID
@@ -58,22 +20,19 @@ type NotifInboxItem struct {
 	Locale          string
 	Title           string
 	Body            string
-	ActionPath      string
+	TemplateID      *string
+	TemplateParams  []byte
+	ActionPath      *string
 	ReadAt          *time.Time
 	DedupKey        *string
 }
 
 type NotifPreference struct {
+	ID          uuid.UUID
 	UserID      uuid.UUID
-	ScopeTeamID uuid.UUID
+	ScopeTeamID *uuid.UUID
 	Category    string
-	Channels    []byte
+	Channel     string
+	Enabled     bool
 	UpdatedAt   time.Time
-}
-
-type NotifSuppression struct {
-	RecipientHmac []byte
-	Reason        string
-	CreatedAt     time.Time
-	LastProbeAt   *time.Time
 }

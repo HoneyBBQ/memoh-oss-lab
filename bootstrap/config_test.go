@@ -1,16 +1,18 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"errors"
-	"path/filepath"
+	"log/slog"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/felinics/memoh/v2/domains/notifications"
+	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/config"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
 type lifecycleTestModule struct {
@@ -23,23 +25,53 @@ func (m lifecycleTestModule) Close() error {
 	return nil
 }
 
-func TestAPIConfigValidateRequiresInternalRPCSharedSecretAndRejectsDevDefaultInNonDev(t *testing.T) {
+func loadHardenedNonDevAllInOneConfig(t *testing.T) AllInOneConfig {
+	t.Helper()
+
+	cfg := DefaultAllInOneConfig()
+	cfg.Env = "production"
+	cfg.Security.TransportMode = TransportModeStrictTLS
+	cfg.AdminHTTP.Enabled = true
+	cfg.InternalRPC.Enabled = true
+	cfg.InternalRPC.SharedSecret = config.NewSecret("rotated-internal-workload-secret-2026")
+	cfg.DB.DSN = config.NewSecret("postgres://role_app_tenant:prod-tenant-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
+	cfg.AdminDB.DSN = config.NewSecret("postgres://role_admin_ro:prod-admin-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
+	cfg.AdminRWDB.DSN = config.NewSecret("postgres://role_admin_rw:prod-admin-rw-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
+	cfg.WorkerDB.DSN = config.NewSecret("postgres://role_worker:prod-worker-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
+	cfg.Migrator.DSN = config.NewSecret("postgres://role_migrator:prod-migrator-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
+	cfg.Redis.Addrs = []string{"redis.memoh.example:6379"}
+	cfg.Redis.TLSEnabled = true
+	cfg.IAM.Tenancy.Mode = iampub.TenancyModeMulti
+	cfg.IAM.AdmissionMode = iampub.AdmissionOpen
+	cfg.IAM.PublicBaseURL = "https://api.memoh.example"
+	cfg.IAM.AdminBaseURL = "https://admin-api.memoh.example"
+	cfg.IAM.FrontendBaseURL = "https://app.memoh.example"
+	cfg.IAM.AdminFrontendBaseURL = "https://admin.memoh.example"
+	cfg.IAM.WebAuthn.RPID = "app.memoh.example"
+	cfg.IAM.WebAuthn.RPDisplayName = "Memoh"
+	cfg.IAM.WebAuthn.RPOrigins = []string{"https://app.memoh.example"}
+	cfg.IAM.OTPPepper = config.NewSecret("nondev-otp-pepper-minimum-16-chars")
+	cfg.IAM.TOTPEncryptionKey = config.NewSecret("nondev-totp-key-minimum-32-chars")
+	return cfg
+}
+
+func TestAPIConfigValidateRequiresInternalRPCSharedSecretWhenEnabledAndRejectsDevDefaultInNonDev(t *testing.T) {
 	t.Parallel()
 
-	ossYAML := filepath.Join("..", "deploy", "configs", "oss.yaml")
-	allCfg, err := config.Load(DefaultAllInOneConfig(), []string{ossYAML}, "")
-	if err != nil {
-		t.Fatalf("load oss.yaml into DefaultAllInOneConfig: %v", err)
-	}
-	devCfg := allCfg.ToAPIConfig()
-	if devCfg.InternalRPC.SharedSecret.ExposeSecret() != DevInternalRPCSharedSecret {
-		t.Fatal("expected oss.yaml dev config to carry the deterministic dev shared secret")
-	}
-
-	// DefaultAPIConfig must fail closed when Env and InternalRPC.SharedSecret are omitted.
+	// DefaultAPIConfig must fail closed on empty Env, keep admin_http/internal_rpc disabled, and omit Redis addrs.
 	defaultCfg := DefaultAPIConfig()
 	if defaultCfg.Env != "" || defaultCfg.IsDevEnv() {
 		t.Fatalf("expected DefaultAPIConfig to default to empty non-dev Env, got %q", defaultCfg.Env)
+	}
+	if defaultCfg.AdminHTTP.Enabled || defaultCfg.InternalRPC.Enabled {
+		t.Fatalf("expected admin_http and internal_rpc disabled by default, got admin=%v internal=%v",
+			defaultCfg.AdminHTTP.Enabled, defaultCfg.InternalRPC.Enabled)
+	}
+	if defaultCfg.Redis.Enabled() {
+		t.Fatalf("expected DefaultAPIConfig.Redis to default to zero-Redis (empty addrs), got %v", defaultCfg.Redis.Addrs)
+	}
+	if defaultCfg.Security.EffectiveTransportMode() != TransportModeStrictTLS {
+		t.Fatalf("expected DefaultAPIConfig transport_mode=strict_tls, got %q", defaultCfg.Security.EffectiveTransportMode())
 	}
 	if !defaultCfg.InternalRPC.SharedSecret.IsEmpty() {
 		t.Fatal("expected DefaultAPIConfig to default to an empty fail-closed InternalRPC.SharedSecret")
@@ -51,40 +83,28 @@ func TestAPIConfigValidateRequiresInternalRPCSharedSecretAndRejectsDevDefaultInN
 		t.Fatal("expected DefaultAPIConfig with omitted Env to fail validation")
 	}
 
-	// Empty SharedSecret MUST fail validation in every environment.
-	emptyCfg := devCfg
-	emptyCfg.InternalRPC.SharedSecret = config.Secret{}
-	if err := emptyCfg.Validate(); !errors.Is(err, errInternalRPCSecretRequired) {
-		t.Fatalf("expected empty InternalRPC.SharedSecret to fail validation, got %v", err)
+	// When internal_rpc.enabled=false, omitted shared_secret is allowed.
+	disabledRPC := loadHardenedNonDevAllInOneConfig(t).ToAPIConfig()
+	disabledRPC.InternalRPC.Enabled = false
+	disabledRPC.InternalRPC.SharedSecret = config.Secret{}
+	if err := disabledRPC.Validate(); err != nil {
+		t.Fatalf("expected disabled internal_rpc without shared_secret to pass Validate(), got %v", err)
 	}
 
-	// Dev default SharedSecret MUST be rejected across all non-dev lowercase env names (including open-set envs).
+	// Empty SharedSecret MUST fail validation when internal_rpc.enabled=true in every environment.
+	emptyCfg := loadHardenedNonDevAllInOneConfig(t).ToAPIConfig()
+	emptyCfg.Env = "local"
+	emptyCfg.InternalRPC.Enabled = true
+	emptyCfg.InternalRPC.SharedSecret = config.Secret{}
+	if err := emptyCfg.Validate(); !errors.Is(err, errInternalRPCSecretRequired) {
+		t.Fatalf("expected empty InternalRPC.SharedSecret to fail validation when enabled, got %v", err)
+	}
+
+	// Dev default SharedSecret MUST be rejected across all non-dev lowercase env names when internal_rpc.enabled=true.
 	for _, env := range []string{"staging", "prod", "production", "uat", "qa", "canary", "sandbox", "ci"} {
-		nonDev := devCfg
+		nonDev := loadHardenedNonDevAllInOneConfig(t).ToAPIConfig()
 		nonDev.Env = env
-		nonDev.PublicHTTP.GRPCReflectionEnabled = false
-		nonDev.Edge.AllowLocalPlainHTTP = false
-		nonDev.DB.DSN = config.NewSecret("postgres://role_app_tenant:prod-tenant-secret@db.memoh.example:5432/memoh?sslmode=require")
-		nonDev.AdminDB.DSN = config.NewSecret("postgres://role_admin_ro:prod-admin-secret@db.memoh.example:5432/memoh?sslmode=require")
-		nonDev.AdminRWDB.DSN = config.NewSecret("postgres://role_admin_rw:prod-admin-rw-secret@db.memoh.example:5432/memoh?sslmode=require")
-		nonDev.Redis.Addrs = []string{"redis.memoh.example:6379"}
-		nonDev.Redis.TLSEnabled = true
-		nonDev.IAM.PublicBaseURL = "https://api.memoh.example"
-		nonDev.IAM.AdminBaseURL = "https://admin-api.memoh.example"
-		nonDev.IAM.FrontendBaseURL = "https://app.memoh.example"
-		nonDev.IAM.AdminFrontendBaseURL = "https://admin.memoh.example"
-		nonDev.IAM.WebAuthn.RPID = "app.memoh.example"
-		nonDev.IAM.WebAuthn.RPOrigins = []string{"https://app.memoh.example"}
-		nonDev.IAM.OTPPepper = config.NewSecret("nondev-otp-pepper-minimum-16-chars")
-		nonDev.IAM.TOTPEncryptionKey = config.NewSecret("nondev-totp-key-minimum-32-chars")
-		nonDev.Notifications.PublicBaseURL = "https://api.memoh.example"
-		nonDev.Notifications.FrontendBaseURL = "https://app.memoh.example"
-		nonDev.Notifications.SuppressionPepper = config.NewSecret("nondev-suppression-pepper-32chars")
-		nonDev.Notifications.UnsubscribeSecret = config.NewSecret("nondev-unsubscribe-secret-32char")
-		nonDev.Notifications.JobPayloadEncryptionKey = config.NewSecret("nondev-job-payload-enc-key-32char")
-		nonDev.Notifications.SMTP.Host = "smtp.memoh.example"
-		nonDev.Notifications.SMTP.Port = 587
-		nonDev.Notifications.SMTP.TLSPolicy = notifications.SMTPTLSMandatory
+		nonDev.InternalRPC.SharedSecret = config.NewSecret(DevInternalRPCSharedSecret)
 		if rejection, ok := errors.AsType[defaultInternalRPCSecretError](nonDev.Validate()); !ok || rejection.env != env {
 			t.Fatalf("expected a dev-secret rejection for env=%q, got %+v (classified=%v)", env, rejection, ok)
 		}
@@ -119,6 +139,159 @@ func TestIsDevEnvWhitelistAndOpenEnvRegex(t *testing.T) {
 	if err := validateEnvAndCell("production", "bad cell"); err == nil {
 		t.Fatal("expected whitespace CellID to fail validateEnvAndCell")
 	}
+}
+
+func TestSecurityConfigHKDFDerivationPrecedenceAndTransportMode(t *testing.T) {
+	t.Parallel()
+
+	const master = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+
+	// 1. Minimal novice production self-hosting config: private_network + single master key + single DB DSN + zero Redis.
+	novice := DefaultAllInOneConfig()
+	novice.Env = "production"
+	novice.Security.SecretKey = config.NewSecret(master)
+	novice.Security.TransportMode = TransportModePrivateNetwork
+	novice.DB.DSN = config.NewSecret("postgres://memoh:StrongSelfHostPass#2026@postgres:5432/memoh?sslmode=disable")
+	novice.IAM.PublicBaseURL = "http://192.168.1.50:18080"
+	novice.IAM.FrontendBaseURL = "http://192.168.1.50:3000"
+	if err := novice.Validate(); err != nil {
+		t.Fatalf("expected minimal novice private_network production config to pass Validate(), got: %v", err)
+	}
+	if novice.EffectiveMigratorConfig().DSN.ExposeSecret() != novice.DB.DSN.ExposeSecret() {
+		t.Fatal("expected omitted migrator.dsn to fall back to db.dsn")
+	}
+
+	// Verify HKDF derivation produces distinct domain-separated keys and never reuses master bytes.
+	resolved, err := novice.ResolveSecurityDefaults()
+	if err != nil {
+		t.Fatalf("ResolveSecurityDefaults: %v", err)
+	}
+	totpKey := resolved.IAM.TOTPEncryptionKey.ExposeSecret()
+	otpPepper := resolved.IAM.OTPPepper.ExposeSecret()
+	if len(totpKey) < 32 || len(otpPepper) < 32 {
+		t.Fatalf("expected >=32 char derived sub-keys, got totp=%d otp=%d", len(totpKey), len(otpPepper))
+	}
+	if totpKey == otpPepper || totpKey == master || otpPepper == master {
+		t.Fatal("derived sub-keys must be domain-separated and distinct from master secret")
+	}
+
+	// Explicit individual sub-keys always take precedence (preserving zero-downtime key rotation).
+	explicit := novice
+	explicit.IAM.TOTPEncryptionKey = config.NewSecret("explicit-totp-rotation-key-minimum-32-chars")
+	explicit.IAM.OTPPepper = config.NewSecret("explicit-otp-pepper-minimum-16-chars")
+	resolvedExplicit, err := explicit.ResolveSecurityDefaults()
+	if err != nil {
+		t.Fatalf("ResolveSecurityDefaults(explicit): %v", err)
+	}
+	if resolvedExplicit.IAM.TOTPEncryptionKey.ExposeSecret() != "explicit-totp-rotation-key-minimum-32-chars" {
+		t.Fatal("explicit totp_encryption_key was overwritten by derived key")
+	}
+	if resolvedExplicit.IAM.OTPPepper.ExposeSecret() != "explicit-otp-pepper-minimum-16-chars" {
+		t.Fatal("explicit otp_pepper was overwritten by derived key")
+	}
+
+	// Verify API & Worker assembly emit structured HKDF derivation key names without leaking any secret material.
+	var logBuf bytes.Buffer
+	logger := telemetry.NewLogger(&logBuf, slog.LevelInfo)
+	asm, asmErr := Assemble(novice.ToAPIConfig(), InfraDeps{Logger: logger})
+	if asmErr != nil {
+		t.Fatalf("Assemble(novice) failed: %v", asmErr)
+	}
+	t.Cleanup(func() { _ = asm.Close() })
+
+	workerCfg := novice.ToWorkerProcessConfig()
+	workerAsm, workerErr := AssembleWorkers(InfraDeps{
+		Logger:   logger,
+		Security: &workerCfg.Security,
+		IAM:      &workerCfg.IAM,
+	})
+	if workerErr != nil {
+		t.Fatalf("AssembleWorkers(novice) failed: %v", workerErr)
+	}
+	t.Cleanup(func() { _ = workerAsm.Close() })
+
+	logged := logBuf.String()
+	for _, want := range []string{
+		"bootstrap_security_subkeys_derived",
+		"hkdf_sha256",
+		"iam.totp_encryption_key",
+		"iam.otp_pepper",
+		"bootstrap_rate_limiter_fallback",
+	} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("expected startup log to contain %q, got: %s", want, logged)
+		}
+	}
+	for _, forbidden := range []string{master, totpKey, otpPepper} {
+		if strings.Contains(logged, forbidden) {
+			t.Fatalf("startup log leaked secret material: %s", logged)
+		}
+	}
+
+	// 2. Weak secrets and public gRPC reflection MUST STILL BE REJECTED in private_network outside dev!
+	weakSecret := novice
+	weakSecret.Security.SecretKey = config.NewSecret("dev-only-weak-master-secret-key-32chars!")
+	if err := weakSecret.Validate(); err == nil || !strings.Contains(err.Error(), "security.secret_key") {
+		t.Fatalf("expected private_network prod to reject weak security.secret_key, got %v", err)
+	}
+
+	shortSecret := novice
+	shortSecret.Security.SecretKey = config.NewSecret("too-short-secret-key")
+	if err := shortSecret.Validate(); err == nil || !strings.Contains(err.Error(), "at least 32 characters") {
+		t.Fatalf("expected short security.secret_key rejection, got %v", err)
+	}
+
+	weakDBPass := novice
+	weakDBPass.DB.DSN = config.NewSecret("postgres://memoh:changeme@postgres:5432/memoh?sslmode=disable")
+	if err := weakDBPass.Validate(); err == nil || !strings.Contains(err.Error(), "db.dsn") {
+		t.Fatalf("expected private_network prod to reject weak db password, got %v", err)
+	}
+
+	pubReflect := novice
+	pubReflect.PublicHTTP.GRPCReflectionEnabled = true
+	if err := pubReflect.Validate(); !errors.Is(err, errPublicReflectionNonDev) {
+		t.Fatalf("expected private_network prod to reject public gRPC reflection, got %v", err)
+	}
+
+	invalidMode := novice
+	invalidMode.Security.TransportMode = "relaxed"
+	if err := invalidMode.Validate(); err == nil || !strings.Contains(err.Error(), "security.transport_mode") {
+		t.Fatalf("expected invalid transport_mode rejection, got %v", err)
+	}
+
+	// 3. Switching to strict_tls rejects plain HTTP URLs and sslmode=disable.
+	strictCfg := novice
+	strictCfg.Security.TransportMode = TransportModeStrictTLS
+	if err := strictCfg.Validate(); err == nil || !strings.Contains(err.Error(), "must require TLS") {
+		t.Fatalf("expected strict_tls to reject sslmode=disable and plain HTTP URLs, got %v", err)
+	}
+}
+
+func TestWaitlistRequiresAdminHTTPEnabledFailFast(t *testing.T) {
+	t.Parallel()
+
+	cfg := DefaultAPIConfig()
+	cfg.Env = "local"
+	cfg.DB.DSN = config.NewSecret("postgres://role_app_tenant:app_tenant_dev@127.0.0.1:15432/memoh?sslmode=disable")
+	cfg.AdminHTTP.Enabled = false
+	cfg.IAM.AdmissionMode = iampub.AdmissionWaitlist
+	if err := cfg.Validate(); !errors.Is(err, errWaitlistRequiresAdminHTTP) {
+		t.Fatalf("Validate() = %v, want %v", err, errWaitlistRequiresAdminHTTP)
+	}
+	if _, err := Assemble(cfg, InfraDeps{}); !errors.Is(err, errWaitlistRequiresAdminHTTP) {
+		t.Fatalf("Assemble() = %v, want %v", err, errWaitlistRequiresAdminHTTP)
+	}
+
+	// Enabling admin_http resolves the invariant.
+	cfg.AdminHTTP.Enabled = true
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected WAITLIST with admin_http.enabled=true to pass Validate(), got %v", err)
+	}
+	asm, err := Assemble(cfg, InfraDeps{})
+	if err != nil {
+		t.Fatalf("expected WAITLIST with admin_http.enabled=true to pass Assemble(), got %v", err)
+	}
+	t.Cleanup(func() { _ = asm.Close() })
 }
 
 func TestAssemblyLifecycleMethodsHandleNilAndContainerClose(t *testing.T) {
@@ -160,48 +333,7 @@ func TestAssemblyLifecycleMethodsHandleNilAndContainerClose(t *testing.T) {
 	}
 }
 
-func loadHardenedNonDevAllInOneConfig(t *testing.T) AllInOneConfig {
-	t.Helper()
-
-	ossYAML := filepath.Join("..", "deploy", "configs", "oss.yaml")
-	cfg, err := config.Load(DefaultAllInOneConfig(), []string{ossYAML}, "")
-	if err != nil {
-		t.Fatalf("load oss.yaml: %v", err)
-	}
-	cfg.Env = "production"
-	cfg.PublicHTTP.GRPCReflectionEnabled = false
-	cfg.AdminHTTP.GRPCReflectionEnabled = false
-	cfg.InternalRPC.HTTP.GRPCReflectionEnabled = false
-	cfg.Diagnostics.PprofEnabled = false
-	cfg.Edge.AllowLocalPlainHTTP = false
-	cfg.InternalRPC.SharedSecret = config.NewSecret("rotated-internal-workload-secret-2026")
-	cfg.DB.DSN = config.NewSecret("postgres://role_app_tenant:prod-tenant-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
-	cfg.AdminDB.DSN = config.NewSecret("postgres://role_admin_ro:prod-admin-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
-	cfg.AdminRWDB.DSN = config.NewSecret("postgres://role_admin_rw:prod-admin-rw-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
-	cfg.WorkerDB.DSN = config.NewSecret("postgres://role_worker:prod-worker-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
-	cfg.Migrator.DSN = config.NewSecret("postgres://role_migrator:prod-migrator-secret@db.memoh.example:5432/memoh?sslmode=verify-full")
-	cfg.Redis.Addrs = []string{"redis.memoh.example:6379"}
-	cfg.Redis.TLSEnabled = true
-	cfg.IAM.PublicBaseURL = "https://api.memoh.example"
-	cfg.IAM.AdminBaseURL = "https://admin-api.memoh.example"
-	cfg.IAM.FrontendBaseURL = "https://app.memoh.example"
-	cfg.IAM.AdminFrontendBaseURL = "https://admin.memoh.example"
-	cfg.IAM.WebAuthn.RPID = "app.memoh.example"
-	cfg.IAM.WebAuthn.RPOrigins = []string{"https://app.memoh.example"}
-	cfg.IAM.OTPPepper = config.NewSecret("nondev-otp-pepper-minimum-16-chars")
-	cfg.IAM.TOTPEncryptionKey = config.NewSecret("nondev-totp-key-minimum-32-chars")
-	cfg.Notifications.PublicBaseURL = "https://api.memoh.example"
-	cfg.Notifications.FrontendBaseURL = "https://app.memoh.example"
-	cfg.Notifications.SuppressionPepper = config.NewSecret("nondev-suppression-pepper-32chars")
-	cfg.Notifications.UnsubscribeSecret = config.NewSecret("nondev-unsubscribe-secret-32char")
-	cfg.Notifications.JobPayloadEncryptionKey = config.NewSecret("nondev-job-payload-enc-key-32char")
-	cfg.Notifications.SMTP.Host = "smtp.memoh.example"
-	cfg.Notifications.SMTP.Port = 587
-	cfg.Notifications.SMTP.TLSPolicy = notifications.SMTPTLSMandatory
-	return cfg
-}
-
-func TestNonDevConfigRejectsWeakPostgresSSLModeAndWeakSMTPTLSPolicy(t *testing.T) {
+func TestNonDevConfigRejectsWeakPostgresSSLMode(t *testing.T) {
 	t.Parallel()
 
 	baseCfg := loadHardenedNonDevAllInOneConfig(t)
@@ -211,7 +343,7 @@ func TestNonDevConfigRejectsWeakPostgresSSLModeAndWeakSMTPTLSPolicy(t *testing.T
 		t.Fatalf("baseline hardened non-dev config failed Validate(): %v", err)
 	}
 
-	// Reject empty/omitted, disable, allow, prefer, and unknown sslmode values in non-dev.
+	// Reject empty/omitted, disable, allow, prefer, and unknown sslmode values in non-dev strict_tls.
 	weakDSNs := []struct {
 		name string
 		dsn  string
@@ -232,21 +364,12 @@ func TestNonDevConfigRejectsWeakPostgresSSLModeAndWeakSMTPTLSPolicy(t *testing.T
 		}
 	}
 
-	// Accept require, verify-ca, and verify-full in non-dev.
+	// Accept require, verify-ca, and verify-full in non-dev strict_tls.
 	for _, mode := range []string{"require", "verify-ca", "verify-full"} {
 		cfg := makeHardenedNonDev()
 		cfg.DB.DSN = config.NewSecret("postgres://role_app_tenant:prod-tenant-secret@db.memoh.example:5432/memoh?sslmode=" + mode)
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("DB sslmode=%s unexpectedly rejected in non-dev: %v", mode, err)
-		}
-	}
-
-	// Reject SMTP tls_policy=none and tls_policy=opportunistic in non-dev.
-	for _, policy := range []string{notifications.SMTPTLSNone, notifications.SMTPTLSOpportunistic} {
-		cfg := makeHardenedNonDev()
-		cfg.Notifications.SMTP.TLSPolicy = policy
-		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "smtp.tls_policy") {
-			t.Fatalf("SMTP tls_policy=%q: expected non-dev rejection, got %v", policy, err)
 		}
 	}
 }
@@ -313,11 +436,11 @@ func TestDiagnosticsAndReflectionFailClosedValidation(t *testing.T) {
 		t.Fatalf("non-dev internal reflection unexpectedly rejected: %v", err)
 	}
 
-	// Invalid notifications.brand fails validation on APIConfig and AllInOneConfig.
-	badBrand := makeHardenedNonDev()
-	badBrand.Notifications.Brand.LogoURL = "javascript:alert(1)"
-	if err := badBrand.Validate(); err == nil {
-		t.Fatal("expected invalid notifications.brand.logo_url to fail Validate()")
+	// Invalid notifications.app_name fails validation on APIConfig and AllInOneConfig.
+	badAppName := makeHardenedNonDev()
+	badAppName.Notifications.AppName = "Memoh\r\nBad"
+	if err := badAppName.Validate(); err == nil {
+		t.Fatal("expected CRLF notifications.app_name to fail Validate()")
 	}
 }
 

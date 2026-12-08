@@ -16,9 +16,12 @@ func NormalizeMeta(in sitepub.Meta) sitepub.Meta {
 		DefaultLocale:    strings.TrimSpace(in.DefaultLocale),
 		SupportedLocales: dedupOrderedStrings(in.SupportedLocales),
 		Capabilities: sitepub.Capabilities{
-			WaitlistEnabled: in.Capabilities.WaitlistEnabled,
-			AuthMethods:     dedupOrderedStrings(in.Capabilities.AuthMethods),
-			Features:        dedupSortedStrings(in.Capabilities.Features),
+			WaitlistEnabled:   in.Capabilities.WaitlistEnabled,
+			AuthMethods:       dedupOrderedStrings(in.Capabilities.AuthMethods),
+			Features:          dedupSortedStrings(in.Capabilities.Features),
+			TenancyMode:       sitepub.TenancyMode(strings.TrimSpace(string(in.Capabilities.TenancyMode))),
+			AdmissionMode:     sitepub.AdmissionMode(strings.TrimSpace(string(in.Capabilities.AdmissionMode))),
+			NeedsInitialSetup: in.Capabilities.NeedsInitialSetup,
 		},
 	}
 	if in.ErrorTracking != nil {
@@ -51,9 +54,12 @@ func CloneMeta(m sitepub.Meta) sitepub.Meta {
 		DefaultLocale:    m.DefaultLocale,
 		SupportedLocales: slices.Clone(m.SupportedLocales),
 		Capabilities: sitepub.Capabilities{
-			WaitlistEnabled: m.Capabilities.WaitlistEnabled,
-			AuthMethods:     slices.Clone(m.Capabilities.AuthMethods),
-			Features:        slices.Clone(m.Capabilities.Features),
+			WaitlistEnabled:   m.Capabilities.WaitlistEnabled,
+			AuthMethods:       slices.Clone(m.Capabilities.AuthMethods),
+			Features:          slices.Clone(m.Capabilities.Features),
+			TenancyMode:       m.Capabilities.TenancyMode,
+			AdmissionMode:     m.Capabilities.AdmissionMode,
+			NeedsInitialSetup: m.Capabilities.NeedsInitialSetup,
 		},
 	}
 	if m.ErrorTracking != nil {

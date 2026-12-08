@@ -5,7 +5,7 @@ import (
 	"uuid"
 )
 
-// Supported customer admission and login outcome modes.
+// Supported customer admission, tenancy topology, invitation delivery, and login outcome modes.
 const (
 	// AdmissionOpen allows anyone with a verified email to sign up and create an account.
 	AdmissionOpen AdmissionMode = "OPEN"
@@ -13,6 +13,16 @@ const (
 	AdmissionWaitlist AdmissionMode = "WAITLIST"
 	// AdmissionInviteOnly restricts new signups to callers presenting a valid team invitation.
 	AdmissionInviteOnly AdmissionMode = "INVITE_ONLY"
+
+	// TenancyModeSingle operates the deployment as a single shared default workspace.
+	TenancyModeSingle TenancyMode = "single_tenant"
+	// TenancyModeMulti allows users to create and belong to multiple isolated tenant teams.
+	TenancyModeMulti TenancyMode = "multi_tenant"
+
+	// InvitationDeliveryModeEmail indicates the invitation link was enqueued for outbound email delivery.
+	InvitationDeliveryModeEmail InvitationDeliveryMode = "EMAIL"
+	// InvitationDeliveryModeManualLink indicates no outbound mailer is configured and the caller must share ManualInvitePath directly.
+	InvitationDeliveryModeManualLink InvitationDeliveryMode = "MANUAL_LINK"
 
 	// LoginAuthenticated indicates full authentication succeeded and a session was issued.
 	LoginAuthenticated LoginOutcome = "AUTHENTICATED"
@@ -26,6 +36,12 @@ const (
 
 // AdmissionMode controls admission of new customer identities, not existing users.
 type AdmissionMode string
+
+// TenancyMode controls whether the deployment runs as a single shared workspace or multi-tenant teams.
+type TenancyMode string
+
+// InvitationDeliveryMode reports how an invitation link was delivered to the invitee.
+type InvitationDeliveryMode string
 
 // SendEmailOTPInput requests a login challenge. ClientIP must come from trusted request metadata.
 type SendEmailOTPInput struct {
@@ -362,7 +378,67 @@ type RespondInvitationInput struct {
 	Token string
 }
 
+// RegisterWithPasswordInput requests customer signup using a local email and password.
+type RegisterWithPasswordInput struct {
+	// Email is the caller email address used as the account login identifier.
+	Email string
+	// Password is the raw plaintext password submitted for Argon2id hashing.
+	Password string `json:"-"`
+	// DisplayName optionally sets the user human-readable display name.
+	DisplayName string
+	// TeamDisplayName optionally sets the initial team display name in multi-tenant mode.
+	TeamDisplayName string
+	// InvitationToken is an optional pending team invitation token applied during signup.
+	InvitationToken string
+	// Locale is the caller preferred BCP-47 locale tag.
+	Locale string
+	// Client holds sanitized client IP and User-Agent metadata for rate limiting and session issuance.
+	Client LoginClient
+}
+
+// LoginWithPasswordInput requests customer authentication using a local email and password.
+type LoginWithPasswordInput struct {
+	// Email is the account email address being authenticated.
+	Email string
+	// Password is the raw plaintext password submitted for verification.
+	Password string `json:"-"`
+	// Client holds sanitized client IP and User-Agent metadata for rate limiting and session issuance.
+	Client LoginClient
+}
+
+// ChangePasswordInput sets or rotates the authenticated customer's local password.
+type ChangePasswordInput struct {
+	// Actor identifies the authenticated customer user and active browser session.
+	Actor SessionActor
+	// CurrentPassword is the user existing password when rotating an already-configured password.
+	CurrentPassword string `json:"-"`
+	// NewPassword is the new raw plaintext password to hash and store.
+	NewPassword string `json:"-"`
+	// RevokeOtherSessions revokes all other active browser sessions for the user when true.
+	RevokeOtherSessions bool
+}
+
+// IssuedInvitation pairs a created or resent team invitation with its delivery mode and optional one-time manual path.
+type IssuedInvitation struct {
+	// Invitation holds the persisted team invitation metadata.
+	Invitation TeamInvitation
+	// DeliveryMode reports whether the invitation was emailed or returned as a one-time manual link.
+	DeliveryMode InvitationDeliveryMode
+	// ManualInvitePath holds the one-time relative invite acceptance path only when DeliveryMode is InvitationDeliveryModeManualLink.
+	ManualInvitePath string `json:"-"`
+}
+
 // Valid reports whether m is a supported admission mode.
 func (m AdmissionMode) Valid() bool {
 	return m == AdmissionOpen || m == AdmissionWaitlist || m == AdmissionInviteOnly
+}
+
+// Valid reports whether m is a supported tenancy mode.
+func (m TenancyMode) Valid() bool {
+	return m == TenancyModeSingle || m == TenancyModeMulti
+}
+
+// Valid reports whether m is a supported invitation delivery mode.
+func (m InvitationDeliveryMode) Valid() bool {
+	return m == InvitationDeliveryModeEmail || m == InvitationDeliveryModeManualLink
 }

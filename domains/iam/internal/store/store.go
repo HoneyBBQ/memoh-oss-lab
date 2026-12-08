@@ -27,6 +27,8 @@ var (
 	_ ports.SecurityEventRepository     = (*Store)(nil)
 	_ ports.PasskeyRepository           = (*Store)(nil)
 	_ ports.MFARepository               = (*Store)(nil)
+	_ ports.PasswordRepository          = (*Store)(nil)
+	_ ports.InstanceStateRepository     = (*Store)(nil)
 	_ ports.TeamCoreRepository          = (*Store)(nil)
 	_ ports.TeamMemberRepository        = (*Store)(nil)
 	_ ports.TeamPurgeRepository         = (*Store)(nil)
@@ -63,6 +65,8 @@ func (s *Store) Repositories() ports.Repositories {
 		SecurityEvents:     s,
 		Passkeys:           s,
 		MFA:                s,
+		Passwords:          s,
+		InstanceState:      s,
 		Teams:              s,
 		TeamMembers:        s,
 		TeamPurge:          s,

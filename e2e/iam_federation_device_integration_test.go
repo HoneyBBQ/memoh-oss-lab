@@ -42,7 +42,7 @@ type federationFixture struct {
 	pg                        *pgx.Conn
 	adminRO                   *db.Pool
 	public, admin, localAdmin *httptest.Server
-	mail                      func() []string
+	mailer                    *harness.MemoryMailer
 	modes                     *flags.Store
 }
 
@@ -64,7 +64,7 @@ func TestIAMFederationAndDevicePostgres18(t *testing.T) {
 	var provider *testOAuthProvider
 	app := harness.StartOSSApp(
 		t,
-		harness.WithSMTP(),
+		harness.WithMemoryMailer(),
 		harness.WithWorker(),
 		harness.WithConfigMutator(func(apiCfg *bootstrap.APIConfig) {
 			apiCfg.Env = "prod" // Test the real resolvers, not development identities.
@@ -84,7 +84,7 @@ func TestIAMFederationAndDevicePostgres18(t *testing.T) {
 	localAdminSrv := httptest.NewTestServer(t, app.Servers.Admin.Handler)
 	localAdminSrv.Start()
 	f := federationFixture{
-		cfg: app.Stack.API.IAM, provider: provider, pg: app.OpenMigrator(t), adminRO: app.Deps.AdminROPool, mail: app.Mail, modes: app.Flags,
+		cfg: app.Stack.API.IAM, provider: provider, pg: app.OpenMigrator(t), adminRO: app.Deps.AdminROPool, mailer: app.Mailer, modes: app.Flags,
 		public: app.Public, admin: app.Admin, localAdmin: localAdminSrv,
 	}
 	t.Run("google_apple_signed_login_and_MFA", f.testSocialLogin)
@@ -184,7 +184,7 @@ func (f federationFixture) testOAuthAdmission(t *testing.T) {
 	}
 	t.Cleanup(func() { setMode(iampub.AdmissionOpen) })
 	owner := harness.NewBrowser(t, f.public)
-	team := harness.Login(t, owner, f.mail, "fed-inviter@example.com", "").GetActiveTeamId()
+	team := harness.LoginWithMailer(t, owner, f.mailer, "fed-inviter@example.com", "").GetActiveTeamId()
 	const email = "fed-waitlist@example.com"
 	claims := testOAuthClaims{Subject: "oauth-admission", Email: email, Verified: true}
 	setMode(iampub.AdmissionWaitlist)
@@ -201,10 +201,10 @@ func (f federationFixture) testOAuthAdmission(t *testing.T) {
 	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != f.cfg.FrontendBaseURL+"/waitlist?outcome=INVITE_REQUIRED" || findCookie(res, customerSessionCookie) != nil {
 		t.Fatal("invite-only mode did not deny OAuth signup")
 	}
-	before := len(f.mail())
+	before := f.mailer.Count()
 	inv, err := owner.CreateTeamInvitation(t.Context(), harness.TeamRequest(team, &iamv1.CreateTeamInvitationRequest{Email: email, Role: string(iampub.RoleMember)}))
 	harness.Must(t, inv, err)
-	token := harness.WaitMail(t, f.mail, before, email, regexp.MustCompile(`/teams/invites/([[:alnum:]_]+)`))
+	token := extractInviteToken(t, f.mailer.WaitTeamInvitation(t, before, email).ActionPath)
 	invited := f.startCustomer(t, "google", "/teams", token)
 	cookie := assertOAuthLogin(t, invited.finish(t, claims), f.cfg.FrontendBaseURL+"/teams", customerSessionCookie)
 	member := harness.NewBrowser(t, f.public)
@@ -219,14 +219,10 @@ func (f federationFixture) testOAuthAdmission(t *testing.T) {
 
 func (f federationFixture) testGitHub(t *testing.T) {
 	const email = "fed-github@example.com"
-	var beforeAlertJobs int
-	if qErr := f.pg.QueryRow(t.Context(), `SELECT count(*) FROM river_job WHERE queue='notifications_critical' AND args->>'template_id'='security.alert.v1'`).Scan(&beforeAlertJobs); qErr != nil {
-		t.Fatal(qErr)
-	}
 	owner := harness.NewBrowser(t, f.public)
 	oldSession := harness.NewBrowser(t, f.public)
-	uid := customerUserUUID(t, harness.Login(t, owner, f.mail, email, "").GetUser())
-	harness.Login(t, oldSession, f.mail, email, "")
+	uid := customerUserUUID(t, harness.LoginWithMailer(t, owner, f.mailer, email, "").GetUser())
+	harness.LoginWithMailer(t, oldSession, f.mailer, email, "")
 	claims := testOAuthClaims{Subject: "1234567890123456789", Email: email, Verified: true}
 	collision := f.startCustomer(t, "github", "/", "")
 	res := collision.finish(t, claims)
@@ -255,7 +251,7 @@ func (f federationFixture) testGitHub(t *testing.T) {
 
 	const otherEmail = "fed-github-other@example.com"
 	another := harness.NewBrowser(t, f.public)
-	harness.Login(t, another, f.mail, otherEmail, "")
+	harness.LoginWithMailer(t, another, f.mailer, otherEmail, "")
 	f.emailStepUp(t, another, otherEmail)
 	link = f.beginLink(t, another, request)
 	assertRFCProblem(t, link.finish(t, claims), http.StatusConflict, iampub.CodeOAuthAlreadyLinked)
@@ -274,17 +270,18 @@ func (f federationFixture) testGitHub(t *testing.T) {
 	harness.Must(t, removed, err)
 	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_oauth_identities WHERE user_id=$1`, uid), 0)
 	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_auth_security_events WHERE actor_id=$1 AND action='iam.oauth.unlink'`, uid), 1)
-	harness.Eventually(t, "notifications_critical sealed security.alert.v1 jobs", func() bool {
-		var criticalCount int
-		if qErr := f.pg.QueryRow(
-			t.Context(),
-			`SELECT count(*) FROM river_job WHERE queue='notifications_critical' AND args->>'template_id'='security.alert.v1' AND coalesce(args->'envelope'->>'ct', '') <> ''`,
-		).Scan(&criticalCount); qErr != nil {
-			t.Fatal(qErr)
-		}
-		return criticalCount-beforeAlertJobs == 2
-	})
-	harness.AssertCount(t, f.pg.QueryRow(t.Context(), `SELECT count(*) FROM river_job WHERE queue='notifications_critical' AND args::text LIKE '%' || $1 || '%'`, email), 0)
+	admin := f.adminRO.RawPool()
+	harness.AssertCount(t, admin.QueryRow(
+		t.Context(),
+		`SELECT count(*) FROM sys_domain_events WHERE event_type=$1 AND subject=$2 AND payload->>'alert_kind' IN ($3, $4)`,
+		iampub.EventSecurityAlertV1, uid, string(iampub.SecurityAlertOAuthLinked), string(iampub.SecurityAlertOAuthUnlinked),
+	), 2)
+	harness.AssertCount(t, admin.QueryRow(
+		t.Context(),
+		`SELECT count(*) FROM sys_domain_events WHERE event_type=$1 AND subject=$2 AND payload::text LIKE '%' || $3 || '%'`,
+		iampub.EventSecurityAlertV1, uid, email,
+	), 0)
+	eventuallyCount(t, admin, `SELECT count(*) FROM notif_inbox_items WHERE recipient_user_id=$1 AND category='SECURITY'`, 2, uid)
 	link = f.beginLink(t, owner, request)
 	logout, err := owner.Logout(t.Context(), harness.BrowserRequest(owner, &iamv1.LogoutRequest{}))
 	harness.Must(t, logout, err)
@@ -294,7 +291,7 @@ func (f federationFixture) testGitHub(t *testing.T) {
 
 func (f federationFixture) emailStepUp(t *testing.T, b harness.Browser, email string) {
 	t.Helper()
-	done, err := b.VerifyStepUp(t.Context(), harness.BrowserRequest(b, beginEmailStepUp(t, b, f.mail, email)))
+	done, err := b.VerifyStepUp(t.Context(), harness.BrowserRequest(b, beginEmailStepUp(t, b, f.mailer, email)))
 	harness.Must(t, done, err)
 }
 
@@ -491,7 +488,7 @@ func (f federationFixture) testStaff(t *testing.T) {
 	assertRFCProblem(t, signIn(claims), http.StatusForbidden, iampub.CodeStaffInactive)
 
 	customer := harness.NewBrowser(t, f.public)
-	harness.Login(t, customer, f.mail, "fed-plane@example.com", "")
+	harness.LoginWithMailer(t, customer, f.mailer, "fed-plane@example.com", "")
 	customerCookie := customer.Cookies.Cookies(customer.Origin)[0]
 	_, err = staff.GetStaffMe(ctx, harness.CookieRequest(customerCookie, &iamadminv1.GetStaffMeRequest{}))
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
@@ -519,12 +516,12 @@ func (f federationFixture) testBreakGlass(t *testing.T) {
 		req.Header().Set("Sec-Fetch-Site", "cross-site")
 		return staff.BreakGlassLogin(t.Context(), req)
 	}
-	const reason = "Authentik unavailable during incident response"
+	const reason = "Identity provider unavailable during incident response"
 	_, err := call(breakGlassToken, "no")
 	harness.AssertCode(t, err, connect.CodeInvalidArgument, authctx.CodeInvalidAuditReason)
 	_, err = call("incorrect", reason)
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeBreakGlassInvalid)
-	beforeAlertMail := len(f.mail())
+	beforeAlertMail := f.mailer.Count()
 	login, err := call(breakGlassToken, reason)
 	out := harness.Must(t, login, err)
 	user := out.GetStaff()
@@ -532,10 +529,12 @@ func (f federationFixture) testBreakGlass(t *testing.T) {
 	if user.GetRole() != "SUPERADMIN" || !user.GetIsBreakGlass() || !exp.After(time.Now().Add(30*time.Minute)) || exp.After(time.Now().Add(65*time.Minute)) {
 		t.Fatalf("break-glass must issue a live short-lived (1h) SUPERADMIN emergency session, got expires_at=%v", exp)
 	}
-	// Verify security.break_glass.v1 alert fan-out delivered to every configured break-glass mailbox.
-	reasonPattern := regexp.MustCompile("(" + regexp.QuoteMeta(reason) + ")")
-	harness.WaitMail(t, f.mail, beforeAlertMail, breakGlassEmail, reasonPattern)
-	harness.WaitMail(t, f.mail, beforeAlertMail, breakGlassOps, reasonPattern)
+	// Verify break-glass alert fan-out delivered to every configured break-glass mailbox via OutboundMailer.
+	alertPrimary := f.mailer.WaitBreakGlassAlert(t, beforeAlertMail, breakGlassEmail)
+	alertOps := f.mailer.WaitBreakGlassAlert(t, beforeAlertMail, breakGlassOps)
+	if alertPrimary.Reason != reason || alertOps.Reason != reason {
+		t.Fatalf("break-glass alert reason mismatch: primary=%q ops=%q want=%q", alertPrimary.Reason, alertOps.Reason, reason)
+	}
 	// 4th attempt within the 15-minute window must hit dedicated break-glass rate limit.
 	_, err = call(breakGlassToken, reason)
 	harness.AssertCode(t, err, connect.CodeResourceExhausted, iampub.CodeRateLimited)
@@ -566,12 +565,12 @@ func staffUserUUID(t *testing.T, staff *iamadminv1.StaffUser) string {
 
 func (f federationFixture) testDevice(t *testing.T) {
 	owner := harness.NewBrowser(t, f.public)
-	signed := harness.Login(t, owner, f.mail, "fed-device-owner@example.com", "")
+	signed := harness.LoginWithMailer(t, owner, f.mailer, "fed-device-owner@example.com", "")
 	team, ownerID := signed.GetActiveTeamId(), signed.GetUser().GetId()
 	ownerUUID := customerUserUUID(t, signed.GetUser())
 	other := harness.NewBrowser(t, f.public)
 	const otherEmail = "fed-device-other@example.com"
-	second := harness.Login(t, other, f.mail, otherEmail, "")
+	second := harness.LoginWithMailer(t, other, f.mailer, otherEmail, "")
 	anotherID := second.GetUser().GetId()
 	cli := harness.NewPublicClients(f.public.Client(), f.public.URL)
 	ctx := t.Context()
@@ -649,17 +648,17 @@ func (f federationFixture) testDevice(t *testing.T) {
 	_, err = staff.GetStaffMe(ctx, harness.MachineRequest(token, "", &iamadminv1.GetStaffMeRequest{}))
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
 
-	beforeInv := len(f.mail())
+	beforeInv := f.mailer.Count()
 	invReq := &iamv1.CreateTeamInvitationRequest{Email: otherEmail, Role: string(iampub.RoleMember)}
 	invited, err := cli.CreateTeamInvitation(ctx, harness.MachineRequest(token, team, invReq))
 	harness.Must(t, invited, err)
-	invToken := harness.WaitMail(t, f.mail, beforeInv, otherEmail, inviteTokenPattern)
+	invToken := extractInviteToken(t, f.mailer.WaitTeamInvitation(t, beforeInv, otherEmail).ActionPath)
 	accepted, err := other.AcceptInvitation(ctx, harness.BrowserRequest(other, &iamv1.AcceptInvitationRequest{InviteToken: invToken}))
 	harness.Must(t, accepted, err)
-	beforeStepUp := len(f.mail())
+	beforeStepUp := f.mailer.Count()
 	stepReq, err := owner.BeginStepUp(ctx, harness.BrowserRequest(owner, &iamv1.BeginStepUpRequest{}))
 	stepChallenge := harness.Must(t, stepReq, err)
-	stepCode := harness.WaitMail(t, f.mail, beforeStepUp, "fed-device-owner@example.com", regexp.MustCompile(`Your verification code is: ([0-9]{6})`))
+	stepCode := f.mailer.WaitAuthOTP(t, beforeStepUp, "fed-device-owner@example.com").Code
 	stepVerified, err := owner.VerifyStepUp(ctx, harness.BrowserRequest(owner, &iamv1.VerifyStepUpRequest{ChallengeId: stepChallenge.GetChallengeId(), OtpCode: stepCode}))
 	harness.Must(t, stepVerified, err)
 	transferred, err := owner.TransferTeamOwnership(ctx, harness.TeamRequest(team, &iamv1.TransferTeamOwnershipRequest{UserId: anotherID}))

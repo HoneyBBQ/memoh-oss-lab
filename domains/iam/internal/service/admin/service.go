@@ -28,6 +28,7 @@ type Deps struct {
 	AdminReader    db.GlobalReader
 	AdminWriter    db.Transactor
 	SystemReader   db.SystemReadRunner
+	GlobalTx       db.GlobalTransactor
 	Users          ports.UserCoreRepository
 	SecurityEvents ports.SecurityEventRepository
 	Teams          ports.TeamCoreRepository
@@ -51,6 +52,7 @@ type Service struct {
 	adminReader    db.GlobalReader
 	adminWriter    db.Transactor
 	crossRead      db.CrossTenantReader
+	globalTx       db.GlobalTransactor
 	users          ports.UserCoreRepository
 	securityEvents ports.SecurityEventRepository
 	teams          ports.TeamCoreRepository
@@ -78,6 +80,7 @@ func New(d Deps) *Service {
 		adminReader:    d.AdminReader,
 		adminWriter:    d.AdminWriter,
 		crossRead:      shared.NewCrossTenantReader(d.SystemReader, d.AdminReader),
+		globalTx:       d.GlobalTx,
 		users:          d.Users,
 		securityEvents: d.SecurityEvents,
 		teams:          d.Teams,
@@ -105,7 +108,7 @@ func (s *Service) GetUserByIDGlobal(ctx context.Context, userID public.UserID) (
 		return public.User{}, shared.NotConfigured("user repository")
 	}
 	var out public.User
-	err := s.withinDirectoryRead(ctx, func(rCtx context.Context, r db.GlobalReader) error {
+	err := s.withinUserDirectoryRead(ctx, func(rCtx context.Context, r db.GlobalReader) error {
 		var getErr error
 		out, getErr = s.users.GetUserByID(rCtx, r, userID)
 		return getErr
@@ -118,7 +121,7 @@ func (s *Service) ListUsersByIDsGlobal(ctx context.Context, userIDs []public.Use
 	if s.users == nil {
 		return nil, shared.NotConfigured("user repository")
 	}
-	return listDirectoryByIDs(ctx, s, userIDs, public.UserID.IsZero, s.users.ListUsersByIDs, func(u public.User) public.UserID { return u.ID })
+	return listDirectoryByIDs(ctx, s.withinUserDirectoryRead, userIDs, public.UserID.IsZero, s.users.ListUsersByIDs, func(u public.User) public.UserID { return u.ID })
 }
 
 // GetStaffUserByIDGlobal implements public.DirectoryReader.
@@ -144,7 +147,7 @@ func (s *Service) ListStaffUsersByIDsGlobal(ctx context.Context, staffIDs []uuid
 		return nil, shared.NotConfigured("staff repository")
 	}
 	return listDirectoryByIDs(
-		ctx, s, staffIDs,
+		ctx, s.withinDirectoryRead, staffIDs,
 		func(id uuid.UUID) bool { return id == uuid.Nil() },
 		s.staff.ListStaffUsersByIDs,
 		func(u public.StaffUser) uuid.UUID { return u.ID },
@@ -196,6 +199,19 @@ func (s *Service) withinAuditedAdminWrite(
 	return authctx.WithinAuditedGlobalTx(ctx, s.auditor, s.adminWriter, in, fn)
 }
 
+// withinUserDirectoryRead reads public.iam_users (which has no RLS and grants SELECT to role_app_tenant),
+// preferring SystemReader/AdminReader when wired and falling back to the runtime global reader in novice OSS
+// deployments without admin_db/worker_db. Staff and cross-tenant team queries strictly use withinDirectoryRead.
+func (s *Service) withinUserDirectoryRead(ctx context.Context, fn func(context.Context, db.GlobalReader) error) error {
+	if s.crossRead != nil {
+		return s.crossRead.WithinCrossTenantRead(ctx, fn)
+	}
+	if s.globalTx != nil {
+		return s.globalTx.WithinGlobalRead(ctx, nil, fn)
+	}
+	return shared.NotConfigured("directory read database handle")
+}
+
 func (s *Service) withinDirectoryRead(ctx context.Context, fn func(context.Context, db.GlobalReader) error) error {
 	if s.crossRead == nil {
 		return shared.NotConfigured("directory read database handle")
@@ -205,7 +221,7 @@ func (s *Service) withinDirectoryRead(ctx context.Context, fn func(context.Conte
 
 func listDirectoryByIDs[ID comparable, T any](
 	ctx context.Context,
-	s *Service,
+	readFn func(context.Context, func(context.Context, db.GlobalReader) error) error,
 	ids []ID,
 	isZero func(ID) bool,
 	fetch func(context.Context, db.GlobalReader, []ID) ([]T, error),
@@ -216,7 +232,7 @@ func listDirectoryByIDs[ID comparable, T any](
 		return map[ID]T{}, nil
 	}
 	var rows []T
-	if err := s.withinDirectoryRead(ctx, func(rCtx context.Context, r db.GlobalReader) error {
+	if err := readFn(ctx, func(rCtx context.Context, r db.GlobalReader) error {
 		var listErr error
 		rows, listErr = fetch(rCtx, r, deduped)
 		return listErr

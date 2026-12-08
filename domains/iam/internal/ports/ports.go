@@ -53,6 +53,21 @@ type MFARepository interface {
 	UseRecoveryCode(ctx context.Context, tx db.GlobalTx, id uuid.UUID, at time.Time) error
 }
 
+// PasswordRepository persists customer Argon2id password hashes in public.iam_user_passwords.
+type PasswordRepository interface {
+	GetUserPasswordHash(ctx context.Context, tx db.GlobalTx, userID public.UserID) (UserPassword, bool, error)
+	HasUserPassword(ctx context.Context, tx db.GlobalTx, userID public.UserID) (bool, error)
+	UpsertUserPassword(ctx context.Context, tx db.WriteTx, userID public.UserID, passwordHash string, updatedAt time.Time) error
+	DeleteUserPassword(ctx context.Context, tx db.WriteTx, userID public.UserID) error
+}
+
+// InstanceStateRepository persists the single-tenant bootstrap singleton in public.iam_instance_state.
+type InstanceStateRepository interface {
+	LockInstanceBootstrap(ctx context.Context, tx db.WriteTx) error
+	GetInstanceState(ctx context.Context, r db.GlobalReader) (InstanceState, bool, error)
+	InsertInstanceState(ctx context.Context, tx db.WriteTx, defaultTeamID public.TeamID, initializedAt time.Time) (InstanceState, error)
+}
+
 // TeamCoreRepository persists the Team aggregate root and team-level advisory locks.
 type TeamCoreRepository interface {
 	InsertTeam(ctx context.Context, tx db.Tx, team public.Team) (public.Team, error)
@@ -124,6 +139,7 @@ type SessionRepository interface {
 	TouchSession(ctx context.Context, exec db.GlobalExec, userID public.UserID, id uuid.UUID, at, cutoff time.Time) (bool, error)
 	LockCustomerSession(ctx context.Context, tx db.GlobalTx, id uuid.UUID) (public.Session, error)
 	VerifySessionStepUp(ctx context.Context, tx db.GlobalTx, id uuid.UUID, aal string, at time.Time) error
+	ClearOtherSessionsStepUp(ctx context.Context, tx db.GlobalTx, userID public.UserID, keepID uuid.UUID) error
 	RotateSessionDigest(ctx context.Context, tx db.GlobalTx, id uuid.UUID, digest []byte) ([]byte, error)
 }
 
@@ -284,6 +300,8 @@ type Repositories struct {
 	SecurityEvents     SecurityEventRepository
 	Passkeys           PasskeyRepository
 	MFA                MFARepository
+	Passwords          PasswordRepository
+	InstanceState      InstanceStateRepository
 	Teams              TeamCoreRepository
 	TeamMembers        TeamMemberRepository
 	TeamPurge          TeamPurgeRepository

@@ -153,8 +153,6 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      mailpit:
-        condition: service_healthy
       s3:
         condition: service_healthy
     ports:
@@ -165,14 +163,15 @@ services:
       - ../configs/oss.yaml:/etc/memoh/oss.yaml:ro
     command: ["-config", "/etc/memoh/oss.yaml"]
     environment:
+      MEMOH_ADMIN_HTTP__ENABLED: "${DEV_ADMIN_HTTP_ENABLED:-true}"
+      MEMOH_INTERNAL_RPC__ENABLED: "${DEV_INTERNAL_RPC_ENABLED:-true}"
+      MEMOH_INTERNAL_RPC__SHARED_SECRET: "dev-internal-rpc-shared-secret-change-me"
       MEMOH_DB__DSN: "postgres://role_app_tenant:app_tenant_dev@postgres:5432/memoh?sslmode=disable"
       MEMOH_ADMIN_DB__DSN: "postgres://role_admin_ro:admin_ro_dev@postgres:5432/memoh?sslmode=disable"
       MEMOH_ADMIN_RW_DB__DSN: "postgres://role_admin_rw:admin_rw_dev@postgres:5432/memoh?sslmode=disable"
       MEMOH_WORKER_DB__DSN: "postgres://role_worker:worker_dev@postgres:5432/memoh?sslmode=disable"
       MEMOH_MIGRATOR__DSN: "postgres://role_migrator:migrator_dev@postgres:5432/memoh?sslmode=disable"
       MEMOH_REDIS__ADDRS: "redis:6379"
-      MEMOH_NOTIFICATIONS__SMTP__HOST: "mailpit"
-      MEMOH_NOTIFICATIONS__SMTP__PORT: "1025"
       MEMOH_STORAGE__ENDPOINT: "http://s3:9000"
       MEMOH_STORAGE__PUBLIC_ENDPOINT: "http://127.0.0.1:${DEV_S3_PORT:-19000}"
       MEMOH_STORAGE__REGION: "us-east-1"

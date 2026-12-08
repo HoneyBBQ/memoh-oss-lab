@@ -185,10 +185,6 @@ type SecurityAlertV1 struct {
 	NewEmailMasked string `json:"new_email_masked,omitempty"`
 	// CancelURL is an optional link allowing cancellation of an in-flight email change.
 	CancelURL string `json:"cancel_url,omitempty"`
-	// InboxOnly suppresses email delivery when true.
-	InboxOnly bool `json:"inbox_only,omitempty"`
-	// EmailOnly suppresses in-app inbox creation when true.
-	EmailOnly bool `json:"email_only,omitempty"`
 	// OccurredAt records when the security event occurred in UTC.
 	OccurredAt time.Time `json:"occurred_at"`
 }

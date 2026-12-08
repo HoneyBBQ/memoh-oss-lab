@@ -35,11 +35,12 @@ func Load[T Validator](defaults T, yamlPaths []string, envPrefix string) (T, err
 	k := koanf.New(".")
 
 	for _, p := range yamlPaths {
-		if p == "" {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
 			continue
 		}
-		if err := k.Load(file.Provider(p), yaml.Parser()); err != nil {
-			return zero, fmt.Errorf("config: load yaml %q: %w", p, err)
+		if err := k.Load(file.Provider(trimmed), yaml.Parser()); err != nil {
+			return zero, fmt.Errorf("config: load yaml %q: %w", trimmed, err)
 		}
 	}
 

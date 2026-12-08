@@ -711,7 +711,21 @@ func TestInternalServerAndClientInterceptorsUnaryStreamingAndTrustedTracePropaga
 
 	secret := config.NewSecret("s2s-shared-workload-secret")
 
+	// Disabled ServerConfig skips HTTP listener validation; enabled ServerConfig enforces it.
+	disabledCfg := rpckit.DefaultServerConfig("")
+	if disabledCfg.Enabled {
+		t.Fatal("expected DefaultServerConfig.Enabled to default to false")
+	}
+	if err := disabledCfg.Validate(); err != nil {
+		t.Fatalf("disabled ServerConfig.Validate failed: %v", err)
+	}
+	disabledCfg.Enabled = true
+	if err := disabledCfg.Validate(); err == nil {
+		t.Fatal("expected enabled ServerConfig with empty addr to fail Validate")
+	}
+
 	srvCfg := rpckit.DefaultServerConfig("127.0.0.1:0")
+	srvCfg.Enabled = true
 	srvCfg.SharedSecret = secret
 	if err := srvCfg.Validate(); err != nil {
 		t.Fatalf("srvCfg.Validate: %v", err)

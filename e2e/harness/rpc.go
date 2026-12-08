@@ -22,6 +22,7 @@ import (
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1/iamadminv1connect"
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
+	"github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1/sitev1connect"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db"
@@ -30,7 +31,7 @@ import (
 
 var otpPattern = regexp.MustCompile(`Your verification code is: ([0-9]{6})`)
 
-// PublicClients bundles the four customer-plane IAM ConnectRPC clients over one HTTP client.
+// PublicClients bundles the customer-plane IAM and Site ConnectRPC clients over one HTTP client.
 type PublicClients struct {
 	// AuthServiceClient invokes customer authentication procedures.
 	iamv1connect.AuthServiceClient
@@ -40,6 +41,8 @@ type PublicClients struct {
 	iamv1connect.TeamServiceClient
 	// CredentialServiceClient invokes customer credential and API key procedures.
 	iamv1connect.CredentialServiceClient
+	// SiteServiceClient invokes public site metadata and capability discovery procedures.
+	sitev1connect.SiteServiceClient
 }
 
 // StaffClients bundles the four staff-plane IAM admin ConnectRPC clients over one HTTP client.
@@ -66,13 +69,14 @@ type Browser struct {
 	Origin *url.URL
 }
 
-// NewPublicClients constructs all customer-plane IAM ConnectRPC clients bound to client and baseURL.
+// NewPublicClients constructs all customer-plane IAM and Site ConnectRPC clients bound to client and baseURL.
 func NewPublicClients(client connect.HTTPClient, baseURL string) PublicClients {
 	return PublicClients{
 		AuthServiceClient:       iamv1connect.NewAuthServiceClient(client, baseURL),
 		AccountServiceClient:    iamv1connect.NewAccountServiceClient(client, baseURL),
 		TeamServiceClient:       iamv1connect.NewTeamServiceClient(client, baseURL),
 		CredentialServiceClient: iamv1connect.NewCredentialServiceClient(client, baseURL),
+		SiteServiceClient:       sitev1connect.NewSiteServiceClient(client, baseURL),
 	}
 }
 
@@ -185,6 +189,30 @@ func Challenge(t *testing.T, b Browser, snapshot func() []string, email, invite 
 func Login(t *testing.T, b Browser, snapshot func() []string, email, invite string) *iamv1.VerifyEmailOTPResponse {
 	t.Helper()
 	return Complete(t, b, Challenge(t, b, snapshot, email, invite))
+}
+
+// ChallengeWithMailer requests an OTP and reads the verification code captured through River by mailer.
+func ChallengeWithMailer(t *testing.T, b Browser, mailer *MemoryMailer, email, invite string) *iamv1.VerifyEmailOTPRequest {
+	t.Helper()
+	before := mailer.Count()
+	resp, err := b.SendEmailOTP(t.Context(), BrowserRequest(b, &iamv1.SendEmailOTPRequest{Email: email, InviteToken: invite, Locale: "en-US"}))
+	sent := Must(t, resp, err)
+	if sent.GetChallengeId() == "" || !sent.GetExpiresAt().AsTime().After(time.Now()) {
+		t.Fatal("SendEmailOTP did not return a live challenge")
+	}
+	captured := mailer.WaitAuthOTP(t, before, email)
+	return &iamv1.VerifyEmailOTPRequest{
+		Email:       email,
+		InviteToken: invite,
+		ChallengeId: sent.GetChallengeId(),
+		Code:        captured.Code,
+	}
+}
+
+// LoginWithMailer completes a new OTP challenge captured by mailer and verifies the TLS session cookie.
+func LoginWithMailer(t *testing.T, b Browser, mailer *MemoryMailer, email, invite string) *iamv1.VerifyEmailOTPResponse {
+	t.Helper()
+	return Complete(t, b, ChallengeWithMailer(t, b, mailer, email, invite))
 }
 
 // Complete verifies a challenge and checks the secure cookie was accepted by the browser.

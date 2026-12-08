@@ -156,6 +156,19 @@ func CheckStepUp(stepUpVerifiedAt *time.Time, window time.Duration, now time.Tim
 	return apperr.New(apperr.KindPermissionDenied, public.CodeStepUpRequired, "recent verification is required")
 }
 
+// CheckStepUpForAssurance requires a recent step-up verification within window at now and,
+// when hasStrongFactor is true, mandates AAL2 assurance so AAL1 password/email step-up
+// timestamps from other sessions cannot bypass strong MFA after enrollment.
+func CheckStepUpForAssurance(sessionAAL string, stepUpVerifiedAt *time.Time, hasStrongFactor bool, window time.Duration, now time.Time) error {
+	if err := CheckStepUp(stepUpVerifiedAt, window, now); err != nil {
+		return err
+	}
+	if hasStrongFactor && sessionAAL != "AAL2" {
+		return apperr.New(apperr.KindPermissionDenied, public.CodeStepUpRequired, "strong multi-factor verification is required")
+	}
+	return nil
+}
+
 // CheckEnrollment permits first-factor enrollment within firstFactorWindow when no strong factor exists,
 // otherwise requiring recent step-up verification.
 func CheckEnrollment(sessionCreatedAt time.Time, stepUpVerifiedAt *time.Time, hasStrongFactor bool, firstFactorWindow, stepUpWindow time.Duration, now time.Time) error {
@@ -163,6 +176,15 @@ func CheckEnrollment(sessionCreatedAt time.Time, stepUpVerifiedAt *time.Time, ha
 		return nil
 	}
 	return CheckStepUp(stepUpVerifiedAt, stepUpWindow, now)
+}
+
+// CheckEnrollmentForAssurance permits first-factor enrollment within firstFactorWindow when no strong
+// factor exists, otherwise requiring a recent AAL2 step-up verification.
+func CheckEnrollmentForAssurance(sessionCreatedAt time.Time, sessionAAL string, stepUpVerifiedAt *time.Time, hasStrongFactor bool, firstFactorWindow, stepUpWindow time.Duration, now time.Time) error {
+	if !hasStrongFactor && RecentAt(&sessionCreatedAt, now, firstFactorWindow) {
+		return nil
+	}
+	return CheckStepUpForAssurance(sessionAAL, stepUpVerifiedAt, hasStrongFactor, stepUpWindow, now)
 }
 
 // RecentAt reports whether at is non-nil and falls within [now-window, now].

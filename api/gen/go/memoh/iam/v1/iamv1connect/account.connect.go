@@ -86,6 +86,9 @@ const (
 	// AccountServiceVerifyStepUpProcedure is the fully-qualified name of the AccountService's
 	// VerifyStepUp RPC.
 	AccountServiceVerifyStepUpProcedure = "/memoh.iam.v1.AccountService/VerifyStepUp"
+	// AccountServiceChangePasswordProcedure is the fully-qualified name of the AccountService's
+	// ChangePassword RPC.
+	AccountServiceChangePasswordProcedure = "/memoh.iam.v1.AccountService/ChangePassword"
 	// AccountServiceBeginPasskeyStepUpProcedure is the fully-qualified name of the AccountService's
 	// BeginPasskeyStepUp RPC.
 	AccountServiceBeginPasskeyStepUpProcedure = "/memoh.iam.v1.AccountService/BeginPasskeyStepUp"
@@ -138,6 +141,7 @@ type AccountServiceClient interface {
 	RegenerateRecoveryCodes(context.Context, *connect.Request[v1.RegenerateRecoveryCodesRequest]) (*connect.Response[v1.RegenerateRecoveryCodesResponse], error)
 	BeginStepUp(context.Context, *connect.Request[v1.BeginStepUpRequest]) (*connect.Response[v1.BeginStepUpResponse], error)
 	VerifyStepUp(context.Context, *connect.Request[v1.VerifyStepUpRequest]) (*connect.Response[v1.VerifyStepUpResponse], error)
+	ChangePassword(context.Context, *connect.Request[v1.ChangePasswordRequest]) (*connect.Response[v1.ChangePasswordResponse], error)
 	BeginPasskeyStepUp(context.Context, *connect.Request[v1.BeginPasskeyStepUpRequest]) (*connect.Response[v1.BeginPasskeyStepUpResponse], error)
 	FinishPasskeyStepUp(context.Context, *connect.Request[v1.FinishPasskeyStepUpRequest]) (*connect.Response[v1.FinishPasskeyStepUpResponse], error)
 	BeginOAuthLink(context.Context, *connect.Request[v1.BeginOAuthLinkRequest]) (*connect.Response[v1.BeginOAuthLinkResponse], error)
@@ -273,6 +277,12 @@ func NewAccountServiceClient(httpClient connect.HTTPClient, baseURL string, opts
 			connect.WithSchema(accountServiceMethods.ByName("VerifyStepUp")),
 			connect.WithClientOptions(opts...),
 		),
+		changePassword: connect.NewClient[v1.ChangePasswordRequest, v1.ChangePasswordResponse](
+			httpClient,
+			baseURL+AccountServiceChangePasswordProcedure,
+			connect.WithSchema(accountServiceMethods.ByName("ChangePassword")),
+			connect.WithClientOptions(opts...),
+		),
 		beginPasskeyStepUp: connect.NewClient[v1.BeginPasskeyStepUpRequest, v1.BeginPasskeyStepUpResponse](
 			httpClient,
 			baseURL+AccountServiceBeginPasskeyStepUpProcedure,
@@ -358,6 +368,7 @@ type accountServiceClient struct {
 	regenerateRecoveryCodes   *connect.Client[v1.RegenerateRecoveryCodesRequest, v1.RegenerateRecoveryCodesResponse]
 	beginStepUp               *connect.Client[v1.BeginStepUpRequest, v1.BeginStepUpResponse]
 	verifyStepUp              *connect.Client[v1.VerifyStepUpRequest, v1.VerifyStepUpResponse]
+	changePassword            *connect.Client[v1.ChangePasswordRequest, v1.ChangePasswordResponse]
 	beginPasskeyStepUp        *connect.Client[v1.BeginPasskeyStepUpRequest, v1.BeginPasskeyStepUpResponse]
 	finishPasskeyStepUp       *connect.Client[v1.FinishPasskeyStepUpRequest, v1.FinishPasskeyStepUpResponse]
 	beginOAuthLink            *connect.Client[v1.BeginOAuthLinkRequest, v1.BeginOAuthLinkResponse]
@@ -460,6 +471,11 @@ func (c *accountServiceClient) VerifyStepUp(ctx context.Context, req *connect.Re
 	return c.verifyStepUp.CallUnary(ctx, req)
 }
 
+// ChangePassword calls memoh.iam.v1.AccountService.ChangePassword.
+func (c *accountServiceClient) ChangePassword(ctx context.Context, req *connect.Request[v1.ChangePasswordRequest]) (*connect.Response[v1.ChangePasswordResponse], error) {
+	return c.changePassword.CallUnary(ctx, req)
+}
+
 // BeginPasskeyStepUp calls memoh.iam.v1.AccountService.BeginPasskeyStepUp.
 func (c *accountServiceClient) BeginPasskeyStepUp(ctx context.Context, req *connect.Request[v1.BeginPasskeyStepUpRequest]) (*connect.Response[v1.BeginPasskeyStepUpResponse], error) {
 	return c.beginPasskeyStepUp.CallUnary(ctx, req)
@@ -530,6 +546,7 @@ type AccountServiceHandler interface {
 	RegenerateRecoveryCodes(context.Context, *connect.Request[v1.RegenerateRecoveryCodesRequest]) (*connect.Response[v1.RegenerateRecoveryCodesResponse], error)
 	BeginStepUp(context.Context, *connect.Request[v1.BeginStepUpRequest]) (*connect.Response[v1.BeginStepUpResponse], error)
 	VerifyStepUp(context.Context, *connect.Request[v1.VerifyStepUpRequest]) (*connect.Response[v1.VerifyStepUpResponse], error)
+	ChangePassword(context.Context, *connect.Request[v1.ChangePasswordRequest]) (*connect.Response[v1.ChangePasswordResponse], error)
 	BeginPasskeyStepUp(context.Context, *connect.Request[v1.BeginPasskeyStepUpRequest]) (*connect.Response[v1.BeginPasskeyStepUpResponse], error)
 	FinishPasskeyStepUp(context.Context, *connect.Request[v1.FinishPasskeyStepUpRequest]) (*connect.Response[v1.FinishPasskeyStepUpResponse], error)
 	BeginOAuthLink(context.Context, *connect.Request[v1.BeginOAuthLinkRequest]) (*connect.Response[v1.BeginOAuthLinkResponse], error)
@@ -661,6 +678,12 @@ func NewAccountServiceHandler(svc AccountServiceHandler, opts ...connect.Handler
 		connect.WithSchema(accountServiceMethods.ByName("VerifyStepUp")),
 		connect.WithHandlerOptions(opts...),
 	)
+	accountServiceChangePasswordHandler := connect.NewUnaryHandler(
+		AccountServiceChangePasswordProcedure,
+		svc.ChangePassword,
+		connect.WithSchema(accountServiceMethods.ByName("ChangePassword")),
+		connect.WithHandlerOptions(opts...),
+	)
 	accountServiceBeginPasskeyStepUpHandler := connect.NewUnaryHandler(
 		AccountServiceBeginPasskeyStepUpProcedure,
 		svc.BeginPasskeyStepUp,
@@ -761,6 +784,8 @@ func NewAccountServiceHandler(svc AccountServiceHandler, opts ...connect.Handler
 			accountServiceBeginStepUpHandler.ServeHTTP(w, r)
 		case AccountServiceVerifyStepUpProcedure:
 			accountServiceVerifyStepUpHandler.ServeHTTP(w, r)
+		case AccountServiceChangePasswordProcedure:
+			accountServiceChangePasswordHandler.ServeHTTP(w, r)
 		case AccountServiceBeginPasskeyStepUpProcedure:
 			accountServiceBeginPasskeyStepUpHandler.ServeHTTP(w, r)
 		case AccountServiceFinishPasskeyStepUpProcedure:
@@ -860,6 +885,10 @@ func (UnimplementedAccountServiceHandler) BeginStepUp(context.Context, *connect.
 
 func (UnimplementedAccountServiceHandler) VerifyStepUp(context.Context, *connect.Request[v1.VerifyStepUpRequest]) (*connect.Response[v1.VerifyStepUpResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.VerifyStepUp is not implemented"))
+}
+
+func (UnimplementedAccountServiceHandler) ChangePassword(context.Context, *connect.Request[v1.ChangePasswordRequest]) (*connect.Response[v1.ChangePasswordResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.ChangePassword is not implemented"))
 }
 
 func (UnimplementedAccountServiceHandler) BeginPasskeyStepUp(context.Context, *connect.Request[v1.BeginPasskeyStepUpRequest]) (*connect.Response[v1.BeginPasskeyStepUpResponse], error) {

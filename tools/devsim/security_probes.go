@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"connectrpc.com/connect"
@@ -192,10 +194,11 @@ func stepVerifyFabricatedChannelRejected(
 ) (stepTrace, error) {
 	start := time.Now()
 	req := connect.NewRequest(&notifv1.UpdatePreferencesRequest{
-		Patches: []*notifv1.PreferencePatch{
+		Patches: []*notifv1.ChannelPreferencePatch{
 			{
 				Category: string(notifpub.CategoryTeam),
-				Channels: map[string]bool{"evil_key": true},
+				Channel:  "evil_key",
+				Action:   &notifv1.ChannelPreferencePatch_Enabled{Enabled: true},
 			},
 		},
 	})
@@ -211,18 +214,40 @@ func stepVerifyFabricatedChannelRejected(
 	}, nil
 }
 
+func stepVerifyMandatoryCategoryProtected(
+	ctx context.Context,
+	notifClient notificationsv1connect.NotificationServiceClient,
+) (stepTrace, error) {
+	start := time.Now()
+	req := connect.NewRequest(&notifv1.UpdatePreferencesRequest{
+		Patches: []*notifv1.ChannelPreferencePatch{
+			{
+				Category: string(notifpub.CategorySecurity),
+				Channel:  string(notifpub.ChannelInApp),
+				Action:   &notifv1.ChannelPreferencePatch_Enabled{Enabled: false},
+			},
+		},
+	})
+	req.Header().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
+	_, err := notifClient.UpdatePreferences(ctx, req)
+	if checkErr := simlib.RequireConnectCode(err, connect.CodeInvalidArgument, notifpub.CodeMandatoryCategory, "mandatory notification category disable"); checkErr != nil {
+		return stepTrace{}, checkErr
+	}
+	return stepTrace{
+		Name:       "NotifMandatoryCategory",
+		DurationMS: time.Since(start).Milliseconds(),
+		Note:       "code=400 detail=" + notifpub.CodeMandatoryCategory,
+	}, nil
+}
+
 func runSecurityStaffChecks(
 	ctx context.Context,
 	c securityClients,
-	opts simOptions,
+	creds simSeedCreds,
 	report *securityReport,
 ) error {
 	if c.staff == nil {
 		return nil
-	}
-	creds, err := resolveSecurityStaffCreds(opts)
-	if err != nil {
-		return err
 	}
 	if creds.superadminBearer == "" && creds.opsBearer == "" {
 		return nil
@@ -237,7 +262,7 @@ func runSecurityStaffChecks(
 		report.Steps = append(report.Steps, stepTrace{
 			Name:       "StaffGovernanceChecks",
 			DurationMS: time.Since(start).Milliseconds(),
-			Note:       "skipped (no seeded staff credentials active)",
+			Note:       "skipped (admin plane disabled or no seeded staff credentials active)",
 		})
 		return nil
 	}
@@ -258,7 +283,7 @@ func runSecurityStaffChecks(
 func verifySeededSuperadminMe(
 	ctx context.Context,
 	staff iamadminv1connect.StaffServiceClient,
-	creds securityStaffCreds,
+	creds simSeedCreds,
 ) (string, bool, error) {
 	probeBearer := creds.superadminBearer
 	if probeBearer == "" {
@@ -268,7 +293,7 @@ func verifySeededSuperadminMe(
 	req.Header().Set(httpkit.HeaderAuthorization, "Bearer "+probeBearer)
 	resp, err := staff.GetStaffMe(ctx, req)
 	if err != nil {
-		if !creds.explicit && connect.CodeOf(err) == connect.CodeUnauthenticated {
+		if !creds.explicit && (connect.CodeOf(err) == connect.CodeUnauthenticated || isAdminPlaneUnreachable(err)) {
 			return "", false, nil
 		}
 		return "", false, fmt.Errorf("security GetStaffMe: %w", err)
@@ -325,37 +350,53 @@ func validateStaffMeResponse(msg *iamadminv1.GetStaffMeResponse) error {
 	return nil
 }
 
-func resolveSecurityStaffCreds(opts simOptions) (securityStaffCreds, error) {
+func resolveSeedCreds(opts simOptions) (simSeedCreds, error) {
 	source := strings.TrimSpace(opts.seedJSON)
 	if source == "" {
 		source = strings.TrimSpace(os.Getenv(seedJSONEnvVar))
 	}
 	if source != "" {
-		return loadSeedJSONStaffCreds(source)
+		return loadSeedJSONCreds(source)
 	}
-	return securityStaffCreds{
-		explicit:         false,
-		superadminBearer: seedlib.DeriveDevSessionSecret("staff-superadmin").Plaintext,
-		opsBearer:        seedlib.DeriveDevSessionSecret("staff-ops").Plaintext,
-		superadminID:     iampub.FormatStaffID(seedlib.SuperadminStaffID),
+	return simSeedCreds{
+		explicit:             false,
+		customerSessionToken: seedlib.DeriveDevSessionSecret("customer-founder").Plaintext,
+		superadminBearer:     seedlib.DeriveDevSessionSecret("staff-superadmin").Plaintext,
+		opsBearer:            seedlib.DeriveDevSessionSecret("staff-ops").Plaintext,
+		superadminID:         iampub.FormatStaffID(seedlib.SuperadminStaffID),
 	}, nil
 }
 
-func loadSeedJSONStaffCreds(source string) (securityStaffCreds, error) {
+func loadSeedJSONCreds(source string) (simSeedCreds, error) {
 	raw, err := simlib.ReadSeedJSONSource(source)
 	if err != nil {
-		return securityStaffCreds{}, err
+		return simSeedCreds{}, err
 	}
 	var doc ossSeedJSONDoc
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return securityStaffCreds{}, fmt.Errorf("parse seed json: %w", err)
+		return simSeedCreds{}, fmt.Errorf("parse seed json: %w", err)
 	}
-	return securityStaffCreds{
-		explicit:         true,
-		superadminBearer: strings.TrimSpace(doc.Credentials.SuperadminStaffToken),
-		opsBearer:        strings.TrimSpace(doc.Credentials.OpsStaffToken),
-		superadminID:     simlib.NormalizeSeedStaffID(doc.SuperadminStaffID),
+	customerToken := strings.TrimSpace(doc.Credentials.CustomerSessionToken)
+	if customerToken == "" {
+		customerToken = seedlib.DeriveDevSessionSecret("customer-founder").Plaintext
+	}
+	return simSeedCreds{
+		explicit:             true,
+		customerSessionToken: customerToken,
+		superadminBearer:     strings.TrimSpace(doc.Credentials.SuperadminStaffToken),
+		opsBearer:            strings.TrimSpace(doc.Credentials.OpsStaffToken),
+		superadminID:         simlib.NormalizeSeedStaffID(doc.SuperadminStaffID),
 	}, nil
+}
+
+func isAdminPlaneUnreachable(err error) bool {
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "dial" {
+		return true
+	}
+	return false
 }
 
 func resolveSimCredEnv(cfgPath string) string {

@@ -139,6 +139,9 @@ func (s *Service) RemoveMember(ctx context.Context, in public.TeamMemberInput) e
 
 // LeaveTeam removes the caller's own membership unless they are the last owner.
 func (s *Service) LeaveTeam(ctx context.Context, in public.TeamActor) error {
+	if err := s.requireMultiTenant(ctx, "leave_team"); err != nil {
+		return err
+	}
 	if err := s.policy.CheckMachinePermUpperBound(ctx, public.PermTeamRead); err != nil {
 		return err
 	}
@@ -244,6 +247,41 @@ func (s *Service) transferOwnershipTx(txCtx context.Context, tx db.Tx, in public
 		return s.security.RecordTeamAudit(txCtx, tx, in.TeamID, in.ActorID, shared.AuditTeamTransferOwnership, shared.AuditTargetUser, in.UserID.String(), nil)
 	})
 	return owner, err
+}
+
+// AddMemberToExistingTeamTx adds userID to an existing ACTIVE team inside an already-scoped team tx.
+// Used by single-tenant OPEN admission to enroll new users into the default workspace without creating personal teams.
+func (s *Service) AddMemberToExistingTeamTx(
+	ctx context.Context,
+	tx db.Tx,
+	teamID public.TeamID,
+	userID public.UserID,
+	role public.Role,
+	now time.Time,
+) (public.Membership, error) {
+	if s.teams == nil || s.teamMembers == nil {
+		return public.Membership{}, shared.NotConfigured("team database ports")
+	}
+	team, err := s.lockTeam(ctx, tx, teamID)
+	if err != nil {
+		return public.Membership{}, err
+	}
+	member, err := s.teamMembers.GetTeamMember(ctx, tx, teamID, userID)
+	if shared.HasCode(err, public.CodeMemberNotFound) {
+		teamAgg, loadErr := s.loadTeamAggregate(ctx, tx, team)
+		if loadErr != nil {
+			return public.Membership{}, loadErr
+		}
+		candidate, evt, domErr := teamAgg.AddMember(userID, role, now)
+		if domErr != nil {
+			return public.Membership{}, domErr
+		}
+		member, err = s.persistAddedMember(ctx, tx, candidate, evt)
+	}
+	if err != nil {
+		return public.Membership{}, err
+	}
+	return public.Membership{Team: team, Member: member}, nil
 }
 
 func (s *Service) persistAddedMember(ctx context.Context, tx db.Tx, in public.TeamMember, evt public.TeamMemberAddedV1) (public.TeamMember, error) {

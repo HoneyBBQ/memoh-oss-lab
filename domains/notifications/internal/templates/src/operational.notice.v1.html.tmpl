@@ -1,7 +1,0 @@
-{{- define "title" -}}{{ .Title }}{{- end -}}
-{{- define "content" -}}
-<tr><td class="cell-h1"><h1 class="heading">{{ .Title }}</h1></td></tr>
-<tr><td class="cell-body">{{ .SafeBodyHTML }}</td></tr>
-{{ template "button" (dict "URL" .ActionURL "Label" (default (t "email.operational_notice.default_cta") .ActionLabel)) }}
-{{- end -}}
-{{- template "layout" . -}}

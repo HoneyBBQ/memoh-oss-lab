@@ -3,6 +3,7 @@ package factor
 
 import (
 	"context"
+	"log/slog"
 	"time"
 	"uuid"
 
@@ -19,6 +20,7 @@ import (
 type Deps struct {
 	Passkeys           ports.PasskeyRepository
 	MFA                ports.MFARepository
+	Passwords          ports.PasswordRepository
 	SessionRepo        ports.SessionRepository
 	OTP                ports.OTPRepository
 	WebAuthnChallenges ports.WebAuthnChallengeRepository
@@ -28,10 +30,11 @@ type Deps struct {
 	PendingOAuthLinks  ports.PendingOAuthLinkStore
 	Sessions           *shared.SessionHelper
 	Security           *shared.SecurityRecorder
-	Mailer             *shared.CriticalMailer
+	Mailer             *shared.OutboundMailer
 	Rates              *shared.RateGuard
 	Metrics            *metrics.Recorder
 	Locale             *i18n.Matcher
+	Logger             *slog.Logger
 	Clock              shared.Clock
 	Settings           shared.CustomerSettings
 }
@@ -40,6 +43,7 @@ type Deps struct {
 type Service struct {
 	passkeys           ports.PasskeyRepository
 	mfa                ports.MFARepository
+	passwords          ports.PasswordRepository
 	sessionRepo        ports.SessionRepository
 	otp                ports.OTPRepository
 	webauthnChallenges ports.WebAuthnChallengeRepository
@@ -49,10 +53,11 @@ type Service struct {
 	pendingOAuthLinks  ports.PendingOAuthLinkStore
 	sessions           *shared.SessionHelper
 	security           *shared.SecurityRecorder
-	mailer             *shared.CriticalMailer
+	mailer             *shared.OutboundMailer
 	rates              *shared.RateGuard
 	metrics            *metrics.Recorder
 	locale             *i18n.Matcher
+	logger             *slog.Logger
 	clock              shared.Clock
 	settings           shared.CustomerSettings
 }
@@ -63,9 +68,14 @@ func New(d Deps) *Service {
 	if loc == nil {
 		loc = i18n.DefaultMatcher()
 	}
+	logger := d.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	return &Service{
 		passkeys:           d.Passkeys,
 		mfa:                d.MFA,
+		passwords:          d.Passwords,
 		sessionRepo:        d.SessionRepo,
 		otp:                d.OTP,
 		webauthnChallenges: d.WebAuthnChallenges,
@@ -79,6 +89,7 @@ func New(d Deps) *Service {
 		rates:              d.Rates,
 		metrics:            d.Metrics,
 		locale:             loc,
+		logger:             logger,
 		clock:              d.Clock,
 		settings:           d.Settings,
 	}

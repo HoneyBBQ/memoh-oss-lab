@@ -39,6 +39,12 @@ const (
 	// AuthServiceVerifyEmailOTPProcedure is the fully-qualified name of the AuthService's
 	// VerifyEmailOTP RPC.
 	AuthServiceVerifyEmailOTPProcedure = "/memoh.iam.v1.AuthService/VerifyEmailOTP"
+	// AuthServiceRegisterWithPasswordProcedure is the fully-qualified name of the AuthService's
+	// RegisterWithPassword RPC.
+	AuthServiceRegisterWithPasswordProcedure = "/memoh.iam.v1.AuthService/RegisterWithPassword"
+	// AuthServiceLoginWithPasswordProcedure is the fully-qualified name of the AuthService's
+	// LoginWithPassword RPC.
+	AuthServiceLoginWithPasswordProcedure = "/memoh.iam.v1.AuthService/LoginWithPassword"
 	// AuthServiceBeginPasskeyLoginProcedure is the fully-qualified name of the AuthService's
 	// BeginPasskeyLogin RPC.
 	AuthServiceBeginPasskeyLoginProcedure = "/memoh.iam.v1.AuthService/BeginPasskeyLogin"
@@ -80,6 +86,8 @@ const (
 type AuthServiceClient interface {
 	SendEmailOTP(context.Context, *connect.Request[v1.SendEmailOTPRequest]) (*connect.Response[v1.SendEmailOTPResponse], error)
 	VerifyEmailOTP(context.Context, *connect.Request[v1.VerifyEmailOTPRequest]) (*connect.Response[v1.VerifyEmailOTPResponse], error)
+	RegisterWithPassword(context.Context, *connect.Request[v1.RegisterWithPasswordRequest]) (*connect.Response[v1.RegisterWithPasswordResponse], error)
+	LoginWithPassword(context.Context, *connect.Request[v1.LoginWithPasswordRequest]) (*connect.Response[v1.LoginWithPasswordResponse], error)
 	BeginPasskeyLogin(context.Context, *connect.Request[v1.BeginPasskeyLoginRequest]) (*connect.Response[v1.BeginPasskeyLoginResponse], error)
 	FinishPasskeyLogin(context.Context, *connect.Request[v1.FinishPasskeyLoginRequest]) (*connect.Response[v1.FinishPasskeyLoginResponse], error)
 	VerifyMFAChallenge(context.Context, *connect.Request[v1.VerifyMFAChallengeRequest]) (*connect.Response[v1.VerifyMFAChallengeResponse], error)
@@ -115,6 +123,18 @@ func NewAuthServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			httpClient,
 			baseURL+AuthServiceVerifyEmailOTPProcedure,
 			connect.WithSchema(authServiceMethods.ByName("VerifyEmailOTP")),
+			connect.WithClientOptions(opts...),
+		),
+		registerWithPassword: connect.NewClient[v1.RegisterWithPasswordRequest, v1.RegisterWithPasswordResponse](
+			httpClient,
+			baseURL+AuthServiceRegisterWithPasswordProcedure,
+			connect.WithSchema(authServiceMethods.ByName("RegisterWithPassword")),
+			connect.WithClientOptions(opts...),
+		),
+		loginWithPassword: connect.NewClient[v1.LoginWithPasswordRequest, v1.LoginWithPasswordResponse](
+			httpClient,
+			baseURL+AuthServiceLoginWithPasswordProcedure,
+			connect.WithSchema(authServiceMethods.ByName("LoginWithPassword")),
 			connect.WithClientOptions(opts...),
 		),
 		beginPasskeyLogin: connect.NewClient[v1.BeginPasskeyLoginRequest, v1.BeginPasskeyLoginResponse](
@@ -197,6 +217,8 @@ func NewAuthServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 type authServiceClient struct {
 	sendEmailOTP               *connect.Client[v1.SendEmailOTPRequest, v1.SendEmailOTPResponse]
 	verifyEmailOTP             *connect.Client[v1.VerifyEmailOTPRequest, v1.VerifyEmailOTPResponse]
+	registerWithPassword       *connect.Client[v1.RegisterWithPasswordRequest, v1.RegisterWithPasswordResponse]
+	loginWithPassword          *connect.Client[v1.LoginWithPasswordRequest, v1.LoginWithPasswordResponse]
 	beginPasskeyLogin          *connect.Client[v1.BeginPasskeyLoginRequest, v1.BeginPasskeyLoginResponse]
 	finishPasskeyLogin         *connect.Client[v1.FinishPasskeyLoginRequest, v1.FinishPasskeyLoginResponse]
 	verifyMFAChallenge         *connect.Client[v1.VerifyMFAChallengeRequest, v1.VerifyMFAChallengeResponse]
@@ -219,6 +241,16 @@ func (c *authServiceClient) SendEmailOTP(ctx context.Context, req *connect.Reque
 // VerifyEmailOTP calls memoh.iam.v1.AuthService.VerifyEmailOTP.
 func (c *authServiceClient) VerifyEmailOTP(ctx context.Context, req *connect.Request[v1.VerifyEmailOTPRequest]) (*connect.Response[v1.VerifyEmailOTPResponse], error) {
 	return c.verifyEmailOTP.CallUnary(ctx, req)
+}
+
+// RegisterWithPassword calls memoh.iam.v1.AuthService.RegisterWithPassword.
+func (c *authServiceClient) RegisterWithPassword(ctx context.Context, req *connect.Request[v1.RegisterWithPasswordRequest]) (*connect.Response[v1.RegisterWithPasswordResponse], error) {
+	return c.registerWithPassword.CallUnary(ctx, req)
+}
+
+// LoginWithPassword calls memoh.iam.v1.AuthService.LoginWithPassword.
+func (c *authServiceClient) LoginWithPassword(ctx context.Context, req *connect.Request[v1.LoginWithPasswordRequest]) (*connect.Response[v1.LoginWithPasswordResponse], error) {
+	return c.loginWithPassword.CallUnary(ctx, req)
 }
 
 // BeginPasskeyLogin calls memoh.iam.v1.AuthService.BeginPasskeyLogin.
@@ -285,6 +317,8 @@ func (c *authServiceClient) PollDeviceToken(ctx context.Context, req *connect.Re
 type AuthServiceHandler interface {
 	SendEmailOTP(context.Context, *connect.Request[v1.SendEmailOTPRequest]) (*connect.Response[v1.SendEmailOTPResponse], error)
 	VerifyEmailOTP(context.Context, *connect.Request[v1.VerifyEmailOTPRequest]) (*connect.Response[v1.VerifyEmailOTPResponse], error)
+	RegisterWithPassword(context.Context, *connect.Request[v1.RegisterWithPasswordRequest]) (*connect.Response[v1.RegisterWithPasswordResponse], error)
+	LoginWithPassword(context.Context, *connect.Request[v1.LoginWithPasswordRequest]) (*connect.Response[v1.LoginWithPasswordResponse], error)
 	BeginPasskeyLogin(context.Context, *connect.Request[v1.BeginPasskeyLoginRequest]) (*connect.Response[v1.BeginPasskeyLoginResponse], error)
 	FinishPasskeyLogin(context.Context, *connect.Request[v1.FinishPasskeyLoginRequest]) (*connect.Response[v1.FinishPasskeyLoginResponse], error)
 	VerifyMFAChallenge(context.Context, *connect.Request[v1.VerifyMFAChallengeRequest]) (*connect.Response[v1.VerifyMFAChallengeResponse], error)
@@ -316,6 +350,18 @@ func NewAuthServiceHandler(svc AuthServiceHandler, opts ...connect.HandlerOption
 		AuthServiceVerifyEmailOTPProcedure,
 		svc.VerifyEmailOTP,
 		connect.WithSchema(authServiceMethods.ByName("VerifyEmailOTP")),
+		connect.WithHandlerOptions(opts...),
+	)
+	authServiceRegisterWithPasswordHandler := connect.NewUnaryHandler(
+		AuthServiceRegisterWithPasswordProcedure,
+		svc.RegisterWithPassword,
+		connect.WithSchema(authServiceMethods.ByName("RegisterWithPassword")),
+		connect.WithHandlerOptions(opts...),
+	)
+	authServiceLoginWithPasswordHandler := connect.NewUnaryHandler(
+		AuthServiceLoginWithPasswordProcedure,
+		svc.LoginWithPassword,
+		connect.WithSchema(authServiceMethods.ByName("LoginWithPassword")),
 		connect.WithHandlerOptions(opts...),
 	)
 	authServiceBeginPasskeyLoginHandler := connect.NewUnaryHandler(
@@ -397,6 +443,10 @@ func NewAuthServiceHandler(svc AuthServiceHandler, opts ...connect.HandlerOption
 			authServiceSendEmailOTPHandler.ServeHTTP(w, r)
 		case AuthServiceVerifyEmailOTPProcedure:
 			authServiceVerifyEmailOTPHandler.ServeHTTP(w, r)
+		case AuthServiceRegisterWithPasswordProcedure:
+			authServiceRegisterWithPasswordHandler.ServeHTTP(w, r)
+		case AuthServiceLoginWithPasswordProcedure:
+			authServiceLoginWithPasswordHandler.ServeHTTP(w, r)
 		case AuthServiceBeginPasskeyLoginProcedure:
 			authServiceBeginPasskeyLoginHandler.ServeHTTP(w, r)
 		case AuthServiceFinishPasskeyLoginProcedure:
@@ -436,6 +486,14 @@ func (UnimplementedAuthServiceHandler) SendEmailOTP(context.Context, *connect.Re
 
 func (UnimplementedAuthServiceHandler) VerifyEmailOTP(context.Context, *connect.Request[v1.VerifyEmailOTPRequest]) (*connect.Response[v1.VerifyEmailOTPResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AuthService.VerifyEmailOTP is not implemented"))
+}
+
+func (UnimplementedAuthServiceHandler) RegisterWithPassword(context.Context, *connect.Request[v1.RegisterWithPasswordRequest]) (*connect.Response[v1.RegisterWithPasswordResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AuthService.RegisterWithPassword is not implemented"))
+}
+
+func (UnimplementedAuthServiceHandler) LoginWithPassword(context.Context, *connect.Request[v1.LoginWithPasswordRequest]) (*connect.Response[v1.LoginWithPasswordResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AuthService.LoginWithPassword is not implemented"))
 }
 
 func (UnimplementedAuthServiceHandler) BeginPasskeyLogin(context.Context, *connect.Request[v1.BeginPasskeyLoginRequest]) (*connect.Response[v1.BeginPasskeyLoginResponse], error) {

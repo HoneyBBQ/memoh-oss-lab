@@ -2,8 +2,8 @@
 // @generated from file memoh/notifications/v1/types.proto (package memoh.notifications.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
-import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
+import type { GenEnum, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
+import { enumDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 import { file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
 import type { Message } from "@bufbuild/protobuf";
@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file memoh/notifications/v1/types.proto.
  */
 export const file_memoh_notifications_v1_types: GenFile = /*@__PURE__*/
-  fileDesc("CiJtZW1vaC9ub3RpZmljYXRpb25zL3YxL3R5cGVzLnByb3RvEhZtZW1vaC5ub3RpZmljYXRpb25zLnYxIp8CCglJbmJveEl0ZW0SCgoCaWQYASABKAkSGQoRcmVjaXBpZW50X3VzZXJfaWQYAiABKAkSFQoNc2NvcGVfdGVhbV9pZBgDIAEoCRIQCghjYXRlZ29yeRgEIAEoCRIQCghzZXZlcml0eRgFIAEoCRINCgV0aXRsZRgGIAEoCRIMCgRib2R5GAcgASgJEhMKC2FjdGlvbl9wYXRoGAggASgJEi4KCmNyZWF0ZWRfYXQYCSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEisKB3JlYWRfYXQYCiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEg4KBmxvY2FsZRgMIAEoCUoECAsQDFILYXJjaGl2ZWRfYXQi8gEKFk5vdGlmaWNhdGlvblByZWZlcmVuY2USEAoIY2F0ZWdvcnkYASABKAkSFQoNc2NvcGVfdGVhbV9pZBgCIAEoCRJOCghjaGFubmVscxgDIAMoCzI8Lm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuTm90aWZpY2F0aW9uUHJlZmVyZW5jZS5DaGFubmVsc0VudHJ5Ei4KCnVwZGF0ZWRfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wGi8KDUNoYW5uZWxzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgIOgI4ASK3AQoPUHJlZmVyZW5jZVBhdGNoEhAKCGNhdGVnb3J5GAEgASgJEkcKCGNoYW5uZWxzGAIgAygLMjUubWVtb2gubm90aWZpY2F0aW9ucy52MS5QcmVmZXJlbmNlUGF0Y2guQ2hhbm5lbHNFbnRyeRIYChByZXNldF90b19kZWZhdWx0GAMgASgIGi8KDUNoYW5uZWxzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgIOgI4ASKDAgoWUHJlZmVyZW5jZUNhdGVnb3J5TWV0YRIQCghjYXRlZ29yeRgBIAEoCRIRCgltYW5kYXRvcnkYAiABKAgSGgoSc3VwcG9ydGVkX2NoYW5uZWxzGAMgAygJEhEKCWluaGVyaXRlZBgEIAEoCBJdChBkZWZhdWx0X2NoYW5uZWxzGAUgAygLMkMubWVtb2gubm90aWZpY2F0aW9ucy52MS5QcmVmZXJlbmNlQ2F0ZWdvcnlNZXRhLkRlZmF1bHRDaGFubmVsc0VudHJ5GjYKFERlZmF1bHRDaGFubmVsc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCDoCOAEiOAoZTG9jYWxpemVkQW5ub3VuY2VtZW50VGV4dBINCgV0aXRsZRgBIAEoCRIMCgRib2R5GAIgASgJIrsDCgxBbm5vdW5jZW1lbnQSCgoCaWQYASABKAkSEAoIc2V2ZXJpdHkYAiABKAkSDQoFdGl0bGUYAyABKAkSDAoEYm9keRgEIAEoCRIXCg9yZXNvbHZlZF9sb2NhbGUYBSABKAkSQgoHbG9jYWxlcxgGIAMoCzIxLm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuQW5ub3VuY2VtZW50LkxvY2FsZXNFbnRyeRITCgthY3Rpb25fcGF0aBgHIAEoCRItCglzdGFydHNfYXQYCCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEisKB2VuZHNfYXQYCSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEg8KB2VuYWJsZWQYCiABKAgSLgoKY3JlYXRlZF9hdBgLIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAaYQoMTG9jYWxlc0VudHJ5EgsKA2tleRgBIAEoCRJACgV2YWx1ZRgCIAEoCzIxLm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuTG9jYWxpemVkQW5ub3VuY2VtZW50VGV4dDoCOAFCUFpOZ2l0aHViLmNvbS9mZWxpbmljcy9tZW1vaC92Mi9hcGkvZ2VuL2dvL21lbW9oL25vdGlmaWNhdGlvbnMvdjE7bm90aWZpY2F0aW9uc3YxYgZwcm90bzM", [file_google_protobuf_timestamp]);
+  fileDesc("CiJtZW1vaC9ub3RpZmljYXRpb25zL3YxL3R5cGVzLnByb3RvEhZtZW1vaC5ub3RpZmljYXRpb25zLnYxItoCCglJbmJveEl0ZW0SCgoCaWQYASABKAkSGQoRcmVjaXBpZW50X3VzZXJfaWQYAiABKAkSGgoNc2NvcGVfdGVhbV9pZBgDIAEoCUgAiAEBEhAKCGNhdGVnb3J5GAQgASgJEjIKCHNldmVyaXR5GAUgASgOMiAubWVtb2gubm90aWZpY2F0aW9ucy52MS5TZXZlcml0eRINCgV0aXRsZRgGIAEoCRIMCgRib2R5GAcgASgJEhgKC2FjdGlvbl9wYXRoGAggASgJSAGIAQESLgoKY3JlYXRlZF9hdBgJIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASKwoHcmVhZF9hdBgKIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASDgoGbG9jYWxlGAsgASgJQhAKDl9zY29wZV90ZWFtX2lkQg4KDF9hY3Rpb25fcGF0aCKRAQoRQ2hhbm5lbFByZWZlcmVuY2USDwoHY2hhbm5lbBgBIAEoCRIPCgdlbmFibGVkGAIgASgIEhcKD2RlZmF1bHRfZW5hYmxlZBgDIAEoCBIRCglpbmhlcml0ZWQYBCABKAgSLgoKdXBkYXRlZF9hdBgFIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAizwEKEkNhdGVnb3J5UHJlZmVyZW5jZRIQCghjYXRlZ29yeRgBIAEoCRI8Cg5vcHRfb3V0X3BvbGljeRgCIAEoDjIkLm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuT3B0T3V0UG9saWN5EhoKDXNjb3BlX3RlYW1faWQYAyABKAlIAIgBARI7CghjaGFubmVscxgEIAMoCzIpLm1lbW9oLm5vdGlmaWNhdGlvbnMudjEuQ2hhbm5lbFByZWZlcmVuY2VCEAoOX3Njb3BlX3RlYW1faWQidAoWQ2hhbm5lbFByZWZlcmVuY2VQYXRjaBIQCghjYXRlZ29yeRgBIAEoCRIPCgdjaGFubmVsGAIgASgJEhEKB2VuYWJsZWQYAyABKAhIABIaChByZXNldF90b19kZWZhdWx0GAQgASgISABCCAoGYWN0aW9uKmQKCFNldmVyaXR5EhgKFFNFVkVSSVRZX1VOU1BFQ0lGSUVEEAASEQoNU0VWRVJJVFlfSU5GTxABEhQKEFNFVkVSSVRZX1dBUk5JTkcQAhIVChFTRVZFUklUWV9DUklUSUNBTBADKm4KD1JlYWRTdGF0ZUZpbHRlchIhCh1SRUFEX1NUQVRFX0ZJTFRFUl9VTlNQRUNJRklFRBAAEhwKGFJFQURfU1RBVEVfRklMVEVSX1VOUkVBRBABEhoKFlJFQURfU1RBVEVfRklMVEVSX1JFQUQQAipsCgxPcHRPdXRQb2xpY3kSHgoaT1BUX09VVF9QT0xJQ1lfVU5TUEVDSUZJRUQQABIbChdPUFRfT1VUX1BPTElDWV9SRVFVSVJFRBABEh8KG09QVF9PVVRfUE9MSUNZX0NPTkZJR1VSQUJMRRACQlBaTmdpdGh1Yi5jb20vZmVsaW5pY3MvbWVtb2gvdjIvYXBpL2dlbi9nby9tZW1vaC9ub3RpZmljYXRpb25zL3YxO25vdGlmaWNhdGlvbnN2MWIGcHJvdG8z", [file_google_protobuf_timestamp]);
 
 /**
  * InboxItem represents a personal in-app notification item.
@@ -31,9 +31,9 @@ export type InboxItem = Message<"memoh.notifications.v1.InboxItem"> & {
   recipientUserId: string;
 
   /**
-   * @generated from field: string scope_team_id = 3;
+   * @generated from field: optional string scope_team_id = 3;
    */
-  scopeTeamId: string;
+  scopeTeamId?: string | undefined;
 
   /**
    * @generated from field: string category = 4;
@@ -41,9 +41,9 @@ export type InboxItem = Message<"memoh.notifications.v1.InboxItem"> & {
   category: string;
 
   /**
-   * @generated from field: string severity = 5;
+   * @generated from field: memoh.notifications.v1.Severity severity = 5;
    */
-  severity: string;
+  severity: Severity;
 
   /**
    * @generated from field: string title = 6;
@@ -56,9 +56,9 @@ export type InboxItem = Message<"memoh.notifications.v1.InboxItem"> & {
   body: string;
 
   /**
-   * @generated from field: string action_path = 8;
+   * @generated from field: optional string action_path = 8;
    */
-  actionPath: string;
+  actionPath?: string | undefined;
 
   /**
    * @generated from field: google.protobuf.Timestamp created_at = 9;
@@ -71,7 +71,7 @@ export type InboxItem = Message<"memoh.notifications.v1.InboxItem"> & {
   readAt?: Timestamp | undefined;
 
   /**
-   * @generated from field: string locale = 12;
+   * @generated from field: string locale = 11;
    */
   locale: string;
 };
@@ -84,89 +84,26 @@ export const InboxItemSchema: GenMessage<InboxItem> = /*@__PURE__*/
   messageDesc(file_memoh_notifications_v1_types, 0);
 
 /**
- * NotificationPreference represents a user's per-channel delivery preferences for a non-mandatory category.
+ * ChannelPreference represents the effective preference, default, and inheritance status
+ * for one delivery channel within a notification category.
  *
- * @generated from message memoh.notifications.v1.NotificationPreference
+ * @generated from message memoh.notifications.v1.ChannelPreference
  */
-export type NotificationPreference = Message<"memoh.notifications.v1.NotificationPreference"> & {
+export type ChannelPreference = Message<"memoh.notifications.v1.ChannelPreference"> & {
   /**
-   * @generated from field: string category = 1;
+   * @generated from field: string channel = 1;
    */
-  category: string;
-
-  /**
-   * @generated from field: string scope_team_id = 2;
-   */
-  scopeTeamId: string;
+  channel: string;
 
   /**
-   * @generated from field: map<string, bool> channels = 3;
+   * @generated from field: bool enabled = 2;
    */
-  channels: { [key: string]: boolean };
+  enabled: boolean;
 
   /**
-   * @generated from field: google.protobuf.Timestamp updated_at = 4;
+   * @generated from field: bool default_enabled = 3;
    */
-  updatedAt?: Timestamp | undefined;
-};
-
-/**
- * Describes the message memoh.notifications.v1.NotificationPreference.
- * Use `create(NotificationPreferenceSchema)` to create a new message.
- */
-export const NotificationPreferenceSchema: GenMessage<NotificationPreference> = /*@__PURE__*/
-  messageDesc(file_memoh_notifications_v1_types, 1);
-
-/**
- * PreferencePatch updates or resets a single category's per-channel delivery toggles.
- *
- * @generated from message memoh.notifications.v1.PreferencePatch
- */
-export type PreferencePatch = Message<"memoh.notifications.v1.PreferencePatch"> & {
-  /**
-   * @generated from field: string category = 1;
-   */
-  category: string;
-
-  /**
-   * @generated from field: map<string, bool> channels = 2;
-   */
-  channels: { [key: string]: boolean };
-
-  /**
-   * @generated from field: bool reset_to_default = 3;
-   */
-  resetToDefault: boolean;
-};
-
-/**
- * Describes the message memoh.notifications.v1.PreferencePatch.
- * Use `create(PreferencePatchSchema)` to create a new message.
- */
-export const PreferencePatchSchema: GenMessage<PreferencePatch> = /*@__PURE__*/
-  messageDesc(file_memoh_notifications_v1_types, 2);
-
-/**
- * PreferenceCategoryMeta describes policy, supported channels, defaults, and inheritance state
- * for a registered notification category.
- *
- * @generated from message memoh.notifications.v1.PreferenceCategoryMeta
- */
-export type PreferenceCategoryMeta = Message<"memoh.notifications.v1.PreferenceCategoryMeta"> & {
-  /**
-   * @generated from field: string category = 1;
-   */
-  category: string;
-
-  /**
-   * @generated from field: bool mandatory = 2;
-   */
-  mandatory: boolean;
-
-  /**
-   * @generated from field: repeated string supported_channels = 3;
-   */
-  supportedChannels: string[];
+  defaultEnabled: boolean;
 
   /**
    * @generated from field: bool inherited = 4;
@@ -174,108 +111,180 @@ export type PreferenceCategoryMeta = Message<"memoh.notifications.v1.PreferenceC
   inherited: boolean;
 
   /**
-   * @generated from field: map<string, bool> default_channels = 5;
+   * @generated from field: google.protobuf.Timestamp updated_at = 5;
    */
-  defaultChannels: { [key: string]: boolean };
+  updatedAt?: Timestamp | undefined;
 };
 
 /**
- * Describes the message memoh.notifications.v1.PreferenceCategoryMeta.
- * Use `create(PreferenceCategoryMetaSchema)` to create a new message.
+ * Describes the message memoh.notifications.v1.ChannelPreference.
+ * Use `create(ChannelPreferenceSchema)` to create a new message.
  */
-export const PreferenceCategoryMetaSchema: GenMessage<PreferenceCategoryMeta> = /*@__PURE__*/
+export const ChannelPreferenceSchema: GenMessage<ChannelPreference> = /*@__PURE__*/
+  messageDesc(file_memoh_notifications_v1_types, 1);
+
+/**
+ * CategoryPreference pairs a registered notification category's opt-out policy
+ * with per-channel effective preferences at the requested scope.
+ *
+ * @generated from message memoh.notifications.v1.CategoryPreference
+ */
+export type CategoryPreference = Message<"memoh.notifications.v1.CategoryPreference"> & {
+  /**
+   * @generated from field: string category = 1;
+   */
+  category: string;
+
+  /**
+   * @generated from field: memoh.notifications.v1.OptOutPolicy opt_out_policy = 2;
+   */
+  optOutPolicy: OptOutPolicy;
+
+  /**
+   * @generated from field: optional string scope_team_id = 3;
+   */
+  scopeTeamId?: string | undefined;
+
+  /**
+   * @generated from field: repeated memoh.notifications.v1.ChannelPreference channels = 4;
+   */
+  channels: ChannelPreference[];
+};
+
+/**
+ * Describes the message memoh.notifications.v1.CategoryPreference.
+ * Use `create(CategoryPreferenceSchema)` to create a new message.
+ */
+export const CategoryPreferenceSchema: GenMessage<CategoryPreference> = /*@__PURE__*/
+  messageDesc(file_memoh_notifications_v1_types, 2);
+
+/**
+ * ChannelPreferencePatch sets an explicit toggle or resets an override for one (category, channel) pair.
+ *
+ * @generated from message memoh.notifications.v1.ChannelPreferencePatch
+ */
+export type ChannelPreferencePatch = Message<"memoh.notifications.v1.ChannelPreferencePatch"> & {
+  /**
+   * @generated from field: string category = 1;
+   */
+  category: string;
+
+  /**
+   * @generated from field: string channel = 2;
+   */
+  channel: string;
+
+  /**
+   * @generated from oneof memoh.notifications.v1.ChannelPreferencePatch.action
+   */
+  action: {
+    /**
+     * @generated from field: bool enabled = 3;
+     */
+    value: boolean;
+    case: "enabled";
+  } | {
+    /**
+     * @generated from field: bool reset_to_default = 4;
+     */
+    value: boolean;
+    case: "resetToDefault";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message memoh.notifications.v1.ChannelPreferencePatch.
+ * Use `create(ChannelPreferencePatchSchema)` to create a new message.
+ */
+export const ChannelPreferencePatchSchema: GenMessage<ChannelPreferencePatch> = /*@__PURE__*/
   messageDesc(file_memoh_notifications_v1_types, 3);
 
 /**
- * LocalizedAnnouncementText holds localized title and body copy for a single locale.
+ * Severity classifies display urgency for personal in-app inbox items.
  *
- * @generated from message memoh.notifications.v1.LocalizedAnnouncementText
+ * @generated from enum memoh.notifications.v1.Severity
  */
-export type LocalizedAnnouncementText = Message<"memoh.notifications.v1.LocalizedAnnouncementText"> & {
+export enum Severity {
   /**
-   * @generated from field: string title = 1;
+   * @generated from enum value: SEVERITY_UNSPECIFIED = 0;
    */
-  title: string;
+  UNSPECIFIED = 0,
 
   /**
-   * @generated from field: string body = 2;
+   * @generated from enum value: SEVERITY_INFO = 1;
    */
-  body: string;
-};
+  INFO = 1,
+
+  /**
+   * @generated from enum value: SEVERITY_WARNING = 2;
+   */
+  WARNING = 2,
+
+  /**
+   * @generated from enum value: SEVERITY_CRITICAL = 3;
+   */
+  CRITICAL = 3,
+}
 
 /**
- * Describes the message memoh.notifications.v1.LocalizedAnnouncementText.
- * Use `create(LocalizedAnnouncementTextSchema)` to create a new message.
+ * Describes the enum memoh.notifications.v1.Severity.
  */
-export const LocalizedAnnouncementTextSchema: GenMessage<LocalizedAnnouncementText> = /*@__PURE__*/
-  messageDesc(file_memoh_notifications_v1_types, 4);
+export const SeveritySchema: GenEnum<Severity> = /*@__PURE__*/
+  enumDesc(file_memoh_notifications_v1_types, 0);
 
 /**
- * Announcement represents a site-wide maintenance or release banner.
+ * ReadStateFilter filters personal inbox items by read state.
  *
- * @generated from message memoh.notifications.v1.Announcement
+ * @generated from enum memoh.notifications.v1.ReadStateFilter
  */
-export type Announcement = Message<"memoh.notifications.v1.Announcement"> & {
+export enum ReadStateFilter {
   /**
-   * @generated from field: string id = 1;
+   * @generated from enum value: READ_STATE_FILTER_UNSPECIFIED = 0;
    */
-  id: string;
+  UNSPECIFIED = 0,
 
   /**
-   * @generated from field: string severity = 2;
+   * @generated from enum value: READ_STATE_FILTER_UNREAD = 1;
    */
-  severity: string;
+  UNREAD = 1,
 
   /**
-   * @generated from field: string title = 3;
+   * @generated from enum value: READ_STATE_FILTER_READ = 2;
    */
-  title: string;
-
-  /**
-   * @generated from field: string body = 4;
-   */
-  body: string;
-
-  /**
-   * @generated from field: string resolved_locale = 5;
-   */
-  resolvedLocale: string;
-
-  /**
-   * @generated from field: map<string, memoh.notifications.v1.LocalizedAnnouncementText> locales = 6;
-   */
-  locales: { [key: string]: LocalizedAnnouncementText };
-
-  /**
-   * @generated from field: string action_path = 7;
-   */
-  actionPath: string;
-
-  /**
-   * @generated from field: google.protobuf.Timestamp starts_at = 8;
-   */
-  startsAt?: Timestamp | undefined;
-
-  /**
-   * @generated from field: google.protobuf.Timestamp ends_at = 9;
-   */
-  endsAt?: Timestamp | undefined;
-
-  /**
-   * @generated from field: bool enabled = 10;
-   */
-  enabled: boolean;
-
-  /**
-   * @generated from field: google.protobuf.Timestamp created_at = 11;
-   */
-  createdAt?: Timestamp | undefined;
-};
+  READ = 2,
+}
 
 /**
- * Describes the message memoh.notifications.v1.Announcement.
- * Use `create(AnnouncementSchema)` to create a new message.
+ * Describes the enum memoh.notifications.v1.ReadStateFilter.
  */
-export const AnnouncementSchema: GenMessage<Announcement> = /*@__PURE__*/
-  messageDesc(file_memoh_notifications_v1_types, 5);
+export const ReadStateFilterSchema: GenEnum<ReadStateFilter> = /*@__PURE__*/
+  enumDesc(file_memoh_notifications_v1_types, 1);
+
+/**
+ * OptOutPolicy declares whether recipients may disable delivery for a notification category.
+ *
+ * @generated from enum memoh.notifications.v1.OptOutPolicy
+ */
+export enum OptOutPolicy {
+  /**
+   * @generated from enum value: OPT_OUT_POLICY_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: OPT_OUT_POLICY_REQUIRED = 1;
+   */
+  REQUIRED = 1,
+
+  /**
+   * @generated from enum value: OPT_OUT_POLICY_CONFIGURABLE = 2;
+   */
+  CONFIGURABLE = 2,
+}
+
+/**
+ * Describes the enum memoh.notifications.v1.OptOutPolicy.
+ */
+export const OptOutPolicySchema: GenEnum<OptOutPolicy> = /*@__PURE__*/
+  enumDesc(file_memoh_notifications_v1_types, 2);
 

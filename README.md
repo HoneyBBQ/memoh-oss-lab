@@ -2,15 +2,28 @@
 
 [Chinese (Simplified)](README_CN.md)
 
-Memoh is a self-hosted open-source platform for passwordless identity, multi-tenant team access control, and transactional notifications. The single `memoh-oss` binary serves the public API (`:18080`), isolated staff admin API (`:18081`), internal workload RPC listener (`:19090`), and background job workers on PostgreSQL 18 and Redis.
+Memoh is a self-hosted open-source platform for identity, team access control, and personal in-app notifications. The single `memoh-oss` binary runs with just **PostgreSQL 18** (Redis is optional), exposes the public customer API (`:18080`) in single-tenant mode by default, and supports opting into multi-tenant teams, an isolated staff admin plane (`:18081`), and an internal workload RPC listener (`:19090`).
 
 ## Highlights
 
-- **Passwordless-First Identity & MFA**: Email OTP, WebAuthn Passkeys, TOTP authenticator apps with recovery codes, Google / GitHub / Apple OAuth, generic workforce OIDC with declarative custom roles, and offline Break-Glass recovery.
-- **Multi-Tenant Isolation**: Team-as-root isolation backed by PostgreSQL 18 `FORCE ROW LEVEL SECURITY` and least-privilege database roles with zero `BYPASSRLS`.
+- **1-Minute Self-Hosting & Flexible Auth**: Ships with optional built-in Argon2id local passwords + first-run Web Setup (zero SMTP / zero external IdP required) alongside WebAuthn Passkeys, TOTP MFA with recovery codes, Google / GitHub / Apple OAuth, generic customer OIDC (Keycloak, Authelia, Pocket ID, Zitadel), optional host-injected Email OTP (`iam/spi.OutboundMailer`), and `MANUAL_LINK` team invitations.
+- **Zero-RLS-Degradation Single-Tenant & Multi-Tenant**: Defaults to a single shared workspace (`public.iam_instance_state`) while preserving full PostgreSQL 18 `FORCE ROW LEVEL SECURITY` and least-privilege roles (zero `BYPASSRLS`), with zero-migration opt-in to multi-tenant teams.
+- **Optional Zero-Redis & Zero-File Boot**: Boots directly from `MEMOH_*` environment variables (only `MEMOH_DB__DSN` + `MEMOH_SECURITY__SECRET_KEY` required), derives sub-keys via HKDF, and falls back cleanly to in-memory rate limiting when `redis.addrs` is omitted.
 - **Machine Credentials & CLI Auth**: Scoped Personal Access Tokens (`mc_pat_*`), Team API Keys (`mc_tk_*`), configurable rotation grace windows, and RFC 8628 CLI Device Authorization.
-- **Transactional Notifications**: Physically isolated critical auth and default delivery queues, built-in SMTP transport, offline-compiled pure-Go email & in-app inbox templates with `kernel/i18n` localization, runtime template overrides, and RFC 8058 one-click unsubscribe.
+- **Personal Inbox & 4NF Preferences**: Actor-scoped `FORCE RLS` personal in-app inbox (`public.notif_inbox_items`), 4NF per-channel preference inheritance (`public.notif_preferences`), plain-text `text/template` + `kernel/i18n` localization, runtime overrides, and open `spi.Extension` hooks.
 - **Type-Safe Contracts**: ConnectRPC v2 + Protobuf contracts (`memoh.*`) with deterministic local code generation for Go and TypeScript (`@memoh/api-sdk`).
+
+## Quick Start (Self-Hosting with Docker Compose)
+
+Run Memoh with just two containers (`memoh-oss` + PostgreSQL 18; zero Redis, zero SMTP, zero config file) via [`deploy/compose.yaml`](deploy/compose.yaml):
+
+```sh
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+export MEMOH_SECRET_KEY="$(openssl rand -hex 32)"
+docker compose -f deploy/compose.yaml up -d
+```
+
+See the [Self-Hosting Guide](docs/self-hosting.md) for `strict_tls`, custom domains, optional Redis, multi-tenant opt-in, and `memoh-oss reset-password`.
 
 ## Quick Start (Local Development)
 
@@ -28,9 +41,8 @@ Useful development commands:
 ```sh
 mise run dev:urls       # print all local endpoints (honors .worktree.env)
 mise run seed           # load deterministic development fixtures (PROFILE=rich|minimal, JSON=1)
-mise run sim            # run local devsim onboarding & email-gallery scenarios
-mise run email:audit    # render built-in emails to Mailpit and run caniemail HTML checks
-mise run gen            # regenerate Protobuf, Web SDK, sqlc, email templates & config schemas
+mise run sim            # run local devsim onboarding & security scenarios
+mise run gen            # regenerate Protobuf, Web SDK, sqlc & config schemas
 mise run check          # run linters, drift checks, web checks, build & race-enabled tests
 mise run worktree:env   # generate isolated ports in .worktree.env for parallel Git worktrees
 mise run dev:down       # stop local Docker Compose containers
@@ -38,9 +50,9 @@ mise run dev:down       # stop local Docker Compose containers
 
 ## Documentation
 
-- **[Self-Hosting Guide](docs/self-hosting.md)** — Production deployment topology, PostgreSQL 18 role setup, configuration reference, diagnostics toggles, and TLS/PQC hardening.
-- **[Authentication & Access Control](docs/authentication.md)** — Email OTP, Passkeys, TOTP MFA, OAuth/OIDC, custom staff roles, Break-Glass recovery, PATs, and Team API Keys.
-- **[Email & Localization Customization](docs/email-customization.md)** — SMTP configuration, pure-Go template compilation, runtime template overrides (`templates_override_dir`), and adding new locales.
+- **[Self-Hosting Guide](docs/self-hosting.md)** — 2-container Docker Compose quickstart, zero-file environment boot, `private_network` vs `strict_tls`, optional Redis, single/multi-tenant toggles, emergency password reset, and PostgreSQL 18 hardening.
+- **[Authentication & Access Control](docs/authentication.md)** — `SiteService/GetSiteMeta` capabilities, Argon2id local passwords & Web Setup, generic customer OIDC, Passkeys, TOTP MFA, `MANUAL_LINK` invitations, host-injected Email OTP, opt-in staff roles, and machine credentials.
+- **[Personal Inbox, Preferences & Localization](docs/notifications-and-inbox.md)** — Actor-scoped inbox, 4NF per-channel preference inheritance, plain-text templates, runtime overrides, and adding new locales.
 
 ## Community, Agents & Security
 

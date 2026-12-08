@@ -1,12 +1,10 @@
-// Package notiftest supplies a thread-safe in-memory store, reusable peer fakes,
-// payload builders, and a loopback SMTP test server for notifications unit tests.
+// Package notiftest supplies a thread-safe in-memory store and reusable peer fakes
+// for OSS personal inbox and 4NF preference unit tests.
 package notiftest
 
 import (
 	"cmp"
 	"context"
-	"encoding/hex"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -16,73 +14,46 @@ import (
 	"github.com/felinics/memoh/v2/domains/notifications/internal/domain"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/ports"
 	"github.com/felinics/memoh/v2/domains/notifications/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 )
 
-const (
-	dedupStatusSending = "SENDING"
-	dedupStatusSent    = "SENT"
-)
-
 var (
-	_ ports.EmailStore         = (*MemStore)(nil)
-	_ ports.InboxStore         = (*MemStore)(nil)
-	_ ports.EventsStore        = (*MemStore)(nil)
-	_ ports.AdminStore         = (*MemStore)(nil)
-	_ ports.StateMetricsReader = (*MemStore)(nil)
+	_ ports.InboxStore  = (*MemStore)(nil)
+	_ ports.EventsStore = (*MemStore)(nil)
 )
 
-type dedupEntry struct {
-	status     string
-	deliveryID public.DeliveryID
-	updatedAt  time.Time
+type prefCellKey struct {
+	userID      uuid.UUID
+	hasTeam     bool
+	scopeTeamID uuid.UUID
+	category    public.Category
+	channel     public.Channel
 }
 
 // StoreSnapshot captures a deep copy of MemStore collections for simulated transaction rollback.
 type StoreSnapshot struct {
-	announcements []public.Announcement
-	suppressions  map[string]public.SuppressionRecord
-	deliveries    []public.DeliveryRecord
-	inboxItems    []public.InboxItem
-	inboxByDedup  map[string]public.InboxItem
-	prefs         map[string]public.Preference
+	inboxItems   []ports.StoredInboxItem
+	inboxByDedup map[string]ports.StoredInboxItem
+	prefs        map[prefCellKey]public.ChannelPreferenceEntry
 }
 
-// MemStore implements all notifications persistence ports in memory with mutex synchronization.
+// MemStore implements OSS notifications persistence ports in memory with mutex synchronization.
 type MemStore struct {
-	mu                  sync.Mutex
-	dedup               map[string]dedupEntry
-	cooldowns           map[string]time.Time
-	deletedCooldownKeys []string
-	suppressions        map[string]public.SuppressionRecord
-	prefs               map[string]public.Preference
-	deliveries          []public.DeliveryRecord
-	inboxItems          []public.InboxItem
-	inboxByDedup        map[string]public.InboxItem
-	announcements       []public.Announcement
-	dismissals          map[uuid.UUID]map[public.AnnouncementID]time.Time
-	erasedUserIDs       []uuid.UUID
-
-	activeAnnCalls  int
-	lastAnnQ        ports.AnnouncementsListQuery
-	lastDelivQ      ports.DeliveriesListQuery
-	lastSupQ        ports.SuppressionsListQuery
-	purgeCooldowns  int64
-	purgeDedup      int64
-	purgeDeliveries int64
-	writeErr        error
+	mu            sync.Mutex
+	inboxItems    []ports.StoredInboxItem
+	inboxByDedup  map[string]ports.StoredInboxItem
+	prefs         map[prefCellKey]public.ChannelPreferenceEntry
+	erasedUserIDs []uuid.UUID
+	writeErr      error
 }
 
 // NewMemStore initializes an empty thread-safe in-memory notifications store.
 func NewMemStore() *MemStore {
 	return &MemStore{
-		dedup:        make(map[string]dedupEntry),
-		cooldowns:    make(map[string]time.Time),
-		suppressions: make(map[string]public.SuppressionRecord),
-		prefs:        make(map[string]public.Preference),
-		inboxByDedup: make(map[string]public.InboxItem),
-		dismissals:   make(map[uuid.UUID]map[public.AnnouncementID]time.Time),
+		inboxByDedup: make(map[string]ports.StoredInboxItem),
+		prefs:        make(map[prefCellKey]public.ChannelPreferenceEntry),
 	}
 }
 
@@ -91,12 +62,9 @@ func (s *MemStore) Snapshot() StoreSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return StoreSnapshot{
-		announcements: cloneSlice(s.announcements, cloneAnnouncement),
-		suppressions:  cloneMap(s.suppressions, cloneSuppression),
-		deliveries:    cloneSlice(s.deliveries, cloneDelivery),
-		inboxItems:    slices.Clone(s.inboxItems),
-		inboxByDedup:  maps.Clone(s.inboxByDedup),
-		prefs:         cloneMap(s.prefs, clonePreference),
+		inboxItems:   cloneStoredInboxItems(s.inboxItems),
+		inboxByDedup: cloneStoredInboxMap(s.inboxByDedup),
+		prefs:        clonePrefMap(s.prefs),
 	}
 }
 
@@ -104,12 +72,9 @@ func (s *MemStore) Snapshot() StoreSnapshot {
 func (s *MemStore) Restore(snap StoreSnapshot) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.announcements = cloneSlice(snap.announcements, cloneAnnouncement)
-	s.suppressions = cloneMap(snap.suppressions, cloneSuppression)
-	s.deliveries = cloneSlice(snap.deliveries, cloneDelivery)
-	s.inboxItems = slices.Clone(snap.inboxItems)
-	s.inboxByDedup = maps.Clone(snap.inboxByDedup)
-	s.prefs = cloneMap(snap.prefs, clonePreference)
+	s.inboxItems = cloneStoredInboxItems(snap.inboxItems)
+	s.inboxByDedup = cloneStoredInboxMap(snap.inboxByDedup)
+	s.prefs = clonePrefMap(snap.prefs)
 }
 
 // NewRollbackTransactor returns a FakeGlobalTransactor that snapshots before each tx and restores on rollback.
@@ -126,108 +91,67 @@ func (s *MemStore) NewRollbackTransactor() *dbtest.FakeGlobalTransactor {
 	}
 }
 
-// SetWriteErr injects an error returned by subsequent admin write mutations (nil clears it).
+// SetWriteErr injects an error returned by subsequent write mutations (nil clears it).
 func (s *MemStore) SetWriteErr(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.writeErr = err
 }
 
-// SetPurgeCounts seeds synthetic row counts consumed by batched cleanup methods.
-func (s *MemStore) SetPurgeCounts(cooldowns, dedup, deliveries int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.purgeCooldowns, s.purgeDedup, s.purgeDeliveries = cooldowns, dedup, deliveries
-}
-
-// SeedDeliveries appends delivery records into the store.
-func (s *MemStore) SeedDeliveries(recs ...public.DeliveryRecord) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, rec := range recs {
-		s.deliveries = append(s.deliveries, cloneDelivery(rec))
-	}
-}
-
-// SeedSuppressions upserts suppression records into the store.
-func (s *MemStore) SeedSuppressions(recs ...public.SuppressionRecord) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, rec := range recs {
-		s.suppressions[hex.EncodeToString(rec.RecipientHMAC)] = cloneSuppression(rec)
-	}
-}
-
-// SeedInboxItems appends inbox items into the store.
+// SeedInboxItems appends free-text personal inbox items into the store.
 func (s *MemStore) SeedInboxItems(items ...public.InboxItem) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.inboxItems = append(s.inboxItems, items...)
-}
-
-// SeedAnnouncements upserts announcements by ID into the store.
-func (s *MemStore) SeedAnnouncements(anns ...public.Announcement) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, ann := range anns {
-		cp := cloneAnnouncement(ann)
-		if idx := slices.IndexFunc(s.announcements, func(cur public.Announcement) bool { return cur.ID == cp.ID }); idx >= 0 {
-			s.announcements[idx] = cp
-			continue
-		}
-		s.announcements = append(s.announcements, cp)
+	for _, it := range items {
+		s.inboxItems = append(s.inboxItems, ports.StoredInboxItem{Item: cloneInboxItem(it)})
 	}
 }
 
-// SeedPreference inserts or replaces a preference row in the store.
-func (s *MemStore) SeedPreference(pref public.Preference) {
+// SeedStoredInboxItems appends stored inbox items (including optional template metadata) into the store.
+func (s *MemStore) SeedStoredInboxItems(items ...ports.StoredInboxItem) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cp := clonePreference(pref)
-	s.prefs[prefKey(cp.UserID, domain.ScopeTeamUUID(cp.ScopeTeamID), cp.Category)] = cp
+	for _, it := range items {
+		s.inboxItems = append(s.inboxItems, cloneStoredInboxItem(it))
+	}
 }
 
-// Deliveries returns a deep copy of all stored delivery records in insertion order.
-func (s *MemStore) Deliveries() []public.DeliveryRecord {
+// SeedPreference inserts or replaces a 4NF channel preference row in the store.
+func (s *MemStore) SeedPreference(entry public.ChannelPreferenceEntry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return cloneSlice(s.deliveries, cloneDelivery)
+	cp := clonePrefEntry(entry)
+	s.prefs[makePrefKey(cp.UserID, cp.ScopeTeamID, cp.Category, cp.Channel)] = cp
 }
 
-// Suppressions returns a deep copy of all stored suppression records keyed by lowercase hex HMAC.
-func (s *MemStore) Suppressions() map[string]public.SuppressionRecord {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return cloneMap(s.suppressions, cloneSuppression)
-}
-
-// HasSuppression reports whether recipientHMAC currently has a suppression record.
-func (s *MemStore) HasSuppression(recipientHMAC []byte) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, ok := s.suppressions[hex.EncodeToString(recipientHMAC)]
-	return ok
-}
-
-// InboxItems returns a snapshot copy of all stored inbox items.
+// InboxItems returns a snapshot copy of all stored personal inbox item snapshots.
 func (s *MemStore) InboxItems() []public.InboxItem {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.inboxItems)
+	out := make([]public.InboxItem, len(s.inboxItems))
+	for i, it := range s.inboxItems {
+		out[i] = cloneInboxItem(it.Item)
+	}
+	return out
 }
 
-// Announcements returns a deep copy of all stored announcements.
-func (s *MemStore) Announcements() []public.Announcement {
+// StoredInboxItems returns a snapshot copy of all stored personal inbox items including template metadata.
+func (s *MemStore) StoredInboxItems() []ports.StoredInboxItem {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return cloneSlice(s.announcements, cloneAnnouncement)
+	return cloneStoredInboxItems(s.inboxItems)
 }
 
-// DeletedCooldownKeys returns a copy of cooldown keys rolled back via DeleteCooldown.
-func (s *MemStore) DeletedCooldownKeys() []string {
+// Preferences returns a deterministic slice of all stored 4NF preference entries.
+func (s *MemStore) Preferences() []public.ChannelPreferenceEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.deletedCooldownKeys)
+	out := make([]public.ChannelPreferenceEntry, 0, len(s.prefs))
+	for _, entry := range s.prefs {
+		out = append(out, clonePrefEntry(entry))
+	}
+	slices.SortFunc(out, comparePrefEntry)
+	return out
 }
 
 // ErasedUserIDs returns a copy of user IDs passed to EraseUserNotifications.
@@ -237,236 +161,249 @@ func (s *MemStore) ErasedUserIDs() []uuid.UUID {
 	return slices.Clone(s.erasedUserIDs)
 }
 
-// ActiveAnnouncementCalls returns how many times ListActiveAnnouncements queried the store.
-func (s *MemStore) ActiveAnnouncementCalls() int {
+// --- ports.InboxStore (Inbox items) ---
+
+func (s *MemStore) InsertInboxItem(
+	_ context.Context,
+	_ db.GlobalExec,
+	stored ports.StoredInboxItem,
+	dedupKey string,
+) (ports.StoredInboxItem, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.activeAnnCalls
-}
-
-// LastAnnouncementsQuery returns the most recent AnnouncementsListQuery passed to ListAnnouncements.
-func (s *MemStore) LastAnnouncementsQuery() ports.AnnouncementsListQuery {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.lastAnnQ
-}
-
-// LastDeliveriesQuery returns the most recent DeliveriesListQuery passed to ListDeliveries.
-func (s *MemStore) LastDeliveriesQuery() ports.DeliveriesListQuery {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.lastDelivQ
-}
-
-// LastSuppressionsQuery returns the most recent SuppressionsListQuery passed to ListSuppressions.
-func (s *MemStore) LastSuppressionsQuery() ports.SuppressionsListQuery {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.lastSupQ
-}
-
-// --- ports.EmailStore ---
-
-func (s *MemStore) ClaimDeliveryDedup(_ context.Context, _ db.GlobalExec, dedupKey string, deliveryID public.DeliveryID, now, staleBefore time.Time) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if cur, exists := s.dedup[dedupKey]; exists && (cur.status != dedupStatusSending || cur.updatedAt.After(staleBefore)) {
-		return false, nil
+	if s.writeErr != nil {
+		return ports.StoredInboxItem{}, false, s.writeErr
 	}
-	s.dedup[dedupKey] = dedupEntry{status: dedupStatusSending, deliveryID: deliveryID, updatedAt: now.UTC()}
-	return true, nil
-}
-
-func (s *MemStore) MarkDeliveryDedupSent(_ context.Context, _ db.GlobalExec, dedupKey string, deliveryID public.DeliveryID, now time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if cur, exists := s.dedup[dedupKey]; exists && cur.deliveryID == deliveryID {
-		cur.status = dedupStatusSent
-		cur.updatedAt = now.UTC()
-		s.dedup[dedupKey] = cur
+	trimmedDedup := strings.TrimSpace(dedupKey)
+	if trimmedDedup != "" {
+		k := stored.Item.RecipientUserID.String() + "|" + trimmedDedup
+		if existing, exists := s.inboxByDedup[k]; exists {
+			return cloneStoredInboxItem(existing), true, nil
+		}
+		cp := cloneStoredInboxItem(stored)
+		s.inboxByDedup[k] = cp
+		s.inboxItems = append(s.inboxItems, cp)
+		return cloneStoredInboxItem(cp), false, nil
 	}
-	return nil
+	cp := cloneStoredInboxItem(stored)
+	s.inboxItems = append(s.inboxItems, cp)
+	return cloneStoredInboxItem(cp), false, nil
 }
 
-func (s *MemStore) ReleaseDeliveryDedup(_ context.Context, _ db.GlobalExec, dedupKey string, deliveryID public.DeliveryID) error {
+func (s *MemStore) CountUnreadInboxItems(_ context.Context, _ db.GlobalReader, recipientUserID uuid.UUID, scopeTeamID *uuid.UUID) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if cur, exists := s.dedup[dedupKey]; exists && cur.deliveryID == deliveryID && cur.status == dedupStatusSending {
-		delete(s.dedup, dedupKey)
-	}
-	return nil
-}
-
-func (s *MemStore) InsertDelivery(_ context.Context, _ db.GlobalExec, rec public.DeliveryRecord) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.deliveries = append(s.deliveries, cloneDelivery(rec))
-	return nil
-}
-
-func (s *MemStore) UpdateDeliveryStatusByProviderMessageID(_ context.Context, _ db.GlobalExec, status public.DeliveryStatus, errorCode, providerMessageID string) (int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	trimmedID := strings.TrimSpace(providerMessageID)
-	if trimmedID == "" {
-		return 0, nil
-	}
-	var updated int64
-	for i := range s.deliveries {
-		if s.deliveries[i].ProviderMessageID != trimmedID {
+	normTeam := domain.NormalizeOptionalUUID(scopeTeamID)
+	var count int64
+	for _, row := range s.inboxItems {
+		it := row.Item
+		if it.RecipientUserID != recipientUserID || it.ReadAt != nil {
 			continue
 		}
-		s.deliveries[i].Status = status
-		if trimmedErr := strings.TrimSpace(errorCode); trimmedErr != "" {
-			s.deliveries[i].ErrorCode = trimmedErr
+		if normTeam != nil && !uuidPtrEqual(it.ScopeTeamID, normTeam) {
+			continue
 		}
-		updated++
+		count++
 	}
-	return updated, nil
+	return count, nil
 }
 
-func (s *MemStore) GetSuppression(_ context.Context, _ db.GlobalReader, recipientHMAC []byte) (public.SuppressionRecord, bool, error) {
+func (s *MemStore) ListInboxItems(_ context.Context, _ db.GlobalReader, q ports.InboxListQuery) ([]ports.StoredInboxItem, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rec, ok := s.suppressions[hex.EncodeToString(recipientHMAC)]
-	if !ok {
-		return public.SuppressionRecord{}, false, nil
+	var filtered []ports.StoredInboxItem
+	for _, row := range s.inboxItems {
+		if !matchesInboxQuery(row.Item, q) {
+			continue
+		}
+		filtered = append(filtered, cloneStoredInboxItem(row))
 	}
-	return cloneSuppression(rec), true, nil
-}
-
-func (s *MemStore) UpsertSuppression(_ context.Context, _ db.GlobalExec, rec public.SuppressionRecord) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.suppressions[hex.EncodeToString(rec.RecipientHMAC)] = cloneSuppression(rec)
-	return nil
-}
-
-func (s *MemStore) DeleteUnsubscribeSuppression(_ context.Context, _ db.GlobalExec, recipientHMAC []byte) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	k := hex.EncodeToString(recipientHMAC)
-	if rec, ok := s.suppressions[k]; !ok || rec.Reason != public.SuppressionUnsubscribe {
-		return false, nil
+	slices.SortFunc(filtered, func(a, b ports.StoredInboxItem) int {
+		if c := b.Item.CreatedAt.Compare(a.Item.CreatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.Item.ID.UUID().String(), a.Item.ID.UUID().String())
+	})
+	if q.PageLimit > 0 && len(filtered) > int(q.PageLimit) {
+		filtered = filtered[:q.PageLimit]
 	}
-	delete(s.suppressions, k)
-	return true, nil
+	return filtered, nil
 }
 
-func (s *MemStore) TouchSuppressionProbe(_ context.Context, _ db.GlobalExec, recipientHMAC []byte, now, probeCutoff time.Time) (bool, error) {
+func (s *MemStore) MarkInboxItemRead(_ context.Context, _ db.GlobalExec, recipientUserID uuid.UUID, itemID public.InboxItemID, readAt time.Time) (ports.StoredInboxItem, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	k := hex.EncodeToString(recipientHMAC)
-	rec, ok := s.suppressions[k]
-	if !ok || rec.Reason != public.SuppressionHardBounce || (rec.LastProbeAt != nil && rec.LastProbeAt.After(probeCutoff)) {
-		return false, nil
+	if s.writeErr != nil {
+		return ports.StoredInboxItem{}, s.writeErr
 	}
-	ts := now.UTC()
-	rec.LastProbeAt = &ts
-	s.suppressions[k] = rec
-	return true, nil
-}
-
-func (s *MemStore) AcquireCooldown(_ context.Context, _ db.GlobalExec, cooldownKey string, expiresAt, now time.Time) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if exp, ok := s.cooldowns[cooldownKey]; ok && exp.After(now) {
-		return false, nil
-	}
-	s.cooldowns[cooldownKey] = expiresAt
-	return true, nil
-}
-
-func (s *MemStore) DeleteCooldown(_ context.Context, _ db.GlobalExec, cooldownKey string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.deletedCooldownKeys = append(s.deletedCooldownKeys, cooldownKey)
-	delete(s.cooldowns, cooldownKey)
-	return nil
-}
-
-func (s *MemStore) PurgeExpiredCooldowns(_ context.Context, _ db.GlobalExec, _ time.Time, batchLimit int32) (int64, error) {
-	return s.consumePurgeCount(&s.purgeCooldowns, batchLimit), nil
-}
-
-func (s *MemStore) PurgeAgedDeliveryDedup(_ context.Context, _ db.GlobalExec, _ time.Time, batchLimit int32) (int64, error) {
-	return s.consumePurgeCount(&s.purgeDedup, batchLimit), nil
-}
-
-func (s *MemStore) PurgeAgedDeliveries(_ context.Context, _ db.GlobalExec, _ time.Time, batchLimit int32) (int64, error) {
-	return s.consumePurgeCount(&s.purgeDeliveries, batchLimit), nil
-}
-
-// --- Preferences (shared by EmailStore & InboxStore) ---
-
-func (s *MemStore) ListPreferences(_ context.Context, _ db.GlobalReader, userID, scopeTeamID uuid.UUID) ([]public.Preference, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var out []public.Preference
-	for _, p := range s.prefs {
-		if p.UserID == userID && domain.ScopeTeamUUID(p.ScopeTeamID) == scopeTeamID {
-			out = append(out, clonePreference(p))
+	for i := range s.inboxItems {
+		if s.inboxItems[i].Item.RecipientUserID == recipientUserID && s.inboxItems[i].Item.ID == itemID {
+			if s.inboxItems[i].Item.ReadAt == nil {
+				ts := readAt.UTC()
+				s.inboxItems[i].Item.ReadAt = &ts
+			}
+			return cloneStoredInboxItem(s.inboxItems[i]), nil
 		}
 	}
-	slices.SortFunc(out, func(a, b public.Preference) int { return cmp.Compare(a.Category, b.Category) })
+	return ports.StoredInboxItem{}, apperr.New(apperr.KindNotFound, public.CodeInboxItemNotFound, "inbox item not found")
+}
+
+func (s *MemStore) MarkAllInboxRead(_ context.Context, _ db.GlobalExec, recipientUserID uuid.UUID, scopeTeamID *uuid.UUID, readAt time.Time) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.writeErr != nil {
+		return 0, s.writeErr
+	}
+	normTeam := domain.NormalizeOptionalUUID(scopeTeamID)
+	var marked int64
+	ts := readAt.UTC()
+	for i := range s.inboxItems {
+		if s.inboxItems[i].Item.RecipientUserID != recipientUserID || s.inboxItems[i].Item.ReadAt != nil {
+			continue
+		}
+		if normTeam != nil && !uuidPtrEqual(s.inboxItems[i].Item.ScopeTeamID, normTeam) {
+			continue
+		}
+		cp := ts
+		s.inboxItems[i].Item.ReadAt = &cp
+		marked++
+	}
+	return marked, nil
+}
+
+func (s *MemStore) DeleteInboxItem(_ context.Context, _ db.GlobalExec, recipientUserID uuid.UUID, itemID public.InboxItemID) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.writeErr != nil {
+		return false, s.writeErr
+	}
+	idx := slices.IndexFunc(s.inboxItems, func(row ports.StoredInboxItem) bool {
+		return row.Item.RecipientUserID == recipientUserID && row.Item.ID == itemID
+	})
+	if idx < 0 {
+		return false, nil
+	}
+	s.inboxItems = slices.Delete(s.inboxItems, idx, idx+1)
+	for k, existing := range s.inboxByDedup {
+		if existing.Item.ID == itemID && existing.Item.RecipientUserID == recipientUserID {
+			delete(s.inboxByDedup, k)
+		}
+	}
+	return true, nil
+}
+
+// --- ports.InboxStore (4NF Preferences) ---
+
+func (s *MemStore) ListUserPreferencesForScopes(_ context.Context, _ db.GlobalReader, userID uuid.UUID, scopeTeamID *uuid.UUID) ([]public.ChannelPreferenceEntry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	normTeam := domain.NormalizeOptionalUUID(scopeTeamID)
+	var out []public.ChannelPreferenceEntry
+	for _, entry := range s.prefs {
+		if entry.UserID != userID {
+			continue
+		}
+		if entry.ScopeTeamID == nil || (normTeam != nil && uuidPtrEqual(entry.ScopeTeamID, normTeam)) {
+			out = append(out, clonePrefEntry(entry))
+		}
+	}
+	slices.SortFunc(out, comparePrefEntry)
 	return out, nil
 }
 
-func (s *MemStore) GetPreference(_ context.Context, _ db.GlobalReader, userID, scopeTeamID uuid.UUID, category public.Category) (public.Preference, bool, error) {
+func (s *MemStore) ListScopePreferences(_ context.Context, _ db.GlobalReader, userID uuid.UUID, scopeTeamID *uuid.UUID) ([]public.ChannelPreferenceEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	p, ok := s.prefs[prefKey(userID, scopeTeamID, category)]
-	if !ok {
-		return public.Preference{}, false, nil
-	}
-	return clonePreference(p), true, nil
-}
-
-func (s *MemStore) GetEffectivePreference(ctx context.Context, r db.GlobalReader, userID, scopeTeamID uuid.UUID, category public.Category) (public.Preference, bool, error) {
-	if scopeTeamID != uuid.Nil() {
-		if p, ok, err := s.GetPreference(ctx, r, userID, scopeTeamID, category); ok || err != nil {
-			return p, ok, err
+	normTeam := domain.NormalizeOptionalUUID(scopeTeamID)
+	var out []public.ChannelPreferenceEntry
+	for _, entry := range s.prefs {
+		if entry.UserID == userID && uuidPtrEqual(entry.ScopeTeamID, normTeam) {
+			out = append(out, clonePrefEntry(entry))
 		}
 	}
-	return s.GetPreference(ctx, r, userID, uuid.Nil(), category)
+	slices.SortFunc(out, comparePrefEntry)
+	return out, nil
 }
 
-func (s *MemStore) UpsertPreference(_ context.Context, _ db.GlobalExec, userID, scopeTeamID uuid.UUID, category public.Category, channels map[string]bool, now time.Time) (public.Preference, error) {
+func (s *MemStore) GetEffectiveChannelPreference(
+	_ context.Context,
+	_ db.GlobalReader,
+	userID uuid.UUID,
+	scopeTeamID *uuid.UUID,
+	category public.Category,
+	channel public.Channel,
+) (public.ChannelPreferenceEntry, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var scopePtr *uuid.UUID
-	if scopeTeamID != uuid.Nil() {
-		cp := scopeTeamID
-		scopePtr = &cp
+	normTeam := domain.NormalizeOptionalUUID(scopeTeamID)
+	if normTeam != nil {
+		if entry, ok := s.prefs[makePrefKey(userID, normTeam, category, channel)]; ok {
+			return clonePrefEntry(entry), true, nil
+		}
 	}
-	p := public.Preference{
-		UserID:      userID,
-		ScopeTeamID: scopePtr,
-		Category:    category,
-		Channels:    maps.Clone(channels),
-		UpdatedAt:   now.UTC(),
+	if entry, ok := s.prefs[makePrefKey(userID, nil, category, channel)]; ok {
+		return clonePrefEntry(entry), true, nil
 	}
-	s.prefs[prefKey(userID, scopeTeamID, category)] = p
-	return clonePreference(p), nil
+	return public.ChannelPreferenceEntry{}, false, nil
 }
 
-func (s *MemStore) DeletePreference(_ context.Context, _ db.GlobalExec, userID, scopeTeamID uuid.UUID, category public.Category) (bool, error) {
+func (s *MemStore) UpsertChannelPreference(_ context.Context, _ db.GlobalExec, entry public.ChannelPreferenceEntry) (public.ChannelPreferenceEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	k := prefKey(userID, scopeTeamID, category)
-	if _, exists := s.prefs[k]; !exists {
+	if s.writeErr != nil {
+		return public.ChannelPreferenceEntry{}, s.writeErr
+	}
+	cp := clonePrefEntry(entry)
+	cp.ScopeTeamID = domain.NormalizeOptionalUUID(cp.ScopeTeamID)
+	if cp.ID == uuid.Nil() {
+		cp.ID = uuid.NewV7()
+	}
+	cp.UpdatedAt = cp.UpdatedAt.UTC()
+	k := makePrefKey(cp.UserID, cp.ScopeTeamID, cp.Category, cp.Channel)
+	if existing, ok := s.prefs[k]; ok {
+		cp.ID = existing.ID
+	}
+	s.prefs[k] = cp
+	return clonePrefEntry(cp), nil
+}
+
+func (s *MemStore) DeleteChannelPreference(
+	_ context.Context,
+	_ db.GlobalExec,
+	userID uuid.UUID,
+	scopeTeamID *uuid.UUID,
+	category public.Category,
+	channel public.Channel,
+) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.writeErr != nil {
+		return false, s.writeErr
+	}
+	k := makePrefKey(userID, scopeTeamID, category, channel)
+	if _, ok := s.prefs[k]; !ok {
 		return false, nil
 	}
 	delete(s.prefs, k)
 	return true, nil
 }
 
-func (s *MemStore) DeleteScopePreferences(_ context.Context, _ db.GlobalExec, userID, scopeTeamID uuid.UUID) (int64, error) {
+func (s *MemStore) DeleteCategoryScopePreferences(
+	_ context.Context,
+	_ db.GlobalExec,
+	userID uuid.UUID,
+	scopeTeamID *uuid.UUID,
+	category public.Category,
+) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.writeErr != nil {
+		return 0, s.writeErr
+	}
+	normTeam := domain.NormalizeOptionalUUID(scopeTeamID)
 	var deleted int64
-	for k, p := range s.prefs {
-		if p.UserID == userID && domain.ScopeTeamUUID(p.ScopeTeamID) == scopeTeamID {
+	for k, entry := range s.prefs {
+		if entry.UserID == userID && entry.Category == category && uuidPtrEqual(entry.ScopeTeamID, normTeam) {
 			delete(s.prefs, k)
 			deleted++
 		}
@@ -474,61 +411,181 @@ func (s *MemStore) DeleteScopePreferences(_ context.Context, _ db.GlobalExec, us
 	return deleted, nil
 }
 
-// --- ports.EventsStore & ports.StateMetricsReader ---
+func (s *MemStore) DeleteScopePreferences(_ context.Context, _ db.GlobalExec, userID uuid.UUID, scopeTeamID *uuid.UUID) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.writeErr != nil {
+		return 0, s.writeErr
+	}
+	normTeam := domain.NormalizeOptionalUUID(scopeTeamID)
+	var deleted int64
+	for k, entry := range s.prefs {
+		if entry.UserID == userID && uuidPtrEqual(entry.ScopeTeamID, normTeam) {
+			delete(s.prefs, k)
+			deleted++
+		}
+	}
+	return deleted, nil
+}
+
+// --- ports.EventsStore ---
 
 func (s *MemStore) EraseUserNotifications(_ context.Context, _ db.GlobalTx, userID uuid.UUID) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.writeErr != nil {
+		return s.writeErr
+	}
 	s.erasedUserIDs = append(s.erasedUserIDs, userID)
-	s.inboxItems = slices.DeleteFunc(s.inboxItems, func(it public.InboxItem) bool { return it.RecipientUserID == userID })
+	s.inboxItems = slices.DeleteFunc(s.inboxItems, func(row ports.StoredInboxItem) bool { return row.Item.RecipientUserID == userID })
 	prefix := userID.String() + "|"
 	for k := range s.inboxByDedup {
 		if strings.HasPrefix(k, prefix) {
 			delete(s.inboxByDedup, k)
 		}
 	}
-	for k, p := range s.prefs {
-		if p.UserID == userID {
+	for k, entry := range s.prefs {
+		if entry.UserID == userID {
 			delete(s.prefs, k)
 		}
 	}
-	delete(s.dismissals, userID)
 	return nil
 }
 
-func (s *MemStore) SampleStateMetrics(_ context.Context, _ db.GlobalReader) (ports.StateMetricsSnapshot, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	sups := map[public.SuppressionReason]int64{
-		public.SuppressionHardBounce:    0,
-		public.SuppressionSpamComplaint: 0,
-		public.SuppressionUnsubscribe:   0,
+func matchesInboxQuery(it public.InboxItem, q ports.InboxListQuery) bool {
+	if it.RecipientUserID != q.RecipientUserID || !matchesInboxReadState(it, q.ReadState) {
+		return false
 	}
-	for _, rec := range s.suppressions {
-		sups[rec.Reason]++
+	if q.ScopeTeamID != nil && !uuidPtrEqual(it.ScopeTeamID, q.ScopeTeamID) {
+		return false
 	}
-	anns := map[public.Severity]int64{
-		public.SeverityInfo:     0,
-		public.SeverityWarning:  0,
-		public.SeverityCritical: 0,
+	if len(q.Categories) > 0 && !slices.Contains(q.Categories, string(it.Category)) {
+		return false
 	}
-	now := time.Now().UTC()
-	for _, ann := range s.announcements {
-		if isAnnouncementActive(ann, now) {
-			anns[ann.Severity]++
+	if len(q.Severities) > 0 && !slices.Contains(q.Severities, string(it.Severity)) {
+		return false
+	}
+	return matchesInboxCursor(it, q.CursorTS, q.CursorID)
+}
+
+func matchesInboxReadState(it public.InboxItem, filter public.ReadStateFilter) bool {
+	switch filter {
+	case public.ReadStateUnread:
+		return it.ReadAt == nil
+	case public.ReadStateRead:
+		return it.ReadAt != nil
+	case public.ReadStateAll, "":
+		return true
+	default:
+		return false
+	}
+}
+
+func matchesInboxCursor(it public.InboxItem, cursorTS *time.Time, cursorID *uuid.UUID) bool {
+	if cursorTS == nil || cursorID == nil {
+		return true
+	}
+	if it.CreatedAt.After(*cursorTS) {
+		return false
+	}
+	if it.CreatedAt.Equal(*cursorTS) && it.ID.UUID().String() >= cursorID.String() {
+		return false
+	}
+	return true
+}
+
+func makePrefKey(userID uuid.UUID, scopeTeamID *uuid.UUID, category public.Category, channel public.Channel) prefCellKey {
+	normTeam := domain.NormalizeOptionalUUID(scopeTeamID)
+	k := prefCellKey{
+		userID:   userID,
+		category: category,
+		channel:  channel,
+	}
+	if normTeam != nil {
+		k.hasTeam = true
+		k.scopeTeamID = *normTeam
+	}
+	return k
+}
+
+func comparePrefEntry(a, b public.ChannelPreferenceEntry) int {
+	if c := cmp.Compare(a.Category, b.Category); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.Channel, b.Channel); c != 0 {
+		return c
+	}
+	aHas := a.ScopeTeamID != nil
+	bHas := b.ScopeTeamID != nil
+	if aHas != bHas {
+		if aHas {
+			return -1
 		}
+		return 1
 	}
-	return ports.StateMetricsSnapshot{SuppressionsByReason: sups, AnnouncementsBySeverity: anns}, nil
+	return 0
 }
 
-func (s *MemStore) consumePurgeCount(counter *int64, batchLimit int32) int64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	n := min(*counter, int64(batchLimit))
-	*counter -= n
-	return n
+func uuidPtrEqual(a, b *uuid.UUID) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
 }
 
-func prefKey(userID, scopeID uuid.UUID, cat public.Category) string {
-	return userID.String() + "|" + scopeID.String() + "|" + string(cat)
+func cloneInboxItem(it public.InboxItem) public.InboxItem {
+	cp := it
+	if it.ScopeTeamID != nil {
+		u := *it.ScopeTeamID
+		cp.ScopeTeamID = &u
+	}
+	if it.ReadAt != nil {
+		t := *it.ReadAt
+		cp.ReadAt = &t
+	}
+	return cp
+}
+
+func cloneStoredInboxItem(row ports.StoredInboxItem) ports.StoredInboxItem {
+	return ports.StoredInboxItem{
+		Item:           cloneInboxItem(row.Item),
+		TemplateID:     row.TemplateID,
+		TemplateParams: slices.Clone(row.TemplateParams),
+	}
+}
+
+func cloneStoredInboxItems(items []ports.StoredInboxItem) []ports.StoredInboxItem {
+	out := make([]ports.StoredInboxItem, len(items))
+	for i, it := range items {
+		out[i] = cloneStoredInboxItem(it)
+	}
+	return out
+}
+
+func cloneStoredInboxMap(src map[string]ports.StoredInboxItem) map[string]ports.StoredInboxItem {
+	out := make(map[string]ports.StoredInboxItem, len(src))
+	for k, v := range src {
+		out[k] = cloneStoredInboxItem(v)
+	}
+	return out
+}
+
+func clonePrefEntry(entry public.ChannelPreferenceEntry) public.ChannelPreferenceEntry {
+	cp := entry
+	if entry.ScopeTeamID != nil {
+		u := *entry.ScopeTeamID
+		cp.ScopeTeamID = &u
+	}
+	return cp
+}
+
+func clonePrefMap(src map[prefCellKey]public.ChannelPreferenceEntry) map[prefCellKey]public.ChannelPreferenceEntry {
+	out := make(map[prefCellKey]public.ChannelPreferenceEntry, len(src))
+	for k, v := range src {
+		out[k] = clonePrefEntry(v)
+	}
+	return out
 }

@@ -3,6 +3,7 @@ package team
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -12,7 +13,6 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
-	notif "github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/events"
@@ -39,7 +39,7 @@ type Deps struct {
 	Events       events.Publisher
 	Jobs         jobs.Enqueuer
 	Flags        flags.Evaluator
-	DefaultMail  notif.DefaultDispatcher
+	Mailer       *shared.OutboundMailer
 	Middlewares  iamspi.TeamAdmissionMiddlewares
 	Sessions     *shared.SessionHelper
 	Security     *shared.SecurityRecorder
@@ -47,6 +47,7 @@ type Deps struct {
 	Policy       *shared.Policy
 	Metrics      *metrics.Recorder
 	Locale       *i18n.Matcher
+	Logger       *slog.Logger
 	Clock        shared.Clock
 	Settings     shared.CustomerSettings
 }
@@ -62,7 +63,7 @@ type Service struct {
 	events      events.Publisher
 	jobs        jobs.Enqueuer
 	flags       flags.Evaluator
-	defaultMail notif.DefaultDispatcher
+	mailer      *shared.OutboundMailer
 	middlewares iamspi.TeamAdmissionMiddlewares
 	sessions    *shared.SessionHelper
 	security    *shared.SecurityRecorder
@@ -70,6 +71,7 @@ type Service struct {
 	policy      *shared.Policy
 	metrics     *metrics.Recorder
 	locale      *i18n.Matcher
+	logger      *slog.Logger
 	clock       shared.Clock
 	settings    shared.CustomerSettings
 }
@@ -79,6 +81,10 @@ func New(d Deps) *Service {
 	loc := d.Locale
 	if loc == nil {
 		loc = i18n.DefaultMatcher()
+	}
+	logger := d.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
 	}
 	return &Service{
 		tx:          d.Tx,
@@ -90,7 +96,7 @@ func New(d Deps) *Service {
 		events:      d.Events,
 		jobs:        d.Jobs,
 		flags:       d.Flags,
-		defaultMail: d.DefaultMail,
+		mailer:      d.Mailer,
 		middlewares: d.Middlewares,
 		sessions:    d.Sessions,
 		security:    d.Security,
@@ -98,6 +104,7 @@ func New(d Deps) *Service {
 		policy:      d.Policy,
 		metrics:     d.Metrics,
 		locale:      loc,
+		logger:      logger,
 		clock:       d.Clock,
 		settings:    d.Settings,
 	}
@@ -131,6 +138,17 @@ func (s *Service) RequireMemberPermission(ctx context.Context, tx db.Reader, in 
 		return domain.TeamForbidden()
 	}
 	return nil
+}
+
+func (s *Service) requireMultiTenant(ctx context.Context, op string) error {
+	if !s.settings.IsSingleTenant() {
+		return nil
+	}
+	s.logger.WarnContext(ctx, "iam team operation rejected in single-tenant mode",
+		slog.String("operation", op),
+		slog.String("tenancy_mode", string(s.settings.TenancyMode)),
+	)
+	return domain.SingleTenantMode("operation is not available in single-tenant mode")
 }
 
 func (s *Service) checkTeamActor(in public.TeamActor) error {

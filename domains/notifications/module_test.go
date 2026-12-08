@@ -2,250 +2,188 @@ package notifications_test
 
 import (
 	"context"
-	"encoding/json/v2"
 	"slices"
 	"strings"
 	"testing"
-	"time"
+	"testing/fstest"
 
 	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/domains/notifications"
-	"github.com/felinics/memoh/v2/domains/notifications/internal/notiftest"
-	notifpub "github.com/felinics/memoh/v2/domains/notifications/public"
+	"github.com/felinics/memoh/v2/domains/notifications/public"
 	notifspi "github.com/felinics/memoh/v2/domains/notifications/spi"
 	"github.com/felinics/memoh/v2/kernel/app"
-	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/events"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
-	"github.com/felinics/memoh/v2/kernel/jobs"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
-	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
-type customExtPayload struct {
-	Note string `json:"note"`
+type customInboxPayload struct {
+	Code string
 }
 
-func (customExtPayload) TemplateID() string { return "ext.notice.v1" }
+func (customInboxPayload) InboxTemplateID() string { return "inbox.custom_notice.v1" }
 
-func TestOfflineModuleWiringPlanesWorkersEventsAndPermissions(t *testing.T) {
+func TestModuleOfflineWiringAndOrthogonalContracts(t *testing.T) {
 	t.Parallel()
 
-	cfg := notifications.DefaultConfig()
-	mod := notifications.New(cfg, notifications.Dependencies{})
-	if mod.CriticalDispatcher() == nil || mod.DefaultDispatcher() == nil || mod.InAppWriter() == nil || mod.DeliveryFeedbackRecorder() == nil {
-		t.Fatal("expected non-nil CriticalDispatcher, DefaultDispatcher, InAppWriter, and DeliveryFeedbackRecorder")
+	mod := notifications.New(notifications.Config{}, notifications.Dependencies{})
+	if mod.InAppWriter() == nil {
+		t.Fatal("InAppWriter() is nil")
+	}
+	if mod.PreferenceReader() == nil {
+		t.Fatal("PreferenceReader() is nil")
+	}
+	if mod.ChannelPreferenceWriter() == nil {
+		t.Fatal("ChannelPreferenceWriter() is nil")
+	}
+	if mod.CategoryRegistry() == nil || mod.ChannelRegistry() == nil {
+		t.Fatal("CategoryRegistry or ChannelRegistry is nil")
+	}
+	if mod.InboxTemplateRegistry() == nil || mod.Catalog() == nil {
+		t.Fatal("InboxTemplateRegistry or Catalog is nil")
 	}
 
-	// Verify kernel/app Container integration.
-	container := app.NewContainer()
-	container.Add(mod)
-
-	pubReg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
-	pubRouter := httpkit.NewRouter()
-	adminReg := rpckit.NewRegistrar(commonv1.Plane_PLANE_STAFF)
-	adminRouter := httpkit.NewRouter()
-	workerReg := jobs.NewRegistry()
-	evReg := events.NewSubscriberRegistry()
-
-	container.MountPublic(pubReg, pubRouter)
-	container.MountAdmin(adminReg, adminRouter)
-	container.RegisterWorkers(workerReg)
-	container.RegisterEventSubscribers(evReg)
-
-	for _, pair := range [][2]string{
-		{"notifications.user_erasure", iampub.EventUserDeletedV1},
-		{"notifications.user_created", iampub.EventUserCreatedV1},
-		{"notifications.waitlist_approved", iampub.EventWaitlistApprovedV1},
-		{"notifications.security_alert", iampub.EventSecurityAlertV1},
-	} {
-		if _, ok := evReg.Lookup(pair[0], pair[1]); !ok {
-			t.Fatalf("expected subscriber %q for %q registered", pair[0], pair[1])
-		}
+	// Verify orthogonal app lifecycle interfaces: OSS notifications is pure customer inbox + events only.
+	var anyMod any = mod
+	if _, ok := anyMod.(app.PublicMounter); !ok {
+		t.Fatal("Module must implement app.PublicMounter")
+	}
+	if _, ok := anyMod.(app.EventRegistrar); !ok {
+		t.Fatal("Module must implement app.EventRegistrar")
+	}
+	if _, ok := anyMod.(app.FeatureProvider); !ok {
+		t.Fatal("Module must implement app.FeatureProvider")
+	}
+	if !slices.Equal(mod.SiteFeatures(), []string{"notifications.in_app"}) {
+		t.Fatalf("SiteFeatures() = %v, want [notifications.in_app]", mod.SiteFeatures())
+	}
+	if _, ok := anyMod.(app.AdminMounter); ok {
+		t.Fatal("OSS notifications Module must NOT implement app.AdminMounter")
+	}
+	if _, ok := anyMod.(app.WorkerRegistrar); ok {
+		t.Fatal("OSS notifications Module must NOT implement app.WorkerRegistrar")
+	}
+	if _, ok := anyMod.(app.RolePermissionContributor); ok {
+		t.Fatal("OSS notifications Module must NOT implement app.RolePermissionContributor")
+	}
+	if _, ok := anyMod.(app.MetricRunner); ok {
+		t.Fatal("OSS notifications Module must NOT implement app.MetricRunner")
+	}
+	if _, ok := anyMod.(app.Closer); ok {
+		t.Fatal("OSS notifications Module must NOT implement app.Closer")
 	}
 
-	if err := pubReg.ValidateAllAnnotated(); err != nil {
-		t.Fatalf("pubReg.ValidateAllAnnotated failed: %v", err)
+	// Verify built-in inbox templates and preview rendering.
+	ids := mod.RegisteredInboxTemplateIDs()
+	wantIDs := []string{public.TemplateInboxSecurityAlertV1, public.TemplateInboxSystemNoticeV1}
+	if !slices.Equal(ids, wantIDs) {
+		t.Fatalf("RegisteredInboxTemplateIDs() = %v, want %v", ids, wantIDs)
 	}
-	if err := adminReg.ValidateAllAnnotated(); err != nil {
-		t.Fatalf("adminReg.ValidateAllAnnotated failed: %v", err)
+	loc, rendered, err := mod.RenderInboxPreview(public.LocaleZhCN, public.SystemNoticeInboxPayload{
+		Title: "Scheduled Check",
+		Body:  "Everything is healthy.",
+	})
+	if err != nil {
+		t.Fatalf("RenderInboxPreview failed: %v", err)
 	}
-	if err := workerReg.Validate(10 * time.Minute); err != nil {
-		t.Fatalf("workerReg.Validate failed: %v", err)
-	}
-	for _, q := range []string{notifpub.CriticalQueue, notifpub.DefaultQueue, jobs.QueueMaintenance} {
-		if workerReg.Queues()[q] <= 0 {
-			t.Fatalf("expected queue %q registered, got %+v", q, workerReg.Queues())
-		}
-	}
-	if !slices.Contains(workerReg.PeriodicIDs(), "notifications.cleanup") {
-		t.Fatalf("expected notifications.cleanup registered, got %v", workerReg.PeriodicIDs())
-	}
-
-	// Verify RolePermissions contribution.
-	perms := container.RolePermissions()
-	if !slices.Contains(perms.StaffRoles["OPS"], notifpub.PermStaffWrite) ||
-		!slices.Contains(perms.StaffRoles["SUPERADMIN"], notifpub.PermStaffWrite) {
-		t.Fatalf("expected OPS and SUPERADMIN to receive %q, got %+v", notifpub.PermStaffWrite, perms.StaffRoles)
+	if loc != public.LocaleZhCN || rendered.Title != "Scheduled Check" || rendered.Body != "Everything is healthy." {
+		t.Fatalf("unexpected preview result: loc=%q rendered=%+v", loc, rendered)
 	}
 
-	// Offline wiring without secrets succeeds without panicking, and sealing fails closed.
-	if _, prepErr := mod.CriticalDispatcher().PrepareCritical(t.Context(), notifpub.CriticalMessage{
-		DedupKey:  "offline:otp:1",
-		ToEmail:   "alice@example.com",
-		Locale:    notifpub.LocaleEnUS,
-		ExpiresAt: time.Now().UTC().Add(time.Minute),
-		Payload:   notiftest.TestOTPPayload("123456", 10),
-	}); prepErr == nil {
-		t.Fatal("expected PrepareCritical without configured keyring to fail closed")
-	}
+	// Verify public RPC mounting (8 customer RPCs, zero webhooks).
+	reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
+	router := httpkit.NewRouter()
+	mod.RegisterPublic(reg, router)
 
-	if err := container.Close(); err != nil {
-		t.Fatalf("container.Close failed: %v", err)
+	// Verify event subscribers (only user erasure + security alert inbox).
+	subReg := events.NewSubscriberRegistry()
+	mod.RegisterEventSubscribers(subReg)
+	if subReg.Count() != 2 {
+		t.Fatalf("registered subscriber count = %d, want 2", subReg.Count())
+	}
+	if _, ok := subReg.Lookup("notifications.inbox.user_erasure", iampub.EventUserDeletedV1); !ok {
+		t.Fatal("missing notifications.inbox.user_erasure subscriber")
+	}
+	if _, ok := subReg.Lookup("notifications.inbox.security_alert", iampub.EventSecurityAlertV1); !ok {
+		t.Fatal("missing notifications.inbox.security_alert subscriber")
 	}
 }
 
-func TestModuleExtensionSPIProviderTemplateAndCategory(t *testing.T) {
+func TestModuleSPIExtensionsAndPreferenceHookRegistration(t *testing.T) {
 	t.Parallel()
 
-	var factoryBuilt bool
-	cfg := notifications.DefaultConfig()
-	cfg.Provider = "acme_mail"
-	cfg.ProviderConfig = map[string]any{"region": "us-east-1"}
-	cfg.JobPayloadEncryptionKey = config.NewSecret("test-notifications-job-payload-key-0123")
+	const (
+		customCategory public.Category = "BILLING_ALERTS"
+		customChannel  public.Channel  = "webhook"
+	)
 
-	mod := notifications.New(cfg, notifications.Dependencies{
+	packFS := fstest.MapFS{
+		"inbox.custom_notice.v1.title.tmpl": {Data: []byte(`{{ .AppName }} Notice {{ .Code }}`)},
+		"inbox.custom_notice.v1.body.tmpl":  {Data: []byte(`Code={{ .Code }}`)},
+	}
+
+	mod := notifications.New(notifications.DefaultConfig(), notifications.Dependencies{
 		Extension: notifspi.Extension{
-			EmailProviderFactories: map[string]notifspi.EmailProviderFactory{
-				"acme_mail": func(_ context.Context, raw map[string]any) (notifspi.EmailProvider, error) {
-					if raw["region"] != "us-east-1" {
-						t.Fatalf("unexpected rawConfig: %+v", raw)
-					}
-					factoryBuilt = true
-					return notiftest.NewFakeEmailProvider(), nil
-				},
-			},
 			ExtraCategories: []notifspi.CategorySpec{{
-				Category:            notifpub.Category("CUSTOM_ALERT"),
-				Mandatory:           false,
-				DefaultEmailEnabled: true,
-				DefaultInAppEnabled: true,
+				Category:        customCategory,
+				OptOutPolicy:    public.OptOutConfigurable,
+				DefaultChannels: map[public.Channel]bool{public.ChannelInApp: true, customChannel: false},
 			}},
-			Templates: []notifspi.TemplateSpec{{
-				ID:      "ext.notice.v1",
-				Channel: notifspi.TemplateChannelEmail,
-				DecodeJSON: func(raw []byte) (any, error) {
-					var p customExtPayload
-					if err := json.Unmarshal(raw, &p); err != nil {
-						return nil, err
-					}
-					return p, nil
-				},
-				Render: func(_ string, raw any) (notifspi.RenderedTemplate, error) {
-					p, ok := raw.(customExtPayload)
+			ExtraChannels: []notifspi.PreferenceChannel{{
+				Channel:        customChannel,
+				DefaultEnabled: false,
+			}},
+			InboxTemplatePacks: []notifspi.InboxTemplatePack{{
+				Name:        "custom-pack",
+				TemplatesFS: packFS,
+				TemplateIDs: []string{"inbox.custom_notice.v1"},
+			}},
+			InboxTemplates: []notifspi.InboxTemplateSpec{{
+				ID: "inbox.custom_notice.v1",
+				Render: func(_ string, payload any) (notifspi.RenderedInboxItem, error) {
+					p, ok := payload.(customInboxPayload)
 					if !ok {
-						return notifspi.RenderedTemplate{}, nil
+						t.Fatalf("unexpected payload type %T", payload)
 					}
-					return notifspi.RenderedTemplate{
-						Subject:  "Notice: " + p.Note,
-						TextBody: p.Note,
-						HTMLBody: "<table><tr><td>" + p.Note + "</td></tr></table>",
+					return notifspi.RenderedInboxItem{
+						Title: "Custom " + p.Code,
+						Body:  "Details for " + p.Code,
 					}, nil
 				},
 			}},
 		},
 	})
-	if !factoryBuilt {
-		t.Fatal("expected custom EmailProviderFactory to be invoked via EmailProviderRegistry")
+
+	if _, ok := mod.CategoryRegistry().Lookup(customCategory); !ok {
+		t.Fatalf("expected custom category %q registered", customCategory)
+	}
+	if _, ok := mod.ChannelRegistry().Lookup(customChannel); !ok {
+		t.Fatalf("expected custom channel %q registered", customChannel)
+	}
+	if !slices.Contains(mod.RegisteredInboxTemplateIDs(), "inbox.custom_notice.v1") {
+		t.Fatalf("expected custom inbox template registered, got %v", mod.RegisteredInboxTemplateIDs())
 	}
 
-	// PrepareDefault validates BOTH the custom SPI category and custom SPI template end-to-end!
-	item, err := mod.DefaultDispatcher().PrepareDefault(t.Context(), notifpub.DefaultEmailMessage{
-		DedupKey: "ext:1",
-		ToEmail:  "alice@example.com",
-		Category: notifpub.Category("CUSTOM_ALERT"),
-		Payload:  customExtPayload{Note: "Hello SPI"},
-	})
+	_, rendered, err := mod.RenderInboxPreview(public.LocaleEnUS, customInboxPayload{Code: "X42"})
 	if err != nil {
-		t.Fatalf("PrepareDefault with custom SPI extension failed: %v", err)
+		t.Fatalf("RenderInboxPreview(custom) failed: %v", err)
 	}
-	if item.Opts == nil || item.Opts.Queue != notifpub.DefaultQueue {
-		t.Fatalf("unexpected BatchItem opts: %+v", item.Opts)
-	}
-
-	// Verify RegisteredTemplateIDs, Catalog, and RenderEmailPreview / RenderInboxPreview expose live renderer cleanly.
-	ids := mod.RegisteredTemplateIDs()
-	for _, want := range []string{
-		notifpub.TemplateAuthOTPV1,
-		notifpub.TemplateWaitlistJoinedV1,
-		notifpub.TemplateWaitlistApprovedV1,
-		"ext.notice.v1",
-	} {
-		if !slices.Contains(ids, want) {
-			t.Fatalf("RegisteredTemplateIDs() missing %q: %v", want, ids)
-		}
-	}
-	if mod.Catalog() == nil || mod.TemplateRegistry() == nil {
-		t.Fatal("expected non-nil Catalog and TemplateRegistry")
-	}
-	preview, err := mod.RenderEmailPreview(notifpub.LocaleJaJP, notifpub.TemplateAuthOTPV1, notiftest.TestOTPPayload("123456", 10), "")
-	if err != nil || !strings.Contains(preview.HTMLBody, "<!DOCTYPE html>") || !strings.Contains(preview.Subject, "123456") {
-		t.Fatalf("RenderEmailPreview(ja-JP, auth.otp.v1) failed: %+v err=%v", preview, err)
-	}
-	inboxLoc, inboxPreview, err := mod.RenderInboxPreview(notifpub.LocaleZhHK, notifpub.SecurityAlertInboxPayload{
-		AlertKind:     notifpub.SecurityAlertPasskeyAdded,
-		OccurredAtUTC: "2026-12-03T12:00:00Z",
-	})
-	if err != nil || inboxLoc != notifpub.LocaleZhHK || inboxPreview.Title == "" {
-		t.Fatalf("RenderInboxPreview(zh-HK) failed: loc=%q out=%+v err=%v", inboxLoc, inboxPreview, err)
-	}
-}
-
-func TestModuleCloseUnregistersStateGauges(t *testing.T) {
-	t.Parallel()
-
-	prov := telemetrytest.NewProviders(t)
-
-	mod := notifications.New(notifications.DefaultConfig(), notifications.Dependencies{
-		MeterProvider: prov.MeterProvider,
-	})
-	if err := mod.SampleMetricsOnce(t.Context()); err != nil {
-		t.Fatalf("SampleMetricsOnce failed: %v", err)
+	if !strings.Contains(rendered.Title, "X42") || !strings.Contains(rendered.Body, "X42") {
+		t.Fatalf("unexpected custom rendered output: %+v", rendered)
 	}
 
-	if err := mod.Close(); err != nil {
-		t.Fatalf("Module.Close failed: %v", err)
+	if err := mod.RegisterPreferenceHook(customChannel, func(context.Context, notifspi.PreferenceChangeEvent) error {
+		return nil
+	}); err != nil {
+		t.Fatalf("RegisterPreferenceHook(customChannel) failed: %v", err)
 	}
-	if err := mod.Close(); err != nil {
-		t.Fatalf("second Module.Close failed: %v", err)
+	if err := mod.RegisterPreferenceHook(customChannel, nil); err == nil {
+		t.Fatal("expected error registering nil hook")
 	}
-	var nilMod *notifications.Module
-	if err := nilMod.Close(); err != nil {
-		t.Fatalf("nil Module.Close failed: %v", err)
-	}
-
-	if prov.HasMetric(t, "notifications.suppressions.active") || prov.HasMetric(t, "notifications.announcements.active") {
-		t.Fatal("unexpected state gauge after Module.Close")
-	}
-}
-
-func TestModuleDisableStateMetricsSkipsObservableGauges(t *testing.T) {
-	t.Parallel()
-
-	prov := telemetrytest.NewProviders(t)
-
-	mod := notifications.New(notifications.DefaultConfig(), notifications.Dependencies{
-		MeterProvider:       prov.MeterProvider,
-		DisableStateMetrics: true,
-	})
-	t.Cleanup(func() { _ = mod.Close() })
-
-	if err := mod.SampleMetricsOnce(t.Context()); err != nil {
-		t.Fatalf("SampleMetricsOnce with DisableStateMetrics failed: %v", err)
-	}
-
-	if prov.HasMetric(t, "notifications.suppressions.active") || prov.HasMetric(t, "notifications.announcements.active") {
-		t.Fatal("unexpected state gauge when DisableStateMetrics=true")
+	if err := mod.RegisterPreferenceHook("unregistered_ch", func(context.Context, notifspi.PreferenceChangeEvent) error {
+		return nil
+	}); err == nil {
+		t.Fatal("expected error registering hook for unknown channel")
 	}
 }

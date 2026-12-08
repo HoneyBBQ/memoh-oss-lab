@@ -38,14 +38,12 @@ func TestBuildEmbeddedOSSAPIConfig(t *testing.T) {
 
 	infra := &benchlib.DurableInfra{
 		RedisConfig: redis.DefaultConfig(),
-		SMTPHost:    "127.0.0.1",
-		SMTPPort:    2525,
 	}
 	cfg := buildEmbeddedOSSAPIConfig(infra)
 	if cfg.Env != "test" || !cfg.Edge.AllowLocalPlainHTTP {
 		t.Fatalf("unexpected embedded OSS config env/edge: env=%q plain=%t", cfg.Env, cfg.Edge.AllowLocalPlainHTTP)
 	}
-	if cfg.Notifications.SMTP.Port != 2525 {
-		t.Fatalf("expected discard SMTP port 2525, got %d", cfg.Notifications.SMTP.Port)
+	if cfg.Notifications.AppName != "Memoh" || cfg.Notifications.DefaultPageSize <= 0 {
+		t.Fatalf("unexpected embedded OSS notifications config: %+v", cfg.Notifications)
 	}
 }

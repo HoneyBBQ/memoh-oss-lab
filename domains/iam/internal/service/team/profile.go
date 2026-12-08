@@ -17,6 +17,10 @@ import (
 
 // CreateTeam creates a new team for an existing active user, executing SPI admission guards on the active tx.
 func (s *Service) CreateTeam(ctx context.Context, in public.CreateTeamInput) (public.Membership, error) {
+	if err := s.requireMultiTenant(ctx, "create_team"); err != nil {
+		s.metrics.RecordTeamLifecycle(ctx, metricTeamActionCreate, metrics.OutcomeDenied)
+		return public.Membership{}, err
+	}
 	if in.OwnerID.IsZero() {
 		return public.Membership{}, domain.Invalid("owner and display_name are required")
 	}
@@ -36,31 +40,9 @@ func (s *Service) CreateTeam(ctx context.Context, in public.CreateTeamInput) (pu
 
 	var out public.Membership
 	err = s.tx.WithinTeamTx(ctx, id.UUID(), nil, func(txCtx context.Context, tx db.Tx) error {
-		if lockErr := s.teams.LockTeamOwner(txCtx, tx, in.OwnerID); lockErr != nil {
-			return lockErr
-		}
-		if _, activeErr := s.sessions.ActiveUserForWrite(txCtx, tx, in.OwnerID); activeErr != nil {
-			return activeErr
-		}
-		var ownedTeamIDs []public.TeamID
-		if listErr := db.WithActorScope(txCtx, tx, in.OwnerID.UUID(), func(aCtx context.Context) error {
-			var qErr error
-			ownedTeamIDs, qErr = s.teamMembers.ListOwnedActiveTeamIDsInTx(aCtx, tx, in.OwnerID, s.policy.OwnerRoles())
-			return qErr
-		}); listErr != nil {
-			return listErr
-		}
-		if s.settings.MaxTeamsPerUser > 0 && len(ownedTeamIDs) >= s.settings.MaxTeamsPerUser {
-			return apperr.New(apperr.KindPermissionDenied, public.CodeTeamForbidden, "maximum owned teams limit reached")
-		}
-		return s.middlewares.RunCreateTeam(txCtx, tx, in.OwnerID, ownedTeamIDs, func(mwCtx context.Context) error {
-			if ctxErr := mwCtx.Err(); ctxErr != nil {
-				return ctxErr
-			}
-			var persistErr error
-			out, persistErr = s.PersistNewTeam(txCtx, tx, teamAgg, createdEvt)
-			return persistErr
-		})
+		var txErr error
+		out, txErr = s.createTeamInTx(txCtx, tx, in.OwnerID, teamAgg, createdEvt)
+		return txErr
 	})
 	if err != nil {
 		s.metrics.RecordTeamLifecycle(ctx, metricTeamActionCreate, metrics.OutcomeError)
@@ -68,6 +50,42 @@ func (s *Service) CreateTeam(ctx context.Context, in public.CreateTeamInput) (pu
 	}
 	s.metrics.RecordTeamLifecycle(ctx, metricTeamActionCreate, metrics.OutcomeSuccess)
 	return out, nil
+}
+
+func (s *Service) createTeamInTx(
+	ctx context.Context,
+	tx db.Tx,
+	ownerID public.UserID,
+	teamAgg *domain.Team,
+	createdEvt public.TeamCreatedV1,
+) (public.Membership, error) {
+	if lockErr := s.teams.LockTeamOwner(ctx, tx, ownerID); lockErr != nil {
+		return public.Membership{}, lockErr
+	}
+	if _, activeErr := s.sessions.ActiveUserForWrite(ctx, tx, ownerID); activeErr != nil {
+		return public.Membership{}, activeErr
+	}
+	var ownedTeamIDs []public.TeamID
+	if listErr := db.WithActorScope(ctx, tx, ownerID.UUID(), func(aCtx context.Context) error {
+		var qErr error
+		ownedTeamIDs, qErr = s.teamMembers.ListOwnedActiveTeamIDsInTx(aCtx, tx, ownerID, s.policy.OwnerRoles())
+		return qErr
+	}); listErr != nil {
+		return public.Membership{}, listErr
+	}
+	if s.settings.MaxTeamsPerUser > 0 && len(ownedTeamIDs) >= s.settings.MaxTeamsPerUser {
+		return public.Membership{}, apperr.New(apperr.KindPermissionDenied, public.CodeTeamForbidden, "maximum owned teams limit reached")
+	}
+	var out public.Membership
+	err := s.middlewares.RunCreateTeam(ctx, tx, ownerID, ownedTeamIDs, func(mwCtx context.Context) error {
+		if ctxErr := mwCtx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		var persistErr error
+		out, persistErr = s.PersistNewTeam(ctx, tx, teamAgg, createdEvt)
+		return persistErr
+	})
+	return out, err
 }
 
 // PersistNewTeam inserts the Team, initial OWNER membership, and TeamCreatedV1 outbox event in tx.
@@ -218,6 +236,42 @@ func (s *Service) GetTeamPrimaryOwner(ctx context.Context, teamID public.TeamID)
 		return public.UserID{}, err
 	}
 	return summary.PrimaryOwner, nil
+}
+
+// IsTeamMember reports whether userID is an active member of an ACTIVE teamID inside a single team-scoped FORCE RLS read tx.
+func (s *Service) IsTeamMember(ctx context.Context, teamID public.TeamID, userID public.UserID) (bool, error) {
+	if teamID.IsZero() || userID.IsZero() {
+		return false, domain.Invalid("team_id and user_id are required")
+	}
+	if s.tx == nil || s.teams == nil || s.teamMembers == nil {
+		return false, shared.NotConfigured("team database transactor")
+	}
+	var isMember bool
+	err := s.tx.WithinTeamRead(ctx, teamID.UUID(), func(txCtx context.Context, r db.Reader) error {
+		team, readErr := s.teams.GetTeamByID(txCtx, r, teamID)
+		if readErr != nil {
+			if shared.HasCode(readErr, public.CodeTeamNotFound) {
+				return nil
+			}
+			return readErr
+		}
+		if !domain.RehydrateTeam(team, nil).IsVisible() {
+			return nil
+		}
+		member, memErr := s.teamMembers.GetTeamMember(txCtx, r, teamID, userID)
+		if memErr != nil {
+			if shared.HasCode(memErr, public.CodeMemberNotFound) {
+				return nil
+			}
+			return memErr
+		}
+		isMember = member.UserStatus == public.UserActive
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return isMember, nil
 }
 
 // IsTeamActiveTx reads teamID on a peer domain's already-scoped team transaction reader r

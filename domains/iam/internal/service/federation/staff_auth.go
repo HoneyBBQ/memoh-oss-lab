@@ -16,7 +16,6 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
-	notif "github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/crypto"
@@ -140,24 +139,14 @@ func (s *Service) breakGlassLogin(ctx context.Context, in public.BreakGlassInput
 	if displayName == "" {
 		displayName = email
 	}
-	var (
-		login    public.StaffLogin
-		deferred []notif.CriticalMessage
-	)
+	var login public.StaffLogin
 	err = s.withinAdminWrite(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
-		deferred = nil
 		var txErr error
-		login, txErr = s.completeBreakGlassLoginTx(txCtx, tx, email, displayName, reason, in.LoginClient, &deferred)
+		login, txErr = s.completeBreakGlassLoginTx(txCtx, tx, email, displayName, reason, in.LoginClient)
 		return txErr
 	})
 	if err != nil {
 		return public.StaffLogin{}, err
-	}
-	if flushErr := s.mailer.FlushDeferred(ctx, deferred); flushErr != nil {
-		s.logger.ErrorContext(ctx, "staff_break_glass_alert_flush_failed",
-			slog.String("staff_id", public.FormatStaffID(login.Staff.ID)),
-			slog.String("error", flushErr.Error()),
-		)
 	}
 	return login, nil
 }
@@ -167,7 +156,6 @@ func (s *Service) completeBreakGlassLoginTx(
 	tx db.GlobalTx,
 	email, displayName, reason string,
 	client public.LoginClient,
-	deferred *[]notif.CriticalMessage,
 ) (public.StaffLogin, error) {
 	now := s.clock.Now()
 	staff, err := s.staff.UpsertStaffUser(ctx, tx, public.StaffUser{
@@ -188,7 +176,7 @@ func (s *Service) completeBreakGlassLoginTx(
 	if err != nil {
 		return public.StaffLogin{}, err
 	}
-	if err := s.enqueueBreakGlassAlertsTx(ctx, tx, staff, sessionID, email, reason, now, deferred); err != nil {
+	if err := s.enqueueBreakGlassAlertsTx(ctx, tx, staff, sessionID, email, reason, now); err != nil {
 		return public.StaffLogin{}, err
 	}
 	return login, nil
@@ -332,9 +320,8 @@ func (s *Service) enqueueBreakGlassAlertsTx(
 	sessionID uuid.UUID,
 	loginEmail, reason string,
 	now time.Time,
-	deferred *[]notif.CriticalMessage,
 ) error {
-	if s.mailer == nil || !s.mailer.Configured() {
+	if s.mailer == nil || !s.mailer.CanEnqueue() {
 		s.logger.WarnContext(ctx, "staff_break_glass_alert_mailer_unconfigured",
 			slog.String("staff_id", public.FormatStaffID(staff.ID)),
 		)
@@ -342,19 +329,19 @@ func (s *Service) enqueueBreakGlassAlertsTx(
 	}
 	locale := s.locale.DefaultLocale()
 	operatorID := public.FormatStaffID(staff.ID)
-	for _, addr := range s.breakGlassAlertRecipients(loginEmail) {
-		msg := notif.CriticalMessage{
-			DedupKey:  breakGlassAlertDedupPrefix + sessionID.String() + ":" + crypto.SHA256Hex(addr)[:16],
-			ToEmail:   addr,
-			Locale:    locale,
-			ExpiresAt: now.Add(breakGlassAlertTTL),
-			Payload:   notif.BreakGlassAlertPayload{OperatorID: operatorID, Reason: reason},
-		}
-		if err := s.mailer.EnqueueInTx(ctx, tx, msg, deferred); err != nil {
-			return err
-		}
+	recipients := s.breakGlassAlertRecipients(loginEmail)
+	alerts := make([]iamspi.BreakGlassAlertMail, 0, len(recipients))
+	for _, addr := range recipients {
+		alerts = append(alerts, iamspi.BreakGlassAlertMail{
+			DedupKey:   breakGlassAlertDedupPrefix + sessionID.String() + ":" + crypto.SHA256Hex(addr)[:16],
+			ToEmail:    addr,
+			Locale:     locale,
+			OperatorID: operatorID,
+			Reason:     reason,
+			ExpiresAt:  now.Add(breakGlassAlertTTL),
+		})
 	}
-	return nil
+	return s.mailer.EnqueueBreakGlassAlertsTx(ctx, tx, "break_glass_alert", alerts)
 }
 
 func (s *Service) breakGlassAlertRecipients(loginEmail string) []string {

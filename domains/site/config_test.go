@@ -56,4 +56,22 @@ func TestConfigValidateStandaloneAndErrors(t *testing.T) {
 	if err := badSampleRate.Validate(); err == nil {
 		t.Fatal("expected Validate to reject SampleRate > 1")
 	}
+
+	// Valid and invalid TenancyMode / AdmissionMode values.
+	validModes := cfg
+	validModes.TenancyMode = sitepub.TenancyModeSingle
+	validModes.AdmissionMode = sitepub.AdmissionModeInviteOnly
+	if err := validModes.Validate(); err != nil {
+		t.Fatalf("Validate with valid modes failed: %v", err)
+	}
+	badTenancy := cfg
+	badTenancy.TenancyMode = "invalid_tenancy"
+	if err := badTenancy.Validate(); err == nil {
+		t.Fatal("expected Validate to reject invalid TenancyMode")
+	}
+	badAdmission := cfg
+	badAdmission.AdmissionMode = "INVALID"
+	if err := badAdmission.Validate(); err == nil {
+		t.Fatal("expected Validate to reject invalid AdmissionMode")
+	}
 }

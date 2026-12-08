@@ -377,6 +377,35 @@ import _ "github.com/example/host/domains/ops/spi"
 			wantRule: ruleSPIImport,
 		},
 		{
+			name:  "allows_oss_e2e_harness_importing_oss_spi",
+			rules: ossRules,
+			files: map[string]string{
+				"e2e/harness/mailer.go": `package harness
+import _ "github.com/felinics/memoh/v2/domains/iam/spi"
+`,
+			},
+		},
+		{
+			name:  "rejects_non_harness_e2e_importing_oss_spi",
+			rules: ossRules,
+			files: map[string]string{
+				"e2e/iam_test.go": `package e2e_test
+import _ "github.com/felinics/memoh/v2/domains/iam/spi"
+`,
+			},
+			wantRule: ruleSPIImport,
+		},
+		{
+			name:  "rejects_host_e2e_harness_importing_host_spi",
+			rules: hostRules,
+			files: map[string]string{
+				"e2e/harness/bad.go": `package harness
+import _ "github.com/example/host/domains/ops/spi"
+`,
+			},
+			wantRule: ruleSPIImport,
+		},
+		{
 			name:  "rejects_public_package_importing_spi",
 			rules: ossRules,
 			files: map[string]string{

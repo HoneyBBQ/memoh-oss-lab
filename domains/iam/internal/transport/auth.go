@@ -89,6 +89,80 @@ func (h *AuthHandler) VerifyEmailOTP(ctx context.Context, req *connect.Request[i
 	return resp, nil
 }
 
+// RegisterWithPassword creates a customer account authenticated by a local password.
+func (h *AuthHandler) RegisterWithPassword(
+	ctx context.Context,
+	req *connect.Request[iamv1.RegisterWithPasswordRequest],
+) (*connect.Response[iamv1.RegisterWithPasswordResponse], error) {
+	out, err := h.identity.RegisterWithPassword(ctx, public.RegisterWithPasswordInput{
+		Email:           req.Msg.GetEmail(),
+		Password:        req.Msg.GetPassword(),
+		DisplayName:     req.Msg.GetDisplayName(),
+		TeamDisplayName: req.Msg.GetTeamDisplayName(),
+		InvitationToken: req.Msg.GetInviteToken(),
+		Locale:          req.Msg.GetLocale(),
+		Client:          loginClient(ctx),
+	})
+	if err != nil {
+		return nil, err
+	}
+	resp := connect.NewResponse(&iamv1.RegisterWithPasswordResponse{})
+	resp.Header().Set(httpkit.HeaderCacheControl, httpkit.CacheControlNoStore)
+	switch out.Outcome {
+	case public.LoginAuthenticated:
+		login, err := h.authenticatedLogin(ctx, resp.Header(), out)
+		if err != nil {
+			return nil, err
+		}
+		resp.Msg.Outcome = login.GetOutcome()
+		resp.Msg.User = login.GetUser()
+		resp.Msg.Teams = login.GetTeams()
+		resp.Msg.ActiveTeamId = login.GetActiveTeamId()
+	case public.LoginWaitlistRequired:
+		resp.Msg.Outcome = iamv1.OtpOutcome_OTP_OUTCOME_WAITLIST_REQUIRED
+	case public.LoginInviteRequired:
+		resp.Msg.Outcome = iamv1.OtpOutcome_OTP_OUTCOME_INVITE_REQUIRED
+	default:
+		return nil, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "invalid registration outcome")
+	}
+	return resp, nil
+}
+
+// LoginWithPassword authenticates a customer account using an email address and local password.
+func (h *AuthHandler) LoginWithPassword(
+	ctx context.Context,
+	req *connect.Request[iamv1.LoginWithPasswordRequest],
+) (*connect.Response[iamv1.LoginWithPasswordResponse], error) {
+	out, err := h.identity.LoginWithPassword(ctx, public.LoginWithPasswordInput{
+		Email:    req.Msg.GetEmail(),
+		Password: req.Msg.GetPassword(),
+		Client:   loginClient(ctx),
+	})
+	if err != nil {
+		return nil, err
+	}
+	resp := connect.NewResponse(&iamv1.LoginWithPasswordResponse{})
+	resp.Header().Set(httpkit.HeaderCacheControl, httpkit.CacheControlNoStore)
+	switch out.Outcome {
+	case public.LoginAuthenticated:
+		login, err := h.authenticatedLogin(ctx, resp.Header(), out)
+		if err != nil {
+			return nil, err
+		}
+		resp.Msg.Outcome = login.GetOutcome()
+		resp.Msg.User = login.GetUser()
+		resp.Msg.Teams = login.GetTeams()
+		resp.Msg.ActiveTeamId = login.GetActiveTeamId()
+	case public.LoginMFARequired:
+		resp.Msg.Outcome = iamv1.OtpOutcome_OTP_OUTCOME_MFA_REQUIRED
+		resp.Msg.MfaTicket = out.MFATicket
+		resp.Msg.MfaMethods = out.MFAMethods
+	default:
+		return nil, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "invalid login outcome")
+	}
+	return resp, nil
+}
+
 // BeginPasskeyLogin returns discoverable credential options.
 func (h *AuthHandler) BeginPasskeyLogin(ctx context.Context, _ *connect.Request[iamv1.BeginPasskeyLoginRequest]) (*connect.Response[iamv1.BeginPasskeyLoginResponse], error) {
 	out, err := h.factor.BeginPasskeyLogin(ctx, loginClient(ctx).ClientIP)

@@ -7,22 +7,22 @@ import "memoh/notifications/v1/types.proto";
 
 option go_package = "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1;notificationsv1";
 
-// GetUnreadCountRequest queries the unread badge count for the authenticated user.
+// GetUnreadCountRequest queries the unread personal inbox badge count for the authenticated user.
 message GetUnreadCountRequest {
-  string scope_team_id = 1;
+  optional string scope_team_id = 1;
 }
 
-// GetUnreadCountResponse returns the unread personal inbox count.
+// GetUnreadCountResponse returns the unread personal inbox badge count.
 message GetUnreadCountResponse {
   int64 unread_count = 1;
 }
 
 // ListInboxItemsRequest filters personal inbox items for the authenticated user.
 message ListInboxItemsRequest {
-  optional bool is_read = 1;
-  string scope_team_id = 2;
+  ReadStateFilter read_state = 1;
+  optional string scope_team_id = 2;
   repeated string categories = 3;
-  repeated string severities = 4;
+  repeated Severity severities = 4;
   int32 limit = 5;
   string page_token = 6;
 }
@@ -38,14 +38,14 @@ message MarkInboxItemReadRequest {
   string item_id = 1;
 }
 
-// MarkInboxItemReadResponse returns the updated inbox item.
+// MarkInboxItemReadResponse returns the updated personal inbox item.
 message MarkInboxItemReadResponse {
   InboxItem item = 1;
 }
 
 // MarkAllInboxReadRequest marks all unread personal inbox items as read.
 message MarkAllInboxReadRequest {
-  string scope_team_id = 1;
+  optional string scope_team_id = 1;
 }
 
 // MarkAllInboxReadResponse reports how many items were transitioned to read.
@@ -61,49 +61,39 @@ message DeleteInboxItemRequest {
 // DeleteInboxItemResponse confirms deletion of the personal inbox item.
 message DeleteInboxItemResponse {}
 
-// GetPreferencesRequest queries notification preferences for the authenticated user.
+// GetPreferencesRequest queries effective notification preferences for the authenticated user.
 message GetPreferencesRequest {
-  string scope_team_id = 1;
+  optional string scope_team_id = 1;
 }
 
-// GetPreferencesResponse returns effective preferences across configurable categories
-// together with catalog metadata for all registered categories.
+// GetPreferencesResponse returns effective preferences and opt-out policies across all registered categories.
 message GetPreferencesResponse {
-  repeated NotificationPreference items = 1;
-  repeated PreferenceCategoryMeta categories = 2;
+  repeated CategoryPreference preferences = 1;
 }
 
-// UpdatePreferencesRequest updates or resets notification preferences for the authenticated user.
+// UpdatePreferencesRequest applies atomic per-channel preference patches for the authenticated user.
 message UpdatePreferencesRequest {
-  string scope_team_id = 1;
-  repeated PreferencePatch patches = 2;
-  bool reset_to_default = 3;
+  optional string scope_team_id = 1;
+  repeated ChannelPreferencePatch patches = 2;
 }
 
-// UpdatePreferencesResponse returns updated preferences across configurable categories
-// together with catalog metadata for all registered categories.
+// UpdatePreferencesResponse returns updated effective preferences across all registered categories.
 message UpdatePreferencesResponse {
-  repeated NotificationPreference items = 1;
-  repeated PreferenceCategoryMeta categories = 2;
+  repeated CategoryPreference preferences = 1;
 }
 
-// ListActiveAnnouncementsRequest queries currently active site-wide banners.
-message ListActiveAnnouncementsRequest {}
-
-// ListActiveAnnouncementsResponse returns active site-wide banners.
-message ListActiveAnnouncementsResponse {
-  repeated Announcement items = 1;
+// ResetPreferencesRequest removes persisted preference overrides at the requested scope (all categories or one category).
+message ResetPreferencesRequest {
+  optional string scope_team_id = 1;
+  optional string category = 2;
 }
 
-// DismissAnnouncementRequest records an idempotent per-user dismissal of a site-wide announcement.
-message DismissAnnouncementRequest {
-  string announcement_id = 1;
+// ResetPreferencesResponse returns effective preferences after resetting overrides.
+message ResetPreferencesResponse {
+  repeated CategoryPreference preferences = 1;
 }
 
-// DismissAnnouncementResponse confirms dismissal of the announcement for the calling user.
-message DismissAnnouncementResponse {}
-
-// NotificationService exposes personal inbox, preferences, and public active banner RPCs.
+// NotificationService exposes personal inbox and 4NF notification preference RPCs.
 service NotificationService {
   option (memoh.common.v1.service_auth) = {plane: PLANE_CUSTOMER};
 
@@ -149,7 +139,7 @@ service NotificationService {
     };
   }
 
-  // GetPreferences returns configurable notification preferences for the authenticated user.
+  // GetPreferences returns effective per-channel notification preferences across all registered categories.
   rpc GetPreferences(GetPreferencesRequest) returns (GetPreferencesResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
     option (memoh.common.v1.method_auth) = {
@@ -158,7 +148,7 @@ service NotificationService {
     };
   }
 
-  // UpdatePreferences updates non-mandatory notification preferences for the authenticated user.
+  // UpdatePreferences applies atomic per-channel preference updates or resets for configurable categories.
   rpc UpdatePreferences(UpdatePreferencesRequest) returns (UpdatePreferencesResponse) {
     option (memoh.common.v1.method_auth) = {
       auth: AUTH_REQUIREMENT_REQUIRED
@@ -166,14 +156,8 @@ service NotificationService {
     };
   }
 
-  // ListActiveAnnouncements returns active site-wide maintenance or release banners without fanout.
-  rpc ListActiveAnnouncements(ListActiveAnnouncementsRequest) returns (ListActiveAnnouncementsResponse) {
-    option idempotency_level = NO_SIDE_EFFECTS;
-    option (memoh.common.v1.method_auth) = {auth: AUTH_REQUIREMENT_PUBLIC};
-  }
-
-  // DismissAnnouncement idempotently dismisses a site-wide announcement for the authenticated user.
-  rpc DismissAnnouncement(DismissAnnouncementRequest) returns (DismissAnnouncementResponse) {
+  // ResetPreferences removes persisted preference overrides at the requested scope.
+  rpc ResetPreferences(ResetPreferencesRequest) returns (ResetPreferencesResponse) {
     option (memoh.common.v1.method_auth) = {
       auth: AUTH_REQUIREMENT_REQUIRED
       scope: AUTH_SCOPE_ACCOUNT

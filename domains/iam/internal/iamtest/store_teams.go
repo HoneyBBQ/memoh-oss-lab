@@ -16,11 +16,12 @@ import (
 )
 
 var (
-	_ ports.TeamCoreRepository   = (*TeamRepo)(nil)
-	_ ports.TeamMemberRepository = (*TeamRepo)(nil)
-	_ ports.TeamPurgeRepository  = (*TeamRepo)(nil)
-	_ ports.InvitationRepository = (*InvitationRepo)(nil)
-	_ ports.WaitlistRepository   = (*WaitlistRepo)(nil)
+	_ ports.TeamCoreRepository      = (*TeamRepo)(nil)
+	_ ports.TeamMemberRepository    = (*TeamRepo)(nil)
+	_ ports.TeamPurgeRepository     = (*TeamRepo)(nil)
+	_ ports.InvitationRepository    = (*InvitationRepo)(nil)
+	_ ports.WaitlistRepository      = (*WaitlistRepo)(nil)
+	_ ports.InstanceStateRepository = (*InstanceStateRepo)(nil)
 )
 
 // TeamRepo is a thread-safe in-memory implementation of TeamCoreRepository, TeamMemberRepository, and TeamPurgeRepository.
@@ -48,6 +49,15 @@ type WaitlistRepo struct {
 	decideCalls int
 }
 
+// InstanceStateRepo is a thread-safe in-memory InstanceStateRepository.
+type InstanceStateRepo struct {
+	mu              sync.Mutex
+	state           *ports.InstanceState
+	getCalls        int
+	lockCalls       int
+	OnLockBootstrap func()
+}
+
 // NewTeamRepo constructs an initialized TeamRepo.
 func NewTeamRepo() *TeamRepo {
 	return &TeamRepo{
@@ -66,6 +76,11 @@ func NewWaitlistRepo() *WaitlistRepo {
 	return &WaitlistRepo{}
 }
 
+// NewInstanceStateRepo constructs an initialized InstanceStateRepo.
+func NewInstanceStateRepo() *InstanceStateRepo {
+	return &InstanceStateRepo{}
+}
+
 func (r *TeamRepo) SeedTeam(team public.Team) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -78,6 +93,9 @@ func (r *TeamRepo) SeedTeam(team public.Team) {
 func (r *TeamRepo) SeedMember(member public.TeamMember) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if member.UserStatus == "" {
+		member.UserStatus = public.UserActive
+	}
 	r.members[member.TeamID] = append(r.members[member.TeamID], member)
 }
 
@@ -552,4 +570,67 @@ func (r *WaitlistRepo) ConvertWaitlistEntry(_ context.Context, _ db.GlobalExec, 
 		}
 	}
 	return false, nil
+}
+
+func (r *InstanceStateRepo) Seed(state ports.InstanceState) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cp := state
+	r.state = &cp
+}
+
+func (r *InstanceStateRepo) State() (ports.InstanceState, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.state == nil {
+		return ports.InstanceState{}, false
+	}
+	return *r.state, true
+}
+
+func (r *InstanceStateRepo) GetCalls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.getCalls
+}
+
+func (r *InstanceStateRepo) LockCalls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lockCalls
+}
+
+func (r *InstanceStateRepo) LockInstanceBootstrap(_ context.Context, _ db.WriteTx) error {
+	r.mu.Lock()
+	r.lockCalls++
+	hook := r.OnLockBootstrap
+	r.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return nil
+}
+
+func (r *InstanceStateRepo) GetInstanceState(_ context.Context, _ db.GlobalReader) (ports.InstanceState, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.getCalls++
+	if r.state == nil {
+		return ports.InstanceState{}, false, nil
+	}
+	return *r.state, true, nil
+}
+
+func (r *InstanceStateRepo) InsertInstanceState(_ context.Context, _ db.WriteTx, defaultTeamID public.TeamID, initializedAt time.Time) (ports.InstanceState, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.state != nil {
+		return ports.InstanceState{}, apperr.New(apperr.KindConflict, public.CodeInitialSetupAlreadyDone, "instance has already completed initial setup")
+	}
+	st := ports.InstanceState{
+		DefaultTeamID: defaultTeamID,
+		InitializedAt: initializedAt,
+	}
+	r.state = &st
+	return st, nil
 }

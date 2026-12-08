@@ -136,6 +136,19 @@ type TOTPFactor struct {
 	UpdatedAt        time.Time
 }
 
+// UserPassword holds a customer's Argon2id PHC password hash and last update timestamp.
+type UserPassword struct {
+	UserID       public.UserID
+	PasswordHash string `json:"-"`
+	UpdatedAt    time.Time
+}
+
+// InstanceState holds the immutable single-tenant bootstrap singleton record.
+type InstanceState struct {
+	DefaultTeamID public.TeamID
+	InitializedAt time.Time
+}
+
 // RecoveryCode contains only the verifier for an unused recovery code.
 type RecoveryCode struct {
 	ID   uuid.UUID

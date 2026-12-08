@@ -61,6 +61,8 @@ type MFAStatus struct {
 	PasskeyCount int32
 	// RecoveryCodesRemaining reports how many unused backup recovery codes remain.
 	RecoveryCodesRemaining int32
+	// HasPassword reports whether the account has a local password configured.
+	HasPassword bool
 }
 
 // StepUpOptions lists eligible methods and the email challenge if one was sent.
@@ -79,6 +81,14 @@ type StepUpProof struct {
 	OTPCode string
 	// TOTPCode is the authenticator code when verifying via TOTP.
 	TOTPCode string
+	// Password is the account local password when verifying step-up by password.
+	Password string `json:"-"`
+}
+
+// PasswordStepUp carries a customer local-password proof for session step-up reauthentication.
+type PasswordStepUp struct {
+	// Password is the raw plaintext account password submitted for step-up verification.
+	Password string `json:"-"`
 }
 
 // MFAProof completes a pending login with exactly one second-factor proof.

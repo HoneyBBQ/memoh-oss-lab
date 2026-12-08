@@ -1078,10 +1078,12 @@ func (x *CreateTeamInvitationRequest) GetLocale() string {
 }
 
 type CreateTeamInvitationResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Invitation    *TeamInvitation        `protobuf:"bytes,1,opt,name=invitation,proto3" json:"invitation,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Invitation       *TeamInvitation        `protobuf:"bytes,1,opt,name=invitation,proto3" json:"invitation,omitempty"`
+	DeliveryMode     InvitationDeliveryMode `protobuf:"varint,2,opt,name=delivery_mode,json=deliveryMode,proto3,enum=memoh.iam.v1.InvitationDeliveryMode" json:"delivery_mode,omitempty"`
+	ManualInvitePath string                 `protobuf:"bytes,3,opt,name=manual_invite_path,json=manualInvitePath,proto3" json:"manual_invite_path,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *CreateTeamInvitationResponse) Reset() {
@@ -1119,6 +1121,20 @@ func (x *CreateTeamInvitationResponse) GetInvitation() *TeamInvitation {
 		return x.Invitation
 	}
 	return nil
+}
+
+func (x *CreateTeamInvitationResponse) GetDeliveryMode() InvitationDeliveryMode {
+	if x != nil {
+		return x.DeliveryMode
+	}
+	return InvitationDeliveryMode_INVITATION_DELIVERY_MODE_UNSPECIFIED
+}
+
+func (x *CreateTeamInvitationResponse) GetManualInvitePath() string {
+	if x != nil {
+		return x.ManualInvitePath
+	}
+	return ""
 }
 
 type ListTeamInvitationsRequest struct {
@@ -1382,10 +1398,12 @@ func (x *ResendTeamInvitationRequest) GetLocale() string {
 }
 
 type ResendTeamInvitationResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Invitation    *TeamInvitation        `protobuf:"bytes,1,opt,name=invitation,proto3" json:"invitation,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Invitation       *TeamInvitation        `protobuf:"bytes,1,opt,name=invitation,proto3" json:"invitation,omitempty"`
+	DeliveryMode     InvitationDeliveryMode `protobuf:"varint,2,opt,name=delivery_mode,json=deliveryMode,proto3,enum=memoh.iam.v1.InvitationDeliveryMode" json:"delivery_mode,omitempty"`
+	ManualInvitePath string                 `protobuf:"bytes,3,opt,name=manual_invite_path,json=manualInvitePath,proto3" json:"manual_invite_path,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *ResendTeamInvitationResponse) Reset() {
@@ -1423,6 +1441,20 @@ func (x *ResendTeamInvitationResponse) GetInvitation() *TeamInvitation {
 		return x.Invitation
 	}
 	return nil
+}
+
+func (x *ResendTeamInvitationResponse) GetDeliveryMode() InvitationDeliveryMode {
+	if x != nil {
+		return x.DeliveryMode
+	}
+	return InvitationDeliveryMode_INVITATION_DELIVERY_MODE_UNSPECIFIED
+}
+
+func (x *ResendTeamInvitationResponse) GetManualInvitePath() string {
+	if x != nil {
+		return x.ManualInvitePath
+	}
+	return ""
 }
 
 type InspectInvitationRequest struct {
@@ -1781,11 +1813,13 @@ const file_memoh_iam_v1_team_proto_rawDesc = "" +
 	"\x1bCreateTeamInvitationRequest\x12\x14\n" +
 	"\x05email\x18\x01 \x01(\tR\x05email\x12\x12\n" +
 	"\x04role\x18\x02 \x01(\tR\x04role\x12\x16\n" +
-	"\x06locale\x18\x03 \x01(\tR\x06locale\"\\\n" +
+	"\x06locale\x18\x03 \x01(\tR\x06locale\"\xd5\x01\n" +
 	"\x1cCreateTeamInvitationResponse\x12<\n" +
 	"\n" +
 	"invitation\x18\x01 \x01(\v2\x1c.memoh.iam.v1.TeamInvitationR\n" +
-	"invitation\"\x83\x01\n" +
+	"invitation\x12I\n" +
+	"\rdelivery_mode\x18\x02 \x01(\x0e2$.memoh.iam.v1.InvitationDeliveryModeR\fdeliveryMode\x12,\n" +
+	"\x12manual_invite_path\x18\x03 \x01(\tR\x10manualInvitePath\"\x83\x01\n" +
 	"\x1aListTeamInvitationsRequest\x12\x1a\n" +
 	"\bstatuses\x18\x01 \x03(\tR\bstatuses\x12\x14\n" +
 	"\x05query\x18\x02 \x01(\tR\x05query\x12\x14\n" +
@@ -1803,11 +1837,13 @@ const file_memoh_iam_v1_team_proto_rawDesc = "" +
 	"invitation\"Z\n" +
 	"\x1bResendTeamInvitationRequest\x12#\n" +
 	"\rinvitation_id\x18\x01 \x01(\tR\finvitationId\x12\x16\n" +
-	"\x06locale\x18\x02 \x01(\tR\x06locale\"\\\n" +
+	"\x06locale\x18\x02 \x01(\tR\x06locale\"\xd5\x01\n" +
 	"\x1cResendTeamInvitationResponse\x12<\n" +
 	"\n" +
 	"invitation\x18\x01 \x01(\v2\x1c.memoh.iam.v1.TeamInvitationR\n" +
-	"invitation\"0\n" +
+	"invitation\x12I\n" +
+	"\rdelivery_mode\x18\x02 \x01(\x0e2$.memoh.iam.v1.InvitationDeliveryModeR\fdeliveryMode\x12,\n" +
+	"\x12manual_invite_path\x18\x03 \x01(\tR\x10manualInvitePath\"0\n" +
 	"\x18InspectInvitationRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\"\xdf\x01\n" +
 	"\x19InspectInvitationResponse\x12\x1b\n" +
@@ -1903,7 +1939,8 @@ var file_memoh_iam_v1_team_proto_goTypes = []any{
 	(*TeamMembership)(nil),                // 37: memoh.iam.v1.TeamMembership
 	(*TeamMember)(nil),                    // 38: memoh.iam.v1.TeamMember
 	(*TeamInvitation)(nil),                // 39: memoh.iam.v1.TeamInvitation
-	(*timestamppb.Timestamp)(nil),         // 40: google.protobuf.Timestamp
+	(InvitationDeliveryMode)(0),           // 40: memoh.iam.v1.InvitationDeliveryMode
+	(*timestamppb.Timestamp)(nil),         // 41: google.protobuf.Timestamp
 }
 var file_memoh_iam_v1_team_proto_depIdxs = []int32{
 	36, // 0: memoh.iam.v1.GetCurrentTeamResponse.team:type_name -> memoh.iam.v1.Team
@@ -1916,52 +1953,54 @@ var file_memoh_iam_v1_team_proto_depIdxs = []int32{
 	38, // 7: memoh.iam.v1.ListTeamMembersResponse.items:type_name -> memoh.iam.v1.TeamMember
 	38, // 8: memoh.iam.v1.UpdateTeamMemberRoleResponse.member:type_name -> memoh.iam.v1.TeamMember
 	39, // 9: memoh.iam.v1.CreateTeamInvitationResponse.invitation:type_name -> memoh.iam.v1.TeamInvitation
-	39, // 10: memoh.iam.v1.ListTeamInvitationsResponse.items:type_name -> memoh.iam.v1.TeamInvitation
-	39, // 11: memoh.iam.v1.RevokeTeamInvitationResponse.invitation:type_name -> memoh.iam.v1.TeamInvitation
-	39, // 12: memoh.iam.v1.ResendTeamInvitationResponse.invitation:type_name -> memoh.iam.v1.TeamInvitation
-	40, // 13: memoh.iam.v1.InspectInvitationResponse.expires_at:type_name -> google.protobuf.Timestamp
-	37, // 14: memoh.iam.v1.AcceptInvitationResponse.membership:type_name -> memoh.iam.v1.TeamMembership
-	0,  // 15: memoh.iam.v1.TeamService.GetCurrentTeam:input_type -> memoh.iam.v1.GetCurrentTeamRequest
-	2,  // 16: memoh.iam.v1.TeamService.ListMyTeams:input_type -> memoh.iam.v1.ListMyTeamsRequest
-	4,  // 17: memoh.iam.v1.TeamService.CreateTeam:input_type -> memoh.iam.v1.CreateTeamRequest
-	6,  // 18: memoh.iam.v1.TeamService.UpdateTeam:input_type -> memoh.iam.v1.UpdateTeamRequest
-	8,  // 19: memoh.iam.v1.TeamService.ScheduleTeamDeletion:input_type -> memoh.iam.v1.ScheduleTeamDeletionRequest
-	10, // 20: memoh.iam.v1.TeamService.RestoreTeam:input_type -> memoh.iam.v1.RestoreTeamRequest
-	12, // 21: memoh.iam.v1.TeamService.LeaveTeam:input_type -> memoh.iam.v1.LeaveTeamRequest
-	14, // 22: memoh.iam.v1.TeamService.TransferTeamOwnership:input_type -> memoh.iam.v1.TransferTeamOwnershipRequest
-	16, // 23: memoh.iam.v1.TeamService.ListTeamMembers:input_type -> memoh.iam.v1.ListTeamMembersRequest
-	18, // 24: memoh.iam.v1.TeamService.UpdateTeamMemberRole:input_type -> memoh.iam.v1.UpdateTeamMemberRoleRequest
-	20, // 25: memoh.iam.v1.TeamService.RemoveTeamMember:input_type -> memoh.iam.v1.RemoveTeamMemberRequest
-	22, // 26: memoh.iam.v1.TeamService.CreateTeamInvitation:input_type -> memoh.iam.v1.CreateTeamInvitationRequest
-	24, // 27: memoh.iam.v1.TeamService.ListTeamInvitations:input_type -> memoh.iam.v1.ListTeamInvitationsRequest
-	26, // 28: memoh.iam.v1.TeamService.RevokeTeamInvitation:input_type -> memoh.iam.v1.RevokeTeamInvitationRequest
-	28, // 29: memoh.iam.v1.TeamService.ResendTeamInvitation:input_type -> memoh.iam.v1.ResendTeamInvitationRequest
-	30, // 30: memoh.iam.v1.TeamService.InspectInvitation:input_type -> memoh.iam.v1.InspectInvitationRequest
-	32, // 31: memoh.iam.v1.TeamService.AcceptInvitation:input_type -> memoh.iam.v1.AcceptInvitationRequest
-	34, // 32: memoh.iam.v1.TeamService.DeclineInvitation:input_type -> memoh.iam.v1.DeclineInvitationRequest
-	1,  // 33: memoh.iam.v1.TeamService.GetCurrentTeam:output_type -> memoh.iam.v1.GetCurrentTeamResponse
-	3,  // 34: memoh.iam.v1.TeamService.ListMyTeams:output_type -> memoh.iam.v1.ListMyTeamsResponse
-	5,  // 35: memoh.iam.v1.TeamService.CreateTeam:output_type -> memoh.iam.v1.CreateTeamResponse
-	7,  // 36: memoh.iam.v1.TeamService.UpdateTeam:output_type -> memoh.iam.v1.UpdateTeamResponse
-	9,  // 37: memoh.iam.v1.TeamService.ScheduleTeamDeletion:output_type -> memoh.iam.v1.ScheduleTeamDeletionResponse
-	11, // 38: memoh.iam.v1.TeamService.RestoreTeam:output_type -> memoh.iam.v1.RestoreTeamResponse
-	13, // 39: memoh.iam.v1.TeamService.LeaveTeam:output_type -> memoh.iam.v1.LeaveTeamResponse
-	15, // 40: memoh.iam.v1.TeamService.TransferTeamOwnership:output_type -> memoh.iam.v1.TransferTeamOwnershipResponse
-	17, // 41: memoh.iam.v1.TeamService.ListTeamMembers:output_type -> memoh.iam.v1.ListTeamMembersResponse
-	19, // 42: memoh.iam.v1.TeamService.UpdateTeamMemberRole:output_type -> memoh.iam.v1.UpdateTeamMemberRoleResponse
-	21, // 43: memoh.iam.v1.TeamService.RemoveTeamMember:output_type -> memoh.iam.v1.RemoveTeamMemberResponse
-	23, // 44: memoh.iam.v1.TeamService.CreateTeamInvitation:output_type -> memoh.iam.v1.CreateTeamInvitationResponse
-	25, // 45: memoh.iam.v1.TeamService.ListTeamInvitations:output_type -> memoh.iam.v1.ListTeamInvitationsResponse
-	27, // 46: memoh.iam.v1.TeamService.RevokeTeamInvitation:output_type -> memoh.iam.v1.RevokeTeamInvitationResponse
-	29, // 47: memoh.iam.v1.TeamService.ResendTeamInvitation:output_type -> memoh.iam.v1.ResendTeamInvitationResponse
-	31, // 48: memoh.iam.v1.TeamService.InspectInvitation:output_type -> memoh.iam.v1.InspectInvitationResponse
-	33, // 49: memoh.iam.v1.TeamService.AcceptInvitation:output_type -> memoh.iam.v1.AcceptInvitationResponse
-	35, // 50: memoh.iam.v1.TeamService.DeclineInvitation:output_type -> memoh.iam.v1.DeclineInvitationResponse
-	33, // [33:51] is the sub-list for method output_type
-	15, // [15:33] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	40, // 10: memoh.iam.v1.CreateTeamInvitationResponse.delivery_mode:type_name -> memoh.iam.v1.InvitationDeliveryMode
+	39, // 11: memoh.iam.v1.ListTeamInvitationsResponse.items:type_name -> memoh.iam.v1.TeamInvitation
+	39, // 12: memoh.iam.v1.RevokeTeamInvitationResponse.invitation:type_name -> memoh.iam.v1.TeamInvitation
+	39, // 13: memoh.iam.v1.ResendTeamInvitationResponse.invitation:type_name -> memoh.iam.v1.TeamInvitation
+	40, // 14: memoh.iam.v1.ResendTeamInvitationResponse.delivery_mode:type_name -> memoh.iam.v1.InvitationDeliveryMode
+	41, // 15: memoh.iam.v1.InspectInvitationResponse.expires_at:type_name -> google.protobuf.Timestamp
+	37, // 16: memoh.iam.v1.AcceptInvitationResponse.membership:type_name -> memoh.iam.v1.TeamMembership
+	0,  // 17: memoh.iam.v1.TeamService.GetCurrentTeam:input_type -> memoh.iam.v1.GetCurrentTeamRequest
+	2,  // 18: memoh.iam.v1.TeamService.ListMyTeams:input_type -> memoh.iam.v1.ListMyTeamsRequest
+	4,  // 19: memoh.iam.v1.TeamService.CreateTeam:input_type -> memoh.iam.v1.CreateTeamRequest
+	6,  // 20: memoh.iam.v1.TeamService.UpdateTeam:input_type -> memoh.iam.v1.UpdateTeamRequest
+	8,  // 21: memoh.iam.v1.TeamService.ScheduleTeamDeletion:input_type -> memoh.iam.v1.ScheduleTeamDeletionRequest
+	10, // 22: memoh.iam.v1.TeamService.RestoreTeam:input_type -> memoh.iam.v1.RestoreTeamRequest
+	12, // 23: memoh.iam.v1.TeamService.LeaveTeam:input_type -> memoh.iam.v1.LeaveTeamRequest
+	14, // 24: memoh.iam.v1.TeamService.TransferTeamOwnership:input_type -> memoh.iam.v1.TransferTeamOwnershipRequest
+	16, // 25: memoh.iam.v1.TeamService.ListTeamMembers:input_type -> memoh.iam.v1.ListTeamMembersRequest
+	18, // 26: memoh.iam.v1.TeamService.UpdateTeamMemberRole:input_type -> memoh.iam.v1.UpdateTeamMemberRoleRequest
+	20, // 27: memoh.iam.v1.TeamService.RemoveTeamMember:input_type -> memoh.iam.v1.RemoveTeamMemberRequest
+	22, // 28: memoh.iam.v1.TeamService.CreateTeamInvitation:input_type -> memoh.iam.v1.CreateTeamInvitationRequest
+	24, // 29: memoh.iam.v1.TeamService.ListTeamInvitations:input_type -> memoh.iam.v1.ListTeamInvitationsRequest
+	26, // 30: memoh.iam.v1.TeamService.RevokeTeamInvitation:input_type -> memoh.iam.v1.RevokeTeamInvitationRequest
+	28, // 31: memoh.iam.v1.TeamService.ResendTeamInvitation:input_type -> memoh.iam.v1.ResendTeamInvitationRequest
+	30, // 32: memoh.iam.v1.TeamService.InspectInvitation:input_type -> memoh.iam.v1.InspectInvitationRequest
+	32, // 33: memoh.iam.v1.TeamService.AcceptInvitation:input_type -> memoh.iam.v1.AcceptInvitationRequest
+	34, // 34: memoh.iam.v1.TeamService.DeclineInvitation:input_type -> memoh.iam.v1.DeclineInvitationRequest
+	1,  // 35: memoh.iam.v1.TeamService.GetCurrentTeam:output_type -> memoh.iam.v1.GetCurrentTeamResponse
+	3,  // 36: memoh.iam.v1.TeamService.ListMyTeams:output_type -> memoh.iam.v1.ListMyTeamsResponse
+	5,  // 37: memoh.iam.v1.TeamService.CreateTeam:output_type -> memoh.iam.v1.CreateTeamResponse
+	7,  // 38: memoh.iam.v1.TeamService.UpdateTeam:output_type -> memoh.iam.v1.UpdateTeamResponse
+	9,  // 39: memoh.iam.v1.TeamService.ScheduleTeamDeletion:output_type -> memoh.iam.v1.ScheduleTeamDeletionResponse
+	11, // 40: memoh.iam.v1.TeamService.RestoreTeam:output_type -> memoh.iam.v1.RestoreTeamResponse
+	13, // 41: memoh.iam.v1.TeamService.LeaveTeam:output_type -> memoh.iam.v1.LeaveTeamResponse
+	15, // 42: memoh.iam.v1.TeamService.TransferTeamOwnership:output_type -> memoh.iam.v1.TransferTeamOwnershipResponse
+	17, // 43: memoh.iam.v1.TeamService.ListTeamMembers:output_type -> memoh.iam.v1.ListTeamMembersResponse
+	19, // 44: memoh.iam.v1.TeamService.UpdateTeamMemberRole:output_type -> memoh.iam.v1.UpdateTeamMemberRoleResponse
+	21, // 45: memoh.iam.v1.TeamService.RemoveTeamMember:output_type -> memoh.iam.v1.RemoveTeamMemberResponse
+	23, // 46: memoh.iam.v1.TeamService.CreateTeamInvitation:output_type -> memoh.iam.v1.CreateTeamInvitationResponse
+	25, // 47: memoh.iam.v1.TeamService.ListTeamInvitations:output_type -> memoh.iam.v1.ListTeamInvitationsResponse
+	27, // 48: memoh.iam.v1.TeamService.RevokeTeamInvitation:output_type -> memoh.iam.v1.RevokeTeamInvitationResponse
+	29, // 49: memoh.iam.v1.TeamService.ResendTeamInvitation:output_type -> memoh.iam.v1.ResendTeamInvitationResponse
+	31, // 50: memoh.iam.v1.TeamService.InspectInvitation:output_type -> memoh.iam.v1.InspectInvitationResponse
+	33, // 51: memoh.iam.v1.TeamService.AcceptInvitation:output_type -> memoh.iam.v1.AcceptInvitationResponse
+	35, // 52: memoh.iam.v1.TeamService.DeclineInvitation:output_type -> memoh.iam.v1.DeclineInvitationResponse
+	35, // [35:53] is the sub-list for method output_type
+	17, // [17:35] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_memoh_iam_v1_team_proto_init() }

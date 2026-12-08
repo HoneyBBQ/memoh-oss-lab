@@ -35,6 +35,18 @@ type CustomerOAuthConfig struct {
 	Google OIDCProviderConfig `json:"google,omitzero"`
 	GitHub GitHubOAuthConfig  `json:"github,omitzero"`
 	Apple  AppleOAuthConfig   `json:"apple,omitzero"`
+	OIDC   CustomerOIDCConfig `json:"oidc,omitzero" doc:"Optional generic OpenID Connect provider for customer sign-in"`
+}
+
+// CustomerOIDCConfig configures a generic OpenID Connect identity provider for customer sign-in.
+type CustomerOIDCConfig struct {
+	Enabled                 bool          `json:"enabled" doc:"Whether generic customer OIDC sign-in is enabled"`
+	IssuerURL               string        `json:"issuer_url,omitzero" doc:"OpenID Connect issuer base URL supporting /.well-known/openid-configuration discovery"`
+	ClientID                string        `json:"client_id,omitzero" doc:"OIDC client identifier registered with the external identity provider"`
+	ClientSecret            config.Secret `json:"client_secret,omitzero" doc:"OIDC client secret used during authorization code exchange"`
+	Scopes                  []string      `json:"scopes,omitzero" doc:"Optional OAuth2/OIDC scopes requested during login (defaults to openid, email, profile)"`
+	AllowedAuthorizeOrigins []string      `json:"allowed_authorize_origins,omitzero" doc:"Optional extra allowed authorization endpoint origins beyond the issuer origin"`
+	AllowedSigningAlgs      []string      `json:"allowed_signing_algs,omitzero" doc:"Allowed customer OIDC ID token JWS signing algorithms (defaults to RS384, RS512, PS384, PS512, ES384, ES512, RS256; excludes ES256 and EdDSA by default)"`
 }
 
 // OIDCProviderConfig configures a customer OIDC client using a shared secret.
@@ -141,7 +153,7 @@ func (c Config) withFederationDefaults() Config {
 	return c
 }
 
-func validateAuthURL(name, value string, allowPath bool) error {
+func validateAuthURL(name, value string, allowPath, allowPrivateHTTP bool) error {
 	if err := httpclient.ValidateExternalURL(value, true); err != nil {
 		return fmt.Errorf("iam: invalid %s URL: %w", name, err)
 	}
@@ -152,38 +164,46 @@ func validateAuthURL(name, value string, allowPath bool) error {
 	if u.Scheme == httpkit.SchemeHTTPS {
 		return nil
 	}
-	if u.Scheme == httpkit.SchemeHTTP && httpclient.IsLoopbackHost(u.Hostname()) {
+	if u.Scheme == httpkit.SchemeHTTP && (allowPrivateHTTP || httpclient.IsLoopbackHost(u.Hostname())) {
 		return nil
 	}
 	return fmt.Errorf("iam: %s requires HTTPS outside loopback", name)
 }
 
-func validateOriginList(name string, origins []string) error {
+func validateOriginList(name string, origins []string, allowPrivateHTTP bool) error {
 	for _, raw := range origins {
 		origin := strings.TrimSpace(raw)
 		if origin == "" {
 			continue
 		}
-		if err := validateAuthURL(name, origin, false); err != nil {
+		if err := validateAuthURL(name, origin, false, allowPrivateHTTP); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (c Config) validateFederation() error {
-	for _, base := range []struct{ name, value string }{
+func (c Config) validateFederation(opts ValidateOptions) error {
+	bases := []struct{ name, value string }{
 		{"public_base_url", c.PublicBaseURL},
-		{"admin_base_url", c.AdminBaseURL},
 		{"frontend_base_url", c.FrontendBaseURL},
-		{"admin_frontend_base_url", c.AdminFrontendBaseURL},
-	} {
-		if err := validateAuthURL(base.name, base.value, false); err != nil {
+	}
+	if opts.AdminEnabled {
+		bases = append(bases,
+			struct{ name, value string }{"admin_base_url", c.AdminBaseURL},
+			struct{ name, value string }{"admin_frontend_base_url", c.AdminFrontendBaseURL},
+		)
+	}
+	for _, base := range bases {
+		if err := validateAuthURL(base.name, base.value, false, opts.AllowPrivateHTTP); err != nil {
 			return err
 		}
 	}
-	if err := c.validateOAuthProviders(); err != nil {
+	if err := c.validateOAuthProviders(opts); err != nil {
 		return err
+	}
+	if !opts.AdminEnabled {
+		return nil
 	}
 	if err := c.validateStaffAuth(); err != nil {
 		return err
@@ -191,9 +211,9 @@ func (c Config) validateFederation() error {
 	return c.validateBreakGlass()
 }
 
-func (c Config) validateOAuthProviders() error {
-	g, gh, a, o := c.OAuth.Google, c.OAuth.GitHub, c.OAuth.Apple, c.StaffAuth.OIDC
-	for _, p := range []struct {
+func (c Config) validateOAuthProviders(opts ValidateOptions) error {
+	g, gh, a, co, o := c.OAuth.Google, c.OAuth.GitHub, c.OAuth.Apple, c.OAuth.OIDC, c.StaffAuth.OIDC
+	providers := []struct {
 		enabled                  bool
 		name, endpoint, clientID string
 		secret                   config.Secret
@@ -201,52 +221,84 @@ func (c Config) validateOAuthProviders() error {
 	}{
 		{g.Enabled, "Google issuer", g.IssuerURL, g.ClientID, g.ClientSecret, g.AllowedAuthorizeOrigins, g.AllowedSigningAlgs},
 		{gh.Enabled, "GitHub authorization", gh.AuthURL, gh.ClientID, gh.ClientSecret, gh.AllowedAuthorizeOrigins, nil},
-		{o.Enabled, "staff OIDC issuer", o.IssuerURL, o.ClientID, o.ClientSecret, o.AllowedAuthorizeOrigins, o.AllowedSigningAlgs},
-	} {
-		if err := validateSharedSecretProvider(p.enabled, p.name, p.endpoint, p.clientID, p.secret, p.origins, p.signingAlgs); err != nil {
+		{co.Enabled, "customer OIDC issuer", co.IssuerURL, co.ClientID, co.ClientSecret, co.AllowedAuthorizeOrigins, co.AllowedSigningAlgs},
+	}
+	if opts.AdminEnabled {
+		providers = append(providers, struct {
+			enabled                  bool
+			name, endpoint, clientID string
+			secret                   config.Secret
+			origins, signingAlgs     []string
+		}{o.Enabled, "staff OIDC issuer", o.IssuerURL, o.ClientID, o.ClientSecret, o.AllowedAuthorizeOrigins, o.AllowedSigningAlgs})
+	}
+	for _, p := range providers {
+		if err := validateSharedSecretProvider(p.enabled, p.name, p.endpoint, p.clientID, p.secret, p.origins, p.signingAlgs, opts.AllowPrivateHTTP); err != nil {
 			return err
 		}
 	}
-	if err := validateGitHubEndpoints(gh); err != nil {
+	if err := validateCustomerOIDCScopes(co); err != nil {
 		return err
 	}
-	return validateAppleConfig(a)
+	if err := validateGitHubEndpoints(gh, opts.AllowPrivateHTTP); err != nil {
+		return err
+	}
+	return validateAppleConfig(a, opts.AllowPrivateHTTP)
 }
 
-func validateSharedSecretProvider(enabled bool, name, endpoint, clientID string, secret config.Secret, origins, signingAlgs []string) error {
+func validateCustomerOIDCScopes(co CustomerOIDCConfig) error {
+	if !co.Enabled || len(co.Scopes) == 0 {
+		return nil
+	}
+	hasOpenID := false
+	for _, raw := range co.Scopes {
+		s := strings.TrimSpace(raw)
+		if s == "" || strings.IndexFunc(s, unicode.IsSpace) >= 0 {
+			return errors.New("iam: customer OIDC scopes must be non-empty tokens without whitespace")
+		}
+		if s == "openid" {
+			hasOpenID = true
+		}
+	}
+	if !hasOpenID {
+		return errors.New("iam: customer OIDC scopes must include \"openid\"")
+	}
+	return nil
+}
+
+func validateSharedSecretProvider(enabled bool, name, endpoint, clientID string, secret config.Secret, origins, signingAlgs []string, allowPrivateHTTP bool) error {
 	if err := oauthprov.ValidateAllowedSigningAlgs(signingAlgs); err != nil {
 		return fmt.Errorf("iam: %s allowed_signing_algs: %w", name, err)
 	}
 	if !enabled {
 		return nil
 	}
-	if err := validateAuthURL(name, endpoint, true); err != nil {
+	if err := validateAuthURL(name, endpoint, true, allowPrivateHTTP); err != nil {
 		return err
 	}
 	if strings.TrimSpace(clientID) == "" || secret.IsEmpty() {
 		return fmt.Errorf("iam: %s requires a client ID and secret", name)
 	}
-	return validateOriginList(name+" allowed_authorize_origins", origins)
+	return validateOriginList(name+" allowed_authorize_origins", origins, allowPrivateHTTP)
 }
 
-func validateGitHubEndpoints(gh GitHubOAuthConfig) error {
+func validateGitHubEndpoints(gh GitHubOAuthConfig, allowPrivateHTTP bool) error {
 	if !gh.Enabled {
 		return nil
 	}
-	if err := validateAuthURL("GitHub token", gh.TokenURL, true); err != nil {
+	if err := validateAuthURL("GitHub token", gh.TokenURL, true, allowPrivateHTTP); err != nil {
 		return err
 	}
-	return validateAuthURL("GitHub API", gh.APIBaseURL, true)
+	return validateAuthURL("GitHub API", gh.APIBaseURL, true, allowPrivateHTTP)
 }
 
-func validateAppleConfig(a AppleOAuthConfig) error {
+func validateAppleConfig(a AppleOAuthConfig, allowPrivateHTTP bool) error {
 	if err := oauthprov.ValidateAllowedSigningAlgs(a.AllowedSigningAlgs); err != nil {
 		return fmt.Errorf("iam: Apple allowed_signing_algs: %w", err)
 	}
 	if !a.Enabled {
 		return nil
 	}
-	if err := validateAuthURL("Apple issuer", a.IssuerURL, true); err != nil {
+	if err := validateAuthURL("Apple issuer", a.IssuerURL, true, allowPrivateHTTP); err != nil {
 		return err
 	}
 	if strings.TrimSpace(a.ClientID) == "" || strings.TrimSpace(a.TeamID) == "" || strings.TrimSpace(a.KeyID) == "" {
@@ -255,7 +307,7 @@ func validateAppleConfig(a AppleOAuthConfig) error {
 	if _, err := oauthprov.ParseAppleKey(a.PrivateKeyPEM); err != nil {
 		return fmt.Errorf("iam: invalid Apple private key: %w", err)
 	}
-	return validateOriginList("Apple allowed_authorize_origins", a.AllowedAuthorizeOrigins)
+	return validateOriginList("Apple allowed_authorize_origins", a.AllowedAuthorizeOrigins, allowPrivateHTTP)
 }
 
 func (c Config) validateStaffAuth() error {

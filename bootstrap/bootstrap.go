@@ -55,6 +55,7 @@ type InfraDeps struct {
 	Logger         *slog.Logger
 	ReadyChecks    []httpkit.ReadinessCheck
 	Env            string
+	Security       *SecurityConfig
 	Worker         *jobs.WorkerConfig
 	I18N           *i18n.Config
 	IAM            *iam.Config
@@ -93,9 +94,10 @@ type CoreRuntime struct {
 // kernel/app.Container-managed domain modules, site configuration overrides, and optional low-level hooks
 // without build tags or reverse module imports.
 //
-// Note: Notifications driver factories, template packs, templates, and categories must be supplied on
-// the initial Extension passed to AssembleWithExtension so the notifications module is ready before
-// BuildOverlay runs. StaffAuditor returned by BuildOverlay is automatically propagated to both IAM and Notifications.
+// Note: Notifications inbox template packs, templates, categories, and preference channels must be supplied
+// on the initial Extension passed to AssembleWithExtension so the notifications module is ready before
+// BuildOverlay runs. Overlay modules can attach post-commit preference hooks via rt.Notifications.RegisterPreferenceHook.
+// StaffAuditor returned by BuildOverlay is automatically propagated to IAM.
 type Extension struct {
 	BuildOverlay             func(rt CoreRuntime) Extension
 	IAM                      iamspi.Extension
@@ -148,58 +150,50 @@ func Assemble(cfg APIConfig, deps InfraDeps) (*Assembly, error) {
 }
 
 // AssembleWithExtension constructs the OSS core assembly, applies overlay hooks from ext via app.Container,
-// mounts all planes, and validates iam.staff_auth.custom_roles against every mounted staff:* permission.
+// mounts enabled planes, verifies primary authentication availability, and validates iam.staff_auth.custom_roles
+// against mounted staff:* permissions whenever admin_http.enabled is true.
 func AssembleWithExtension(cfg APIConfig, deps InfraDeps, ext Extension) (*Assembly, error) {
-	publicRouter, adminRouter, internalRouter := newAssemblyRouters(deps.ReadyChecks)
-	publicReg, adminReg, internalReg, err := newAssemblyRegistrars(cfg.InternalRPC.SharedSecret, deps.MeterProvider, deps.TracerProvider)
+	if !cfg.AdminHTTP.Enabled && cfg.IAM.AdmissionMode == iampub.AdmissionWaitlist {
+		return nil, errWaitlistRequiresAdminHTTP
+	}
+	resolvedCfg, derivedKeys, err := cfg.resolveSecurityDefaultsWithDerived()
 	if err != nil {
 		return nil, err
 	}
+	logDerivedSecurityKeys(deps.Logger, "api", derivedKeys)
 
+	planes, err := newAssemblyPlanes(resolvedCfg, deps)
+	if err != nil {
+		return nil, err
+	}
 	core, resolvedExt, err := assembleCore(coreConfigs{
-		notifications: cfg.Notifications,
-		iam:           cfg.IAM,
-		i18n:          cfg.I18N,
-		env:           cfg.Env,
+		notifications: resolvedCfg.Notifications,
+		iam:           resolvedCfg.IAM,
+		i18n:          resolvedCfg.I18N,
+		env:           resolvedCfg.Env,
 	}, deps, ext, false)
 	if err != nil {
 		return nil, err
 	}
-
-	siteMod := buildSiteModule(cfg, core.iam, core.localeMatcher, core.flags, core.container, resolvedExt, deps.MeterProvider)
-	core.container.Add(siteMod)
-
-	core.container.MountPublic(publicReg, publicRouter)
-	core.container.MountAdmin(adminReg, adminRouter)
-	core.container.MountInternal(internalReg, internalRouter)
-	mountExtraRoutes(resolvedExt, publicReg, publicRouter, adminReg, adminRouter, internalReg, internalRouter)
-
-	knownStaffPerms := collectKnownStaffPermissions(adminReg, core.container, resolvedExt.IAM.PermissionContributors)
-	if valErr := core.iam.ValidateStaffAuthConfig(knownStaffPerms); valErr != nil {
+	if primaryErr := core.iam.ValidatePrimaryAuth(); primaryErr != nil {
 		_ = core.container.Close()
-		return nil, valErr
+		return nil, primaryErr
 	}
 
-	return &Assembly{
-		Container:         core.container,
-		PublicRouter:      publicRouter,
-		AdminRouter:       adminRouter,
-		InternalRouter:    internalRouter,
-		PublicRegistrar:   publicReg,
-		AdminRegistrar:    adminReg,
-		InternalRegistrar: internalReg,
-		Workers:           core.workers,
-		EventSubscribers:  core.subscribers,
-		Publisher:         core.publisher,
-		FlagRegistry:      core.flagRegistry,
-		FlagStore:         core.flagStore,
-		LocaleMatcher:     core.localeMatcher,
-		Site:              siteMod,
-		IAM:               core.iam,
-		Notifications:     core.notifications,
-		meterProvider:     deps.MeterProvider,
-		tracerProvider:    deps.TracerProvider,
-	}, nil
+	siteMod := buildSiteModule(resolvedCfg, core.iam, core.localeMatcher, core.flags, core.container, resolvedExt, deps.Pool != nil, deps.MeterProvider)
+	core.container.Add(siteMod)
+
+	mountAssemblyPlanes(resolvedCfg, core.container, resolvedExt, planes)
+
+	if resolvedCfg.AdminHTTP.Enabled {
+		knownStaffPerms := collectKnownStaffPermissions(planes.adminReg, core.container, resolvedExt.IAM.PermissionContributors)
+		if valErr := core.iam.ValidateStaffAuthConfig(knownStaffPerms); valErr != nil {
+			_ = core.container.Close()
+			return nil, valErr
+		}
+	}
+
+	return buildAssembly(core, planes, siteMod, deps), nil
 }
 
 // AssembleWorkers builds the unified River worker registry and closable module container for worker entrypoints
@@ -223,6 +217,17 @@ func AssembleWorkersWithExtension(deps InfraDeps, ext Extension) (*WorkerAssembl
 	if deps.IAM != nil {
 		iamCfg = *deps.IAM
 	}
+	if deps.Security != nil {
+		var (
+			derivedKeys []string
+			secErr      error
+		)
+		iamCfg, derivedKeys, secErr = deriveIAMSecretsFromSecurity(*deps.Security, iamCfg)
+		if secErr != nil {
+			return nil, secErr
+		}
+		logDerivedSecurityKeys(deps.Logger, "worker", derivedKeys)
+	}
 	core, _, err := assembleCore(coreConfigs{
 		notifications: notifCfg,
 		iam:           iamCfg,
@@ -241,8 +246,11 @@ func AssembleWorkersWithExtension(deps InfraDeps, ext Extension) (*WorkerAssembl
 // BuildSiteConfig derives the standalone OSS site.Config from cfg (never exposing private backend SentryDSN).
 func BuildSiteConfig(cfg APIConfig) site.Config {
 	matcher := BuildLocaleMatcher(cfg.I18N)
-	methods := []string{"email_otp"}
-	if cfg.IAM.WebAuthn.RPID != "" || cfg.IAM.WebAuthn.RPDisplayName != "" || len(cfg.IAM.WebAuthn.RPOrigins) > 0 {
+	var methods []string
+	if cfg.IAM.LocalPassword.Enabled {
+		methods = append(methods, "password")
+	}
+	if cfg.IAM.WebAuthn.Enabled() {
 		methods = append(methods, "passkey")
 	}
 	if cfg.IAM.OAuth.Apple.Enabled {
@@ -254,6 +262,9 @@ func BuildSiteConfig(cfg APIConfig) site.Config {
 	if cfg.IAM.OAuth.Google.Enabled {
 		methods = append(methods, "oauth_google")
 	}
+	if cfg.IAM.OAuth.OIDC.Enabled {
+		methods = append(methods, "oauth_oidc")
+	}
 	return site.Config{
 		Edition:          site.DefaultEdition,
 		CellID:           cfg.CellID,
@@ -261,6 +272,8 @@ func BuildSiteConfig(cfg APIConfig) site.Config {
 		SupportedLocales: matcher.SupportedLocales(),
 		WaitlistEnabled:  cfg.IAM.AdmissionMode == iampub.AdmissionWaitlist,
 		AuthMethods:      methods,
+		TenancyMode:      toSiteTenancyMode(cfg.IAM.Tenancy.Mode),
+		AdmissionMode:    toSiteAdmissionMode(cfg.IAM.AdmissionMode),
 		ErrorTracking:    resolveSiteErrorTracking(cfg),
 	}
 }

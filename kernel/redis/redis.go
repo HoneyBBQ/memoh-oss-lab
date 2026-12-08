@@ -176,6 +176,11 @@ func Open(cfg Config) (*Client, error) {
 	}, nil
 }
 
+// Enabled reports whether at least one Redis/Valkey endpoint address is configured.
+func (c Config) Enabled() bool {
+	return len(c.Addrs) > 0
+}
+
 // Validate enforces Redis topology, pool, TLS, and timeout invariants.
 func (c Config) Validate() error {
 	var errs []error
@@ -194,8 +199,29 @@ func (c Config) ValidateEnv(isDev bool) error {
 	if isDev {
 		return errors.Join(errs...)
 	}
+	c.appendStrictTLSErrors(&errs)
+	return errors.Join(errs...)
+}
+
+// ValidateOptionalEnv validates Redis only when Addrs is non-empty (allowing zero-Redis in-memory fallback).
+// When Addrs is populated, strictTLS controls whether TLS and non-loopback addresses are enforced outside dev.
+func (c Config) ValidateOptionalEnv(isDev, strictTLS bool) error {
+	if !c.Enabled() {
+		return nil
+	}
+	var errs []error
+	if err := c.Validate(); err != nil {
+		errs = append(errs, err)
+	}
+	if !isDev && strictTLS {
+		c.appendStrictTLSErrors(&errs)
+	}
+	return errors.Join(errs...)
+}
+
+func (c Config) appendStrictTLSErrors(errs *[]error) {
 	if !c.TLSEnabled {
-		errs = append(errs, errors.New("redis: tls_enabled must be true outside dev"))
+		*errs = append(*errs, errors.New("redis: tls_enabled must be true outside dev"))
 	}
 	for _, addr := range c.Addrs {
 		trimmed := strings.TrimSpace(addr)
@@ -203,10 +229,9 @@ func (c Config) ValidateEnv(isDev bool) error {
 			continue
 		}
 		if httpclient.IsLoopbackOrUnspecifiedHost(trimmed) {
-			errs = append(errs, fmt.Errorf("redis: addr %q must not target loopback/localhost outside dev", addr))
+			*errs = append(*errs, fmt.Errorf("redis: addr %q must not target loopback/localhost outside dev", addr))
 		}
 	}
-	return errors.Join(errs...)
 }
 
 func (c Config) appendTopologyErrors(errs *[]error) {

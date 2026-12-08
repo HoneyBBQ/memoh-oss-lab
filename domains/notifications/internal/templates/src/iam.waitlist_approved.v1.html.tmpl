@@ -1,8 +1,0 @@
-{{- define "title" -}}{{ t "email.waitlist_approved.heading" "app_name" .AppName }}{{- end -}}
-{{- define "content" -}}
-<tr><td class="cell-h1"><h1 class="heading">{{ t "email.waitlist_approved.heading" "app_name" .AppName }}</h1></td></tr>
-<tr><td class="cell-lead"><p class="body-text">{{ t "email.waitlist_approved.body" "app_name" .AppName }}</p></td></tr>
-{{ template "button" (dict "URL" .ActionURL "Label" (t "email.waitlist_approved.cta" "app_name" .AppName)) }}
-<tr><td class="cell-muted-lg"><p class="muted-text">{{ t "email.waitlist_approved.thanks_note" }}</p></td></tr>
-{{- end -}}
-{{- template "layout" . -}}

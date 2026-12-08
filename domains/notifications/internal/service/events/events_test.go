@@ -1,130 +1,128 @@
 package events_test
 
 import (
-	"context"
 	"encoding/json/v2"
 	"testing"
 	"time"
 	"uuid"
 
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/domains/notifications/internal/domain"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/notiftest"
-	"github.com/felinics/memoh/v2/domains/notifications/internal/service/events"
+	notifevents "github.com/felinics/memoh/v2/domains/notifications/internal/service/events"
+	"github.com/felinics/memoh/v2/domains/notifications/internal/service/inbox"
+	"github.com/felinics/memoh/v2/domains/notifications/internal/templates"
 	"github.com/felinics/memoh/v2/domains/notifications/public"
-	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	kernelevents "github.com/felinics/memoh/v2/kernel/events"
-	"github.com/felinics/memoh/v2/kernel/i18n"
 )
 
-type fakeEmailSender struct {
-	critical []public.CriticalMessage
-	defaults []public.DefaultEmailMessage
-	cleared  []string
-}
-
-type fakeInboxCreator struct {
-	created []public.CreateTemplatedInboxItemInput
-}
-
-func (f *fakeEmailSender) EnqueueCriticalInGlobalTx(_ context.Context, _ db.GlobalTx, msg public.CriticalMessage) error {
-	f.critical = append(f.critical, msg)
-	return nil
-}
-
-func (f *fakeEmailSender) EnqueueDefaultInGlobalTx(_ context.Context, _ db.GlobalTx, msg public.DefaultEmailMessage) error {
-	f.defaults = append(f.defaults, msg)
-	return nil
-}
-
-func (f *fakeEmailSender) ClearUnsubscribeSuppressionTx(_ context.Context, _ db.GlobalExec, rawEmail string) error {
-	f.cleared = append(f.cleared, rawEmail)
-	return nil
-}
-
-func (f *fakeInboxCreator) CreateTemplatedInboxItemInTx(_ context.Context, _ db.GlobalTx, in public.CreateTemplatedInboxItemInput) (public.InboxItem, error) {
-	f.created = append(f.created, in)
-	return public.InboxItem{ID: public.NewInboxItemID()}, nil
-}
-
-func TestEventHandlersZeroPIIAndExplicitSetActorID(t *testing.T) {
+func TestHandleUserDeletedTxErasesInboxAndPreferences(t *testing.T) {
 	t.Parallel()
 
-	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	userID := uuid.NewV7()
-	entryID := uuid.NewV7()
-	alertID := uuid.NewV7()
-
-	globalTx := &dbtest.FakeGlobalTransactor{}
-	sysReader := &dbtest.FakeSystemReadRunner{}
+	ctx := t.Context()
 	st := notiftest.NewMemStore()
-	emailStub := &fakeEmailSender{}
-	inboxStub := &fakeInboxCreator{}
-	usersStub := notiftest.NewFakeDirectoryReader(iampub.User{
-		ID:              iampub.UserIDFromUUID(userID),
-		EmailNormalized: "alice@example.com",
-		Locale:          i18n.LocaleZhCN,
-	}).WithSystemReader(sysReader)
-	waitlistStub := notiftest.NewFakeWaitlistReader(iampub.WaitlistEntry{
-		ID:              entryID,
-		EmailNormalized: "applicant@example.com",
-		Locale:          i18n.LocaleEnUS,
-	}).WithSystemReader(sysReader)
+	userID := uuid.NewV7()
+	otherUserID := uuid.NewV7()
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 
-	svc := events.New(events.Options{SecurityAlertTTL: time.Hour}, events.Dependencies{
-		GlobalTx:      globalTx,
-		Store:         st,
-		Email:         emailStub,
-		Inbox:         inboxStub,
-		Users:         usersStub,
-		Waitlist:      waitlistStub,
-		LocaleMatcher: i18n.DefaultMatcher(),
-		Now:           func() time.Time { return now },
-	})
+	st.SeedInboxItems(
+		public.InboxItem{ID: public.NewInboxItemID(), RecipientUserID: userID, Category: public.CategoryAccount, Severity: public.SeverityInfo, Title: "A", Body: "B", CreatedAt: now},
+		public.InboxItem{ID: public.NewInboxItemID(), RecipientUserID: otherUserID, Category: public.CategoryAccount, Severity: public.SeverityInfo, Title: "C", Body: "D", CreatedAt: now},
+	)
+	st.SeedPreference(public.ChannelPreferenceEntry{ID: uuid.NewV7(), UserID: userID, Category: public.CategoryAccount, Channel: public.ChannelInApp, Enabled: false, UpdatedAt: now})
+	st.SeedPreference(public.ChannelPreferenceEntry{ID: uuid.NewV7(), UserID: otherUserID, Category: public.CategoryAccount, Channel: public.ChannelInApp, Enabled: false, UpdatedAt: now})
 
-	// 1. UserCreatedV1 resolves user outside DB tx (preventing nested WithinSystemRead) and clears UNSUBSCRIBE suppression.
-	createdBytes, _ := json.Marshal(iampub.UserCreatedV1{UserID: userID, CreatedAt: now})
-	if err := svc.HandleUserCreated(t.Context(), kernelevents.StoredEvent{Payload: createdBytes}); err != nil {
-		t.Fatalf("HandleUserCreated: %v", err)
+	svc := notifevents.New(notifevents.Dependencies{Store: st})
+	rawPayload, err := json.Marshal(iampub.UserDeletedV1{UserID: userID})
+	if err != nil {
+		t.Fatalf("marshal UserDeletedV1: %v", err)
 	}
-	if len(emailStub.cleared) != 1 || emailStub.cleared[0] != "alice@example.com" {
-		t.Fatalf("expected ClearUnsubscribeSuppressionTx for alice@example.com, got %v", emailStub.cleared)
-	}
-
-	// 2. WaitlistApprovedV1 resolves applicant email via WaitlistReader outside DB tx (no email in event payload).
-	wlBytes, _ := json.Marshal(iampub.WaitlistApprovedV1{EntryID: entryID, ApprovedAt: now})
-	if err := svc.HandleWaitlistApproved(t.Context(), kernelevents.StoredEvent{Payload: wlBytes}); err != nil {
-		t.Fatalf("HandleWaitlistApproved: %v", err)
-	}
-	if len(emailStub.defaults) != 1 || emailStub.defaults[0].ToEmail != "applicant@example.com" {
-		t.Fatalf("unexpected waitlist email dispatch: %+v", emailStub.defaults)
-	}
-
-	// 3. SecurityAlertV1 resolves email via DirectoryReader outside DB tx AND sets SetActorID inside its own tx.
-	secBytes, _ := json.Marshal(iampub.SecurityAlertV1{
-		AlertID:   alertID,
-		UserID:    userID,
-		AlertKind: iampub.SecurityAlertPasskeyAdded,
-	})
-	if err := svc.HandleSecurityAlert(t.Context(), kernelevents.StoredEvent{Payload: secBytes}); err != nil {
-		t.Fatalf("HandleSecurityAlert: %v", err)
-	}
-	if len(emailStub.critical) != 1 || emailStub.critical[0].ToEmail != "alice@example.com" || emailStub.critical[0].Locale != i18n.LocaleZhCN {
-		t.Fatalf("unexpected critical security alert email: %+v", emailStub.critical)
-	}
-	if len(inboxStub.created) != 1 || !inboxStub.created[0].Mandatory || inboxStub.created[0].DedupKey != "iam.security.alert:"+alertID.String() {
-		t.Fatalf("unexpected security alert inbox item: %+v", inboxStub.created)
-	}
-	if globalTx.GlobalCalls != 3 {
-		t.Fatalf("expected 3 isolated WithinGlobalTx write commits, got %d", globalTx.GlobalCalls)
-	}
-
-	// 4. UserDeletedV1 sets actor scope via db.WithActorScope before EraseUserNotifications inside HandleGlobalTx.
-	delBytes, _ := json.Marshal(iampub.UserDeletedV1{UserID: userID, DeletedAt: now})
-	if err := svc.HandleUserDeletedTx(t.Context(), dbtest.FakeGlobalTx(), kernelevents.StoredEvent{Payload: delBytes}); err != nil {
+	if err := svc.HandleUserDeletedTx(ctx, dbtest.FakeGlobalTx(), kernelevents.StoredEvent{
+		ID:      uuid.NewV7(),
+		Type:    iampub.EventUserDeletedV1,
+		Payload: rawPayload,
+	}); err != nil {
 		t.Fatalf("HandleUserDeletedTx: %v", err)
 	}
-	if erased := st.ErasedUserIDs(); len(erased) != 1 || erased[0] != userID {
-		t.Fatalf("expected EraseUserNotifications(%s), erased=%v", userID, erased)
+
+	if items := st.InboxItems(); len(items) != 1 || items[0].RecipientUserID != otherUserID {
+		t.Fatalf("expected only otherUserID inbox item remaining, got %+v", items)
+	}
+	if prefs := st.Preferences(); len(prefs) != 1 || prefs[0].UserID != otherUserID {
+		t.Fatalf("expected only otherUserID preference remaining, got %+v", prefs)
+	}
+}
+
+func TestHandleSecurityAlertWritesLocalizedInboxOutsideNestedSystemRead(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	st := notiftest.NewMemStore()
+	tx := st.NewRollbackTransactor()
+	sysReader := &dbtest.FakeSystemReadRunner{}
+
+	userID := uuid.NewV7()
+	alertID := uuid.NewV7()
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+
+	users := notiftest.NewFakeDirectoryReader(iampub.User{
+		ID:     iampub.UserIDFromUUID(userID),
+		Locale: public.LocaleJaJP,
+	}).WithSystemReader(sysReader)
+
+	eng, err := templates.NewEngine(templates.Options{AppName: "Memoh"})
+	if err != nil {
+		t.Fatalf("templates.NewEngine: %v", err)
+	}
+	inboxSvc := inbox.New(inbox.Options{}, inbox.Dependencies{
+		GlobalTx:   tx,
+		Store:      st,
+		Templates:  eng,
+		Categories: domain.MustDefaultCategoryRegistry(),
+		Channels:   domain.MustDefaultChannelRegistry(),
+		Now:        func() time.Time { return now },
+	})
+	svc := notifevents.New(notifevents.Dependencies{
+		GlobalTx: tx,
+		Store:    st,
+		Inbox:    inboxSvc,
+		Users:    users,
+		Now:      func() time.Time { return now },
+	})
+
+	rawPayload, err := json.Marshal(iampub.SecurityAlertV1{
+		AlertID:    alertID,
+		UserID:     userID,
+		AlertKind:  iampub.SecurityAlertPasskeyAdded,
+		OccurredAt: now,
+	})
+	if err != nil {
+		t.Fatalf("marshal SecurityAlertV1: %v", err)
+	}
+	evt := kernelevents.StoredEvent{
+		ID:         uuid.NewV7(),
+		Type:       iampub.EventSecurityAlertV1,
+		OccurredAt: now,
+		Payload:    rawPayload,
+	}
+
+	if err := svc.HandleSecurityAlert(ctx, evt); err != nil {
+		t.Fatalf("HandleSecurityAlert(1): %v", err)
+	}
+	// Duplicate event delivery is idempotent via AlertID dedup key.
+	if err := svc.HandleSecurityAlert(ctx, evt); err != nil {
+		t.Fatalf("HandleSecurityAlert(duplicate): %v", err)
+	}
+
+	items := st.InboxItems()
+	if len(items) != 1 {
+		t.Fatalf("expected exactly 1 deduplicated inbox item, got %d", len(items))
+	}
+	if items[0].RecipientUserID != userID || items[0].Category != public.CategorySecurity || items[0].Locale != public.LocaleJaJP {
+		t.Fatalf("unexpected inbox item: %+v", items[0])
+	}
+	if sysReader.ReadCalls != 2 {
+		t.Fatalf("expected 2 non-nested system reads (1 per delivery), got %d", sysReader.ReadCalls)
 	}
 }

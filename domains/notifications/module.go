@@ -1,24 +1,17 @@
 package notifications
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/metric"
-	"go.opentelemetry.io/otel/trace"
 
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/domain"
-	notifjobs "github.com/felinics/memoh/v2/domains/notifications/internal/jobs"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/metrics"
-	"github.com/felinics/memoh/v2/domains/notifications/internal/provider"
-	"github.com/felinics/memoh/v2/domains/notifications/internal/service/admin"
-	"github.com/felinics/memoh/v2/domains/notifications/internal/service/email"
 	notifevents "github.com/felinics/memoh/v2/domains/notifications/internal/service/events"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/service/inbox"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/store"
@@ -27,109 +20,59 @@ import (
 	"github.com/felinics/memoh/v2/domains/notifications/public"
 	notifspi "github.com/felinics/memoh/v2/domains/notifications/spi"
 	"github.com/felinics/memoh/v2/kernel/app"
-	"github.com/felinics/memoh/v2/kernel/authctx"
-	kcrypto "github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/events"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/i18n"
-	"github.com/felinics/memoh/v2/kernel/jobs"
-	"github.com/felinics/memoh/v2/kernel/redis"
+	"github.com/felinics/memoh/v2/kernel/pagination"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
 )
 
 const (
-	subUserErasure      = "notifications.user_erasure"
-	subUserCreated      = "notifications.user_created"
-	subWaitlistApproved = "notifications.waitlist_approved"
-	subSecurityAlert    = "notifications.security_alert"
-
-	staffRoleOPS              = "OPS"
-	staffRoleSuperAdmin       = "SUPERADMIN"
-	emailProviderBuildTimeout = 5 * time.Second
+	subUserErasure   = "notifications.inbox.user_erasure"
+	subSecurityAlert = "notifications.inbox.security_alert"
 )
 
 var (
-	_ app.PublicMounter             = (*Module)(nil)
-	_ app.AdminMounter              = (*Module)(nil)
-	_ app.WorkerRegistrar           = (*Module)(nil)
-	_ app.EventRegistrar            = (*Module)(nil)
-	_ app.MetricRunner              = (*Module)(nil)
-	_ app.Closer                    = (*Module)(nil)
-	_ app.RolePermissionContributor = (*Module)(nil)
+	_ app.PublicMounter   = (*Module)(nil)
+	_ app.EventRegistrar  = (*Module)(nil)
+	_ app.FeatureProvider = (*Module)(nil)
 )
 
 // Dependencies supplies runtime database handles, cross-domain readers, telemetry, and SPI extensions
-// for notifications Module construction. Passing nil handles is safe for offline wiring tests.
+// for OSS personal inbox Module construction. Passing nil handles is safe for offline wiring tests.
 type Dependencies struct {
-	// Pool provides primary global/actor-scoped database access and advisory-lock leader election.
+	// Pool provides primary global/actor-scoped database access.
 	Pool *db.Pool
-	// AdminReader provides isolated read-only database access (role_admin_ro) for staff queries.
-	AdminReader db.GlobalReader
-	// AdminWriter provides isolated staff-plane write transactions (role_admin_rw) for announcements, suppressions, and delivery feedback.
-	AdminWriter db.Transactor
-	// SystemReader provides least-privilege system read access (role_system_ro) for background state gauges.
-	SystemReader db.SystemReadRunner
-	// Events optionally supplies a domain event publisher.
-	Events events.Publisher
-	// Jobs supplies the River job enqueuer used by critical and default email dispatchers.
-	Jobs jobs.Enqueuer
-	// StaffAuditor enforces fail-closed staff auditing on admin notification operations.
-	StaffAuditor authctx.AdminAuditor
-	// Limiter enforces rate limits on public RFC 8058 one-click unsubscribe requests.
-	Limiter redis.RateLimiter
-	// LocaleMatcher resolves BCP-47 locales for template rendering and site announcements.
+	// LocaleMatcher resolves BCP-47 locales for personal inbox template rendering.
 	LocaleMatcher *i18n.Matcher
-	// MeterProvider optionally overrides the OpenTelemetry MeterProvider used for notifications metrics.
+	// MeterProvider optionally overrides the OpenTelemetry MeterProvider used for notifications counters.
 	MeterProvider metric.MeterProvider
-	// DisableStateMetrics skips observable DB state gauge callback registration while preserving synchronous counters and histograms.
-	DisableStateMetrics bool
-	// TracerProvider optionally overrides the OpenTelemetry TracerProvider used for notifications spans.
-	TracerProvider trace.TracerProvider
-	// Logger optionally supplies a structured logger for notifications workers and metrics.
+	// Logger optionally supplies a structured logger for personal inbox and event subscribers.
 	Logger *slog.Logger
 	// Now optionally overrides the UTC clock for deterministic tests.
 	Now func() time.Time
-	// Users resolves customer user email/locale by ID for zero-PII event handlers and suppression clearing.
+	// Users resolves customer user locale by ID for zero-PII security alert inbox subscribers.
 	Users iampub.DirectoryReader
-	// Teams verifies team membership for team-scoped preference reads and mutations.
+	// Teams verifies team membership for team-scoped preference reads and mutations (fail-closed).
 	Teams iampub.TeamReader
-	// Waitlist resolves applicant email/locale by entry ID for zero-PII waitlist approval events.
-	Waitlist iampub.WaitlistReader
-	// Extension plugs custom email drivers, template packs, programmatic templates, categories, and auditors.
+	// Extension plugs custom inbox template packs, programmatic templates, categories, and 4NF preference channels/hooks.
 	Extension notifspi.Extension
 }
 
-// Module wires notifications persistence, SPI registries, orthogonal services, workers, metrics, and transport.
+// Module wires OSS personal inbox persistence, 4NF preference registries, plain-text templates,
+// CloudEvents subscribers, and customer ConnectRPC transport.
 type Module struct {
-	cfg      Config
-	metrics  *metrics.Recorder
-	renderer *templates.Renderer
-	email    *email.Service
-	inbox    *inbox.Service
-	events   *notifevents.Service
-	admin    *admin.Service
-	handler  *transport.Handler
-	now      func() time.Time
+	cfg        Config
+	categories *notifspi.CategoryRegistry
+	channels   *notifspi.ChannelRegistry
+	templates  *templates.Engine
+	inbox      *inbox.Service
+	events     *notifevents.Service
+	handler    *transport.Handler
 }
 
-type serviceWiring struct {
-	cfg           Config
-	deps          Dependencies
-	localeMatcher *i18n.Matcher
-	categories    *notifspi.CategoryRegistry
-	emailProv     notifspi.EmailProvider
-	renderer      *templates.Renderer
-	store         *store.Store
-	metrics       *metrics.Recorder
-	globalTx      db.GlobalTransactor
-	globalExec    db.GlobalExec
-	globalRead    db.GlobalReader
-	actorRead     db.ActorReadRunner
-	pepper        []byte
-}
-
-// New constructs the notifications Module from cfg and standardized cross-domain Dependencies.
+// New constructs the OSS personal inbox and 4NF preferences Module from cfg and Dependencies.
 func New(cfg Config, deps Dependencies) *Module {
 	cfg = normalizeModuleConfig(cfg)
 	localeMatcher := deps.LocaleMatcher
@@ -137,62 +80,78 @@ func New(cfg Config, deps Dependencies) *Module {
 		localeMatcher = i18n.DefaultMatcher()
 	}
 
+	categories, channels, tmplEngine := buildRegistriesAndTemplates(cfg, deps, localeMatcher)
+	globalTx, actorRead := splitPoolHandles(deps.Pool)
+	st := store.New()
+	metricsRec := metrics.New(metrics.Options{
+		MeterProvider: deps.MeterProvider,
+		Logger:        deps.Logger,
+	})
+
+	inboxSvc := inbox.New(inbox.Options{
+		DefaultPageSize: cfg.DefaultPageSize,
+		MaxPageSize:     cfg.MaxPageSize,
+	}, inbox.Dependencies{
+		GlobalTx:      globalTx,
+		ActorRead:     actorRead,
+		Store:         st,
+		Templates:     tmplEngine,
+		Categories:    categories,
+		Channels:      channels,
+		Metrics:       metricsRec,
+		LocaleMatcher: localeMatcher,
+		Users:         deps.Users,
+		Teams:         deps.Teams,
+		Logger:        deps.Logger,
+		Now:           deps.Now,
+	})
+
+	eventsSvc := notifevents.New(notifevents.Dependencies{
+		GlobalTx:      globalTx,
+		Store:         st,
+		Inbox:         inboxSvc,
+		Users:         deps.Users,
+		LocaleMatcher: localeMatcher,
+		Logger:        deps.Logger,
+		Now:           deps.Now,
+	})
+
+	return &Module{
+		cfg:        cfg,
+		categories: categories,
+		channels:   channels,
+		templates:  tmplEngine,
+		inbox:      inboxSvc,
+		events:     eventsSvc,
+		handler:    transport.NewHandler(inboxSvc, localeMatcher),
+	}
+}
+
+func buildRegistriesAndTemplates(
+	cfg Config,
+	deps Dependencies,
+	localeMatcher *i18n.Matcher,
+) (*notifspi.CategoryRegistry, *notifspi.ChannelRegistry, *templates.Engine) {
 	categories, err := domain.NewCategoryRegistry(deps.Extension.ExtraCategories...)
 	if err != nil {
 		panic(fmt.Sprintf("notifications: build category registry: %v", err))
 	}
-	emailProv, renderer := buildSPIEngines(cfg, deps)
-	globalTx, globalExec, globalRead, actorRead := splitPoolHandles(deps.Pool)
-	st := store.New()
-
-	metricsRec := metrics.New(metrics.Options{
-		MeterProvider:      deps.MeterProvider,
-		Logger:             deps.Logger,
-		LeaderPool:         deps.Pool,
-		SystemReader:       deps.SystemReader,
-		GlobalReader:       deps.AdminReader,
-		StateReader:        st,
-		DisableStateGauges: deps.DisableStateMetrics,
+	channels, err := domain.NewChannelRegistry(deps.Extension.ExtraChannels...)
+	if err != nil {
+		panic(fmt.Sprintf("notifications: build channel registry: %v", err))
+	}
+	tmplEngine, err := templates.NewEngine(templates.Options{
+		OverrideDir:       cfg.TemplatesOverrideDir,
+		LocaleOverrideDir: cfg.LocaleOverrideDir,
+		AppName:           cfg.AppName,
+		Matcher:           localeMatcher,
+		TemplatePacks:     deps.Extension.InboxTemplatePacks,
+		ExtraTemplates:    deps.Extension.InboxTemplates,
 	})
-
-	wiring := serviceWiring{
-		cfg:           cfg,
-		deps:          deps,
-		localeMatcher: localeMatcher,
-		categories:    categories,
-		emailProv:     emailProv,
-		renderer:      renderer,
-		store:         st,
-		metrics:       metricsRec,
-		globalTx:      globalTx,
-		globalExec:    globalExec,
-		globalRead:    globalRead,
-		actorRead:     actorRead,
-		pepper:        []byte(cfg.SuppressionPepper.ExposeSecret()),
+	if err != nil {
+		panic(fmt.Sprintf("notifications: compile inbox templates: %v", err))
 	}
-	emailSvc, inboxSvc, eventsSvc, adminSvc := wiring.buildServices()
-
-	return &Module{
-		cfg:      cfg,
-		metrics:  metricsRec,
-		renderer: renderer,
-		email:    emailSvc,
-		inbox:    inboxSvc,
-		events:   eventsSvc,
-		admin:    adminSvc,
-		handler:  transport.NewHandler(inboxSvc, adminSvc, emailSvc, localeMatcher),
-		now:      deps.Now,
-	}
-}
-
-// CriticalDispatcher returns the narrow db.Tx-free CriticalDispatcher contract for peer domains.
-func (m *Module) CriticalDispatcher() public.CriticalDispatcher {
-	return m.email
-}
-
-// DefaultDispatcher returns the narrow db.Tx-free DefaultDispatcher contract for non-critical email notifications.
-func (m *Module) DefaultDispatcher() public.DefaultDispatcher {
-	return m.email
+	return categories, channels, tmplEngine
 }
 
 // InAppWriter returns the narrow personal inbox writer contract for peer consumers.
@@ -200,26 +159,47 @@ func (m *Module) InAppWriter() public.InAppWriter {
 	return m.inbox
 }
 
-// DeliveryFeedbackRecorder returns the provider-neutral asynchronous delivery feedback recorder contract.
-func (m *Module) DeliveryFeedbackRecorder() notifspi.DeliveryFeedbackRecorder {
-	return m.email
+// PreferenceReader returns the narrow 4NF preference reader contract for peer consumers and extensions.
+func (m *Module) PreferenceReader() public.PreferenceReader {
+	return m.inbox
 }
 
-// TemplateRegistry returns the open-set TemplateRegistry containing all built-in and extension templates.
-func (m *Module) TemplateRegistry() *notifspi.TemplateRegistry {
-	if m == nil || m.renderer == nil {
+// ChannelPreferenceWriter returns the narrow 4NF single-channel preference writer contract for extensions.
+func (m *Module) ChannelPreferenceWriter() public.ChannelPreferenceWriter {
+	return m.inbox
+}
+
+// CategoryRegistry returns the open-set CategoryRegistry containing all built-in and extension categories.
+func (m *Module) CategoryRegistry() *notifspi.CategoryRegistry {
+	if m == nil {
 		return nil
 	}
-	return m.renderer.Registry()
+	return m.categories
 }
 
-// RegisteredTemplateIDs returns the sorted identifiers of all registered email and inbox templates.
-func (m *Module) RegisteredTemplateIDs() []string {
-	reg := m.TemplateRegistry()
+// ChannelRegistry returns the open-set ChannelRegistry containing all built-in and extension preference channels.
+func (m *Module) ChannelRegistry() *notifspi.ChannelRegistry {
+	if m == nil {
+		return nil
+	}
+	return m.channels
+}
+
+// InboxTemplateRegistry returns the open-set InboxTemplateRegistry containing all built-in and extension inbox templates.
+func (m *Module) InboxTemplateRegistry() *notifspi.InboxTemplateRegistry {
+	if m == nil || m.templates == nil {
+		return nil
+	}
+	return m.templates.Registry()
+}
+
+// RegisteredInboxTemplateIDs returns the sorted identifiers of all registered personal inbox templates.
+func (m *Module) RegisteredInboxTemplateIDs() []string {
+	reg := m.InboxTemplateRegistry()
 	if reg == nil {
 		return nil
 	}
-	specs := reg.List("")
+	specs := reg.List()
 	ids := make([]string, len(specs))
 	for i, spec := range specs {
 		ids[i] = spec.ID
@@ -227,57 +207,41 @@ func (m *Module) RegisteredTemplateIDs() []string {
 	return ids
 }
 
-// Catalog returns the merged i18n message catalog backing the module's template renderer.
+// Catalog returns the merged i18n message catalog backing the module's inbox template engine.
 func (m *Module) Catalog() *i18n.Catalog {
-	if m == nil || m.renderer == nil {
+	if m == nil || m.templates == nil {
 		return nil
 	}
-	return m.renderer.Catalog()
+	return m.templates.Catalog()
 }
 
-// RenderEmailPreview renders any registered email template through the live renderer using the module's
-// configured brand, merged i18n catalog, frontend base URL, and optional unsubscribe URL.
-func (m *Module) RenderEmailPreview(locale, templateID string, payload any, unsubscribeURL string) (notifspi.RenderedTemplate, error) {
-	if m == nil || m.renderer == nil {
-		return notifspi.RenderedTemplate{}, errors.New("notifications: template renderer is not initialized")
+// RenderInboxPreview renders any registered personal inbox template for preview or testing.
+func (m *Module) RenderInboxPreview(locale string, payload public.InboxTemplatePayload) (string, notifspi.RenderedInboxItem, error) {
+	if m == nil || m.templates == nil {
+		return "", notifspi.RenderedInboxItem{}, errors.New("notifications: inbox template engine is not initialized")
 	}
-	return m.renderer.RenderEmailPreview(locale, templateID, payload, m.cfg.FrontendBaseURL, unsubscribeURL)
+	return m.templates.RenderInboxPreview(locale, payload)
 }
 
-// RenderInboxPreview renders any registered personal inbox template through the live renderer.
-func (m *Module) RenderInboxPreview(locale string, payload public.InboxPayload) (string, notifspi.RenderedTemplate, error) {
-	if m == nil || m.renderer == nil {
-		return "", notifspi.RenderedTemplate{}, errors.New("notifications: template renderer is not initialized")
+// RegisterPreferenceHook appends a post-commit PreferenceHook to a registered 4NF delivery channel.
+func (m *Module) RegisterPreferenceHook(channel public.Channel, hook notifspi.PreferenceHook) error {
+	if m == nil || m.inbox == nil {
+		return errors.New("notifications: inbox service is not initialized")
 	}
-	return m.renderer.RenderInboxPreview(locale, payload)
+	return m.inbox.RegisterPreferenceHook(channel, hook)
 }
 
-// RegisterPublic mounts customer/public memoh.notifications.v1.NotificationService and RFC 8058 one-click unsubscribe onto reg and router.
+// RegisterPublic mounts customer-plane memoh.notifications.v1.NotificationService onto reg and router.
 func (m *Module) RegisterPublic(reg *rpckit.ServiceRegistrar, router *httpkit.Router) {
 	m.handler.RegisterPublic(reg, router)
 }
 
-// RegisterAdmin mounts staff memoh.notifications.admin.v1.NotificationService onto reg and router.
-func (m *Module) RegisterAdmin(reg *rpckit.ServiceRegistrar, router *httpkit.Router) {
-	m.handler.RegisterAdmin(reg, router)
+// SiteFeatures returns the capability feature identifiers provided by the OSS notifications domain.
+func (m *Module) SiteFeatures() []string {
+	return []string{"notifications.in_app"}
 }
 
-// RegisterWorkers registers notifications_critical, notifications_default, and maintenance periodic cleanup onto reg.
-func (m *Module) RegisterWorkers(reg *jobs.Registry) {
-	notifjobs.Register(reg, m.email, notifjobs.Options{
-		CriticalMaxWorkers:    m.cfg.CriticalMaxWorkers,
-		DefaultMaxWorkers:     m.cfg.DefaultMaxWorkers,
-		CriticalWorkerTimeout: m.cfg.CriticalWorkerTimeout,
-		DefaultWorkerTimeout:  m.cfg.DefaultWorkerTimeout,
-		CleanupInterval:       m.cfg.CleanupInterval,
-		CleanupTimeout:        m.cfg.CleanupTimeout,
-		CleanupBatchLimit:     m.cfg.CleanupBatchLimit,
-		CleanupMaxBatches:     m.cfg.CleanupMaxBatches,
-		Now:                   m.now,
-	})
-}
-
-// RegisterEventSubscribers registers all notifications CloudEvents consumers onto reg.
+// RegisterEventSubscribers registers OSS personal inbox CloudEvents consumers onto reg.
 func (m *Module) RegisterEventSubscribers(reg *events.SubscriberRegistry) {
 	if reg == nil {
 		return
@@ -288,250 +252,28 @@ func (m *Module) RegisterEventSubscribers(reg *events.SubscriberRegistry) {
 		HandleGlobalTx: m.events.HandleUserDeletedTx,
 	})
 	reg.Register(events.Subscriber{
-		Name:         subUserCreated,
-		EventTypes:   []string{iampub.EventUserCreatedV1},
-		HandleEffect: m.events.HandleUserCreated,
-	})
-	reg.Register(events.Subscriber{
-		Name:         subWaitlistApproved,
-		EventTypes:   []string{iampub.EventWaitlistApprovedV1},
-		HandleEffect: m.events.HandleWaitlistApproved,
-	})
-	reg.Register(events.Subscriber{
 		Name:         subSecurityAlert,
 		EventTypes:   []string{iampub.EventSecurityAlertV1},
 		HandleEffect: m.events.HandleSecurityAlert,
 	})
 }
 
-// RolePermissions contributes notifications staff write permissions to the platform RBAC matrix.
-func (m *Module) RolePermissions() app.RolePermissionSet {
-	return app.RolePermissionSet{
-		StaffRoles: map[string][]authctx.Permission{
-			staffRoleOPS:        {public.PermStaffWrite},
-			staffRoleSuperAdmin: {public.PermStaffWrite},
-		},
-	}
-}
-
-// RunMetrics starts advisory-lock leader-elected background sampling for notifications suppression and banner gauges.
-func (m *Module) RunMetrics(ctx context.Context) error {
-	if m == nil || m.metrics == nil {
-		return nil
-	}
-	return m.metrics.RunMetrics(ctx)
-}
-
-// SampleMetricsOnce performs a single synchronous snapshot sample for notifications state gauges.
-func (m *Module) SampleMetricsOnce(ctx context.Context) error {
-	if m == nil || m.metrics == nil {
-		return nil
-	}
-	return m.metrics.SampleMetricsOnce(ctx)
-}
-
-// Close unregisters observable OpenTelemetry metric callbacks cleanly and idempotently.
-func (m *Module) Close() error {
-	if m == nil || m.metrics == nil {
-		return nil
-	}
-	return m.metrics.Close()
-}
-
 func normalizeModuleConfig(cfg Config) Config {
-	if strings.TrimSpace(cfg.Provider) == "" {
-		cfg = DefaultConfig()
+	if cfg.DefaultPageSize <= 0 {
+		cfg.DefaultPageSize = pagination.DefaultLimit
+	}
+	if cfg.MaxPageSize <= 0 {
+		cfg.MaxPageSize = pagination.MaxLimit
 	}
 	if strings.TrimSpace(cfg.AppName) == "" {
-		cfg.AppName = defaultBrandAppName
+		cfg.AppName = defaultAppName
 	}
 	return cfg
 }
 
-func buildSPIEngines(cfg Config, deps Dependencies) (notifspi.EmailProvider, *templates.Renderer) {
-	emailProv, err := buildEmailProvider(cfg, deps)
-	if err != nil {
-		panic(fmt.Sprintf("notifications: build email provider: %v", err))
-	}
-	renderer, err := templates.NewRenderer(templates.Options{
-		OverrideDir:       cfg.TemplatesOverrideDir,
-		LocaleOverrideDir: cfg.LocaleOverrideDir,
-		Brand:             cfg.EffectiveBrand(deps.Extension.Brand),
-		FrontendBaseURL:   cfg.FrontendBaseURL,
-		Matcher:           deps.LocaleMatcher,
-		TemplatePacks:     deps.Extension.TemplatePacks,
-		ExtraTemplates:    deps.Extension.Templates,
-	})
-	if err != nil {
-		panic(fmt.Sprintf("notifications: compile templates: %v", err))
-	}
-	return emailProv, renderer
-}
-
-func buildEmailProvider(cfg Config, deps Dependencies) (notifspi.EmailProvider, error) {
-	if deps.Extension.EmailProvider != nil {
-		return deps.Extension.EmailProvider, nil
-	}
-	reg := notifspi.NewEmailProviderRegistry()
-	for driver, factory := range deps.Extension.EmailProviderFactories {
-		if err := reg.Register(driver, factory); err != nil {
-			return nil, fmt.Errorf("register custom email driver %q: %w", driver, err)
-		}
-	}
-	if !reg.Has(ProviderSMTP) {
-		smtpFactory := provider.NewSMTPFactory(provider.SMTPOptions{
-			Host:           cfg.SMTP.Host,
-			Port:           cfg.SMTP.Port,
-			Username:       cfg.SMTP.Username,
-			Password:       cfg.SMTP.Password.ExposeSecret(),
-			TLSPolicy:      cfg.SMTP.TLSPolicy,
-			AllowTLS12:     cfg.SMTP.AllowTLS12,
-			Timeout:        cfg.SMTP.Timeout,
-			TracerProvider: deps.TracerProvider,
-		})
-		if err := reg.Register(ProviderSMTP, smtpFactory); err != nil {
-			return nil, fmt.Errorf("register builtin smtp driver: %w", err)
-		}
-	}
-	buildCtx, cancel := context.WithTimeout(context.Background(), emailProviderBuildTimeout)
-	defer cancel()
-	return reg.Build(buildCtx, cfg.Provider, cfg.ProviderConfig)
-}
-
-func splitPoolHandles(pool *db.Pool) (db.GlobalTransactor, db.GlobalExec, db.GlobalReader, db.ActorReadRunner) {
+func splitPoolHandles(pool *db.Pool) (db.GlobalTransactor, db.ActorReadRunner) {
 	if pool == nil {
-		return nil, nil, nil, nil
+		return nil, nil
 	}
-	return pool, pool, pool, pool
-}
-
-func (w serviceWiring) buildServices() (*email.Service, *inbox.Service, *notifevents.Service, *admin.Service) {
-	emailSvc := w.buildEmailService()
-	inboxSvc := w.buildInboxService()
-	eventsSvc := w.buildEventsService(emailSvc, inboxSvc)
-	adminSvc := w.buildAdminService(emailSvc, inboxSvc)
-	return emailSvc, inboxSvc, eventsSvc, adminSvc
-}
-
-func (w serviceWiring) buildEmailService() *email.Service {
-	return email.New(email.Options{
-		StreamSenders:                maps.Clone(w.cfg.StreamSenders),
-		PublicBaseURL:                w.cfg.PublicBaseURL,
-		FrontendBaseURL:              w.cfg.FrontendBaseURL,
-		SuppressionPepper:            w.pepper,
-		UnsubscribeSecret:            []byte(w.cfg.UnsubscribeSecret.ExposeSecret()),
-		UnsubscribeTokenTTL:          w.cfg.UnsubscribeTokenTTL,
-		DedupLeaseTTL:                w.cfg.DedupLeaseTTL,
-		DedupRetention:               w.cfg.DedupRetention,
-		DeliveryRetention:            w.cfg.DeliveryRetention,
-		HardBounceProbeEligibility:   w.cfg.HardBounceProbeEligibility,
-		HardBounceProbeInterval:      w.cfg.HardBounceProbeInterval,
-		UnsubscribeRateLimitPerIP:    w.cfg.UnsubscribeRateLimitPerIP,
-		UnsubscribeRateLimitPerToken: w.cfg.UnsubscribeRateLimitPerToken,
-		ProviderName:                 strings.ToLower(strings.TrimSpace(w.cfg.Provider)),
-	}, email.Dependencies{
-		AdminWriter:       w.deps.AdminWriter,
-		GlobalTx:          w.globalTx,
-		ActorRead:         w.actorRead,
-		GlobalExec:        w.globalExec,
-		GlobalRead:        w.globalRead,
-		Store:             w.store,
-		Enqueuer:          w.deps.Jobs,
-		Provider:          w.emailProv,
-		Templates:         w.renderer,
-		Categories:        w.categories,
-		Metrics:           w.metrics,
-		Limiter:           w.deps.Limiter,
-		LocaleMatcher:     w.localeMatcher,
-		JobPayloadKeyring: buildJobPayloadKeyring(w.cfg),
-		Logger:            w.deps.Logger,
-		Now:               w.deps.Now,
-	})
-}
-
-func (w serviceWiring) buildInboxService() *inbox.Service {
-	return inbox.New(inbox.Options{
-		DefaultPageSize:        w.cfg.DefaultPageSize,
-		MaxPageSize:            w.cfg.MaxPageSize,
-		AnnouncementCacheTTL:   w.cfg.AnnouncementCacheTTL,
-		MaxActiveAnnouncements: w.cfg.MaxActiveAnnouncements,
-		SuppressionPepper:      w.pepper,
-	}, inbox.Dependencies{
-		GlobalTx:      w.globalTx,
-		ActorRead:     w.actorRead,
-		GlobalRead:    w.globalRead,
-		AdminRead:     w.deps.AdminReader,
-		Store:         w.store,
-		Templates:     w.renderer,
-		Categories:    w.categories,
-		Metrics:       w.metrics,
-		LocaleMatcher: w.localeMatcher,
-		Users:         w.deps.Users,
-		Teams:         w.deps.Teams,
-		Now:           w.deps.Now,
-	})
-}
-
-func (w serviceWiring) buildEventsService(emailSvc notifevents.EmailSender, inboxSvc notifevents.InboxCreator) *notifevents.Service {
-	return notifevents.New(notifevents.Options{
-		SecurityAlertTTL: w.cfg.SecurityAlertTTL,
-	}, notifevents.Dependencies{
-		GlobalTx:      w.globalTx,
-		Store:         w.store,
-		Email:         emailSvc,
-		Inbox:         inboxSvc,
-		Users:         w.deps.Users,
-		Waitlist:      w.deps.Waitlist,
-		LocaleMatcher: w.localeMatcher,
-		Now:           w.deps.Now,
-	})
-}
-
-func (w serviceWiring) buildAdminService(dispatcher public.DefaultDispatcher, bannerInvalidator admin.BannerInvalidator) *admin.Service {
-	auditor := w.deps.StaffAuditor
-	if auditor == nil {
-		auditor = w.deps.Extension.StaffAuditor
-	}
-	return admin.New(admin.Options{
-		DefaultPageSize:   w.cfg.DefaultPageSize,
-		MaxPageSize:       w.cfg.MaxPageSize,
-		SuppressionPepper: w.pepper,
-	}, admin.Dependencies{
-		AdminRead:         w.deps.AdminReader,
-		AdminWrite:        w.deps.AdminWriter,
-		Store:             w.store,
-		Dispatcher:        dispatcher,
-		Users:             w.deps.Users,
-		StaffAuditor:      auditor,
-		Metrics:           w.metrics,
-		BannerInvalidator: bannerInvalidator,
-		LocaleMatcher:     w.localeMatcher,
-		Now:               w.deps.Now,
-	})
-}
-
-func buildJobPayloadKeyring(cfg Config) *kcrypto.Keyring {
-	secret := cfg.JobPayloadEncryptionKey.ExposeSecret()
-	if strings.TrimSpace(secret) == "" {
-		secret = cfg.SuppressionPepper.ExposeSecret()
-	}
-	if strings.TrimSpace(secret) == "" {
-		return nil
-	}
-	kid := strings.TrimSpace(cfg.JobPayloadEncryptionKeyID)
-	if kid == "" {
-		kid = defaultJobPayloadEncryptionKeyID
-	}
-	var prev map[string]string
-	if len(cfg.PreviousJobPayloadEncryptionKeys) > 0 {
-		prev = make(map[string]string, len(cfg.PreviousJobPayloadEncryptionKeys))
-		for prevKID, prevSecret := range cfg.PreviousJobPayloadEncryptionKeys {
-			prev[strings.TrimSpace(prevKID)] = prevSecret.ExposeSecret()
-		}
-	}
-	kr, err := kcrypto.NewKeyringFromSecret(kid, secret, prev)
-	if err != nil {
-		panic(fmt.Sprintf("notifications: build job payload keyring: %v", err))
-	}
-	return kr
+	return pool, pool
 }

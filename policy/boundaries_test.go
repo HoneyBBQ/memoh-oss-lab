@@ -485,6 +485,32 @@ import _ "github.com/felinics/memoh/v2/tools/migrationlint"
 `,
 			},
 		},
+		{
+			name: "rule_iam_no_notifications_import_rejects_prod_import",
+			files: map[string]string{
+				"domains/iam/internal/service/auth/bad_notif.go": `package auth
+import _ "github.com/felinics/memoh/v2/domains/notifications/public"
+`,
+			},
+			wantRule: ruleIAMNoNotificationsImport,
+		},
+		{
+			name: "rule_iam_no_notifications_import_rejects_test_import",
+			files: map[string]string{
+				"domains/iam/internal/iamtest/bad_notif_test.go": `package iamtest
+import _ "github.com/felinics/memoh/v2/domains/notifications/public"
+`,
+			},
+			wantRule: ruleIAMNoNotificationsImport,
+		},
+		{
+			name: "rule_iam_no_notifications_import_allows_iam_spi_mailer",
+			files: map[string]string{
+				"domains/iam/internal/service/auth/ok_mailer.go": `package auth
+import _ "github.com/felinics/memoh/v2/domains/iam/spi"
+`,
+			},
+		},
 	}
 
 	for _, tc := range cases {

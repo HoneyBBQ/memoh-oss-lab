@@ -523,28 +523,15 @@ func TestEdgeConfigValidateEnvAndRedirectCookieGuard(t *testing.T) {
 	if err := devCfg.ValidateEnv(false); err == nil {
 		t.Fatal("expected EdgeConfig{AllowLocalPlainHTTP: true}.ValidateEnv(false) to fail")
 	}
+	if err := devCfg.ValidateEnvWithTransport(false, true); err != nil {
+		t.Fatalf("EdgeConfig{AllowLocalPlainHTTP: true}.ValidateEnvWithTransport(false, true) failed: %v", err)
+	}
 	if err := httpkit.DefaultEdgeConfig().ValidateEnv(false); err != nil {
 		t.Fatalf("DefaultEdgeConfig().ValidateEnv(false) failed: %v", err)
 	}
 
 	makeRedirectEdge := func(cfg httpkit.EdgeConfig) http.Handler {
-		rt := httpkit.NewRouter()
-		rt.RegisterRedirect(
-			httpkit.RedirectSpec{OperationID: "loginDone", Method: http.MethodGet, Path: "/auth/done"},
-			authctx.Public,
-			func(context.Context, *http.Request) (httpkit.RedirectResult, error) {
-				return httpkit.RedirectResult{
-					Location: "/app",
-					Cookies: []*http.Cookie{
-						{Name: "sid", Value: "plain", Secure: false, HttpOnly: true, SameSite: http.SameSiteLaxMode},        //nolint:gosec // G124: test verifies loopback plain-HTTP downgrade guard.
-						{Name: "__Host-sid", Value: "host", Secure: false, HttpOnly: true, SameSite: http.SameSiteLaxMode},  //nolint:gosec // G124: test verifies __Host- prefix forces Secure=true.
-						{Name: "__Secure-sid", Value: "sec", Secure: false, HttpOnly: true, SameSite: http.SameSiteLaxMode}, //nolint:gosec // G124: test verifies __Secure- prefix forces Secure=true.
-						{Name: "cross", Value: "none", Secure: false, HttpOnly: true, SameSite: http.SameSiteNoneMode},      //nolint:gosec // G124: test verifies SameSite=None forces Secure=true.
-					},
-				}, nil
-			},
-		)
-		return httpkit.EdgeMiddleware(rt, cfg, nil, nil)
+		return makeRedirectCookieTestEdge(cfg, nil)
 	}
 
 	// Default (AllowLocalPlainHTTP=false): loopback plain HTTP sidecar proxy NEVER downgrades Secure cookies.
@@ -586,6 +573,137 @@ func TestEdgeConfigValidateEnvAndRedirectCookieGuard(t *testing.T) {
 	for _, ck := range proxyRec.Result().Cookies() {
 		if !ck.Secure {
 			t.Fatalf("cookie %q downgraded Secure=false for proxied external client", ck.Name)
+		}
+	}
+
+	// AllowPrivateNetworkPlainHTTP permits RFC1918/Docker plain HTTP downgrade while preserving HTTPS proxy upgrade
+	// and rejecting public internet peers.
+	privateEdge := makeRedirectEdge(httpkit.EdgeConfig{
+		AllowPrivateNetworkPlainHTTP: true,
+		TrustedProxyCIDRs:            []string{"172.18.0.0/16"},
+	})
+	lanReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://192.168.1.50:18080/auth/done", nil)
+	lanReq.Host = "192.168.1.50:18080"
+	lanReq.RemoteAddr = "192.168.1.100:54321"
+	lanRec := httptest.NewRecorder()
+	privateEdge.ServeHTTP(lanRec, lanReq)
+	lanSecure := make(map[string]bool)
+	for _, ck := range lanRec.Result().Cookies() {
+		lanSecure[ck.Name] = ck.Secure
+	}
+	if lanSecure["sid"] || !lanSecure["__Host-sid"] || !lanSecure["__Secure-sid"] || !lanSecure["cross"] {
+		t.Fatalf("unexpected private-network LAN cookie Secure flags: %+v", lanSecure)
+	}
+
+	// X-Forwarded-Proto: https upgrades Secure cookies back to true even on private network.
+	httpsProxyReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://memoh.lan/auth/done", nil)
+	httpsProxyReq.Host = "memoh.lan"
+	httpsProxyReq.RemoteAddr = "172.18.0.1:54321"
+	httpsProxyReq.Header.Set(httpkit.HeaderForwardedProto, "https")
+	httpsProxyRec := httptest.NewRecorder()
+	privateEdge.ServeHTTP(httpsProxyRec, httpsProxyReq)
+	for _, ck := range httpsProxyRec.Result().Cookies() {
+		if !ck.Secure {
+			t.Fatalf("cookie %q downgraded Secure=false despite X-Forwarded-Proto: https", ck.Name)
+		}
+	}
+
+	// Public internet client forwarded via trusted private proxy must keep Secure=true.
+	pubClientReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://memoh.example/auth/done", nil)
+	pubClientReq.Host = "memoh.example"
+	pubClientReq.RemoteAddr = "172.18.0.1:54321"
+	pubClientReq.Header.Set(httpkit.HeaderForwardedFor, "203.0.113.42")
+	pubClientRec := httptest.NewRecorder()
+	privateEdge.ServeHTTP(pubClientRec, pubClientReq)
+	for _, ck := range pubClientRec.Result().Cookies() {
+		if !ck.Secure {
+			t.Fatalf("cookie %q downgraded Secure=false for proxied public internet client", ck.Name)
+		}
+	}
+}
+
+func makeRedirectCookieTestEdge(cfg httpkit.EdgeConfig, onMeta func(httpkit.RequestMeta)) http.Handler {
+	rt := httpkit.NewRouter()
+	rt.RegisterRedirect(
+		httpkit.RedirectSpec{OperationID: "loginDone", Method: http.MethodGet, Path: "/auth/done"},
+		authctx.Public,
+		func(ctx context.Context, _ *http.Request) (httpkit.RedirectResult, error) {
+			if onMeta != nil {
+				onMeta(httpkit.RequestMetaFromContext(ctx))
+			}
+			return httpkit.RedirectResult{
+				Location: "/app",
+				Cookies: []*http.Cookie{
+					{Name: "sid", Value: "plain", Secure: false, HttpOnly: true, SameSite: http.SameSiteLaxMode},        //nolint:gosec // G124: test verifies loopback plain-HTTP downgrade guard.
+					{Name: "__Host-sid", Value: "host", Secure: false, HttpOnly: true, SameSite: http.SameSiteLaxMode},  //nolint:gosec // G124: test verifies __Host- prefix forces Secure=true.
+					{Name: "__Secure-sid", Value: "sec", Secure: false, HttpOnly: true, SameSite: http.SameSiteLaxMode}, //nolint:gosec // G124: test verifies __Secure- prefix forces Secure=true.
+					{Name: "cross", Value: "none", Secure: false, HttpOnly: true, SameSite: http.SameSiteNoneMode},      //nolint:gosec // G124: test verifies SameSite=None forces Secure=true.
+				},
+			}, nil
+		},
+	)
+	return httpkit.EdgeMiddleware(rt, cfg, nil, nil)
+}
+
+func TestPrivateNetworkPlainHTTPRejectsPublicHostFQDNs(t *testing.T) {
+	t.Parallel()
+
+	var observedMeta httpkit.RequestMeta
+	// Default private_network deployment: TrustedProxyCIDRs empty, reverse proxy sits on Docker bridge 172.18.0.2.
+	handler := makeRedirectCookieTestEdge(
+		httpkit.EdgeConfig{AllowPrivateNetworkPlainHTTP: true},
+		func(meta httpkit.RequestMeta) { observedMeta = meta },
+	)
+
+	for _, tc := range []struct {
+		name           string
+		host           string
+		forwardedHost  string
+		wantLocalPlain bool
+	}{
+		{name: "public_fqdn_behind_docker_proxy", host: "memoh.example.com", wantLocalPlain: false},
+		{name: "public_fqdn_with_port", host: "memoh.example.com:8080", wantLocalPlain: false},
+		{name: "public_fqdn_in_x_forwarded_host", host: "memoh:18080", forwardedHost: "memoh.example.com", wantLocalPlain: false},
+		{name: "public_lookalike_local_subdomain", host: "memoh.local.example.com", wantLocalPlain: false},
+		{name: "public_ip_literal", host: "203.0.113.10:18080", wantLocalPlain: false},
+		{name: "public_ipv6_literal", host: "[2001:db8::1]:18080", wantLocalPlain: false},
+		{name: "unspecified_ip", host: "0.0.0.0:18080", wantLocalPlain: false},
+		{name: "decimal_ip_obfuscation", host: "134744072", wantLocalPlain: false},
+		{name: "hex_ip_obfuscation", host: "0x08080808", wantLocalPlain: false},
+		{name: "empty_host", host: "", wantLocalPlain: false},
+		{name: "loopback_ipv4", host: "127.0.0.1:18080", wantLocalPlain: true},
+		{name: "loopback_ipv6", host: "[::1]:18080", wantLocalPlain: true},
+		{name: "rfc1918_192", host: "192.168.1.50:18080", wantLocalPlain: true},
+		{name: "rfc1918_10", host: "10.0.0.5:18080", wantLocalPlain: true},
+		{name: "ula_ipv6", host: "[fd00::10]:18080", wantLocalPlain: true},
+		{name: "link_local_ipv4", host: "169.254.1.10:18080", wantLocalPlain: true},
+		{name: "single_label_lan_host", host: "nas:18080", wantLocalPlain: true},
+		{name: "localhost_subdomain", host: "app.localhost:18080", wantLocalPlain: true},
+		{name: "dot_local", host: "memoh.local:18080", wantLocalPlain: true},
+		{name: "dot_lan", host: "memoh.lan", wantLocalPlain: true},
+		{name: "dot_home_arpa", host: "memoh.home.arpa", wantLocalPlain: true},
+		{name: "dot_internal", host: "memoh.internal", wantLocalPlain: true},
+		{name: "private_x_forwarded_host", host: "memoh:18080", forwardedHost: "memoh.lan:8080", wantLocalPlain: true},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://172.18.0.10:18080/auth/done", nil)
+		req.Host = tc.host
+		req.RemoteAddr = "172.18.0.2:41234"
+		if tc.forwardedHost != "" {
+			req.Header.Set(httpkit.HeaderForwardedHost, tc.forwardedHost)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusFound {
+			t.Fatalf("%s: status = %d, want 302", tc.name, rec.Code)
+		}
+		if observedMeta.LocalPlainHTTP != tc.wantLocalPlain {
+			t.Fatalf("%s: LocalPlainHTTP = %v, want %v", tc.name, observedMeta.LocalPlainHTTP, tc.wantLocalPlain)
+		}
+		for _, ck := range rec.Result().Cookies() {
+			wantSecure := !tc.wantLocalPlain || ck.Name != "sid"
+			if ck.Secure != wantSecure {
+				t.Fatalf("%s: cookie %q Secure = %v, want %v", tc.name, ck.Name, ck.Secure, wantSecure)
+			}
 		}
 	}
 }

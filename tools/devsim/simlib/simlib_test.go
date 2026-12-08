@@ -2,8 +2,12 @@ package simlib
 
 import (
 	"errors"
+	"net/http/cookiejar"
+	"net/url"
 	"strings"
 	"testing"
+
+	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 )
 
 func TestValidateTargetSafety(t *testing.T) {
@@ -61,5 +65,35 @@ func TestOTPAndStatsHelpers(t *testing.T) {
 	})
 	if err != nil || !strings.Contains(string(raw), "X-Memoh-Gallery-Run: gal-1") {
 		t.Fatalf("unexpected MIME output: err=%v", err)
+	}
+}
+
+func TestAttachSessionCookie(t *testing.T) {
+	t.Parallel()
+
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := AttachSessionCookie(jar, "http://127.0.0.1:18080", "local-token"); err != nil {
+		t.Fatalf("AttachSessionCookie(http) failed: %v", err)
+	}
+	uHTTP, _ := url.Parse("http://127.0.0.1:18080")
+	cookies := jar.Cookies(uHTTP)
+	if len(cookies) != 1 || cookies[0].Name != iampub.LocalSessionCookieName || cookies[0].Value != "local-token" {
+		t.Fatalf("unexpected HTTP session cookie: %+v", cookies)
+	}
+
+	if err := AttachSessionCookie(jar, "https://api.example.com", "tls-token"); err != nil {
+		t.Fatalf("AttachSessionCookie(https) failed: %v", err)
+	}
+	uHTTPS, _ := url.Parse("https://api.example.com")
+	tlsCookies := jar.Cookies(uHTTPS)
+	if len(tlsCookies) != 1 || tlsCookies[0].Name != iampub.HostSessionCookieName || tlsCookies[0].Value != "tls-token" {
+		t.Fatalf("unexpected HTTPS session cookie: %+v", tlsCookies)
+	}
+
+	if err := AttachSessionCookie(jar, "http://127.0.0.1:18080", ""); err == nil {
+		t.Fatal("expected error for empty session token")
 	}
 }

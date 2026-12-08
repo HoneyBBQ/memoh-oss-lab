@@ -1,8 +1,0 @@
-{{ .Title }}
-
-{{ .MarkdownBody }}
-{{ if .ActionURL }}
-{{ default (t "email.operational_notice.default_cta") .ActionLabel }}: {{ .ActionURL }}
-{{ end }}{{ if .UnsubscribeURL }}
-{{ t "email.common.unsubscribe_link" }}: {{ .UnsubscribeURL }}
-{{ end }}

@@ -5,16 +5,23 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
 
 var (
 	forbiddenOSSDocTermsRe = regexp.MustCompile(
-		`(?i)(?:^|[^a-z0-9])(ragdoll|airwallex|stripe|telegram|billing|authentik|copybara|memoh\s+1\.0)(?:$|[^a-z0-9])|(?i)(?:^|[^a-z0-9_-])(cloud/|cloud\.mk)`,
+		`(?i:(?:^|[^a-z0-9])(ragdoll|airwallex|stripe|telegram|billing|authentik|copybara|svix|emailcompile|memoh\s+1\.0)(?:$|[^a-z0-9]))|(?:^|[^a-zA-Z0-9])(Resend)(?:$|[^a-zA-Z0-9])|(?i:(?:^|[^a-z0-9_-])(cloud/|cloud\.mk))`,
 	)
 	markdownInlineCodeRe = regexp.MustCompile("`[^`]*`")
 	markdownLinkRe       = regexp.MustCompile(`!?\[[^\]]*\]\(([^)\r\n]+)\)`)
+
+	expectedOSSDocsGuides = []string{
+		"docs/authentication.md",
+		"docs/notifications-and-inbox.md",
+		"docs/self-hosting.md",
+	}
 )
 
 type docsViolation struct {
@@ -64,6 +71,13 @@ func TestDocsPolicy(t *testing.T) {
 			t.Errorf("%s:%d: %s", v.file, v.line, v.message)
 		}
 	})
+
+	t.Run("Rule5_OSSDocsStrictThreeGuides", func(t *testing.T) {
+		t.Parallel()
+		for _, v := range checkOSSDocsStrictThreeGuides(t, root) {
+			t.Errorf("%s: %s", v.file, v.message)
+		}
+	})
 }
 
 func TestDocsPolicyFixtures(t *testing.T) {
@@ -93,6 +107,8 @@ func TestDocsPolicyFixtures(t *testing.T) {
 		"Run cloud.mk targets",
 		"Synced via Copybara",
 		"Migrating from Memoh 1.0",
+		"Deliver via Resend API with Svix webhooks",
+		"Compile HTML via emailcompile",
 	} {
 		if match := findForbiddenOSSDocTerm(sample); match == "" {
 			t.Errorf("expected forbidden term detection for %q", sample)
@@ -102,7 +118,8 @@ func TestDocsPolicyFixtures(t *testing.T) {
 	for _, clean := range []string{
 		"Self-hosted Memoh 2.0 platform with PostgreSQL 18",
 		"Generic OIDC provider (Keycloak, Okta, Zitadel)",
-		"Configure SMTP and runtime template overrides",
+		"Configure personal inbox templates and locale overrides",
+		"Operators can resend a pending team invitation",
 	} {
 		if match := findForbiddenOSSDocTerm(clean); match != "" {
 			t.Errorf("unexpected forbidden term %q in clean text %q", match, clean)
@@ -113,6 +130,30 @@ func TestDocsPolicyFixtures(t *testing.T) {
 	if len(links) != 1 || links[0].target != "docs/self-hosting.md#ports" {
 		t.Errorf("unexpected extracted links: %+v", links)
 	}
+
+	t.Run("strict_three_guides_invariant", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		writeFixtureFile(t, dir, "docs/authentication.md", "# Auth\n")
+		writeFixtureFile(t, dir, "docs/notifications-and-inbox.md", "# Inbox\n")
+		writeFixtureFile(t, dir, "docs/self-hosting.md", "# Self-Hosting\n")
+
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatalf("open temp root: %v", err)
+		}
+		t.Cleanup(func() { _ = root.Close() })
+
+		if got := checkOSSDocsStrictThreeGuides(t, root); len(got) != 0 {
+			t.Fatalf("expected 0 violations for exact 3 guides, got %+v", got)
+		}
+
+		writeFixtureFile(t, dir, "docs/email-customization.md", "# Extra\n")
+		if got := checkOSSDocsStrictThreeGuides(t, root); len(got) == 0 {
+			t.Fatal("expected violation when extra guide is added to docs/")
+		}
+	})
 }
 
 func checkOSSSourceNoCJK(t *testing.T, root *os.Root) []docsViolation {
@@ -305,15 +346,59 @@ func hasCJKRune(s string) bool {
 	return false
 }
 
+func checkOSSDocsStrictThreeGuides(t *testing.T, root *os.Root) []docsViolation {
+	t.Helper()
+	var found []string
+	err := fs.WalkDir(root.FS(), "docs", func(name string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil || name == "docs" {
+			return walkErr
+		}
+		if entry.IsDir() {
+			if strings.HasPrefix(entry.Name(), ".") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if entry.Type().IsRegular() {
+			found = append(found, name)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk OSS docs/: %v", err)
+	}
+
+	var violations []docsViolation
+	for _, rel := range found {
+		if !slices.Contains(expectedOSSDocsGuides, rel) {
+			violations = append(violations, docsViolation{
+				file:    rel,
+				message: "unexpected file in OSS docs/ (must strictly contain only the 3 pure-English self-hosting guides)",
+			})
+		}
+	}
+	for _, expected := range expectedOSSDocsGuides {
+		if !slices.Contains(found, expected) {
+			violations = append(violations, docsViolation{
+				file:    expected,
+				message: "missing required OSS self-hosting guide",
+			})
+		}
+	}
+	return violations
+}
+
 func findForbiddenOSSDocTerm(line string) string {
 	match := forbiddenOSSDocTermsRe.FindStringSubmatch(line)
 	if match == nil {
 		return ""
 	}
-	if match[1] != "" {
-		return match[1]
+	for _, group := range match[1:] {
+		if group != "" {
+			return group
+		}
 	}
-	return match[2]
+	return ""
 }
 
 func extractRelativeLinks(content string) []markdownLinkRef {

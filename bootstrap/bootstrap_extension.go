@@ -17,19 +17,12 @@ import (
 )
 
 var (
-	_ IAMPort                          = (*liveIAMPort)(nil)
-	_ IAMPort                          = (*iam.Module)(nil)
-	_ authctx.AdminAuditor             = (*liveStaffAuditor)(nil)
-	_ authctx.TxAdminAuditor           = (*liveStaffAuditor)(nil)
-	_ authctx.StaffAuditCommitObserver = (*liveStaffAuditor)(nil)
+	_ IAMPort = (*liveIAMPort)(nil)
+	_ IAMPort = (*iam.Module)(nil)
 )
 
 type liveIAMPort struct {
 	mod *iam.Module
-}
-
-type liveStaffAuditor struct {
-	auditor authctx.AdminAuditor
 }
 
 func (r *liveIAMPort) GetTeamSummary(ctx context.Context, teamID iampub.TeamID) (iampub.TeamSummary, error) {
@@ -65,6 +58,13 @@ func (r *liveIAMPort) ListOwnedActiveTeams(ctx context.Context, ownerUserID iamp
 		return nil, errors.New("bootstrap: IAM port called before bootstrap completed")
 	}
 	return r.mod.ListOwnedActiveTeams(ctx, ownerUserID)
+}
+
+func (r *liveIAMPort) IsTeamMember(ctx context.Context, teamID iampub.TeamID, userID iampub.UserID) (bool, error) {
+	if r.mod == nil {
+		return false, errors.New("bootstrap: IAM port called before bootstrap completed")
+	}
+	return r.mod.IsTeamMember(ctx, teamID, userID)
 }
 
 func (r *liveIAMPort) GetUserByIDGlobal(ctx context.Context, userID iampub.UserID) (iampub.User, error) {
@@ -120,48 +120,6 @@ func (r *liveIAMPort) IsTeamActiveTx(ctx context.Context, reader db.Reader, team
 	return r.mod.TeamActiveChecker().IsTeamActiveTx(ctx, reader, teamID)
 }
 
-func (a *liveStaffAuditor) WithAdminAuditScope(ctx context.Context, in authctx.AdminAuditInput, fn func(context.Context) error) error {
-	if a == nil || a.auditor == nil {
-		return errors.New("bootstrap: staff auditor called before bootstrap completed")
-	}
-	return a.auditor.WithAdminAuditScope(ctx, in, fn)
-}
-
-func (a *liveStaffAuditor) RecordStaffAuditGlobalTx(ctx context.Context, tx db.GlobalTx, in authctx.AdminAuditInput) (authctx.AdminAuditReceipt, error) {
-	if a == nil || a.auditor == nil {
-		return authctx.AdminAuditReceipt{}, errors.New("bootstrap: staff auditor called before bootstrap completed")
-	}
-	if txAud, ok := a.auditor.(authctx.TxAdminAuditor); ok {
-		return txAud.RecordStaffAuditGlobalTx(ctx, tx, in)
-	}
-	var receipt authctx.AdminAuditReceipt
-	if err := a.auditor.WithAdminAuditScope(ctx, in, func(scopedCtx context.Context) error {
-		receipt, _ = authctx.AdminAuditReceiptFromContext(scopedCtx)
-		return nil
-	}); err != nil {
-		return authctx.AdminAuditReceipt{}, err
-	}
-	return receipt, nil
-}
-
-func (a *liveStaffAuditor) RecordStaffAuditFailureBestEffort(ctx context.Context, in authctx.AdminAuditInput, cause error) {
-	if a == nil || a.auditor == nil {
-		return
-	}
-	if txAud, ok := a.auditor.(authctx.TxAdminAuditor); ok {
-		txAud.RecordStaffAuditFailureBestEffort(ctx, in, cause)
-	}
-}
-
-func (a *liveStaffAuditor) RecordStaffAuditCommitted(ctx context.Context, receipt authctx.AdminAuditReceipt) {
-	if a == nil || a.auditor == nil {
-		return
-	}
-	if obs, ok := a.auditor.(authctx.StaffAuditCommitObserver); ok {
-		obs.RecordStaffAuditCommitted(ctx, receipt)
-	}
-}
-
 func resolveCoreExtension(ext Extension, rt CoreRuntime) Extension {
 	if ext.BuildOverlay == nil {
 		return ext
@@ -172,9 +130,6 @@ func resolveCoreExtension(ext Extension, rt CoreRuntime) Extension {
 func resolveStaffAuditor(ext Extension) authctx.AdminAuditor {
 	if ext.IAM.StaffAuditor != nil {
 		return ext.IAM.StaffAuditor
-	}
-	if ext.Notifications.StaffAuditor != nil {
-		return ext.Notifications.StaffAuditor
 	}
 	return authctx.NewDefaultAdminAuditor()
 }

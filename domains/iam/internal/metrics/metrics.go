@@ -41,6 +41,7 @@ const (
 	OutcomeOK           = "ok"
 
 	AuthnMethodEmailOTP      = "email_otp"
+	AuthnMethodPassword      = "password"
 	AuthnMethodPasskey       = "passkey"
 	AuthnMethodWorkforceOIDC = "workforce_oidc"
 	AuthnMethodBreakGlass    = "break_glass"

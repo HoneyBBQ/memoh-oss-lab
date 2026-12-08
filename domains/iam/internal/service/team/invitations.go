@@ -2,6 +2,7 @@ package team
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -11,7 +12,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/public"
-	notif "github.com/felinics/memoh/v2/domains/notifications/public"
+	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db"
@@ -26,47 +27,38 @@ const (
 	maxInviteTokenInputLen = 256
 )
 
-// CreateInvitation creates an email-bound invitation and enqueues its delivery atomically inside the team tx.
-func (s *Service) CreateInvitation(ctx context.Context, in public.CreateInvitationInput) (public.TeamInvitation, error) {
+// CreateInvitation creates an email-bound invitation and either enqueues transactional email
+// delivery (when an outbound mailer is configured) or returns a one-time manual invitation path.
+func (s *Service) CreateInvitation(ctx context.Context, in public.CreateInvitationInput) (public.IssuedInvitation, error) {
 	now := s.clock.Now()
-	if s.defaultMail == nil {
-		return public.TeamInvitation{}, shared.NotConfigured("invitation notification enqueuer")
-	}
 	if err := s.checkTeamActor(in.TeamActor); err != nil {
-		return public.TeamInvitation{}, err
+		return public.IssuedInvitation{}, err
 	}
 	if s.invitations == nil {
-		return public.TeamInvitation{}, shared.NotConfigured("invitation repository")
+		return public.IssuedInvitation{}, shared.NotConfigured("invitation repository")
 	}
 	if !s.policy.ValidOrdinaryTeamRole(in.Role) {
-		return public.TeamInvitation{}, domain.Invalid("a valid non-OWNER team role is required")
+		return public.IssuedInvitation{}, domain.Invalid("a valid non-OWNER team role is required")
 	}
 	invAgg, err := domain.NewInvitation(uuid.NewV7(), in.TeamID, in.Email, in.Role, in.ActorID, s.settings.InvitationTTLOrDefault(), now)
 	if err != nil {
-		return public.TeamInvitation{}, err
+		return public.IssuedInvitation{}, err
 	}
 	if rateErr := s.rates.AllowBucket(ctx, rateLimitInviteActor, in.ActorID.String(), s.rates.InviteLimit()); rateErr != nil {
-		return public.TeamInvitation{}, rateErr
+		return public.IssuedInvitation{}, rateErr
 	}
 	token, _, digest, err := crypto.GenerateStructuredToken(inviteTokenPrefix, 0)
 	if err != nil {
-		return public.TeamInvitation{}, apperr.Wrap(err, apperr.KindInternal, public.CodeStoreFailed, "failed to generate invitation token")
+		return public.IssuedInvitation{}, apperr.Wrap(err, apperr.KindInternal, public.CodeStoreFailed, "failed to generate invitation token")
 	}
-	var out public.TeamInvitation
-	var deferredMsg *notif.DefaultEmailMessage
+	var out public.IssuedInvitation
 	err = s.withLockedTeam(ctx, in.TeamActor, func(txCtx context.Context, tx db.Tx, team public.Team) error {
-		deferredMsg = nil
 		var txErr error
-		out, deferredMsg, txErr = s.createInvitationTx(txCtx, tx, in, team, invAgg.Record, token, digest[:])
+		out, txErr = s.createInvitationTx(txCtx, tx, in, team, invAgg.Record, token, digest[:])
 		return txErr
 	})
 	if err != nil {
-		return public.TeamInvitation{}, err
-	}
-	if deferredMsg != nil {
-		if err := s.defaultMail.EnqueueDefault(ctx, *deferredMsg); err != nil {
-			return public.TeamInvitation{}, err
-		}
+		return public.IssuedInvitation{}, err
 	}
 	return out, nil
 }
@@ -79,49 +71,80 @@ func (s *Service) createInvitationTx(
 	record public.TeamInvitation,
 	token string,
 	digest []byte,
-) (public.TeamInvitation, *notif.DefaultEmailMessage, error) {
+) (public.IssuedInvitation, error) {
 	if err := s.RequireMemberPermission(ctx, tx, in.TeamActor, public.PermInvitationManage); err != nil {
-		return public.TeamInvitation{}, nil, err
+		return public.IssuedInvitation{}, err
 	}
 	inviter, err := s.sessions.ActiveUser(ctx, tx, in.ActorID)
 	if err != nil {
-		return public.TeamInvitation{}, nil, err
+		return public.IssuedInvitation{}, err
 	}
 	hasPending, err := s.invitations.HasActivePendingTeamInvitation(ctx, tx, in.TeamID, record.EmailNormalized, s.clock.Now())
 	if err != nil {
-		return public.TeamInvitation{}, nil, err
+		return public.IssuedInvitation{}, err
 	}
 	if hasPending {
-		return public.TeamInvitation{}, nil, apperr.New(apperr.KindConflict, public.CodeInvitationAlreadyPending, "an active pending invitation already exists for this email")
-	}
-	locale, err := s.resolveInviteeLocale(ctx, tx, inviter.Locale, record.EmailNormalized, in.Locale)
-	if err != nil {
-		return public.TeamInvitation{}, nil, err
+		return public.IssuedInvitation{}, apperr.New(apperr.KindConflict, public.CodeInvitationAlreadyPending, "an active pending invitation already exists for this email")
 	}
 	out, err := s.invitations.InsertTeamInvitation(ctx, tx, record, digest)
 	if err != nil {
-		return public.TeamInvitation{}, nil, err
+		return public.IssuedInvitation{}, err
 	}
-	if err := s.security.RecordTeamAudit(ctx, tx, in.TeamID, in.ActorID, shared.AuditInvitationCreate, shared.AuditTargetInvitation, out.ID.String(), nil); err != nil {
-		return public.TeamInvitation{}, nil, err
+	return s.finalizeIssuedInvitationTx(ctx, tx, in.TeamActor, inviter, team, out, token, in.Locale, shared.AuditInvitationCreate, "create_team_invitation", inviteDedupPrefix+out.ID.String())
+}
+
+func (s *Service) finalizeIssuedInvitationTx(
+	ctx context.Context,
+	tx db.Tx,
+	actor public.TeamActor,
+	inviter public.User,
+	team public.Team,
+	out public.TeamInvitation,
+	token, requestedLocale, auditAction, mailOp, dedupKey string,
+) (public.IssuedInvitation, error) {
+	deliveryMode := public.InvitationDeliveryModeManualLink
+	if s.mailer.CanEnqueue() {
+		deliveryMode = public.InvitationDeliveryModeEmail
 	}
-	inviteMsg := notif.DefaultEmailMessage{
-		DedupKey: inviteDedupPrefix + out.ID.String(), ScopeTeamID: new(in.TeamID.UUID()), ToEmail: record.EmailNormalized,
-		Category: notif.CategoryTeam, Locale: locale,
-		Payload: notif.TeamInvitedPayload{
-			TeamName:    team.DisplayName,
-			InviterName: inviter.DisplayName,
-			ActionPath:  crypto.NewBearer(s.settings.TeamInvitePathPrefixOrDefault() + token),
-		},
+	if auditErr := s.security.RecordTeamAudit(ctx, tx, actor.TeamID, actor.ActorID, auditAction, shared.AuditTargetInvitation, out.ID.String(), map[string]any{
+		"delivery_mode": string(deliveryMode),
+	}); auditErr != nil {
+		return public.IssuedInvitation{}, auditErr
 	}
-	if s.jobs != nil {
-		item, prepErr := s.defaultMail.PrepareDefault(ctx, inviteMsg)
-		if prepErr != nil {
-			return public.TeamInvitation{}, nil, prepErr
-		}
-		return out, nil, s.jobs.InsertTx(ctx, tx, item.Args, item.Opts)
+	actionPath := s.settings.TeamInvitePathPrefixOrDefault() + token
+	if !s.mailer.CanEnqueue() {
+		s.logger.InfoContext(ctx, "iam team invitation issued in manual link mode",
+			slog.String("team_id", actor.TeamID.String()),
+			slog.String("invitation_id", out.ID.String()),
+			slog.String("delivery_mode", string(deliveryMode)),
+			slog.String("operation", mailOp),
+		)
+		return public.IssuedInvitation{
+			Invitation:       out,
+			DeliveryMode:     deliveryMode,
+			ManualInvitePath: actionPath,
+		}, nil
 	}
-	return out, &inviteMsg, nil
+	locale, err := s.resolveInviteeLocale(ctx, tx, inviter.Locale, out.EmailNormalized, requestedLocale)
+	if err != nil {
+		return public.IssuedInvitation{}, err
+	}
+	err = s.mailer.EnqueueTeamInvitationTx(ctx, tx, mailOp, iamspi.TeamInvitationMail{
+		DedupKey:    dedupKey,
+		ToEmail:     out.EmailNormalized,
+		Locale:      locale,
+		TeamName:    team.DisplayName,
+		InviterName: inviter.DisplayName,
+		ScopeTeamID: actor.TeamID.UUID(),
+		ActionPath:  crypto.NewBearer(actionPath),
+	})
+	if err != nil {
+		return public.IssuedInvitation{}, err
+	}
+	return public.IssuedInvitation{
+		Invitation:   out,
+		DeliveryMode: deliveryMode,
+	}, nil
 }
 
 func (s *Service) resolveInviteeLocale(ctx context.Context, tx db.Tx, inviterLocale, emailNormalized, requestedLocale string) (string, error) {
@@ -191,44 +214,33 @@ func (s *Service) ListInvitations(ctx context.Context, in public.ListTeamInvitat
 	return public.ListTeamInvitationsResult{Items: items, NextPageToken: nextCursor}, nil
 }
 
-// ResendInvitation rotates the token, extends expiry, and re-dispatches email for an active PENDING invitation.
-func (s *Service) ResendInvitation(ctx context.Context, in public.ResendInvitationInput) (public.TeamInvitation, error) {
-	if s.defaultMail == nil {
-		return public.TeamInvitation{}, shared.NotConfigured("invitation notification enqueuer")
-	}
+// ResendInvitation rotates the token, extends expiry, and either re-dispatches email
+// (when an outbound mailer is configured) or returns a new one-time manual invitation path.
+func (s *Service) ResendInvitation(ctx context.Context, in public.ResendInvitationInput) (public.IssuedInvitation, error) {
 	if err := s.checkTeamActor(in.TeamActor); err != nil {
-		return public.TeamInvitation{}, err
+		return public.IssuedInvitation{}, err
 	}
 	if s.invitations == nil {
-		return public.TeamInvitation{}, shared.NotConfigured("invitation repository")
+		return public.IssuedInvitation{}, shared.NotConfigured("invitation repository")
 	}
 	if in.InvitationID == uuid.Nil() {
-		return public.TeamInvitation{}, domain.Invalid("invitation_id is required")
+		return public.IssuedInvitation{}, domain.Invalid("invitation_id is required")
 	}
 	if rateErr := s.rates.AllowBucket(ctx, rateLimitInviteActor, in.ActorID.String(), s.rates.InviteLimit()); rateErr != nil {
-		return public.TeamInvitation{}, rateErr
+		return public.IssuedInvitation{}, rateErr
 	}
 	token, _, digest, err := crypto.GenerateStructuredToken(inviteTokenPrefix, 0)
 	if err != nil {
-		return public.TeamInvitation{}, apperr.Wrap(err, apperr.KindInternal, public.CodeStoreFailed, "failed to generate invitation token")
+		return public.IssuedInvitation{}, apperr.Wrap(err, apperr.KindInternal, public.CodeStoreFailed, "failed to generate invitation token")
 	}
-	var (
-		out         public.TeamInvitation
-		deferredMsg *notif.DefaultEmailMessage
-	)
+	var out public.IssuedInvitation
 	err = s.withLockedTeam(ctx, in.TeamActor, func(txCtx context.Context, tx db.Tx, team public.Team) error {
-		deferredMsg = nil
 		var txErr error
-		out, deferredMsg, txErr = s.resendInvitationTx(txCtx, tx, in, team, token, digest[:])
+		out, txErr = s.resendInvitationTx(txCtx, tx, in, team, token, digest[:])
 		return txErr
 	})
 	if err != nil {
-		return public.TeamInvitation{}, err
-	}
-	if deferredMsg != nil {
-		if err := s.defaultMail.EnqueueDefault(ctx, *deferredMsg); err != nil {
-			return public.TeamInvitation{}, err
-		}
+		return public.IssuedInvitation{}, err
 	}
 	return out, nil
 }
@@ -463,50 +475,28 @@ func (s *Service) resendInvitationTx(
 	team public.Team,
 	token string,
 	digest []byte,
-) (public.TeamInvitation, *notif.DefaultEmailMessage, error) {
+) (public.IssuedInvitation, error) {
 	if err := s.RequireMemberPermission(ctx, tx, in.TeamActor, public.PermInvitationManage); err != nil {
-		return public.TeamInvitation{}, nil, err
+		return public.IssuedInvitation{}, err
 	}
 	inviter, err := s.sessions.ActiveUser(ctx, tx, in.ActorID)
 	if err != nil {
-		return public.TeamInvitation{}, nil, err
+		return public.IssuedInvitation{}, err
 	}
 	existing, err := s.invitations.GetTeamInvitationByIDForUpdate(ctx, tx, in.TeamID, in.InvitationID)
 	if err != nil {
-		return public.TeamInvitation{}, nil, err
+		return public.IssuedInvitation{}, err
 	}
 	now := s.clock.Now()
 	if domain.RehydrateInvitation(existing).EffectiveStatus(now) != public.InvitationPending {
-		return public.TeamInvitation{}, nil, apperr.New(apperr.KindPrecondition, public.CodeInviteNotPending, "only active pending invitations can be resent")
+		return public.IssuedInvitation{}, apperr.New(apperr.KindPrecondition, public.CodeInviteNotPending, "only active pending invitations can be resent")
 	}
 	out, err := s.invitations.RotatePendingTeamInvitation(ctx, tx, in.TeamID, in.InvitationID, digest, now.Add(s.settings.InvitationTTLOrDefault()))
 	if err != nil {
-		return public.TeamInvitation{}, nil, err
+		return public.IssuedInvitation{}, err
 	}
-	locale, err := s.resolveInviteeLocale(ctx, tx, inviter.Locale, out.EmailNormalized, "")
-	if err != nil {
-		return public.TeamInvitation{}, nil, err
-	}
-	if err := s.security.RecordTeamAudit(ctx, tx, in.TeamID, in.ActorID, shared.AuditInvitationResend, shared.AuditTargetInvitation, out.ID.String(), nil); err != nil {
-		return public.TeamInvitation{}, nil, err
-	}
-	inviteMsg := notif.DefaultEmailMessage{
-		DedupKey: inviteDedupPrefix + out.ID.String() + ":resend:" + uuid.NewV7().String(), ScopeTeamID: new(in.TeamID.UUID()), ToEmail: out.EmailNormalized,
-		Category: notif.CategoryTeam, Locale: locale,
-		Payload: notif.TeamInvitedPayload{
-			TeamName:    team.DisplayName,
-			InviterName: inviter.DisplayName,
-			ActionPath:  crypto.NewBearer(s.settings.TeamInvitePathPrefixOrDefault() + token),
-		},
-	}
-	if s.jobs != nil {
-		item, prepErr := s.defaultMail.PrepareDefault(ctx, inviteMsg)
-		if prepErr != nil {
-			return public.TeamInvitation{}, nil, prepErr
-		}
-		return out, nil, s.jobs.InsertTx(ctx, tx, item.Args, item.Opts)
-	}
-	return out, &inviteMsg, nil
+	dedupKey := inviteDedupPrefix + out.ID.String() + ":resend:" + uuid.NewV7().String()
+	return s.finalizeIssuedInvitationTx(ctx, tx, in.TeamActor, inviter, team, out, token, in.Locale, shared.AuditInvitationResend, "resend_team_invitation", dedupKey)
 }
 
 func normalizeInvitationStatusFilter(statuses []public.InvitationStatus) ([]string, error) {

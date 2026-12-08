@@ -2,13 +2,13 @@ package identity
 
 import (
 	"context"
+	"log/slog"
 	"time"
 	"uuid"
 
 	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/public"
-	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/events"
 )
@@ -25,12 +25,11 @@ func (s *Service) SubmitWaitlist(ctx context.Context, in public.SubmitWaitlistIn
 	if limitErr := s.rates.LimitPublicRequest(ctx, rateLimitWaitlist, in.ClientIP, email); limitErr != nil {
 		return limitErr
 	}
-	switch shared.ResolveAdmissionMode(ctx, s.flags, s.settings.AdmissionMode) {
-	case public.AdmissionInviteOnly:
-		return domain.AdmissionDenied()
-	case public.AdmissionOpen:
-		return apperr.New(apperr.KindPrecondition, public.CodeAdmissionDenied, "waitlist is not active when registration is open")
-	case public.AdmissionWaitlist:
+	if mode := shared.ResolveAdmissionMode(ctx, s.flags, s.settings.AdmissionMode); mode != public.AdmissionWaitlist {
+		s.logger.WarnContext(ctx, "iam waitlist submission rejected because waitlist is disabled",
+			slog.String("admission_mode", string(mode)),
+		)
+		return domain.WaitlistDisabled()
 	}
 	if s.waitlist == nil {
 		return shared.NotConfigured("waitlist repository")

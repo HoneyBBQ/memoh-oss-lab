@@ -156,6 +156,9 @@ func (s *Store) EraseCustomerCredentials(ctx context.Context, tx db.GlobalTx, us
 			return ports.ErasedCredentials{}, storeError(err, "failed to erase customer credentials")
 		}
 	}
+	if err := s.DeleteUserPassword(ctx, tx, user); err != nil {
+		return ports.ErasedCredentials{}, err
+	}
 	pats, err := s.q.EraseCustomerPATs(ctx, conn, id)
 	if err != nil {
 		return ports.ErasedCredentials{}, storeError(err, "failed to erase personal access tokens")

@@ -29,7 +29,6 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/store"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
-	notif "github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
@@ -68,6 +67,11 @@ type lifecycleMailRecorder struct {
 	criticalCalls int
 	code          string
 	inviteToken   string
+}
+
+type lifecycleMailJobArgs struct {
+	KindName string `json:"kind_name"`
+	DedupKey string `json:"dedup_key"`
 }
 
 type spiStats struct {
@@ -145,35 +149,46 @@ func (w *waitlistEventRecorder) lastApproved() *public.WaitlistApprovedV1 {
 	return &cp
 }
 
-func (m *lifecycleMailRecorder) EnqueueCritical(_ context.Context, msg notif.CriticalMessage) error {
+func (lifecycleMailJobArgs) Kind() string { return "iam.integration.mail" }
+
+func (lifecycleMailJobArgs) InsertPolicy() jobs.InsertOpts {
+	return jobs.InsertOpts{Queue: jobs.QueueDefault, MaxAttempts: 1}
+}
+
+func (m *lifecycleMailRecorder) PrepareAuthOTP(_ context.Context, mail iamspi.AuthOTPMail) (jobs.BatchItem, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.criticalCalls++
-	payload, ok := msg.Payload.(notif.AuthOTPPayload)
-	if !ok {
-		return fmt.Errorf("unexpected critical payload type %T", msg.Payload)
-	}
-	m.code = payload.Code.Reveal()
-	return nil
+	m.code = mail.Code.Reveal()
+	return jobs.BatchItem{Args: lifecycleMailJobArgs{KindName: "auth_otp", DedupKey: mail.DedupKey}}, nil
 }
 
-func (m *lifecycleMailRecorder) PrepareCritical(ctx context.Context, msg notif.CriticalMessage) (jobs.BatchItem, error) {
-	return jobs.BatchItem{}, m.EnqueueCritical(ctx, msg)
-}
-
-func (m *lifecycleMailRecorder) EnqueueDefault(_ context.Context, msg notif.DefaultEmailMessage) error {
+func (m *lifecycleMailRecorder) PrepareEmailChangeConfirm(_ context.Context, mail iamspi.EmailChangeConfirmMail) (jobs.BatchItem, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	payload, ok := msg.Payload.(notif.TeamInvitedPayload)
-	if !ok {
-		return fmt.Errorf("unexpected default email payload type %T", msg.Payload)
-	}
-	m.inviteToken = strings.TrimPrefix(payload.ActionPath.Reveal(), iam.DefaultConfig().Routes.TeamInvitePathPrefix)
-	return nil
+	m.criticalCalls++
+	return jobs.BatchItem{Args: lifecycleMailJobArgs{KindName: "email_change_confirm", DedupKey: mail.DedupKey}}, nil
 }
 
-func (m *lifecycleMailRecorder) PrepareDefault(ctx context.Context, msg notif.DefaultEmailMessage) (jobs.BatchItem, error) {
-	return jobs.BatchItem{}, m.EnqueueDefault(ctx, msg)
+func (m *lifecycleMailRecorder) PrepareSecurityAlert(_ context.Context, mail iamspi.SecurityAlertMail) (jobs.BatchItem, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.criticalCalls++
+	return jobs.BatchItem{Args: lifecycleMailJobArgs{KindName: "security_alert", DedupKey: mail.DedupKey}}, nil
+}
+
+func (m *lifecycleMailRecorder) PrepareBreakGlassAlert(_ context.Context, mail iamspi.BreakGlassAlertMail) (jobs.BatchItem, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.criticalCalls++
+	return jobs.BatchItem{Args: lifecycleMailJobArgs{KindName: "break_glass_alert", DedupKey: mail.DedupKey}}, nil
+}
+
+func (m *lifecycleMailRecorder) PrepareTeamInvitation(_ context.Context, mail iamspi.TeamInvitationMail) (jobs.BatchItem, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.inviteToken = strings.TrimPrefix(mail.ActionPath.Reveal(), iam.DefaultConfig().Routes.TeamInvitePathPrefix)
+	return jobs.BatchItem{Args: lifecycleMailJobArgs{KindName: "team_invitation", DedupKey: mail.DedupKey}}, nil
 }
 
 func (m *lifecycleMailRecorder) lastCode() string {
@@ -268,6 +283,7 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	// ErrNestedTx or connection-pool deadlock.
 	probe := &spiProbe{}
 	cfg := iam.DefaultConfig()
+	cfg.Tenancy.Mode = public.TenancyModeMulti
 	cfg.OTPPepper = config.NewSecret(uuid.NewV4().String())
 	gate := flags.NewStore([]flags.Rule{{Key: public.FlagRegistrationMode, StringValue: new(string(public.AdmissionWaitlist))}})
 	mail := &lifecycleMailRecorder{}
@@ -285,9 +301,10 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 		Jobs:         jobEnq,
 		StaffAuditor: auditor,
 		Limiter:      redis.NewMemoryRateLimiter(),
-		Critical:     mail,
-		Default:      mail,
-		Extension:    iamspi.Extension{TeamMiddlewares: probe.middlewares()},
+		Extension: iamspi.Extension{
+			TeamMiddlewares: probe.middlewares(),
+			Mailer:          mail,
+		},
 	})
 	t.Cleanup(func() { _ = mod.Close() })
 
@@ -343,7 +360,7 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	_, openWlErr := ownerBrowser.auth.SubmitWaitlist(ctx, connect.NewRequest(&iamv1.SubmitWaitlistRequest{
 		Email: uuid.NewV4().String() + "@example.test",
 	}))
-	rpckittest.RequireCode(t, openWlErr, connect.CodeFailedPrecondition, public.CodeAdmissionDenied)
+	rpckittest.RequireCode(t, openWlErr, connect.CodeFailedPrecondition, public.CodeWaitlistDisabled)
 	login, firstSessionToken := sendAndVerify(t, ownerBrowser, mail, email, "", sessionCookieName)
 	if login.GetUser().GetEmail() != email || len(login.GetTeams()) != 1 || login.GetTeams()[0].GetMember().GetRole() != string(public.RoleOwner) {
 		t.Fatalf("approved signup did not create an owner and personal team: %+v", login)
@@ -428,7 +445,7 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	_, verifyErr := modeSwitchBrowser.auth.VerifyEmailOTP(ctx, connect.NewRequest(modeSwitchIn))
 	rpckittest.RequireCode(t, verifyErr, connect.CodeUnauthenticated, public.CodeOTPInvalid)
 	_, closedWlErr := modeSwitchBrowser.auth.SubmitWaitlist(ctx, connect.NewRequest(&iamv1.SubmitWaitlistRequest{Email: modeSwitchEmail}))
-	rpckittest.RequireCode(t, closedWlErr, connect.CodePermissionDenied, public.CodeAdmissionDenied)
+	rpckittest.RequireCode(t, closedWlErr, connect.CodeFailedPrecondition, public.CodeWaitlistDisabled)
 
 	approvedBrowser := newLifecycleBrowser(t, pubSrv)
 	approvedLogin, _ := sendAndVerify(t, approvedBrowser, mail, approvedEmail, "", sessionCookieName)

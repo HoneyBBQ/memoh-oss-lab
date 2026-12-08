@@ -2,8 +2,8 @@
 // @generated from file memoh/site/v1/site.proto (package memoh.site.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
-import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
+import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
+import { enumDesc, fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
 import { file_memoh_common_v1_options } from "../../common/v1/options_pb.js";
 import type { Message } from "@bufbuild/protobuf";
 
@@ -11,7 +11,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file memoh/site/v1/site.proto.
  */
 export const file_memoh_site_v1_site: GenFile = /*@__PURE__*/
-  fileDesc("ChhtZW1vaC9zaXRlL3YxL3NpdGUucHJvdG8SDW1lbW9oLnNpdGUudjEiVAoQU2l0ZUNhcGFiaWxpdGllcxIYChB3YWl0bGlzdF9lbmFibGVkGAEgASgIEhQKDGF1dGhfbWV0aG9kcxgCIAMoCRIQCghmZWF0dXJlcxgDIAMoCSJdChNFcnJvclRyYWNraW5nQ29uZmlnEgsKA2RzbhgBIAEoCRITCgtlbnZpcm9ubWVudBgCIAEoCRIPCgdyZWxlYXNlGAMgASgJEhMKC3NhbXBsZV9yYXRlGAQgASgBIhQKEkdldFNpdGVNZXRhUmVxdWVzdCLdAQoTR2V0U2l0ZU1ldGFSZXNwb25zZRIPCgdlZGl0aW9uGAEgASgJEg8KB2NlbGxfaWQYAiABKAkSNQoMY2FwYWJpbGl0aWVzGAMgASgLMh8ubWVtb2guc2l0ZS52MS5TaXRlQ2FwYWJpbGl0aWVzEhYKDmRlZmF1bHRfbG9jYWxlGAQgASgJEhkKEXN1cHBvcnRlZF9sb2NhbGVzGAUgAygJEjoKDmVycm9yX3RyYWNraW5nGAYgASgLMiIubWVtb2guc2l0ZS52MS5FcnJvclRyYWNraW5nQ29uZmlnMnYKC1NpdGVTZXJ2aWNlEl8KC0dldFNpdGVNZXRhEiEubWVtb2guc2l0ZS52MS5HZXRTaXRlTWV0YVJlcXVlc3QaIi5tZW1vaC5zaXRlLnYxLkdldFNpdGVNZXRhUmVzcG9uc2UiCZACAYq1GAIIARoGirUYAggBQj5aPGdpdGh1Yi5jb20vZmVsaW5pY3MvbWVtb2gvdjIvYXBpL2dlbi9nby9tZW1vaC9zaXRlL3YxO3NpdGV2MWIGcHJvdG8z", [file_memoh_common_v1_options]);
+  fileDesc("ChhtZW1vaC9zaXRlL3YxL3NpdGUucHJvdG8SDW1lbW9oLnNpdGUudjEi2QEKEFNpdGVDYXBhYmlsaXRpZXMSGAoQd2FpdGxpc3RfZW5hYmxlZBgBIAEoCBIUCgxhdXRoX21ldGhvZHMYAiADKAkSEAoIZmVhdHVyZXMYAyADKAkSMAoMdGVuYW5jeV9tb2RlGAQgASgOMhoubWVtb2guc2l0ZS52MS5UZW5hbmN5TW9kZRI0Cg5hZG1pc3Npb25fbW9kZRgFIAEoDjIcLm1lbW9oLnNpdGUudjEuQWRtaXNzaW9uTW9kZRIbChNuZWVkc19pbml0aWFsX3NldHVwGAYgASgIIl0KE0Vycm9yVHJhY2tpbmdDb25maWcSCwoDZHNuGAEgASgJEhMKC2Vudmlyb25tZW50GAIgASgJEg8KB3JlbGVhc2UYAyABKAkSEwoLc2FtcGxlX3JhdGUYBCABKAEiFAoSR2V0U2l0ZU1ldGFSZXF1ZXN0It0BChNHZXRTaXRlTWV0YVJlc3BvbnNlEg8KB2VkaXRpb24YASABKAkSDwoHY2VsbF9pZBgCIAEoCRI1CgxjYXBhYmlsaXRpZXMYAyABKAsyHy5tZW1vaC5zaXRlLnYxLlNpdGVDYXBhYmlsaXRpZXMSFgoOZGVmYXVsdF9sb2NhbGUYBCABKAkSGQoRc3VwcG9ydGVkX2xvY2FsZXMYBSADKAkSOgoOZXJyb3JfdHJhY2tpbmcYBiABKAsyIi5tZW1vaC5zaXRlLnYxLkVycm9yVHJhY2tpbmdDb25maWcqXAoLVGVuYW5jeU1vZGUSHAoYVEVOQU5DWV9NT0RFX1VOU1BFQ0lGSUVEEAASFwoTVEVOQU5DWV9NT0RFX1NJTkdMRRABEhYKElRFTkFOQ1lfTU9ERV9NVUxUSRACKoUBCg1BZG1pc3Npb25Nb2RlEh4KGkFETUlTU0lPTl9NT0RFX1VOU1BFQ0lGSUVEEAASFwoTQURNSVNTSU9OX01PREVfT1BFThABEh4KGkFETUlTU0lPTl9NT0RFX0lOVklURV9PTkxZEAISGwoXQURNSVNTSU9OX01PREVfV0FJVExJU1QQAzJ2CgtTaXRlU2VydmljZRJfCgtHZXRTaXRlTWV0YRIhLm1lbW9oLnNpdGUudjEuR2V0U2l0ZU1ldGFSZXF1ZXN0GiIubWVtb2guc2l0ZS52MS5HZXRTaXRlTWV0YVJlc3BvbnNlIgmQAgGKtRgCCAEaBoq1GAIIAUI+WjxnaXRodWIuY29tL2ZlbGluaWNzL21lbW9oL3YyL2FwaS9nZW4vZ28vbWVtb2gvc2l0ZS92MTtzaXRldjFiBnByb3RvMw", [file_memoh_common_v1_options]);
 
 /**
  * SiteCapabilities describes edition-level and cell-enabled runtime capabilities for client discovery.
@@ -33,6 +33,21 @@ export type SiteCapabilities = Message<"memoh.site.v1.SiteCapabilities"> & {
    * @generated from field: repeated string features = 3;
    */
   features: string[];
+
+  /**
+   * @generated from field: memoh.site.v1.TenancyMode tenancy_mode = 4;
+   */
+  tenancyMode: TenancyMode;
+
+  /**
+   * @generated from field: memoh.site.v1.AdmissionMode admission_mode = 5;
+   */
+  admissionMode: AdmissionMode;
+
+  /**
+   * @generated from field: bool needs_initial_setup = 6;
+   */
+  needsInitialSetup: boolean;
 };
 
 /**
@@ -134,6 +149,67 @@ export type GetSiteMetaResponse = Message<"memoh.site.v1.GetSiteMetaResponse"> &
  */
 export const GetSiteMetaResponseSchema: GenMessage<GetSiteMetaResponse> = /*@__PURE__*/
   messageDesc(file_memoh_site_v1_site, 3);
+
+/**
+ * TenancyMode describes whether the deployment operates as a single shared workspace or multi-tenant teams.
+ *
+ * @generated from enum memoh.site.v1.TenancyMode
+ */
+export enum TenancyMode {
+  /**
+   * @generated from enum value: TENANCY_MODE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: TENANCY_MODE_SINGLE = 1;
+   */
+  SINGLE = 1,
+
+  /**
+   * @generated from enum value: TENANCY_MODE_MULTI = 2;
+   */
+  MULTI = 2,
+}
+
+/**
+ * Describes the enum memoh.site.v1.TenancyMode.
+ */
+export const TenancyModeSchema: GenEnum<TenancyMode> = /*@__PURE__*/
+  enumDesc(file_memoh_site_v1_site, 0);
+
+/**
+ * AdmissionMode describes how new customer identities are admitted to the deployment.
+ *
+ * @generated from enum memoh.site.v1.AdmissionMode
+ */
+export enum AdmissionMode {
+  /**
+   * @generated from enum value: ADMISSION_MODE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: ADMISSION_MODE_OPEN = 1;
+   */
+  OPEN = 1,
+
+  /**
+   * @generated from enum value: ADMISSION_MODE_INVITE_ONLY = 2;
+   */
+  INVITE_ONLY = 2,
+
+  /**
+   * @generated from enum value: ADMISSION_MODE_WAITLIST = 3;
+   */
+  WAITLIST = 3,
+}
+
+/**
+ * Describes the enum memoh.site.v1.AdmissionMode.
+ */
+export const AdmissionModeSchema: GenEnum<AdmissionMode> = /*@__PURE__*/
+  enumDesc(file_memoh_site_v1_site, 1);
 
 /**
  * SiteService exposes public capability discovery metadata for clients.

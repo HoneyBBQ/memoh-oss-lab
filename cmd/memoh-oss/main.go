@@ -52,12 +52,26 @@ type ossRuntimeDeps struct {
 
 func defaultOSSConfig() bootstrap.AllInOneConfig {
 	cfg := bootstrap.DefaultAllInOneConfig()
+	cfg.Env = "production"
+	cfg.Security.TransportMode = bootstrap.TransportModePrivateNetwork
 	cfg.Telemetry = telemetry.DefaultConfig(serviceName)
 	return cfg
 }
 
+func loadOSSConfig(cfgPath string) (bootstrap.AllInOneConfig, error) {
+	var paths []string
+	if trimmed := strings.TrimSpace(cfgPath); trimmed != "" {
+		paths = []string{trimmed}
+	}
+	return config.Load(defaultOSSConfig(), paths, envPrefix)
+}
+
 func main() {
-	cfgPath := flag.String("config", "deploy/configs/oss.yaml", "path to Memoh OSS YAML configuration file")
+	if len(os.Args) > 1 && os.Args[1] == resetPasswordSubcommand {
+		os.Exit(runResetPasswordCommand(context.Background(), os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
+
+	cfgPath := flag.String("config", "", "optional path to Memoh OSS YAML configuration file (omit to load purely from MEMOH_* environment variables)")
 	showVersion := flag.Bool("version", false, "print binary build version metadata and exit")
 	healthcheck := flag.Bool("healthcheck", false, "probe local /readyz endpoint and exit 0 on HTTP 200 or 1 otherwise")
 	healthcheckURL := flag.String("healthcheck-url", "", "override readiness probe URL for -healthcheck")
@@ -149,15 +163,21 @@ func openOSSRuntimeDeps(ctx context.Context, cfg bootstrap.AllInOneConfig, logge
 	}
 	deps.storageClient = storageClient
 
-	cfg.Redis.Logger = logger
-	cfg.Redis.MeterProvider = mp
-	cfg.Redis.TracerProvider = tp
-	redisClient, err := redis.Open(cfg.Redis)
-	if err != nil {
-		deps.Close(ctx)
-		return nil, err
+	if cfg.Redis.Enabled() {
+		cfg.Redis.Logger = logger
+		cfg.Redis.MeterProvider = mp
+		cfg.Redis.TracerProvider = tp
+		redisClient, redisErr := redis.Open(cfg.Redis)
+		if redisErr != nil {
+			deps.Close(ctx)
+			return nil, redisErr
+		}
+		deps.redisClient = redisClient
+	} else if logger != nil {
+		logger.InfoContext(ctx, "memoh_oss_redis_disabled",
+			slog.String("redis_mode", "in_memory_fallback"),
+		)
 	}
-	deps.redisClient = redisClient
 
 	enqueuer, err := jobs.NewEnqueuer(deps.pool)
 	if err != nil {
@@ -183,14 +203,14 @@ func openOSSDBPools(
 	}
 	deps.pool = pool
 
-	if !cfg.AdminDB.DSN.IsEmpty() {
+	if cfg.AdminHTTP.Enabled && !cfg.AdminDB.DSN.IsEmpty() {
 		deps.adminROPool, err = openNamedPool(ctx, cfg.AdminDB, "admin_ro", logger, mp, tp)
 		if err != nil {
 			deps.Close(ctx)
 			return nil, err
 		}
 	}
-	if !cfg.AdminRWDB.DSN.IsEmpty() {
+	if cfg.AdminHTTP.Enabled && !cfg.AdminRWDB.DSN.IsEmpty() {
 		deps.adminRWPool, err = openNamedPool(ctx, cfg.AdminRWDB, "admin_rw", logger, mp, tp)
 		if err != nil {
 			deps.Close(ctx)
@@ -203,6 +223,11 @@ func openOSSDBPools(
 			deps.Close(ctx)
 			return nil, err
 		}
+	} else if logger != nil {
+		logger.InfoContext(ctx, "memoh_oss_worker_db_fallback",
+			slog.String("worker_db_mode", "fallback_app_dsn"),
+			slog.Bool("system_reader_enabled", false),
+		)
 	}
 	return deps, nil
 }
@@ -229,7 +254,9 @@ func openNamedPool(
 func buildOSSReadinessChecks(deps *ossRuntimeDeps) []httpkit.ReadinessCheck {
 	checks := []httpkit.ReadinessCheck{
 		{Name: "db", Check: deps.pool.Ping},
-		{Name: "redis", Check: deps.redisClient.Ping},
+	}
+	if deps.redisClient != nil {
+		checks = append(checks, httpkit.ReadinessCheck{Name: "redis", Check: deps.redisClient.Ping})
 	}
 	if deps.adminROPool != nil {
 		checks = append(checks, httpkit.ReadinessCheck{Name: "admin_db", Check: deps.adminROPool.Ping})
@@ -247,7 +274,7 @@ func run(cfgPath string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	cfg, err := config.Load(defaultOSSConfig(), []string{cfgPath}, envPrefix)
+	cfg, err := loadOSSConfig(cfgPath)
 	if err != nil {
 		return err
 	}
@@ -271,6 +298,13 @@ func run(cfgPath string) error {
 		slog.String("version", buildinfo.ServiceVersion()),
 		slog.Bool("otlp_enabled", telRuntime.Enabled()),
 		slog.Bool("error_tracking_enabled", telRuntime.ErrorTrackingEnabled()),
+		slog.Bool("admin_http_enabled", cfg.AdminHTTP.Enabled),
+		slog.Bool("internal_rpc_enabled", cfg.InternalRPC.Enabled),
+		slog.String("tenancy_mode", string(cfg.IAM.Tenancy.Mode)),
+		slog.String("admission_mode", string(cfg.IAM.AdmissionMode)),
+		slog.String("transport_mode", cfg.Security.EffectiveTransportMode()),
+		slog.Bool("redis_enabled", cfg.Redis.Enabled()),
+		slog.Bool("worker_db_configured", !cfg.WorkerDB.DSN.IsEmpty()),
 	)
 
 	if runErr := runOSSWithTelemetry(ctx, stop, cfg, logger, telRuntime); runErr != nil {
@@ -312,8 +346,14 @@ func runOSSWithTelemetry(
 	logger *slog.Logger,
 	telRuntime *telemetry.Runtime,
 ) error {
+	migCfg := cfg.EffectiveMigratorConfig()
+	if cfg.Migrator.DSN.IsEmpty() {
+		logger.InfoContext(ctx, "memoh_oss_migrator_dsn_fallback",
+			slog.String("fallback_dsn_field", "db.dsn"),
+		)
+	}
 	logger.InfoContext(ctx, "memoh_oss_migrating_database")
-	if migErr := bootstrap.RunMigrations(ctx, cfg.Migrator); migErr != nil {
+	if migErr := bootstrap.RunMigrations(ctx, migCfg); migErr != nil {
 		return migErr
 	}
 
@@ -331,7 +371,6 @@ func serveOSSRuntime(ctx context.Context, stopSignals func(), cfg bootstrap.AllI
 	cfg.Worker.MeterProvider = deps.mp
 	cfg.Worker.TracerProvider = deps.tp
 	apiCfg := cfg.ToAPIConfig()
-	//nolint:contextcheck // AssembleWithExtension wires synchronous module constructors that do not accept a request context.
 	asm, err := assembleOSSAPIAssembly(apiCfg, cfg, logger, deps)
 	if err != nil {
 		return err
@@ -342,7 +381,6 @@ func serveOSSRuntime(ctx context.Context, stopSignals func(), cfg bootstrap.AllI
 		}
 	}()
 
-	//nolint:contextcheck // AssembleWorkers wires synchronous module constructors that do not accept a request context.
 	workerAsm, err := assembleOSSWorkerAssembly(cfg, logger, deps)
 	if err != nil {
 		return err
@@ -440,6 +478,7 @@ func assembleOSSAPIAssembly(
 			Logger:         logger,
 			ReadyChecks:    deps.readyChecks,
 			Env:            cfg.Env,
+			Security:       &cfg.Security,
 			Worker:         &cfg.Worker,
 			MeterProvider:  deps.mp,
 			TracerProvider: deps.tp,
@@ -481,6 +520,7 @@ func buildOSSWorkerInfraDeps(
 		Enqueuer:       enqueuer,
 		Logger:         logger,
 		Env:            cfg.Env,
+		Security:       &cfg.Security,
 		Worker:         &cfg.Worker,
 		I18N:           &cfg.I18N,
 		IAM:            &cfg.IAM,

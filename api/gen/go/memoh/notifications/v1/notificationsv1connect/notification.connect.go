@@ -54,12 +54,9 @@ const (
 	// NotificationServiceUpdatePreferencesProcedure is the fully-qualified name of the
 	// NotificationService's UpdatePreferences RPC.
 	NotificationServiceUpdatePreferencesProcedure = "/memoh.notifications.v1.NotificationService/UpdatePreferences"
-	// NotificationServiceListActiveAnnouncementsProcedure is the fully-qualified name of the
-	// NotificationService's ListActiveAnnouncements RPC.
-	NotificationServiceListActiveAnnouncementsProcedure = "/memoh.notifications.v1.NotificationService/ListActiveAnnouncements"
-	// NotificationServiceDismissAnnouncementProcedure is the fully-qualified name of the
-	// NotificationService's DismissAnnouncement RPC.
-	NotificationServiceDismissAnnouncementProcedure = "/memoh.notifications.v1.NotificationService/DismissAnnouncement"
+	// NotificationServiceResetPreferencesProcedure is the fully-qualified name of the
+	// NotificationService's ResetPreferences RPC.
+	NotificationServiceResetPreferencesProcedure = "/memoh.notifications.v1.NotificationService/ResetPreferences"
 )
 
 // NotificationServiceClient is a client for the memoh.notifications.v1.NotificationService service.
@@ -74,14 +71,12 @@ type NotificationServiceClient interface {
 	MarkAllInboxRead(context.Context, *connect.Request[v1.MarkAllInboxReadRequest]) (*connect.Response[v1.MarkAllInboxReadResponse], error)
 	// DeleteInboxItem deletes one personal inbox item owned by the authenticated user.
 	DeleteInboxItem(context.Context, *connect.Request[v1.DeleteInboxItemRequest]) (*connect.Response[v1.DeleteInboxItemResponse], error)
-	// GetPreferences returns configurable notification preferences for the authenticated user.
+	// GetPreferences returns effective per-channel notification preferences across all registered categories.
 	GetPreferences(context.Context, *connect.Request[v1.GetPreferencesRequest]) (*connect.Response[v1.GetPreferencesResponse], error)
-	// UpdatePreferences updates non-mandatory notification preferences for the authenticated user.
+	// UpdatePreferences applies atomic per-channel preference updates or resets for configurable categories.
 	UpdatePreferences(context.Context, *connect.Request[v1.UpdatePreferencesRequest]) (*connect.Response[v1.UpdatePreferencesResponse], error)
-	// ListActiveAnnouncements returns active site-wide maintenance or release banners without fanout.
-	ListActiveAnnouncements(context.Context, *connect.Request[v1.ListActiveAnnouncementsRequest]) (*connect.Response[v1.ListActiveAnnouncementsResponse], error)
-	// DismissAnnouncement idempotently dismisses a site-wide announcement for the authenticated user.
-	DismissAnnouncement(context.Context, *connect.Request[v1.DismissAnnouncementRequest]) (*connect.Response[v1.DismissAnnouncementResponse], error)
+	// ResetPreferences removes persisted preference overrides at the requested scope.
+	ResetPreferences(context.Context, *connect.Request[v1.ResetPreferencesRequest]) (*connect.Response[v1.ResetPreferencesResponse], error)
 }
 
 // NewNotificationServiceClient constructs a client for the
@@ -140,17 +135,10 @@ func NewNotificationServiceClient(httpClient connect.HTTPClient, baseURL string,
 			connect.WithSchema(notificationServiceMethods.ByName("UpdatePreferences")),
 			connect.WithClientOptions(opts...),
 		),
-		listActiveAnnouncements: connect.NewClient[v1.ListActiveAnnouncementsRequest, v1.ListActiveAnnouncementsResponse](
+		resetPreferences: connect.NewClient[v1.ResetPreferencesRequest, v1.ResetPreferencesResponse](
 			httpClient,
-			baseURL+NotificationServiceListActiveAnnouncementsProcedure,
-			connect.WithSchema(notificationServiceMethods.ByName("ListActiveAnnouncements")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		dismissAnnouncement: connect.NewClient[v1.DismissAnnouncementRequest, v1.DismissAnnouncementResponse](
-			httpClient,
-			baseURL+NotificationServiceDismissAnnouncementProcedure,
-			connect.WithSchema(notificationServiceMethods.ByName("DismissAnnouncement")),
+			baseURL+NotificationServiceResetPreferencesProcedure,
+			connect.WithSchema(notificationServiceMethods.ByName("ResetPreferences")),
 			connect.WithClientOptions(opts...),
 		),
 	}
@@ -158,15 +146,14 @@ func NewNotificationServiceClient(httpClient connect.HTTPClient, baseURL string,
 
 // notificationServiceClient implements NotificationServiceClient.
 type notificationServiceClient struct {
-	getUnreadCount          *connect.Client[v1.GetUnreadCountRequest, v1.GetUnreadCountResponse]
-	listInboxItems          *connect.Client[v1.ListInboxItemsRequest, v1.ListInboxItemsResponse]
-	markInboxItemRead       *connect.Client[v1.MarkInboxItemReadRequest, v1.MarkInboxItemReadResponse]
-	markAllInboxRead        *connect.Client[v1.MarkAllInboxReadRequest, v1.MarkAllInboxReadResponse]
-	deleteInboxItem         *connect.Client[v1.DeleteInboxItemRequest, v1.DeleteInboxItemResponse]
-	getPreferences          *connect.Client[v1.GetPreferencesRequest, v1.GetPreferencesResponse]
-	updatePreferences       *connect.Client[v1.UpdatePreferencesRequest, v1.UpdatePreferencesResponse]
-	listActiveAnnouncements *connect.Client[v1.ListActiveAnnouncementsRequest, v1.ListActiveAnnouncementsResponse]
-	dismissAnnouncement     *connect.Client[v1.DismissAnnouncementRequest, v1.DismissAnnouncementResponse]
+	getUnreadCount    *connect.Client[v1.GetUnreadCountRequest, v1.GetUnreadCountResponse]
+	listInboxItems    *connect.Client[v1.ListInboxItemsRequest, v1.ListInboxItemsResponse]
+	markInboxItemRead *connect.Client[v1.MarkInboxItemReadRequest, v1.MarkInboxItemReadResponse]
+	markAllInboxRead  *connect.Client[v1.MarkAllInboxReadRequest, v1.MarkAllInboxReadResponse]
+	deleteInboxItem   *connect.Client[v1.DeleteInboxItemRequest, v1.DeleteInboxItemResponse]
+	getPreferences    *connect.Client[v1.GetPreferencesRequest, v1.GetPreferencesResponse]
+	updatePreferences *connect.Client[v1.UpdatePreferencesRequest, v1.UpdatePreferencesResponse]
+	resetPreferences  *connect.Client[v1.ResetPreferencesRequest, v1.ResetPreferencesResponse]
 }
 
 // GetUnreadCount calls memoh.notifications.v1.NotificationService.GetUnreadCount.
@@ -204,14 +191,9 @@ func (c *notificationServiceClient) UpdatePreferences(ctx context.Context, req *
 	return c.updatePreferences.CallUnary(ctx, req)
 }
 
-// ListActiveAnnouncements calls memoh.notifications.v1.NotificationService.ListActiveAnnouncements.
-func (c *notificationServiceClient) ListActiveAnnouncements(ctx context.Context, req *connect.Request[v1.ListActiveAnnouncementsRequest]) (*connect.Response[v1.ListActiveAnnouncementsResponse], error) {
-	return c.listActiveAnnouncements.CallUnary(ctx, req)
-}
-
-// DismissAnnouncement calls memoh.notifications.v1.NotificationService.DismissAnnouncement.
-func (c *notificationServiceClient) DismissAnnouncement(ctx context.Context, req *connect.Request[v1.DismissAnnouncementRequest]) (*connect.Response[v1.DismissAnnouncementResponse], error) {
-	return c.dismissAnnouncement.CallUnary(ctx, req)
+// ResetPreferences calls memoh.notifications.v1.NotificationService.ResetPreferences.
+func (c *notificationServiceClient) ResetPreferences(ctx context.Context, req *connect.Request[v1.ResetPreferencesRequest]) (*connect.Response[v1.ResetPreferencesResponse], error) {
+	return c.resetPreferences.CallUnary(ctx, req)
 }
 
 // NotificationServiceHandler is an implementation of the memoh.notifications.v1.NotificationService
@@ -227,14 +209,12 @@ type NotificationServiceHandler interface {
 	MarkAllInboxRead(context.Context, *connect.Request[v1.MarkAllInboxReadRequest]) (*connect.Response[v1.MarkAllInboxReadResponse], error)
 	// DeleteInboxItem deletes one personal inbox item owned by the authenticated user.
 	DeleteInboxItem(context.Context, *connect.Request[v1.DeleteInboxItemRequest]) (*connect.Response[v1.DeleteInboxItemResponse], error)
-	// GetPreferences returns configurable notification preferences for the authenticated user.
+	// GetPreferences returns effective per-channel notification preferences across all registered categories.
 	GetPreferences(context.Context, *connect.Request[v1.GetPreferencesRequest]) (*connect.Response[v1.GetPreferencesResponse], error)
-	// UpdatePreferences updates non-mandatory notification preferences for the authenticated user.
+	// UpdatePreferences applies atomic per-channel preference updates or resets for configurable categories.
 	UpdatePreferences(context.Context, *connect.Request[v1.UpdatePreferencesRequest]) (*connect.Response[v1.UpdatePreferencesResponse], error)
-	// ListActiveAnnouncements returns active site-wide maintenance or release banners without fanout.
-	ListActiveAnnouncements(context.Context, *connect.Request[v1.ListActiveAnnouncementsRequest]) (*connect.Response[v1.ListActiveAnnouncementsResponse], error)
-	// DismissAnnouncement idempotently dismisses a site-wide announcement for the authenticated user.
-	DismissAnnouncement(context.Context, *connect.Request[v1.DismissAnnouncementRequest]) (*connect.Response[v1.DismissAnnouncementResponse], error)
+	// ResetPreferences removes persisted preference overrides at the requested scope.
+	ResetPreferences(context.Context, *connect.Request[v1.ResetPreferencesRequest]) (*connect.Response[v1.ResetPreferencesResponse], error)
 }
 
 // NewNotificationServiceHandler builds an HTTP handler from the service implementation. It returns
@@ -289,17 +269,10 @@ func NewNotificationServiceHandler(svc NotificationServiceHandler, opts ...conne
 		connect.WithSchema(notificationServiceMethods.ByName("UpdatePreferences")),
 		connect.WithHandlerOptions(opts...),
 	)
-	notificationServiceListActiveAnnouncementsHandler := connect.NewUnaryHandler(
-		NotificationServiceListActiveAnnouncementsProcedure,
-		svc.ListActiveAnnouncements,
-		connect.WithSchema(notificationServiceMethods.ByName("ListActiveAnnouncements")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
-	)
-	notificationServiceDismissAnnouncementHandler := connect.NewUnaryHandler(
-		NotificationServiceDismissAnnouncementProcedure,
-		svc.DismissAnnouncement,
-		connect.WithSchema(notificationServiceMethods.ByName("DismissAnnouncement")),
+	notificationServiceResetPreferencesHandler := connect.NewUnaryHandler(
+		NotificationServiceResetPreferencesProcedure,
+		svc.ResetPreferences,
+		connect.WithSchema(notificationServiceMethods.ByName("ResetPreferences")),
 		connect.WithHandlerOptions(opts...),
 	)
 	return "/memoh.notifications.v1.NotificationService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -318,10 +291,8 @@ func NewNotificationServiceHandler(svc NotificationServiceHandler, opts ...conne
 			notificationServiceGetPreferencesHandler.ServeHTTP(w, r)
 		case NotificationServiceUpdatePreferencesProcedure:
 			notificationServiceUpdatePreferencesHandler.ServeHTTP(w, r)
-		case NotificationServiceListActiveAnnouncementsProcedure:
-			notificationServiceListActiveAnnouncementsHandler.ServeHTTP(w, r)
-		case NotificationServiceDismissAnnouncementProcedure:
-			notificationServiceDismissAnnouncementHandler.ServeHTTP(w, r)
+		case NotificationServiceResetPreferencesProcedure:
+			notificationServiceResetPreferencesHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -359,10 +330,6 @@ func (UnimplementedNotificationServiceHandler) UpdatePreferences(context.Context
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.notifications.v1.NotificationService.UpdatePreferences is not implemented"))
 }
 
-func (UnimplementedNotificationServiceHandler) ListActiveAnnouncements(context.Context, *connect.Request[v1.ListActiveAnnouncementsRequest]) (*connect.Response[v1.ListActiveAnnouncementsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.notifications.v1.NotificationService.ListActiveAnnouncements is not implemented"))
-}
-
-func (UnimplementedNotificationServiceHandler) DismissAnnouncement(context.Context, *connect.Request[v1.DismissAnnouncementRequest]) (*connect.Response[v1.DismissAnnouncementResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.notifications.v1.NotificationService.DismissAnnouncement is not implemented"))
+func (UnimplementedNotificationServiceHandler) ResetPreferences(context.Context, *connect.Request[v1.ResetPreferencesRequest]) (*connect.Response[v1.ResetPreferencesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.notifications.v1.NotificationService.ResetPreferences is not implemented"))
 }

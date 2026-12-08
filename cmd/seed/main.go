@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"uuid"
 
 	"github.com/felinics/memoh/v2/bootstrap"
 	"github.com/felinics/memoh/v2/cmd/seed/seedlib"
@@ -101,7 +102,7 @@ func runWithOptions(parent context.Context, opts seedOptions) error {
 		slog.String("profile", string(opts.profile)),
 	)
 
-	if migErr := bootstrap.RunMigrations(ctx, cfg.Migrator); migErr != nil {
+	if migErr := bootstrap.RunMigrations(ctx, cfg.EffectiveMigratorConfig()); migErr != nil {
 		return migErr
 	}
 	conns, err := openSeedConns(ctx, cfg)
@@ -118,12 +119,13 @@ func runWithOptions(parent context.Context, opts seedOptions) error {
 }
 
 func openSeedConns(ctx context.Context, cfg bootstrap.AllInOneConfig) (seedConns, error) {
-	return seedlib.OpenConns(
+	fallback := cfg.EffectiveMigratorConfig().DSN.ExposeSecret()
+	return seedlib.OpenOptionalConns(
 		ctx,
 		cfg.DB.DSN.ExposeSecret(),
 		cfg.AdminRWDB.DSN.ExposeSecret(),
 		cfg.WorkerDB.DSN.ExposeSecret(),
-		cfg.Migrator.DSN.ExposeSecret(),
+		fallback,
 	)
 }
 
@@ -135,15 +137,16 @@ func seedFixtures(
 	now time.Time,
 ) (seedReport, error) {
 	credEnv := seedlib.ResolveCredentialEnv(cfg.IAM.CredentialEnvironment)
-	iamRes, err := seedlib.SeedIAMFixtures(ctx, conns, profile, credEnv, now, seedlib.IAMOptions{})
+	iamRes, err := seedlib.SeedIAMFixtures(ctx, conns, profile, credEnv, now, seedlib.IAMOptions{
+		SingleTenant: cfg.IAM.Tenancy.Mode == iampub.TenancyModeSingle,
+	})
 	if err != nil {
 		return seedReport{}, err
 	}
 
 	var notifRes seedlib.NotificationsSummary
 	if profile == profileRich {
-		pepper := []byte(cfg.Notifications.SuppressionPepper.ExposeSecret())
-		notifRes, err = seedlib.SeedNotificationFixtures(ctx, conns, pepper, now, seedlib.NotificationsOptions{})
+		notifRes, err = seedlib.SeedNotificationFixtures(ctx, conns, seedlib.NotificationsOptions{})
 		if err != nil {
 			return seedReport{}, err
 		}
@@ -159,6 +162,11 @@ func buildSeedReport(
 	notifRes seedlib.NotificationsSummary,
 ) seedReport {
 	userTypeID, teamTypeID := seedlib.FormatSeedIDs(iamRes.FounderID, iamRes.DevTeamID)
+	var saEmail, saRole string
+	if iamRes.SuperadminID != uuid.Nil() {
+		saEmail = superadminEmail
+		saRole = iampub.StaffSuperadmin
+	}
 	return seedReport{
 		Profile:           string(profile),
 		Env:               cfg.Env,
@@ -169,8 +177,8 @@ func buildSeedReport(
 		DevTeamUUID:       iamRes.DevTeamID,
 		DevTeamSlug:       devTeamSlug,
 		SuperadminStaffID: iamRes.SuperadminID,
-		SuperadminEmail:   superadminEmail,
-		SuperadminRole:    iampub.StaffSuperadmin,
+		SuperadminEmail:   saEmail,
+		SuperadminRole:    saRole,
 		CredentialEnv:     credEnv,
 		URLs:              buildSeedURLs(cfg),
 		Credentials: seedCredentials{
@@ -188,13 +196,17 @@ func buildSeedReport(
 
 func buildSeedURLs(cfg bootstrap.AllInOneConfig) seedURLs {
 	urls := seedURLs{
-		PublicAPI:   seedlib.FormatListenURL(cfg.PublicHTTP.Addr, "http://127.0.0.1:18080"),
-		AdminAPI:    seedlib.FormatListenURL(cfg.AdminHTTP.Addr, "http://127.0.0.1:18081"),
-		InternalRPC: seedlib.FormatListenURL(cfg.InternalRPC.HTTP.Addr, "http://127.0.0.1:19090"),
-		Mailpit:     seedlib.DefaultMailpitURL,
-		S3Console:   seedlib.DefaultS3ConsoleURL,
-		MockOIDC:    seedlib.DefaultMockOIDCURL,
-		Grafana:     seedlib.DefaultGrafanaURL,
+		PublicAPI: seedlib.FormatListenURL(cfg.PublicHTTP.Addr, "http://127.0.0.1:18080"),
+		Mailpit:   seedlib.DefaultMailpitURL,
+		S3Console: seedlib.DefaultS3ConsoleURL,
+		MockOIDC:  seedlib.DefaultMockOIDCURL,
+		Grafana:   seedlib.DefaultGrafanaURL,
+	}
+	if cfg.AdminHTTP.Enabled {
+		urls.AdminAPI = seedlib.FormatListenURL(cfg.AdminHTTP.Addr, "http://127.0.0.1:18081")
+	}
+	if cfg.InternalRPC.Enabled {
+		urls.InternalRPC = seedlib.FormatListenURL(cfg.InternalRPC.HTTP.Addr, "http://127.0.0.1:19090")
 	}
 	if cfg.Diagnostics.PprofEnabled {
 		urls.Pprof = seedlib.FormatListenURL(cfg.Diagnostics.PprofAddr, "http://127.0.0.1:6060") + "/debug/pprof/"

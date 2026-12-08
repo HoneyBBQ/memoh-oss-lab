@@ -74,6 +74,13 @@ message Passkey {
   bool backup_state = 6;
 }
 
+// InvitationDeliveryMode reports how an invitation link was delivered to the invitee.
+enum InvitationDeliveryMode {
+  INVITATION_DELIVERY_MODE_UNSPECIFIED = 0;
+  INVITATION_DELIVERY_MODE_EMAIL = 1;
+  INVITATION_DELIVERY_MODE_MANUAL_LINK = 2;
+}
+
 // TeamInvitation represents a pending or resolved invitation to join a team.
 message TeamInvitation {
   string id = 1;

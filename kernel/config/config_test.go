@@ -226,3 +226,34 @@ func TestWriteJSONSchemaFilePermissions(t *testing.T) {
 		t.Fatalf("generated schema file mode = %o, want world-readable non-executable 0644", perm)
 	}
 }
+
+func TestConfigZeroFilePureEnvBootAndStrictExplicitMissingPath(t *testing.T) {
+	t.Setenv("ZERO_FILE_ENV", "production")
+	t.Setenv("ZERO_FILE_HTTP__PUBLIC_ADDR", ":18080")
+	t.Setenv("ZERO_FILE_HTTP__TLS_ENABLED", "false")
+	t.Setenv("ZERO_FILE_API_KEY", "prod-zero-file-secret")
+
+	cfg, err := config.Load(defaultSampleCfg(), nil, "ZERO_FILE_")
+	if err != nil {
+		t.Fatalf("zero-file Load(nil) failed: %v", err)
+	}
+	if cfg.Env != "production" || cfg.HTTP.PublicAddr != ":18080" || cfg.HTTP.TLSEnabled || cfg.APIKey.ExposeSecret() != "prod-zero-file-secret" {
+		t.Fatalf("unexpected zero-file env config: %+v", cfg)
+	}
+
+	// Whitespace-only YAML path is ignored cleanly when loading purely from env.
+	cfgEmptyPath, err := config.Load(defaultSampleCfg(), []string{"   "}, "ZERO_FILE_")
+	if err != nil {
+		t.Fatalf("zero-file Load(blank path) failed: %v", err)
+	}
+	if cfgEmptyPath.Env != "production" {
+		t.Fatalf("blank path env = %q, want production", cfgEmptyPath.Env)
+	}
+
+	// Explicit missing YAML path MUST fail strictly (never silently swallowed).
+	missingPath := filepath.Join(t.TempDir(), "does-not-exist.yaml")
+	_, missingErr := config.Load(defaultSampleCfg(), []string{missingPath}, "ZERO_FILE_")
+	if !errors.Is(missingErr, os.ErrNotExist) {
+		t.Fatalf("expected os.ErrNotExist for explicit missing YAML path, got %v", missingErr)
+	}
+}

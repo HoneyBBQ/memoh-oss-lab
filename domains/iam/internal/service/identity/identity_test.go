@@ -79,12 +79,12 @@ func TestIdentityWaitlistOpenRejectionGDPRErasureNoDeadlockAndCancelRateLimit(t 
 		Settings:     settings,
 	})
 
-	// 1. SubmitWaitlist rejects when AdmissionMode is OPEN with KindPrecondition.
+	// 1. SubmitWaitlist rejects when AdmissionMode is OPEN with KindPrecondition and CodeWaitlistDisabled.
 	err := svc.SubmitWaitlist(t.Context(), public.SubmitWaitlistInput{
 		Email:    "new@example.com",
 		ClientIP: "198.51.100.1",
 	}, "en-US")
-	_ = apperrtest.RequireError(t, err, apperr.KindPrecondition, public.CodeAdmissionDenied)
+	_ = apperrtest.RequireError(t, err, apperr.KindPrecondition, public.CodeWaitlistDisabled)
 
 	// 1b. GetMe populates step_up_expires_at when active, omits when PAT (nil session) or expired.
 	meUser, stepUpExp, err := svc.GetMe(t.Context(), user.ID, sess.ID)
@@ -136,4 +136,15 @@ func TestIdentityWaitlistOpenRejectionGDPRErasureNoDeadlockAndCancelRateLimit(t 
 	limiter.SetAllow(false)
 	err = svc.CancelEmailChange(t.Context(), "any-token", "198.51.100.9")
 	_ = apperrtest.RequireKind(t, err, apperr.KindRateLimited)
+
+	// 6. Email-dependent flows fail cleanly with CodeEmailDeliveryUnavailable when Mailer == nil.
+	limiter.SetAllow(true)
+	_, otpErr := svc.SendEmailOTP(t.Context(), public.SendEmailOTPInput{Email: "nomail@example.com", ClientIP: "198.51.100.1"}, "en-US")
+	_ = apperrtest.RequireError(t, otpErr, apperr.KindPrecondition, public.CodeEmailDeliveryUnavailable)
+
+	_, beginErr := svc.BeginEmailChange(t.Context(), public.SessionActor{UserID: user.ID, SessionID: sess.ID}, "next@example.com", "198.51.100.1")
+	_ = apperrtest.RequireError(t, beginErr, apperr.KindPrecondition, public.CodeEmailDeliveryUnavailable)
+
+	_, confirmErr := svc.ConfirmEmailChange(t.Context(), public.SessionActor{UserID: user.ID, SessionID: sess.ID}, public.EmailChangeProof{RequestID: uuid.NewV7(), NewCode: "123456"})
+	_ = apperrtest.RequireError(t, confirmErr, apperr.KindPrecondition, public.CodeEmailDeliveryUnavailable)
 }

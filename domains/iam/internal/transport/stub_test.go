@@ -38,6 +38,13 @@ type stubTransportService struct {
 	pendingChange      *public.PendingEmailChange
 	abortedChange      bool
 	resentInviteID     uuid.UUID
+	inviteDeliveryMode public.InvitationDeliveryMode
+	manualInvitePath   string
+	lastRegisterPWIn   public.RegisterWithPasswordInput
+	lastLoginPWIn      public.LoginWithPasswordInput
+	lastChangePWIn     public.ChangePasswordInput
+	lastStepUpProof    public.StepUpProof
+	mfaStatus          public.MFAStatus
 	declinedToken      string
 	lastMyStatuses     []public.TeamStatus
 	lastMembersIn      public.ListTeamMembersInput
@@ -81,6 +88,30 @@ type stubTransportService struct {
 
 func (s *stubTransportService) VerifyEmailOTP(_ context.Context, _ public.VerifyEmailOTPInput) (public.LoginResult, error) {
 	return s.loginResult, nil
+}
+
+func (s *stubTransportService) RegisterWithPassword(_ context.Context, in public.RegisterWithPasswordInput) (public.LoginResult, error) {
+	s.lastRegisterPWIn = in
+	return s.loginResult, nil
+}
+
+func (s *stubTransportService) LoginWithPassword(_ context.Context, in public.LoginWithPasswordInput) (public.LoginResult, error) {
+	s.lastLoginPWIn = in
+	return s.loginResult, nil
+}
+
+func (s *stubTransportService) ChangePassword(_ context.Context, in public.ChangePasswordInput) error {
+	s.lastChangePWIn = in
+	return nil
+}
+
+func (s *stubTransportService) GetMFAStatus(_ context.Context, _ public.SessionActor) (public.MFAStatus, error) {
+	return s.mfaStatus, nil
+}
+
+func (s *stubTransportService) VerifyStepUp(_ context.Context, _ public.SessionActor, proof public.StepUpProof) error {
+	s.lastStepUpProof = proof
+	return nil
 }
 
 func (s *stubTransportService) Logout(_ context.Context, user public.UserID, sessionID uuid.UUID) error {
@@ -218,13 +249,38 @@ func (s *stubTransportService) ListTeamMembers(_ context.Context, in public.List
 	}, nil
 }
 
-func (s *stubTransportService) ResendInvitation(_ context.Context, in public.ResendInvitationInput) (public.TeamInvitation, error) {
+func (s *stubTransportService) CreateInvitation(_ context.Context, in public.CreateInvitationInput) (public.IssuedInvitation, error) {
+	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	mode := s.inviteDeliveryMode
+	if mode == "" {
+		mode = public.InvitationDeliveryModeEmail
+	}
+	return public.IssuedInvitation{
+		Invitation: public.TeamInvitation{
+			ID: uuid.NewV7(), TeamID: in.TeamID, EmailNormalized: in.Email, Role: in.Role,
+			InvitedByUserID: in.ActorID, Status: public.InvitationPending,
+			ExpiresAt: now.Add(7 * 24 * time.Hour), CreatedAt: now,
+		},
+		DeliveryMode:     mode,
+		ManualInvitePath: s.manualInvitePath,
+	}, nil
+}
+
+func (s *stubTransportService) ResendInvitation(_ context.Context, in public.ResendInvitationInput) (public.IssuedInvitation, error) {
 	s.resentInviteID = in.InvitationID
 	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
-	return public.TeamInvitation{
-		ID: in.InvitationID, TeamID: in.TeamID, EmailNormalized: "guest@example.com", Role: public.RoleMember,
-		InvitedByUserID: in.ActorID, Status: public.InvitationPending,
-		ExpiresAt: now.Add(7 * 24 * time.Hour), CreatedAt: now,
+	mode := s.inviteDeliveryMode
+	if mode == "" {
+		mode = public.InvitationDeliveryModeEmail
+	}
+	return public.IssuedInvitation{
+		Invitation: public.TeamInvitation{
+			ID: in.InvitationID, TeamID: in.TeamID, EmailNormalized: "guest@example.com", Role: public.RoleMember,
+			InvitedByUserID: in.ActorID, Status: public.InvitationPending,
+			ExpiresAt: now.Add(7 * 24 * time.Hour), CreatedAt: now,
+		},
+		DeliveryMode:     mode,
+		ManualInvitePath: s.manualInvitePath,
 	}, nil
 }
 

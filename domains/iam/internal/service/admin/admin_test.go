@@ -3,6 +3,7 @@ package admin_test
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
@@ -463,5 +464,45 @@ func TestAdminDirectoryListByIDsDeduplicatesAndDropsZeroIDs(t *testing.T) {
 	}
 	if !slices.Equal(st.Staff.LastListByIDs(), []uuid.UUID{s1.ID, s2.ID}) {
 		t.Fatalf("ListStaffUsersByIDs received %v, want deduplicated [%s %s]", st.Staff.LastListByIDs(), s1.ID, s2.ID)
+	}
+}
+
+func TestNoviceOSSUserDirectoryFallbackPreservesStaffAndTeamIsolation(t *testing.T) {
+	t.Parallel()
+
+	u1 := iamtest.NewTestUser(func(u *public.User) { u.Email, u.EmailNormalized = "novice@example.com", "novice@example.com" })
+	s1 := iamtest.NewTestStaffUser(func(u *public.StaffUser) { u.Email = "staff@memoh.ai" })
+
+	st := iamtest.NewMemStore()
+	st.Users.Seed(u1)
+	st.Staff.Seed(s1)
+
+	// Novice OSS topology: only GlobalTx (role_app_tenant) is wired; SystemReader and AdminReader are nil.
+	svc := admin.New(admin.Deps{
+		GlobalTx: &dbtest.FakeGlobalTransactor{},
+		Users:    st.Users,
+		Staff:    st.Staff,
+		Teams:    st.Teams,
+	})
+
+	ctx := t.Context()
+	gotUser, err := svc.GetUserByIDGlobal(ctx, u1.ID)
+	if err != nil || gotUser.ID != u1.ID {
+		t.Fatalf("GetUserByIDGlobal via GlobalTx fallback = (%+v, %v), want user %s", gotUser, err, u1.ID)
+	}
+	gotUsers, err := svc.ListUsersByIDsGlobal(ctx, []public.UserID{u1.ID})
+	if err != nil || gotUsers[u1.ID].Email != "novice@example.com" {
+		t.Fatalf("ListUsersByIDsGlobal via GlobalTx fallback = (%+v, %v)", gotUsers, err)
+	}
+
+	// Staff and cross-tenant team queries MUST still fail closed without SystemReader/AdminReader.
+	if _, staffErr := svc.GetStaffUserByIDGlobal(ctx, s1.ID); staffErr == nil || !strings.Contains(staffErr.Error(), "not configured") {
+		t.Fatalf("expected GetStaffUserByIDGlobal not configured, got err=%v", staffErr)
+	}
+	if _, staffListErr := svc.ListStaffUsersByIDsGlobal(ctx, []uuid.UUID{s1.ID}); staffListErr == nil || !strings.Contains(staffListErr.Error(), "not configured") {
+		t.Fatalf("expected ListStaffUsersByIDsGlobal not configured, got err=%v", staffListErr)
+	}
+	if _, teamErr := svc.SearchTeamsAdmin(ctx, "workspace", 10); teamErr == nil || !strings.Contains(teamErr.Error(), "not configured") {
+		t.Fatalf("expected SearchTeamsAdmin not configured, got err=%v", teamErr)
 	}
 }

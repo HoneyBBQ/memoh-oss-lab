@@ -102,8 +102,8 @@ func (s *Service) BeginPasskeyRegistration(ctx context.Context, actor public.Ses
 		if facErr != nil {
 			return facErr
 		}
-		if enrollErr := domain.CheckEnrollment(
-			session.CreatedAt, session.StepUpVerifiedAt,
+		if enrollErr := domain.CheckEnrollmentForAssurance(
+			session.CreatedAt, session.AAL, session.StepUpVerifiedAt,
 			len(keys) > 0 || factor.VerifiedAt != nil,
 			s.settings.FirstFactorWindowOrDefault(), s.settings.StepUpWindow,
 			s.clock.Now(),
@@ -161,8 +161,8 @@ func (s *Service) finishPasskeyRegistrationTx(
 		return public.Passkey{}, "", err
 	}
 	now := s.clock.Now()
-	if enrollErr := domain.CheckEnrollment(
-		session.CreatedAt, session.StepUpVerifiedAt,
+	if enrollErr := domain.CheckEnrollmentForAssurance(
+		session.CreatedAt, session.AAL, session.StepUpVerifiedAt,
 		len(keys) > 0 || factor.VerifiedAt != nil,
 		s.settings.FirstFactorWindowOrDefault(), s.settings.StepUpWindow,
 		now,
@@ -192,6 +192,9 @@ func (s *Service) finishPasskeyRegistrationTx(
 		return public.Passkey{}, "", err
 	}
 	if err := s.sessionRepo.VerifySessionStepUp(ctx, tx, session.ID, shared.AAL2, now); err != nil {
+		return public.Passkey{}, "", err
+	}
+	if err := s.sessionRepo.ClearOtherSessionsStepUp(ctx, tx, user.ID, session.ID); err != nil {
 		return public.Passkey{}, "", err
 	}
 	return out, cred.COSEAlgorithm, s.security.EmitFactorAlert(ctx, tx, user, shared.AuditPasskeyRegister, shared.AuditTargetPasskey, out.ID, public.SecurityAlertPasskeyAdded, "", "", now)
@@ -399,7 +402,7 @@ func (s *Service) passkeyNickname(name string) (string, error) {
 func (s *Service) DeletePasskey(ctx context.Context, actor public.SessionActor, id uuid.UUID) error {
 	return s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, session public.Session) error {
 		now := s.clock.Now()
-		if err := domain.CheckStepUp(session.StepUpVerifiedAt, s.settings.StepUpWindow, now); err != nil {
+		if err := s.sessions.CheckSessionStepUp(txCtx, tx, user.ID, session, now); err != nil {
 			return err
 		}
 		factors, err := s.sessions.LoadEnrolledFactors(txCtx, tx, user)

@@ -45,6 +45,7 @@ func TestModuleRegistersConnectProceduresFlagsWorkersGUCsAndExtractsErrors(t *te
 		{Key: public.FlagTeamCreationPaused, Kind: flags.KindKillSwitch, Scope: flags.ScopeGlobal, Enabled: true, RolloutBasisPt: 10000},
 	})
 	cfg := iam.DefaultConfig()
+	cfg.Tenancy.Mode = public.TenancyModeMulti
 	cfg.AdmissionMode = public.AdmissionWaitlist
 	mod := iam.New(cfg, iam.Dependencies{Flags: killSwitchFlags})
 	t.Cleanup(func() {
@@ -108,6 +109,7 @@ func TestModuleRegistersConnectProceduresFlagsWorkersGUCsAndExtractsErrors(t *te
 
 	authRules := map[string]expectedRule{
 		"SendEmailOTP": pubRule, "VerifyEmailOTP": pubRule,
+		"RegisterWithPassword": pubRule, "LoginWithPassword": pubRule,
 		"BeginPasskeyLogin": pubRule, "FinishPasskeyLogin": pubRule,
 		"VerifyMFAChallenge": pubRule, "BeginPasskeyMFAChallenge": pubRule, "FinishPasskeyMFAChallenge": pubRule,
 		"SubmitWaitlist": pubRule, "Logout": reqRule(""),
@@ -122,7 +124,7 @@ func TestModuleRegistersConnectProceduresFlagsWorkersGUCsAndExtractsErrors(t *te
 		"ListPasskeys": reqRule(""), "RenamePasskey": reqRule(""), "DeletePasskey": reqRule(""),
 		"GetMFAStatus": reqRule(""), "BeginTOTPEnrollment": reqRule(""), "ConfirmTOTPEnrollment": reqRule(""),
 		"DisableTOTP": reqRule(""), "RegenerateRecoveryCodes": reqRule(""),
-		"BeginStepUp": reqRule(""), "VerifyStepUp": reqRule(""),
+		"BeginStepUp": reqRule(""), "VerifyStepUp": reqRule(""), "ChangePassword": reqRule(""),
 		"BeginPasskeyStepUp": reqRule(""), "FinishPasskeyStepUp": reqRule(""),
 		"BeginOAuthLink": reqRule(""), "ListOAuthIdentities": reqRule(""), "UnlinkOAuthIdentity": reqRule(""),
 		"BeginEmailChange": reqRule(""), "GetPendingEmailChange": reqRule(""),
@@ -437,11 +439,24 @@ func TestModuleStateMetricsPrefersSystemReaderAndExposesRegisteredAuthMethods(t 
 		t.Fatalf("SampleMetricsOnce = %v (sysReader.ReadCalls=%d), want sentinel %v and 1 call", err, sysReader.ReadCalls, sentinel)
 	}
 
-	// 2. RegisteredOAuthProviders and CustomerAuthMethods reflect open-set SPI customer providers only.
+	// 2. RegisteredOAuthProviders, CustomerAuthMethods, ValidatePrimaryAuth, and SiteFeatures reflect
+	// configured tenancy, mailer, password, webauthn, and open-set SPI/OIDC customer providers.
 	cfg := iam.DefaultConfig()
+	cfg.LocalPassword.Enabled = false
+	cfg.WebAuthn = iam.WebAuthnConfig{
+		RPID:          "localhost",
+		RPDisplayName: "Memoh",
+		RPOrigins:     []string{"http://localhost:3000"},
+	}
 	cfg.OAuth.Google.Enabled = true
 	cfg.OAuth.Google.ClientID = "google-cid"
 	cfg.OAuth.Google.ClientSecret = config.NewSecret("google-secret")
+	cfg.OAuth.OIDC = iam.CustomerOIDCConfig{
+		Enabled:      true,
+		IssuerURL:    "https://idp.example.com/realms/main",
+		ClientID:     "memoh-web",
+		ClientSecret: config.NewSecret("oidc-secret"),
+	}
 	extMod := iam.New(cfg, iam.Dependencies{
 		Extension: iamspi.Extension{
 			IdentityProviders: []iamspi.IdentityProvider{
@@ -452,29 +467,82 @@ func TestModuleStateMetricsPrefersSystemReaderAndExposesRegisteredAuthMethods(t 
 	})
 	t.Cleanup(func() { _ = extMod.Close() })
 
-	wantProviders := []string{"corp_sso", "google"}
+	wantProviders := []string{"corp_sso", "google", "oidc"}
 	if got := extMod.RegisteredOAuthProviders(); !slices.Equal(got, wantProviders) {
 		t.Fatalf("RegisteredOAuthProviders() = %v, want %v", got, wantProviders)
 	}
-	wantMethods := []string{"email_otp", "passkey", "oauth_corp_sso", "oauth_google"}
-	if got := extMod.CustomerAuthMethods(); !slices.Equal(got, wantMethods) {
-		t.Fatalf("CustomerAuthMethods() = %v, want %v", got, wantMethods)
+	wantMethodsNoMailer := []string{"passkey", "oauth_corp_sso", "oauth_google", "oauth_oidc"}
+	if got := extMod.CustomerAuthMethods(); !slices.Equal(got, wantMethodsNoMailer) {
+		t.Fatalf("CustomerAuthMethods() without Mailer = %v, want %v", got, wantMethodsNoMailer)
+	}
+	if err := extMod.ValidatePrimaryAuth(); err != nil {
+		t.Fatalf("ValidatePrimaryAuth() with OAuth/OIDC failed: %v", err)
+	}
+	wantFeaturesNoMailer := []string{"iam.invite_link", "iam.passkey", "iam.totp"}
+	if got := extMod.SiteFeatures(); !slices.Equal(got, wantFeaturesNoMailer) {
+		t.Fatalf("SiteFeatures() single-tenant without Mailer = %v, want %v", got, wantFeaturesNoMailer)
 	}
 
-	// WebAuthn disabled omits passkey while keeping email_otp and SPI providers.
-	noWACfg := iam.DefaultConfig()
-	noWACfg.WebAuthn = iam.WebAuthnConfig{}
-	noWAMod := iam.New(noWACfg, iam.Dependencies{
+	// Wiring Extension.Mailer + multi_tenant + WAITLIST + password enables email_otp, password, and matching features.
+	fullCfg := cfg
+	fullCfg.Tenancy.Mode = public.TenancyModeMulti
+	fullCfg.AdmissionMode = public.AdmissionWaitlist
+	fullCfg.LocalPassword.Enabled = true
+	withMailerMod := iam.New(fullCfg, iam.Dependencies{
 		Extension: iamspi.Extension{
+			Mailer: &iamtest.FakeOutboundMailer{},
 			IdentityProviders: []iamspi.IdentityProvider{
-				&iamtest.StubIdentityProvider{ProviderName: "acme_idp", IdentityPlane: iamspi.IdentityPlaneCustomer, AuthEmail: true, AutoLink: true},
+				&iamtest.StubIdentityProvider{ProviderName: "corp_sso", IdentityPlane: iamspi.IdentityPlaneCustomer, AuthEmail: true, AutoLink: true},
 			},
 		},
 	})
-	t.Cleanup(func() { _ = noWAMod.Close() })
-	wantNoWA := []string{"email_otp", "oauth_acme_idp"}
-	if got := noWAMod.CustomerAuthMethods(); !slices.Equal(got, wantNoWA) {
-		t.Fatalf("CustomerAuthMethods() without WebAuthn = %v, want %v", got, wantNoWA)
+	t.Cleanup(func() { _ = withMailerMod.Close() })
+	wantWithMailer := []string{"email_otp", "password", "passkey", "oauth_corp_sso", "oauth_google", "oauth_oidc"}
+	if got := withMailerMod.CustomerAuthMethods(); !slices.Equal(got, wantWithMailer) {
+		t.Fatalf("CustomerAuthMethods() with Mailer+Password = %v, want %v", got, wantWithMailer)
+	}
+	wantFullFeatures := []string{"iam.email_change", "iam.invite_email", "iam.multi_team", "iam.passkey", "iam.totp", "iam.waitlist"}
+	if got := withMailerMod.SiteFeatures(); !slices.Equal(got, wantFullFeatures) {
+		t.Fatalf("SiteFeatures() multi-tenant with Mailer+Waitlist = %v, want %v", got, wantFullFeatures)
+	}
+	if withMailerMod.TenancyMode() != public.TenancyModeMulti || withMailerMod.AdmissionMode() != public.AdmissionWaitlist {
+		t.Fatalf("unexpected TenancyMode/AdmissionMode = (%q, %q)", withMailerMod.TenancyMode(), withMailerMod.AdmissionMode())
+	}
+
+	// Default OSS config (single_tenant, local_password=true, no Mailer, no WebAuthn) advertises ["password"] and ["iam.invite_link", "iam.totp"].
+	defaultMod := iam.New(iam.DefaultConfig(), iam.Dependencies{})
+	t.Cleanup(func() { _ = defaultMod.Close() })
+	if got := defaultMod.CustomerAuthMethods(); !slices.Equal(got, []string{"password"}) {
+		t.Fatalf("default OSS CustomerAuthMethods() = %v, want [password]", got)
+	}
+	if got := defaultMod.SiteFeatures(); !slices.Equal(got, []string{"iam.invite_link", "iam.totp"}) {
+		t.Fatalf("default OSS SiteFeatures() = %v, want [iam.invite_link iam.totp]", got)
+	}
+	if err := defaultMod.ValidatePrimaryAuth(); err != nil {
+		t.Fatalf("default OSS ValidatePrimaryAuth() failed: %v", err)
+	}
+
+	// Passkey-only module (no Mailer, no LocalPassword, no OAuth) MUST fail fast in ValidatePrimaryAuth.
+	passkeyOnlyCfg := iam.DefaultConfig()
+	passkeyOnlyCfg.LocalPassword.Enabled = false
+	passkeyOnlyCfg.WebAuthn = iam.WebAuthnConfig{
+		RPID:          "localhost",
+		RPDisplayName: "Memoh",
+		RPOrigins:     []string{"http://localhost:3000"},
+	}
+	passkeyOnlyMod := iam.New(passkeyOnlyCfg, iam.Dependencies{})
+	t.Cleanup(func() { _ = passkeyOnlyMod.Close() })
+	if err := passkeyOnlyMod.ValidatePrimaryAuth(); err == nil {
+		t.Fatal("expected passkey-only module to fail ValidatePrimaryAuth()")
+	}
+
+	// Nil Module must never advertise email_otp or features.
+	var nilMod *iam.Module
+	if got := nilMod.CustomerAuthMethods(); len(got) != 0 {
+		t.Fatalf("(*Module)(nil).CustomerAuthMethods() = %v, want empty", got)
+	}
+	if got := nilMod.SiteFeatures(); len(got) != 0 {
+		t.Fatalf("(*Module)(nil).SiteFeatures() = %v, want empty", got)
 	}
 }
 
@@ -486,9 +554,15 @@ func TestModuleDoesNotPromoteTenantPoolToSystemReader(t *testing.T) {
 	})
 	t.Cleanup(func() { _ = mod.Close() })
 
-	_, err := mod.GetUserByIDGlobal(t.Context(), public.NewUserID())
-	if err == nil || !strings.Contains(err.Error(), "not configured") {
-		t.Fatalf("expected directory read not configured when SystemReader/AdminReader absent, got err=%v", err)
+	// Pool (role_app_tenant) must NEVER be promoted to SystemReader/AdminReader for staff or cross-tenant team reads.
+	if _, err := mod.GetStaffUserByIDGlobal(t.Context(), uuid.NewV7()); err == nil || !strings.Contains(err.Error(), "not configured") {
+		t.Fatalf("expected staff directory read not configured when SystemReader/AdminReader absent, got err=%v", err)
+	}
+	if _, err := mod.ListStaffUsersByIDsGlobal(t.Context(), []uuid.UUID{uuid.NewV7()}); err == nil || !strings.Contains(err.Error(), "not configured") {
+		t.Fatalf("expected staff batch directory read not configured when SystemReader/AdminReader absent, got err=%v", err)
+	}
+	if _, err := mod.SearchTeamsAdmin(t.Context(), "acme", 10); err == nil || !strings.Contains(err.Error(), "not configured") {
+		t.Fatalf("expected cross-tenant team search not configured when SystemReader/AdminReader absent, got err=%v", err)
 	}
 
 	// Pool (role_app_tenant) must NEVER silently downgrade AdminWriter (role_admin_rw).

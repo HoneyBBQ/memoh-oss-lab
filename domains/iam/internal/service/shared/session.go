@@ -3,6 +3,7 @@ package shared
 import (
 	"context"
 	"slices"
+	"time"
 	"uuid"
 
 	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
@@ -21,6 +22,7 @@ const (
 	MethodTOTP     = "totp"
 	MethodRecovery = "recovery_code"
 	MethodEmailOTP = "email_otp"
+	MethodPassword = "password"
 )
 
 // SessionHelper centralizes customer locking, live session validation, browser session issuance,
@@ -30,11 +32,12 @@ type SessionHelper struct {
 	users       ports.UserCoreRepository
 	passkeys    ports.PasskeyRepository
 	mfa         ports.MFARepository
+	passwords   ports.PasswordRepository
 	teamMembers ports.TeamMemberRepository
 	sessions    ports.SessionRepository
 	oauth       ports.OAuthRepository
 	security    *SecurityRecorder
-	mailer      *CriticalMailer
+	mailer      *OutboundMailer
 	rates       *RateGuard
 	clock       Clock
 	settings    CustomerSettings
@@ -45,7 +48,7 @@ func NewSessionHelper(
 	globalTx db.GlobalTransactor,
 	repos ports.Repositories,
 	security *SecurityRecorder,
-	mailer *CriticalMailer,
+	mailer *OutboundMailer,
 	rates *RateGuard,
 	clock Clock,
 	settings CustomerSettings,
@@ -55,6 +58,7 @@ func NewSessionHelper(
 		users:       repos.Users,
 		passkeys:    repos.Passkeys,
 		mfa:         repos.MFA,
+		passwords:   repos.Passwords,
 		teamMembers: repos.TeamMembers,
 		sessions:    repos.Sessions,
 		oauth:       repos.OAuth,
@@ -64,6 +68,11 @@ func NewSessionHelper(
 		clock:       clock,
 		settings:    settings,
 	}
+}
+
+// HasGlobalTx reports whether a global transaction runner is configured.
+func (h *SessionHelper) HasGlobalTx() bool {
+	return h != nil && h.globalTx != nil
 }
 
 // WithinGlobal executes fn in a global read-write transaction.
@@ -193,11 +202,55 @@ func (h *SessionHelper) AuthenticatedFactorTx(ctx context.Context, actor public.
 
 // EmailLoginAvailable reports whether email OTP login is configured and usable for user.
 func (h *SessionHelper) EmailLoginAvailable(user public.User) bool {
-	if h == nil || h.settings.OTPPepper.IsEmpty() || !h.mailer.Configured() || !h.rates.Configured() {
+	if h == nil || h.settings.OTPPepper.IsEmpty() || !h.mailer.CanEnqueue() || !h.rates.Configured() {
 		return false
 	}
 	_, err := domain.NormalizeIdentityEmail(user.EmailNormalized)
 	return user.Status == public.UserActive && err == nil
+}
+
+// HasStrongFactor reports whether userID has an enrolled passkey or verified TOTP factor.
+func (h *SessionHelper) HasStrongFactor(ctx context.Context, tx db.GlobalTx, userID public.UserID) (bool, error) {
+	if h == nil {
+		return false, nil
+	}
+	if h.passkeys != nil {
+		keys, err := h.passkeys.ListPasskeys(ctx, tx, userID)
+		if err != nil {
+			return false, err
+		}
+		if len(keys) > 0 {
+			return true, nil
+		}
+	}
+	if h.mfa != nil {
+		factor, err := h.mfa.GetTOTPFactor(ctx, tx, userID)
+		if err != nil {
+			return false, err
+		}
+		if factor.VerifiedAt != nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// CheckSessionStepUp enforces recent step-up verification on session and requires AAL2
+// whenever userID has a strong factor (Passkey or verified TOTP) enrolled.
+func (h *SessionHelper) CheckSessionStepUp(ctx context.Context, tx db.GlobalTx, userID public.UserID, session public.Session, now time.Time) error {
+	hasStrong, err := h.HasStrongFactor(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+	return domain.CheckStepUpForAssurance(session.AAL, session.StepUpVerifiedAt, hasStrong, h.settings.StepUpWindow, now)
+}
+
+// HasLocalPassword reports whether local password authentication is enabled and the user has a password stored.
+func (h *SessionHelper) HasLocalPassword(ctx context.Context, tx db.GlobalTx, userID public.UserID) (bool, error) {
+	if h == nil || !h.settings.LocalPasswordEnabled || h.passwords == nil {
+		return false, nil
+	}
+	return h.passwords.HasUserPassword(ctx, tx, userID)
 }
 
 // LoadEnrolledFactors builds the User aggregate's anti-lockout factor snapshot inside an active GlobalTx.
@@ -217,6 +270,10 @@ func (h *SessionHelper) LoadEnrolledFactors(ctx context.Context, tx db.GlobalTx,
 	if err != nil {
 		return domain.EnrolledFactors{}, err
 	}
+	hasPassword, err := h.HasLocalPassword(ctx, tx, user.ID)
+	if err != nil {
+		return domain.EnrolledFactors{}, err
+	}
 	var oauthProviders []string
 	if h.oauth != nil {
 		links, listErr := h.oauth.ListOAuthIdentities(ctx, tx, user.ID)
@@ -230,6 +287,7 @@ func (h *SessionHelper) LoadEnrolledFactors(ctx context.Context, tx db.GlobalTx,
 	return domain.EnrolledFactors{
 		PasskeyIDs:                 passkeyIDs,
 		HasVerifiedTOTP:            factor.VerifiedAt != nil,
+		HasLocalPassword:           hasPassword,
 		OAuthProviders:             oauthProviders,
 		PrimaryEmailLoginAvailable: h.EmailLoginAvailable(user),
 	}, nil

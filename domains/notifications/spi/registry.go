@@ -1,92 +1,200 @@
+// Package spi defines neutral service-provider extension points for the OSS personal inbox
+// and 4NF notification preference domain.
 package spi
 
 import (
 	"cmp"
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io/fs"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"uuid"
 
 	notifpub "github.com/felinics/memoh/v2/domains/notifications/public"
 )
 
-// Supported delivery channels for registered notification templates.
-const (
-	// TemplateChannelEmail marks a template rendered into outbound multipart emails.
-	TemplateChannelEmail TemplateChannel = "EMAIL"
-	// TemplateChannelInbox marks a template rendered into localized personal inbox entries.
-	TemplateChannelInbox TemplateChannel = "INBOX"
-)
+// MaxInboxTemplateParamsBytes bounds the serialized JSON size of persisted inbox template_params (32 KiB)
+// to prevent memory/storage amplification during write-time encoding and read-time decoding.
+const MaxInboxTemplateParamsBytes = 32 * 1024
 
 var (
-	// ErrInvalidTemplate indicates a template specification is missing required metadata or callbacks.
-	ErrInvalidTemplate = errors.New("notifications spi: invalid template spec")
-	// ErrDuplicateTemplate indicates a template ID has already been registered.
-	ErrDuplicateTemplate = errors.New("notifications spi: template already registered")
-	// ErrInvalidCategory indicates a notification category specification has an empty name.
+	// ErrInvalidTemplate indicates an inbox template specification is missing required metadata or callbacks.
+	ErrInvalidTemplate = errors.New("notifications spi: invalid inbox template spec")
+	// ErrInvalidTemplateParams indicates persisted or supplied inbox template parameters are not a valid JSON object.
+	ErrInvalidTemplateParams = errors.New("notifications spi: invalid inbox template params")
+	// ErrDuplicateTemplate indicates an inbox template ID has already been registered.
+	ErrDuplicateTemplate = errors.New("notifications spi: inbox template already registered")
+	// ErrInvalidCategory indicates a notification category specification has an invalid name or opt-out policy.
 	ErrInvalidCategory = errors.New("notifications spi: invalid category spec")
 	// ErrDuplicateCategory indicates a notification category has already been registered.
 	ErrDuplicateCategory = errors.New("notifications spi: category already registered")
+	// ErrInvalidChannel indicates a preference channel specification has an invalid channel identifier.
+	ErrInvalidChannel = errors.New("notifications spi: invalid preference channel")
+	// ErrDuplicateChannel indicates a preference channel has already been registered.
+	ErrDuplicateChannel = errors.New("notifications spi: preference channel already registered")
+
+	templateIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,127}$`)
 )
 
-// TemplateChannel identifies whether a template targets outbound email or in-app inbox rendering.
-type TemplateChannel string
-
-// RenderedTemplate holds localized rendered output for either an email or inbox notification.
-type RenderedTemplate struct {
-	// Subject is the rendered email subject line (used by email templates).
-	Subject string
-	// Title is the rendered localized inbox title (used by inbox templates).
+// RenderedInboxItem holds localized plain-text output for a personal in-app inbox item.
+type RenderedInboxItem struct {
+	// Title is the rendered localized inbox headline.
 	Title string
-	// TextBody is the rendered plain-text body.
-	TextBody string
-	// HTMLBody is the rendered HTML body (optional for inbox templates).
-	HTMLBody string
+	// Body is the rendered localized plain-text inbox message body.
+	Body string
 }
 
-// TemplateSpec registers one open-set notification template without sealed unexported interface methods.
-type TemplateSpec struct {
-	// ID is the stable versioned template identifier (for example auth.otp.v1).
+// InboxTemplateSpec registers one open-set personal inbox template rendered at write time
+// and optionally re-rendered at read time from persisted JSON object parameters.
+type InboxTemplateSpec struct {
+	// ID is the stable versioned inbox template identifier (for example inbox.security_alert.v1).
 	ID string
-	// Channel selects whether this template renders outbound emails or personal inbox entries.
-	Channel TemplateChannel
-	// DecodeJSON unmarshals persisted JSON payload bytes into the strongly-typed payload passed to Render.
+	// Render produces localized plain-text inbox content for locale and a template payload.
+	Render func(locale string, payload any) (RenderedInboxItem, error)
+	// DecodeJSON optionally unmarshals persisted JSON object bytes into the typed payload expected by Render
+	// for read-time re-rendering. When nil, DecodeParams decodes JSON object bytes into map[string]any,
+	// matching dynamic InboxTemplatePack templates.
 	DecodeJSON func(raw []byte) (any, error)
-	// Render produces localized rendered content for locale and a decoded payload.
-	Render func(locale string, payload any) (RenderedTemplate, error)
-	// FS optionally exposes the embedded template asset filesystem backing this template.
-	FS fs.FS
 }
 
-// TemplateRegistry is an open-set, concurrency-safe registry of notification templates keyed by ID.
-type TemplateRegistry struct {
+// InboxTemplateRegistry is an open-set, concurrency-safe registry of personal inbox templates keyed by ID.
+type InboxTemplateRegistry struct {
 	mu        sync.RWMutex
-	templates map[string]TemplateSpec
+	templates map[string]InboxTemplateSpec
 }
 
-// CategorySpec declares policy metadata for one notification category.
+// PreferenceChangeEvent describes a single committed 4NF preference change for a user and channel.
+type PreferenceChangeEvent struct {
+	// UserID identifies the user whose preference changed.
+	UserID uuid.UUID
+	// ScopeTeamID identifies the optional team scope (nil for account-global scope).
+	ScopeTeamID *uuid.UUID
+	// Category identifies the modified notification category.
+	Category notifpub.Category
+	// Channel identifies the modified delivery channel.
+	Channel notifpub.Channel
+	// Enabled reports the resulting effective enabled state for this channel.
+	Enabled bool
+	// ResetToDefault reports whether the change resulted from resetting an explicit override.
+	ResetToDefault bool
+}
+
+// PreferenceHook observes committed 4NF preference changes for a registered channel.
+type PreferenceHook func(ctx context.Context, event PreferenceChangeEvent) error
+
+// PreferenceChannel declares one delivery channel registered in the 4NF preference system.
+type PreferenceChannel struct {
+	// Channel is the canonical lowercase channel identifier (for example "in_app").
+	Channel notifpub.Channel
+	// DefaultEnabled is the fallback enabled state when a category does not specify an explicit channel default.
+	DefaultEnabled bool
+	// OnChanged is an optional hook invoked after a user updates or resets preferences affecting this channel.
+	OnChanged PreferenceHook
+}
+
+// ChannelRegistry is an open-set, concurrency-safe registry of preference channels and change hooks.
+type ChannelRegistry struct {
+	mu       sync.RWMutex
+	channels map[notifpub.Channel]PreferenceChannel
+}
+
+// CategorySpec declares the authoritative opt-out policy and optional per-channel defaults for one category.
 type CategorySpec struct {
 	// Category is the canonical uppercase category identifier.
 	Category notifpub.Category
-	// Mandatory reports whether recipients are prohibited from opting out of this category.
-	Mandatory bool
-	// DefaultEmailEnabled reports whether email delivery defaults to enabled without an explicit preference.
-	DefaultEmailEnabled bool
-	// DefaultInAppEnabled reports whether in-app inbox delivery defaults to enabled without an explicit preference.
-	DefaultInAppEnabled bool
+	// OptOutPolicy declares whether recipients are required to receive this category or may configure it.
+	OptOutPolicy notifpub.OptOutPolicy
+	// DefaultChannels optionally overrides default enabled states for specific channels.
+	// Omitted channels inherit PreferenceChannel.DefaultEnabled.
+	DefaultChannels map[notifpub.Channel]bool
 }
 
-// CategoryRegistry is an open-set, concurrency-safe registry of notification categories and opt-out policy.
+// CategoryRegistry is the single authoritative, concurrency-safe registry of notification categories
+// and their opt-out policies.
 type CategoryRegistry struct {
 	mu         sync.RWMutex
 	categories map[notifpub.Category]CategorySpec
 }
 
-// NewTemplateRegistry constructs a TemplateRegistry and registers any initial specs.
-func NewTemplateRegistry(specs ...TemplateSpec) (*TemplateRegistry, error) {
-	reg := &TemplateRegistry{templates: make(map[string]TemplateSpec, len(specs))}
+// ValidTemplateID reports whether id matches the canonical inbox template identifier syntax
+// enforced by public.notif_inbox_items (^[a-z0-9][a-z0-9._-]{1,127}$).
+func ValidTemplateID(id string) bool {
+	return templateIDPattern.MatchString(strings.TrimSpace(id))
+}
+
+// JSONDecoder constructs a typed InboxTemplateSpec.DecodeJSON callback that unmarshals
+// persisted JSON object bytes into a value of type T using encoding/json/v2.
+func JSONDecoder[T any]() func([]byte) (any, error) {
+	return func(raw []byte) (any, error) {
+		var dst T
+		if err := json.Unmarshal(raw, &dst); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidTemplateParams, err)
+		}
+		return dst, nil
+	}
+}
+
+// MarshalInboxParams serializes payload into canonical JSON object bytes suitable for persisting
+// in public.notif_inbox_items.template_params, enforcing MaxInboxTemplateParamsBytes.
+func MarshalInboxParams(payload any) ([]byte, error) {
+	if payload == nil {
+		return nil, fmt.Errorf("%w: nil payload", ErrInvalidTemplateParams)
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidTemplateParams, err)
+	}
+	if len(raw) > MaxInboxTemplateParamsBytes {
+		return nil, fmt.Errorf("%w: encoded payload exceeds %d bytes", ErrInvalidTemplateParams, MaxInboxTemplateParamsBytes)
+	}
+	v := jsontext.Value(raw)
+	if !v.IsValid() || v.Kind() != '{' {
+		return nil, fmt.Errorf("%w: encoded payload must be a JSON object", ErrInvalidTemplateParams)
+	}
+	return raw, nil
+}
+
+// DecodeParams validates that raw is a bounded JSON object and decodes it into the payload expected by s.Render.
+// When s.DecodeJSON is nil, raw is unmarshaled into map[string]any.
+func (s InboxTemplateSpec) DecodeParams(raw []byte) (any, error) {
+	if len(raw) > MaxInboxTemplateParamsBytes {
+		return nil, fmt.Errorf("%w: template params exceed %d bytes", ErrInvalidTemplateParams, MaxInboxTemplateParamsBytes)
+	}
+	v := jsontext.Value(raw)
+	if !v.IsValid() || v.Kind() != '{' {
+		return nil, fmt.Errorf("%w: template params must be a JSON object", ErrInvalidTemplateParams)
+	}
+	if s.DecodeJSON != nil {
+		return s.DecodeJSON(raw)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidTemplateParams, err)
+	}
+	return out, nil
+}
+
+// RenderFromJSON decodes persisted JSON object bytes via DecodeParams and renders the template for locale.
+func (s InboxTemplateSpec) RenderFromJSON(locale string, rawParams []byte) (RenderedInboxItem, error) {
+	if s.Render == nil {
+		return RenderedInboxItem{}, fmt.Errorf("%w: nil Render for %q", ErrInvalidTemplate, s.ID)
+	}
+	payload, err := s.DecodeParams(rawParams)
+	if err != nil {
+		return RenderedInboxItem{}, err
+	}
+	return s.Render(locale, payload)
+}
+
+// NewInboxTemplateRegistry constructs an InboxTemplateRegistry and registers any initial specs.
+func NewInboxTemplateRegistry(specs ...InboxTemplateSpec) (*InboxTemplateRegistry, error) {
+	reg := &InboxTemplateRegistry{templates: make(map[string]InboxTemplateSpec, len(specs))}
 	for _, spec := range specs {
 		if err := reg.Register(spec); err != nil {
 			return nil, err
@@ -95,22 +203,11 @@ func NewTemplateRegistry(specs ...TemplateSpec) (*TemplateRegistry, error) {
 	return reg, nil
 }
 
-// Valid reports whether c is a supported TemplateChannel.
-func (c TemplateChannel) Valid() bool {
-	return c == TemplateChannelEmail || c == TemplateChannelInbox
-}
-
 // Register validates and stores spec under its normalized template ID.
-func (r *TemplateRegistry) Register(spec TemplateSpec) error {
+func (r *InboxTemplateRegistry) Register(spec InboxTemplateSpec) error {
 	id := strings.TrimSpace(spec.ID)
-	if id == "" {
-		return fmt.Errorf("%w: empty template ID", ErrInvalidTemplate)
-	}
-	if !spec.Channel.Valid() {
-		return fmt.Errorf("%w: unsupported channel %q for %q", ErrInvalidTemplate, spec.Channel, id)
-	}
-	if spec.DecodeJSON == nil {
-		return fmt.Errorf("%w: nil DecodeJSON for %q", ErrInvalidTemplate, id)
+	if !ValidTemplateID(id) {
+		return fmt.Errorf("%w: invalid template ID %q", ErrInvalidTemplate, spec.ID)
 	}
 	if spec.Render == nil {
 		return fmt.Errorf("%w: nil Render for %q", ErrInvalidTemplate, id)
@@ -127,16 +224,16 @@ func (r *TemplateRegistry) Register(spec TemplateSpec) error {
 }
 
 // MustRegister registers spec and panics if registration fails.
-func (r *TemplateRegistry) MustRegister(spec TemplateSpec) {
+func (r *InboxTemplateRegistry) MustRegister(spec InboxTemplateSpec) {
 	if err := r.Register(spec); err != nil {
 		panic(err)
 	}
 }
 
-// Lookup retrieves the TemplateSpec registered under id.
-func (r *TemplateRegistry) Lookup(id string) (TemplateSpec, bool) {
+// Lookup retrieves the InboxTemplateSpec registered under id.
+func (r *InboxTemplateRegistry) Lookup(id string) (InboxTemplateSpec, bool) {
 	if r == nil {
-		return TemplateSpec{}, false
+		return InboxTemplateSpec{}, false
 	}
 	r.mu.RLock()
 	spec, ok := r.templates[strings.TrimSpace(id)]
@@ -144,25 +241,114 @@ func (r *TemplateRegistry) Lookup(id string) (TemplateSpec, bool) {
 	return spec, ok
 }
 
-// List returns registered templates sorted by ID. If channel is non-empty, only templates matching channel are returned.
-func (r *TemplateRegistry) List(channel TemplateChannel) []TemplateSpec {
+// List returns all registered InboxTemplateSpecs sorted by ID.
+func (r *InboxTemplateRegistry) List() []InboxTemplateSpec {
 	if r == nil {
 		return nil
 	}
 	r.mu.RLock()
-	var out []TemplateSpec
+	out := make([]InboxTemplateSpec, 0, len(r.templates))
 	for _, spec := range r.templates {
-		if channel != "" && spec.Channel != channel {
-			continue
-		}
 		out = append(out, spec)
 	}
 	r.mu.RUnlock()
 
-	slices.SortFunc(out, func(a, b TemplateSpec) int {
+	slices.SortFunc(out, func(a, b InboxTemplateSpec) int {
 		return cmp.Compare(a.ID, b.ID)
 	})
 	return out
+}
+
+// NewChannelRegistry constructs a ChannelRegistry and registers any initial PreferenceChannels.
+func NewChannelRegistry(channels ...PreferenceChannel) (*ChannelRegistry, error) {
+	reg := &ChannelRegistry{channels: make(map[notifpub.Channel]PreferenceChannel, len(channels))}
+	for _, ch := range channels {
+		if err := reg.Register(ch); err != nil {
+			return nil, err
+		}
+	}
+	return reg, nil
+}
+
+// Register validates and stores ch under its normalized lowercase channel identifier.
+func (r *ChannelRegistry) Register(ch PreferenceChannel) error {
+	key := normalizeChannel(ch.Channel)
+	if !key.Valid() {
+		return fmt.Errorf("%w: %q", ErrInvalidChannel, ch.Channel)
+	}
+	ch.Channel = key
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.channels[key]; exists {
+		return fmt.Errorf("%w: %q", ErrDuplicateChannel, key)
+	}
+	r.channels[key] = ch
+	return nil
+}
+
+// MustRegister registers ch and panics if registration fails.
+func (r *ChannelRegistry) MustRegister(ch PreferenceChannel) {
+	if err := r.Register(ch); err != nil {
+		panic(err)
+	}
+}
+
+// Lookup retrieves the PreferenceChannel registered for channel.
+func (r *ChannelRegistry) Lookup(channel notifpub.Channel) (PreferenceChannel, bool) {
+	if r == nil {
+		return PreferenceChannel{}, false
+	}
+	r.mu.RLock()
+	ch, ok := r.channels[normalizeChannel(channel)]
+	r.mu.RUnlock()
+	return ch, ok
+}
+
+// Valid reports whether channel is registered in r.
+func (r *ChannelRegistry) Valid(channel notifpub.Channel) bool {
+	_, ok := r.Lookup(channel)
+	return ok
+}
+
+// List returns all registered PreferenceChannels sorted by channel identifier.
+func (r *ChannelRegistry) List() []PreferenceChannel {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	out := make([]PreferenceChannel, 0, len(r.channels))
+	for _, ch := range r.channels {
+		out = append(out, ch)
+	}
+	r.mu.RUnlock()
+
+	slices.SortFunc(out, func(a, b PreferenceChannel) int {
+		return cmp.Compare(a.Channel, b.Channel)
+	})
+	return out
+}
+
+// Channels returns the sorted list of registered channel identifiers.
+func (r *ChannelRegistry) Channels() []notifpub.Channel {
+	list := r.List()
+	out := make([]notifpub.Channel, 0, len(list))
+	for _, item := range list {
+		out = append(out, item.Channel)
+	}
+	return out
+}
+
+// DefaultChannelEnabled resolves the default enabled state for ch on spec.
+// Required categories always default to enabled across every channel.
+func (s CategorySpec) DefaultChannelEnabled(ch PreferenceChannel) bool {
+	if s.OptOutPolicy == notifpub.OptOutRequired {
+		return true
+	}
+	if enabled, ok := s.DefaultChannels[normalizeChannel(ch.Channel)]; ok {
+		return enabled
+	}
+	return ch.DefaultEnabled
 }
 
 // NewCategoryRegistry constructs a CategoryRegistry and registers any initial specs.
@@ -179,10 +365,27 @@ func NewCategoryRegistry(specs ...CategorySpec) (*CategoryRegistry, error) {
 // Register validates and stores spec under its canonical uppercase category identifier.
 func (r *CategoryRegistry) Register(spec CategorySpec) error {
 	cat := normalizeCategory(spec.Category)
-	if cat == "" {
-		return fmt.Errorf("%w: empty category", ErrInvalidCategory)
+	if !cat.Valid() {
+		return fmt.Errorf("%w: invalid category %q", ErrInvalidCategory, spec.Category)
+	}
+	policy := spec.OptOutPolicy
+	if policy == "" {
+		policy = notifpub.OptOutConfigurable
+	}
+	if !policy.Valid() {
+		return fmt.Errorf("%w: invalid opt-out policy %q for %q", ErrInvalidCategory, spec.OptOutPolicy, cat)
+	}
+	defaults := make(map[notifpub.Channel]bool, len(spec.DefaultChannels))
+	for ch, enabled := range spec.DefaultChannels {
+		normCh := normalizeChannel(ch)
+		if !normCh.Valid() {
+			return fmt.Errorf("%w: invalid default channel %q for %q", ErrInvalidCategory, ch, cat)
+		}
+		defaults[normCh] = enabled
 	}
 	spec.Category = cat
+	spec.OptOutPolicy = policy
+	spec.DefaultChannels = defaults
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -200,7 +403,7 @@ func (r *CategoryRegistry) MustRegister(spec CategorySpec) {
 	}
 }
 
-// Lookup retrieves the CategorySpec registered for category.
+// Lookup retrieves a cloned CategorySpec registered for category.
 func (r *CategoryRegistry) Lookup(category notifpub.Category) (CategorySpec, bool) {
 	if r == nil {
 		return CategorySpec{}, false
@@ -208,7 +411,11 @@ func (r *CategoryRegistry) Lookup(category notifpub.Category) (CategorySpec, boo
 	r.mu.RLock()
 	spec, ok := r.categories[normalizeCategory(category)]
 	r.mu.RUnlock()
-	return spec, ok
+	if !ok {
+		return CategorySpec{}, false
+	}
+	spec.DefaultChannels = maps.Clone(spec.DefaultChannels)
+	return spec, true
 }
 
 // Valid reports whether category is registered in r.
@@ -217,13 +424,13 @@ func (r *CategoryRegistry) Valid(category notifpub.Category) bool {
 	return ok
 }
 
-// IsMandatory reports whether category is registered and marked Mandatory.
-func (r *CategoryRegistry) IsMandatory(category notifpub.Category) bool {
+// IsRequired reports whether category is registered with OptOutRequired policy.
+func (r *CategoryRegistry) IsRequired(category notifpub.Category) bool {
 	spec, ok := r.Lookup(category)
-	return ok && spec.Mandatory
+	return ok && spec.OptOutPolicy == notifpub.OptOutRequired
 }
 
-// List returns all registered CategorySpecs sorted by category identifier.
+// List returns cloned CategorySpecs sorted by category identifier.
 func (r *CategoryRegistry) List() []CategorySpec {
 	if r == nil {
 		return nil
@@ -231,7 +438,9 @@ func (r *CategoryRegistry) List() []CategorySpec {
 	r.mu.RLock()
 	out := make([]CategorySpec, 0, len(r.categories))
 	for _, spec := range r.categories {
-		out = append(out, spec)
+		cp := spec
+		cp.DefaultChannels = maps.Clone(spec.DefaultChannels)
+		out = append(out, cp)
 	}
 	r.mu.RUnlock()
 
@@ -243,4 +452,8 @@ func (r *CategoryRegistry) List() []CategorySpec {
 
 func normalizeCategory(cat notifpub.Category) notifpub.Category {
 	return notifpub.Category(strings.ToUpper(strings.TrimSpace(string(cat))))
+}
+
+func normalizeChannel(ch notifpub.Channel) notifpub.Channel {
+	return notifpub.Channel(strings.ToLower(strings.TrimSpace(string(ch))))
 }

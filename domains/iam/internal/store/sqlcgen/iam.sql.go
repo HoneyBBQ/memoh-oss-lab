@@ -125,6 +125,19 @@ func (q *Queries) DeleteTeamMember(ctx context.Context, db DBTX, arg DeleteTeamM
 	return i, err
 }
 
+const getInstanceState = `-- name: GetInstanceState :one
+SELECT singleton, default_team_id, initialized_at
+FROM public.iam_instance_state
+WHERE singleton = TRUE
+`
+
+func (q *Queries) GetInstanceState(ctx context.Context, db DBTX) (IamInstanceState, error) {
+	row := db.QueryRow(ctx, getInstanceState)
+	var i IamInstanceState
+	err := row.Scan(&i.Singleton, &i.DefaultTeamID, &i.InitializedAt)
+	return i, err
+}
+
 const getTeamByID = `-- name: GetTeamByID :one
 SELECT id, slug, display_name, status, delete_after, created_by, created_at, updated_at FROM iam_teams
 WHERE id = $1
@@ -243,6 +256,24 @@ func (q *Queries) GetUserByNormalizedEmail(ctx context.Context, db DBTX, emailNo
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
+	return i, err
+}
+
+const insertInstanceState = `-- name: InsertInstanceState :one
+INSERT INTO public.iam_instance_state (singleton, default_team_id, initialized_at)
+VALUES (TRUE, $1::uuid, $2::timestamptz)
+RETURNING singleton, default_team_id, initialized_at
+`
+
+type InsertInstanceStateParams struct {
+	DefaultTeamID uuid.UUID
+	InitializedAt time.Time
+}
+
+func (q *Queries) InsertInstanceState(ctx context.Context, db DBTX, arg InsertInstanceStateParams) (IamInstanceState, error) {
+	row := db.QueryRow(ctx, insertInstanceState, arg.DefaultTeamID, arg.InitializedAt)
+	var i IamInstanceState
+	err := row.Scan(&i.Singleton, &i.DefaultTeamID, &i.InitializedAt)
 	return i, err
 }
 
@@ -671,6 +702,15 @@ func (q *Queries) ListUsersByIDs(ctx context.Context, db DBTX, ids []uuid.UUID) 
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockInstanceBootstrap = `-- name: LockInstanceBootstrap :exec
+SELECT pg_advisory_xact_lock(hashtextextended('memoh:iam:instance_bootstrap', 0))
+`
+
+func (q *Queries) LockInstanceBootstrap(ctx context.Context, db DBTX) error {
+	_, err := db.Exec(ctx, lockInstanceBootstrap)
+	return err
 }
 
 const lockTeamLifecycle = `-- name: LockTeamLifecycle :exec

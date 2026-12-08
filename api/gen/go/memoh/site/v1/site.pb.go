@@ -22,14 +22,120 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// TenancyMode describes whether the deployment operates as a single shared workspace or multi-tenant teams.
+type TenancyMode int32
+
+const (
+	TenancyMode_TENANCY_MODE_UNSPECIFIED TenancyMode = 0
+	TenancyMode_TENANCY_MODE_SINGLE      TenancyMode = 1
+	TenancyMode_TENANCY_MODE_MULTI       TenancyMode = 2
+)
+
+// Enum value maps for TenancyMode.
+var (
+	TenancyMode_name = map[int32]string{
+		0: "TENANCY_MODE_UNSPECIFIED",
+		1: "TENANCY_MODE_SINGLE",
+		2: "TENANCY_MODE_MULTI",
+	}
+	TenancyMode_value = map[string]int32{
+		"TENANCY_MODE_UNSPECIFIED": 0,
+		"TENANCY_MODE_SINGLE":      1,
+		"TENANCY_MODE_MULTI":       2,
+	}
+)
+
+func (x TenancyMode) Enum() *TenancyMode {
+	p := new(TenancyMode)
+	*p = x
+	return p
+}
+
+func (x TenancyMode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (TenancyMode) Descriptor() protoreflect.EnumDescriptor {
+	return file_memoh_site_v1_site_proto_enumTypes[0].Descriptor()
+}
+
+func (TenancyMode) Type() protoreflect.EnumType {
+	return &file_memoh_site_v1_site_proto_enumTypes[0]
+}
+
+func (x TenancyMode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use TenancyMode.Descriptor instead.
+func (TenancyMode) EnumDescriptor() ([]byte, []int) {
+	return file_memoh_site_v1_site_proto_rawDescGZIP(), []int{0}
+}
+
+// AdmissionMode describes how new customer identities are admitted to the deployment.
+type AdmissionMode int32
+
+const (
+	AdmissionMode_ADMISSION_MODE_UNSPECIFIED AdmissionMode = 0
+	AdmissionMode_ADMISSION_MODE_OPEN        AdmissionMode = 1
+	AdmissionMode_ADMISSION_MODE_INVITE_ONLY AdmissionMode = 2
+	AdmissionMode_ADMISSION_MODE_WAITLIST    AdmissionMode = 3
+)
+
+// Enum value maps for AdmissionMode.
+var (
+	AdmissionMode_name = map[int32]string{
+		0: "ADMISSION_MODE_UNSPECIFIED",
+		1: "ADMISSION_MODE_OPEN",
+		2: "ADMISSION_MODE_INVITE_ONLY",
+		3: "ADMISSION_MODE_WAITLIST",
+	}
+	AdmissionMode_value = map[string]int32{
+		"ADMISSION_MODE_UNSPECIFIED": 0,
+		"ADMISSION_MODE_OPEN":        1,
+		"ADMISSION_MODE_INVITE_ONLY": 2,
+		"ADMISSION_MODE_WAITLIST":    3,
+	}
+)
+
+func (x AdmissionMode) Enum() *AdmissionMode {
+	p := new(AdmissionMode)
+	*p = x
+	return p
+}
+
+func (x AdmissionMode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (AdmissionMode) Descriptor() protoreflect.EnumDescriptor {
+	return file_memoh_site_v1_site_proto_enumTypes[1].Descriptor()
+}
+
+func (AdmissionMode) Type() protoreflect.EnumType {
+	return &file_memoh_site_v1_site_proto_enumTypes[1]
+}
+
+func (x AdmissionMode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use AdmissionMode.Descriptor instead.
+func (AdmissionMode) EnumDescriptor() ([]byte, []int) {
+	return file_memoh_site_v1_site_proto_rawDescGZIP(), []int{1}
+}
+
 // SiteCapabilities describes edition-level and cell-enabled runtime capabilities for client discovery.
 type SiteCapabilities struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	WaitlistEnabled bool                   `protobuf:"varint,1,opt,name=waitlist_enabled,json=waitlistEnabled,proto3" json:"waitlist_enabled,omitempty"`
-	AuthMethods     []string               `protobuf:"bytes,2,rep,name=auth_methods,json=authMethods,proto3" json:"auth_methods,omitempty"`
-	Features        []string               `protobuf:"bytes,3,rep,name=features,proto3" json:"features,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	WaitlistEnabled   bool                   `protobuf:"varint,1,opt,name=waitlist_enabled,json=waitlistEnabled,proto3" json:"waitlist_enabled,omitempty"`
+	AuthMethods       []string               `protobuf:"bytes,2,rep,name=auth_methods,json=authMethods,proto3" json:"auth_methods,omitempty"`
+	Features          []string               `protobuf:"bytes,3,rep,name=features,proto3" json:"features,omitempty"`
+	TenancyMode       TenancyMode            `protobuf:"varint,4,opt,name=tenancy_mode,json=tenancyMode,proto3,enum=memoh.site.v1.TenancyMode" json:"tenancy_mode,omitempty"`
+	AdmissionMode     AdmissionMode          `protobuf:"varint,5,opt,name=admission_mode,json=admissionMode,proto3,enum=memoh.site.v1.AdmissionMode" json:"admission_mode,omitempty"`
+	NeedsInitialSetup bool                   `protobuf:"varint,6,opt,name=needs_initial_setup,json=needsInitialSetup,proto3" json:"needs_initial_setup,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *SiteCapabilities) Reset() {
@@ -81,6 +187,27 @@ func (x *SiteCapabilities) GetFeatures() []string {
 		return x.Features
 	}
 	return nil
+}
+
+func (x *SiteCapabilities) GetTenancyMode() TenancyMode {
+	if x != nil {
+		return x.TenancyMode
+	}
+	return TenancyMode_TENANCY_MODE_UNSPECIFIED
+}
+
+func (x *SiteCapabilities) GetAdmissionMode() AdmissionMode {
+	if x != nil {
+		return x.AdmissionMode
+	}
+	return AdmissionMode_ADMISSION_MODE_UNSPECIFIED
+}
+
+func (x *SiteCapabilities) GetNeedsInitialSetup() bool {
+	if x != nil {
+		return x.NeedsInitialSetup
+	}
+	return false
 }
 
 // ErrorTrackingConfig advertises optional public client-side error tracking settings.
@@ -278,11 +405,14 @@ var File_memoh_site_v1_site_proto protoreflect.FileDescriptor
 
 const file_memoh_site_v1_site_proto_rawDesc = "" +
 	"\n" +
-	"\x18memoh/site/v1/site.proto\x12\rmemoh.site.v1\x1a\x1dmemoh/common/v1/options.proto\"|\n" +
+	"\x18memoh/site/v1/site.proto\x12\rmemoh.site.v1\x1a\x1dmemoh/common/v1/options.proto\"\xb0\x02\n" +
 	"\x10SiteCapabilities\x12)\n" +
 	"\x10waitlist_enabled\x18\x01 \x01(\bR\x0fwaitlistEnabled\x12!\n" +
 	"\fauth_methods\x18\x02 \x03(\tR\vauthMethods\x12\x1a\n" +
-	"\bfeatures\x18\x03 \x03(\tR\bfeatures\"\x84\x01\n" +
+	"\bfeatures\x18\x03 \x03(\tR\bfeatures\x12=\n" +
+	"\ftenancy_mode\x18\x04 \x01(\x0e2\x1a.memoh.site.v1.TenancyModeR\vtenancyMode\x12C\n" +
+	"\x0eadmission_mode\x18\x05 \x01(\x0e2\x1c.memoh.site.v1.AdmissionModeR\radmissionMode\x12.\n" +
+	"\x13needs_initial_setup\x18\x06 \x01(\bR\x11needsInitialSetup\"\x84\x01\n" +
 	"\x13ErrorTrackingConfig\x12\x10\n" +
 	"\x03dsn\x18\x01 \x01(\tR\x03dsn\x12 \n" +
 	"\venvironment\x18\x02 \x01(\tR\venvironment\x12\x18\n" +
@@ -296,7 +426,16 @@ const file_memoh_site_v1_site_proto_rawDesc = "" +
 	"\fcapabilities\x18\x03 \x01(\v2\x1f.memoh.site.v1.SiteCapabilitiesR\fcapabilities\x12%\n" +
 	"\x0edefault_locale\x18\x04 \x01(\tR\rdefaultLocale\x12+\n" +
 	"\x11supported_locales\x18\x05 \x03(\tR\x10supportedLocales\x12I\n" +
-	"\x0eerror_tracking\x18\x06 \x01(\v2\".memoh.site.v1.ErrorTrackingConfigR\rerrorTracking2v\n" +
+	"\x0eerror_tracking\x18\x06 \x01(\v2\".memoh.site.v1.ErrorTrackingConfigR\rerrorTracking*\\\n" +
+	"\vTenancyMode\x12\x1c\n" +
+	"\x18TENANCY_MODE_UNSPECIFIED\x10\x00\x12\x17\n" +
+	"\x13TENANCY_MODE_SINGLE\x10\x01\x12\x16\n" +
+	"\x12TENANCY_MODE_MULTI\x10\x02*\x85\x01\n" +
+	"\rAdmissionMode\x12\x1e\n" +
+	"\x1aADMISSION_MODE_UNSPECIFIED\x10\x00\x12\x17\n" +
+	"\x13ADMISSION_MODE_OPEN\x10\x01\x12\x1e\n" +
+	"\x1aADMISSION_MODE_INVITE_ONLY\x10\x02\x12\x1b\n" +
+	"\x17ADMISSION_MODE_WAITLIST\x10\x032v\n" +
 	"\vSiteService\x12_\n" +
 	"\vGetSiteMeta\x12!.memoh.site.v1.GetSiteMetaRequest\x1a\".memoh.site.v1.GetSiteMetaResponse\"\t\x8a\xb5\x18\x02\b\x01\x90\x02\x01\x1a\x06\x8a\xb5\x18\x02\b\x01B>Z<github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1;sitev1b\x06proto3"
 
@@ -312,23 +451,28 @@ func file_memoh_site_v1_site_proto_rawDescGZIP() []byte {
 	return file_memoh_site_v1_site_proto_rawDescData
 }
 
+var file_memoh_site_v1_site_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
 var file_memoh_site_v1_site_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_memoh_site_v1_site_proto_goTypes = []any{
-	(*SiteCapabilities)(nil),    // 0: memoh.site.v1.SiteCapabilities
-	(*ErrorTrackingConfig)(nil), // 1: memoh.site.v1.ErrorTrackingConfig
-	(*GetSiteMetaRequest)(nil),  // 2: memoh.site.v1.GetSiteMetaRequest
-	(*GetSiteMetaResponse)(nil), // 3: memoh.site.v1.GetSiteMetaResponse
+	(TenancyMode)(0),            // 0: memoh.site.v1.TenancyMode
+	(AdmissionMode)(0),          // 1: memoh.site.v1.AdmissionMode
+	(*SiteCapabilities)(nil),    // 2: memoh.site.v1.SiteCapabilities
+	(*ErrorTrackingConfig)(nil), // 3: memoh.site.v1.ErrorTrackingConfig
+	(*GetSiteMetaRequest)(nil),  // 4: memoh.site.v1.GetSiteMetaRequest
+	(*GetSiteMetaResponse)(nil), // 5: memoh.site.v1.GetSiteMetaResponse
 }
 var file_memoh_site_v1_site_proto_depIdxs = []int32{
-	0, // 0: memoh.site.v1.GetSiteMetaResponse.capabilities:type_name -> memoh.site.v1.SiteCapabilities
-	1, // 1: memoh.site.v1.GetSiteMetaResponse.error_tracking:type_name -> memoh.site.v1.ErrorTrackingConfig
-	2, // 2: memoh.site.v1.SiteService.GetSiteMeta:input_type -> memoh.site.v1.GetSiteMetaRequest
-	3, // 3: memoh.site.v1.SiteService.GetSiteMeta:output_type -> memoh.site.v1.GetSiteMetaResponse
-	3, // [3:4] is the sub-list for method output_type
-	2, // [2:3] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	0, // 0: memoh.site.v1.SiteCapabilities.tenancy_mode:type_name -> memoh.site.v1.TenancyMode
+	1, // 1: memoh.site.v1.SiteCapabilities.admission_mode:type_name -> memoh.site.v1.AdmissionMode
+	2, // 2: memoh.site.v1.GetSiteMetaResponse.capabilities:type_name -> memoh.site.v1.SiteCapabilities
+	3, // 3: memoh.site.v1.GetSiteMetaResponse.error_tracking:type_name -> memoh.site.v1.ErrorTrackingConfig
+	4, // 4: memoh.site.v1.SiteService.GetSiteMeta:input_type -> memoh.site.v1.GetSiteMetaRequest
+	5, // 5: memoh.site.v1.SiteService.GetSiteMeta:output_type -> memoh.site.v1.GetSiteMetaResponse
+	5, // [5:6] is the sub-list for method output_type
+	4, // [4:5] is the sub-list for method input_type
+	4, // [4:4] is the sub-list for extension type_name
+	4, // [4:4] is the sub-list for extension extendee
+	0, // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_memoh_site_v1_site_proto_init() }
@@ -341,13 +485,14 @@ func file_memoh_site_v1_site_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_memoh_site_v1_site_proto_rawDesc), len(file_memoh_site_v1_site_proto_rawDesc)),
-			NumEnums:      0,
+			NumEnums:      2,
 			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_memoh_site_v1_site_proto_goTypes,
 		DependencyIndexes: file_memoh_site_v1_site_proto_depIdxs,
+		EnumInfos:         file_memoh_site_v1_site_proto_enumTypes,
 		MessageInfos:      file_memoh_site_v1_site_proto_msgTypes,
 	}.Build()
 	File_memoh_site_v1_site_proto = out.File

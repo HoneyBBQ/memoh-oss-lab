@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
+	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/internal/webauthn"
 	"github.com/felinics/memoh/v2/domains/iam/public"
@@ -26,7 +28,6 @@ const (
 	defaultPATExpiryDays        = 90
 	maxPATTTLDays               = 365
 	defaultTeamDeleteGraceDays  = 7
-	defaultRPID                 = "localhost"
 	defaultDisplayBrandName     = "Memoh"
 	defaultStepUpWindowMinutes  = 5
 	defaultCleanupTimeout       = 30 * time.Second
@@ -34,6 +35,7 @@ const (
 	minOTPPepperLen         = 16
 	minTOTPEncryptionKeyLen = 32
 	defaultTOTPKeyID        = "v1"
+	maxTeamDisplayNameLen   = 255
 )
 
 // RoutesConfig defines external client redirect paths and backend callback routes rendered into links.
@@ -55,12 +57,51 @@ type WebAuthnConfig struct {
 	AllowLegacyES256 *bool    `json:"allow_legacy_es256,omitempty" doc:"Whether to append legacy ES256 (-7) at the end of WebAuthn pubKeyCredParams for older authenticators (defaults to true; set false to enforce PQC/CNSA 2.0-only algorithms)"`
 }
 
+// SingleTenantConfig configures default workspace naming for single-tenant first-run setup.
+type SingleTenantConfig struct {
+	DefaultTeamName string `json:"default_team_name,omitzero" doc:"Display name for the unique default workspace created during single-tenant first-run setup (defaults to Workspace)"`
+	DefaultTeamSlug string `json:"default_team_slug,omitzero" doc:"URL-safe slug for the unique default workspace created during single-tenant first-run setup (defaults to workspace)"`
+}
+
+// TenancyConfig controls whether the deployment runs as a single shared workspace or multi-tenant teams.
+type TenancyConfig struct {
+	Mode         public.TenancyMode `json:"mode" schema:"enum=single_tenant|multi_tenant" doc:"Tenant topology mode: single_tenant (one shared workspace) or multi_tenant"`
+	SingleTenant SingleTenantConfig `json:"single_tenant,omitzero" doc:"Default workspace naming applied during single-tenant first-run setup"`
+}
+
+// LocalPasswordConfig configures optional customer email+password authentication backed by Argon2id.
+type LocalPasswordConfig struct {
+	Enabled   bool `json:"enabled" doc:"Whether customer email+password registration, login, and password step-up are enabled"`
+	MinLength int  `json:"min_length,omitzero" doc:"Minimum accepted local password length in Unicode runes (defaults to 12; minimum 8)"`
+	MaxLength int  `json:"max_length,omitzero" doc:"Maximum accepted local password length in Unicode runes (defaults to 128; maximum 1024)"`
+}
+
+// ValidateOptions configures deployment-scoped policy inputs for IAM startup validation.
+type ValidateOptions struct {
+	// IsDev indicates a local development or test environment (relaxes weak-secret checks only).
+	IsDev bool
+	// AllowPrivateHTTP permits plain HTTP URLs on non-loopback private/LAN hosts (security.transport_mode=private_network).
+	// Never relaxes weak-secret rejection.
+	AllowPrivateHTTP bool
+	// AdminEnabled indicates whether the isolated staff admin HTTP listener (:18081) is enabled.
+	// When false, admin_base_url, admin_frontend_base_url, and staff_auth validation are skipped.
+	AdminEnabled bool
+	// EmailOTPEnabled indicates whether an outbound mailer is wired for email OTP and email change delivery.
+	// When false, otp_pepper is optional (still validated for minimum length and non-dev entropy if explicitly provided).
+	EmailOTPEnabled bool
+	// RequirePrimaryAuthMethod fails fast when zero primary customer sign-in/registration methods are enabled
+	// (no email OTP, no local password, and no customer OAuth/OIDC provider).
+	RequirePrimaryAuthMethod bool
+}
+
 // Config defines startup-validated settings for the IAM domain (maps to the "iam:" YAML section).
 type Config struct {
 	PublicBaseURL             string                   `json:"public_base_url"`
 	AdminBaseURL              string                   `json:"admin_base_url"`
 	FrontendBaseURL           string                   `json:"frontend_base_url"`
 	AdminFrontendBaseURL      string                   `json:"admin_frontend_base_url"`
+	Tenancy                   TenancyConfig            `json:"tenancy,omitzero" doc:"Tenant topology mode (single_tenant or multi_tenant) and single-tenant default workspace settings"`
+	LocalPassword             LocalPasswordConfig      `json:"local_password,omitzero" doc:"Optional customer local email+password authentication settings (Argon2id)"`
 	OAuth                     CustomerOAuthConfig      `json:"oauth,omitzero"`
 	StaffAuth                 StaffAuthConfig          `json:"staff_auth,omitzero"`
 	SessionCookieName         string                   `json:"session_cookie_name"`
@@ -104,8 +145,13 @@ type Config struct {
 	OutboundHTTP              httpclient.Config        `json:"outbound_http"`
 }
 
-func (w WebAuthnConfig) enabled() bool {
+// Enabled reports whether a WebAuthn relying party is configured.
+func (w WebAuthnConfig) Enabled() bool {
 	return w.RPID != "" || w.RPDisplayName != "" || len(w.RPOrigins) > 0
+}
+
+func (w WebAuthnConfig) enabled() bool {
+	return w.Enabled()
 }
 
 func (w WebAuthnConfig) allowLegacyES256() bool {
@@ -163,17 +209,29 @@ func validateRoutePath(name, p string) error {
 // DefaultConfig returns OWASP-hardened session and IAM operational defaults.
 func DefaultConfig() Config {
 	return Config{
-		PublicBaseURL:         defaultPublicBaseURL,
-		AdminBaseURL:          defaultAdminBaseURL,
-		FrontendBaseURL:       defaultFrontendBaseURL,
-		AdminFrontendBaseURL:  defaultAdminFrontendBaseURL,
+		PublicBaseURL:        defaultPublicBaseURL,
+		AdminBaseURL:         defaultAdminBaseURL,
+		FrontendBaseURL:      defaultFrontendBaseURL,
+		AdminFrontendBaseURL: defaultAdminFrontendBaseURL,
+		Tenancy: TenancyConfig{
+			Mode: public.TenancyModeSingle,
+			SingleTenant: SingleTenantConfig{
+				DefaultTeamName: shared.DefaultSingleTenantTeamName,
+				DefaultTeamSlug: shared.DefaultSingleTenantTeamSlug,
+			},
+		},
+		LocalPassword: LocalPasswordConfig{
+			Enabled:   true,
+			MinLength: domain.DefaultPasswordMinLength,
+			MaxLength: domain.DefaultPasswordMaxLength,
+		},
 		OAuth:                 defaultCustomerOAuth(),
 		StaffAuth:             StaffAuthConfig{SessionTTLHours: defaultStaffSessionTTLHours},
 		SessionCookieName:     public.HostSessionCookieName,
 		SessionTTLHours:       defaultSessionTTLHours,
 		MaxTeamsPerUser:       0,
 		CredentialEnvironment: public.EnvLive,
-		AdmissionMode:         public.AdmissionOpen,
+		AdmissionMode:         public.AdmissionInviteOnly,
 		OTPPepper:             config.NewSecret(""),
 		OTPTTLMinutes:         defaultOTPTTLMinutes,
 		OTPMaxAttempts:        defaultOTPMaxAttempts,
@@ -181,9 +239,6 @@ func DefaultConfig() Config {
 		MaxPATExpiryDays:      maxPATTTLDays,
 		TeamDeleteGraceDays:   defaultTeamDeleteGraceDays,
 		WebAuthn: WebAuthnConfig{
-			RPID:             defaultRPID,
-			RPDisplayName:    defaultDisplayBrandName,
-			RPOrigins:        []string{defaultFrontendBaseURL, defaultPublicBaseURL},
 			AllowLegacyES256: new(true),
 		},
 		TOTPIssuer:                defaultDisplayBrandName,
@@ -215,10 +270,30 @@ func DefaultConfig() Config {
 	}
 }
 
-// Validate enforces IAM configuration invariants at startup.
+// Validate enforces IAM configuration invariants at startup (dev/permissive secret hygiene,
+// admin plane enabled, email OTP optional).
 func (c Config) Validate() error {
+	return c.ValidateWithOptions(ValidateOptions{
+		IsDev:           true,
+		AdminEnabled:    true,
+		EmailOTPEnabled: false,
+	})
+}
+
+// ValidateEnv enforces environment-aware secret hygiene in addition to Validate.
+// In non-dev environments, empty or weak/dev-like TOTP encryption keys and any configured OTP pepper values are rejected.
+func (c Config) ValidateEnv(isDev bool) error {
+	return c.ValidateWithOptions(ValidateOptions{
+		IsDev:           isDev,
+		AdminEnabled:    true,
+		EmailOTPEnabled: false,
+	})
+}
+
+// ValidateWithOptions enforces IAM startup invariants parameterized by orthogonal deployment planes and capabilities.
+func (c Config) ValidateWithOptions(opts ValidateOptions) error {
 	c = c.withOperationalDefaults()
-	if err := c.validateCoreSettings(); err != nil {
+	if err := c.validateCoreSettings(opts); err != nil {
 		return err
 	}
 	if err := c.validateOperationalSettings(); err != nil {
@@ -227,20 +302,36 @@ func (c Config) Validate() error {
 	if err := c.validateRoutesAndSecurity(); err != nil {
 		return err
 	}
-	return c.withFederationDefaults().validateFederation()
-}
-
-// ValidateEnv enforces environment-aware secret hygiene in addition to Validate.
-// In non-dev environments, empty or weak/dev-like OTP pepper and TOTP encryption key values are rejected.
-func (c Config) ValidateEnv(isDev bool) error {
-	if err := c.Validate(); err != nil {
+	if err := c.withFederationDefaults().validateFederation(opts); err != nil {
 		return err
 	}
-	if isDev {
-		return nil
+	if !opts.IsDev {
+		if err := c.validateNonDevSecrets(opts); err != nil {
+			return err
+		}
 	}
-	if config.IsWeakDevSecret(c.OTPPepper.ExposeSecret()) {
-		return errors.New("iam: otp_pepper must not be empty or use a dev/placeholder value in non-dev environments")
+	if opts.RequirePrimaryAuthMethod && !c.HasConfiguredPrimaryAuthMethod(opts.EmailOTPEnabled) {
+		return errors.New("iam: at least one primary customer authentication method is required (enable local_password, configure a customer OAuth/OIDC provider, or wire an outbound mailer for email_otp)")
+	}
+	return nil
+}
+
+// HasConfiguredPrimaryAuthMethod reports whether at least one primary customer sign-in/registration method
+// is configured in static config or via a wired outbound mailer (Passkeys alone cannot register the first user).
+func (c Config) HasConfiguredPrimaryAuthMethod(emailOTPEnabled bool) bool {
+	return emailOTPEnabled ||
+		c.LocalPassword.Enabled ||
+		c.OAuth.Google.Enabled ||
+		c.OAuth.GitHub.Enabled ||
+		c.OAuth.Apple.Enabled ||
+		c.OAuth.OIDC.Enabled
+}
+
+func (c Config) validateNonDevSecrets(opts ValidateOptions) error {
+	if opts.EmailOTPEnabled || !c.OTPPepper.IsEmpty() {
+		if config.IsWeakDevSecret(c.OTPPepper.ExposeSecret()) {
+			return errors.New("iam: otp_pepper must not be empty or use a dev/placeholder value in non-dev environments")
+		}
 	}
 	if config.IsWeakDevSecret(c.TOTPEncryptionKey.ExposeSecret()) {
 		return errors.New("iam: totp_encryption_key must not be empty or use a dev/placeholder value in non-dev environments")
@@ -255,6 +346,10 @@ func (c Config) ValidateEnv(isDev bool) error {
 
 func (c Config) withOperationalDefaults() Config {
 	d := DefaultConfig()
+	defaultString(&c.Tenancy.SingleTenant.DefaultTeamName, d.Tenancy.SingleTenant.DefaultTeamName)
+	defaultString(&c.Tenancy.SingleTenant.DefaultTeamSlug, d.Tenancy.SingleTenant.DefaultTeamSlug)
+	defaultZero(&c.LocalPassword.MinLength, d.LocalPassword.MinLength)
+	defaultZero(&c.LocalPassword.MaxLength, d.LocalPassword.MaxLength)
 	defaultString(&c.DefaultPersonalTeamName, d.DefaultPersonalTeamName)
 	defaultString(&c.DefaultCLIClientName, d.DefaultCLIClientName)
 	defaultString(&c.DefaultPasskeyNickname, d.DefaultPasskeyNickname)
@@ -302,7 +397,7 @@ func (c Config) patRotationGraceMinutes() int {
 	return *c.PATRotationGraceMinutes
 }
 
-func (c Config) validateCoreSettings() error {
+func (c Config) validateCoreSettings(opts ValidateOptions) error {
 	if strings.TrimSpace(c.SessionCookieName) == "" {
 		return errors.New("iam: session_cookie_name is required")
 	}
@@ -312,20 +407,50 @@ func (c Config) validateCoreSettings() error {
 	if c.MaxTeamsPerUser < 0 {
 		return errors.New("iam: max_teams_per_user must be non-negative")
 	}
+	if err := c.validateTenancyAndPassword(); err != nil {
+		return err
+	}
 	if !public.ValidEnvironment(strings.TrimSpace(c.CredentialEnvironment)) {
 		return errors.New("iam: credential_environment is invalid")
 	}
 	if !c.AdmissionMode.Valid() {
 		return errors.New("iam: admission_mode must be OPEN, WAITLIST, or INVITE_ONLY")
 	}
-	if len(strings.TrimSpace(c.OTPPepper.ExposeSecret())) < minOTPPepperLen {
-		return errors.New("iam: otp_pepper must be at least 16 characters")
+	if opts.EmailOTPEnabled || !c.OTPPepper.IsEmpty() {
+		if len(strings.TrimSpace(c.OTPPepper.ExposeSecret())) < minOTPPepperLen {
+			return errors.New("iam: otp_pepper must be at least 16 characters")
+		}
 	}
 	if c.OTPTTLMinutes <= 0 || c.OTPMaxAttempts <= 0 {
 		return errors.New("iam: otp_ttl_minutes and otp_max_attempts must be positive")
 	}
 	if c.DefaultPATExpiryDays <= 0 || c.MaxPATExpiryDays < c.DefaultPATExpiryDays || c.MaxPATExpiryDays > maxPATTTLDays {
 		return errors.New("iam: PAT TTLs must satisfy 0 < default <= maximum <= 365 days")
+	}
+	return nil
+}
+
+func (c Config) validateTenancyAndPassword() error {
+	if !c.Tenancy.Mode.Valid() {
+		return errors.New("iam: tenancy.mode must be single_tenant or multi_tenant")
+	}
+	if c.Tenancy.Mode == public.TenancyModeSingle {
+		if c.MaxTeamsPerUser > 0 {
+			return errors.New("iam: max_teams_per_user must be 0 when tenancy.mode is single_tenant")
+		}
+		if _, err := domain.NormalizeSlug(c.Tenancy.SingleTenant.DefaultTeamSlug); err != nil {
+			return fmt.Errorf("iam: tenancy.single_tenant.default_team_slug is invalid: %w", err)
+		}
+		name := strings.TrimSpace(c.Tenancy.SingleTenant.DefaultTeamName)
+		if name == "" || len(name) > maxTeamDisplayNameLen || strings.ContainsFunc(name, unicode.IsControl) {
+			return errors.New("iam: tenancy.single_tenant.default_team_name must be 1 to 255 printable characters")
+		}
+	}
+	if c.LocalPassword.MinLength < domain.MinPasswordMinLength {
+		return fmt.Errorf("iam: local_password.min_length must be at least %d", domain.MinPasswordMinLength)
+	}
+	if c.LocalPassword.MaxLength < c.LocalPassword.MinLength || c.LocalPassword.MaxLength > domain.MaxPasswordMaxLength {
+		return fmt.Errorf("iam: local_password.max_length must satisfy min_length <= max_length <= %d", domain.MaxPasswordMaxLength)
 	}
 	return nil
 }
@@ -382,14 +507,16 @@ func (c Config) validateRoutesAndSecurity() error {
 	if err := c.validateTOTPKeys(); err != nil {
 		return err
 	}
-	if _, err := webauthn.New(webauthn.Config{
-		RPID:             c.WebAuthn.RPID,
-		RPDisplayName:    c.WebAuthn.RPDisplayName,
-		RPOrigins:        c.WebAuthn.RPOrigins,
-		ChallengeTimeout: time.Duration(c.FactorChallengeTTLMinutes) * time.Minute,
-		AllowLegacyES256: c.WebAuthn.allowLegacyES256(),
-	}); err != nil {
-		return fmt.Errorf("iam: invalid webauthn config: %w", err)
+	if c.WebAuthn.Enabled() {
+		if _, err := webauthn.New(webauthn.Config{
+			RPID:             c.WebAuthn.RPID,
+			RPDisplayName:    c.WebAuthn.RPDisplayName,
+			RPOrigins:        c.WebAuthn.RPOrigins,
+			ChallengeTimeout: time.Duration(c.FactorChallengeTTLMinutes) * time.Minute,
+			AllowLegacyES256: c.WebAuthn.allowLegacyES256(),
+		}); err != nil {
+			return fmt.Errorf("iam: invalid webauthn config: %w", err)
+		}
 	}
 	return nil
 }

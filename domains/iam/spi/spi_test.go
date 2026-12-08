@@ -2,17 +2,22 @@ package spi_test
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"slices"
 	"testing"
+	"time"
+	"uuid"
 
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
 	"github.com/felinics/memoh/v2/kernel/app"
 	"github.com/felinics/memoh/v2/kernel/authctx"
+	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
+	"github.com/felinics/memoh/v2/kernel/jobs"
 )
 
 type stubIdentityProvider struct {
@@ -33,6 +38,10 @@ type roleProviderStub struct {
 
 type customRoleContributor struct {
 	roles []iamspi.StaffRoleSpec
+}
+
+type stubOutboundMailer struct {
+	id string
 }
 
 func (p stubIdentityProvider) Name() string                      { return p.name }
@@ -274,11 +283,100 @@ func TestIdentityProviderRegistryAndExtensionMerge(t *testing.T) {
 	}
 
 	auditor := authctx.NewDefaultAdminAuditor()
+	firstMailer := stubOutboundMailer{id: "first"}
+	secondMailer := stubOutboundMailer{id: "second"}
 	ext := iamspi.MergeExtensions(
-		iamspi.Extension{IdentityProviders: []iamspi.IdentityProvider{google}},
-		iamspi.Extension{IdentityProviders: []iamspi.IdentityProvider{nil, staffOIDC}, StaffAuditor: auditor},
+		iamspi.Extension{IdentityProviders: []iamspi.IdentityProvider{google}, Mailer: firstMailer},
+		iamspi.Extension{IdentityProviders: []iamspi.IdentityProvider{nil, staffOIDC}, Mailer: secondMailer, StaffAuditor: auditor},
 	)
-	if len(ext.IdentityProviders) != 2 || ext.StaffAuditor == nil {
+	if len(ext.IdentityProviders) != 2 || ext.StaffAuditor == nil || ext.Mailer != secondMailer {
 		t.Fatalf("unexpected merged extension: %+v", ext)
+	}
+}
+
+func (stubOutboundMailer) PrepareAuthOTP(context.Context, iamspi.AuthOTPMail) (jobs.BatchItem, error) {
+	return jobs.BatchItem{}, nil
+}
+
+func (stubOutboundMailer) PrepareEmailChangeConfirm(context.Context, iamspi.EmailChangeConfirmMail) (jobs.BatchItem, error) {
+	return jobs.BatchItem{}, nil
+}
+
+func (stubOutboundMailer) PrepareSecurityAlert(context.Context, iamspi.SecurityAlertMail) (jobs.BatchItem, error) {
+	return jobs.BatchItem{}, nil
+}
+
+func (stubOutboundMailer) PrepareBreakGlassAlert(context.Context, iamspi.BreakGlassAlertMail) (jobs.BatchItem, error) {
+	return jobs.BatchItem{}, nil
+}
+
+func (stubOutboundMailer) PrepareTeamInvitation(context.Context, iamspi.TeamInvitationMail) (jobs.BatchItem, error) {
+	return jobs.BatchItem{}, nil
+}
+
+func TestOutboundMailerIntentsFailClosedOnPlainJSONMarshal(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now().UTC()
+	cases := []struct {
+		name  string
+		value any
+	}{
+		{
+			name: "AuthOTPMail",
+			value: iamspi.AuthOTPMail{
+				DedupKey:     "otp:1",
+				ToEmail:      "user@example.com",
+				Locale:       "en-US",
+				ExpiresAt:    now,
+				Code:         crypto.NewBearer("123456"),
+				ValidMinutes: 10,
+			},
+		},
+		{
+			name: "EmailChangeConfirmMail",
+			value: iamspi.EmailChangeConfirmMail{
+				DedupKey:       "ec:1",
+				ToEmail:        "new@example.com",
+				Locale:         "en-US",
+				NewEmailMasked: "n***@example.com",
+				ExpiresAt:      now,
+				VerifyCode:     crypto.NewBearer("654321"),
+				CancelURL:      crypto.NewBearer("https://app.example.com/cancel#secret"),
+				ValidMinutes:   15,
+			},
+		},
+		{
+			name: "SecurityAlertMail",
+			value: iamspi.SecurityAlertMail{
+				DedupKey:      "sec:1",
+				ToEmail:       "old@example.com",
+				Locale:        "en-US",
+				AlertKind:     iampub.SecurityAlertEmailChangeRequested,
+				OccurredAtUTC: now.Format(time.RFC3339),
+				ExpiresAt:     now,
+				CancelURL:     crypto.NewBearer("https://app.example.com/cancel#secret"),
+			},
+		},
+		{
+			name: "TeamInvitationMail",
+			value: iamspi.TeamInvitationMail{
+				DedupKey:    "inv:1",
+				ToEmail:     "invitee@example.com",
+				Locale:      "en-US",
+				TeamName:    "Acme",
+				InviterName: "Alice",
+				ScopeTeamID: uuid.NewV7(),
+				ActionPath:  crypto.NewBearer("/teams/invites/mc_inv_secret"),
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if raw, err := json.Marshal(tc.value); !errors.Is(err, crypto.ErrBearerNotSerializable) {
+				t.Fatalf("plain json.Marshal(%s) = (%q, %v), want ErrBearerNotSerializable", tc.name, string(raw), err)
+			}
+		})
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/felinics/memoh/v2/domains/iam"
+	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/domains/notifications"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/db"
@@ -35,69 +36,94 @@ var (
 	envNamePattern               = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,31}$`)
 	errInternalRPCSecretRequired = errors.New("internal_rpc.shared_secret is required")
 	errPublicReflectionNonDev    = errors.New("public_http.grpc_reflection_enabled must be false in non-dev environments")
+	errWaitlistRequiresAdminHTTP = errors.New("iam.admission_mode=WAITLIST requires admin_http.enabled=true")
 )
 
 type defaultInternalRPCSecretError struct {
 	env string
 }
 
+// AdminServerConfig configures the optional isolated staff admin HTTP listener (:18081).
+type AdminServerConfig struct {
+	// Enabled controls whether the isolated staff admin HTTP listener (:18081) is mounted and started.
+	Enabled bool `json:"enabled,omitzero" doc:"Enable the isolated staff admin HTTP listener (:18081); defaults to false in standalone OSS"`
+	httpkit.ServerConfig
+}
+
+// ValidateOptions customizes host-level startup validation invariants (such as whether an outbound mailer enables email OTP).
+type ValidateOptions struct {
+	// EmailOTPEnabled indicates that the host injects an iam/spi.OutboundMailer enabling email OTP delivery.
+	EmailOTPEnabled bool
+}
+
 // APIConfig is the least-privilege startup configuration for API processes (zero migrator or worker credentials).
 type APIConfig struct {
 	Env           string                    `json:"env" doc:"Lowercase deployment environment name (^[a-z][a-z0-9_-]{1,31}$); dev modes: dev, development, local, test"`
 	CellID        string                    `json:"cell_id,omitzero" doc:"Optional share-nothing deployment cell identifier (empty for standalone OSS)"`
+	Security      SecurityConfig            `json:"security,omitzero" doc:"Master secret HKDF derivation and transport TLS policy configuration"`
 	Telemetry     telemetry.Config          `json:"telemetry" doc:"Structured logging and OpenTelemetry tracing configuration"`
 	Diagnostics   httpkit.DiagnosticsConfig `json:"diagnostics,omitzero" doc:"Optional fail-closed runtime diagnostics listener configuration (loopback-only pprof)"`
 	PublicHTTP    httpkit.ServerConfig      `json:"public_http" doc:"Public customer HTTP/SSE listener configuration (:18080)"`
 	Edge          httpkit.EdgeConfig        `json:"edge,omitzero" doc:"CSRF, CORS, reverse-proxy CIDR, and edge request metadata configuration"`
-	AdminHTTP     httpkit.ServerConfig      `json:"admin_http" doc:"Isolated staff admin HTTP listener configuration (:18081)"`
-	InternalRPC   rpckit.ServerConfig       `json:"internal_rpc" doc:"Internal ConnectRPC H2C server configuration (:19090)"`
+	AdminHTTP     AdminServerConfig         `json:"admin_http" doc:"Optional isolated staff admin HTTP listener configuration (:18081)"`
+	InternalRPC   rpckit.ServerConfig       `json:"internal_rpc" doc:"Optional internal ConnectRPC H2C server configuration (:19090)"`
 	DB            db.PoolConfig             `json:"db" doc:"Primary OLTP PostgreSQL tenant connection pool (role_app_tenant)"`
 	AdminDB       db.PoolConfig             `json:"admin_db,omitzero" doc:"Optional read-only PostgreSQL pool (role_admin_ro) for staff admin reads"`
 	AdminRWDB     db.PoolConfig             `json:"admin_rw_db,omitzero" doc:"Optional read-write PostgreSQL pool (role_admin_rw) for staff admin mutations"`
-	Redis         redis.Config              `json:"redis" doc:"Redis/Valkey connection pool and namespace configuration"`
+	Redis         redis.Config              `json:"redis" doc:"Optional Redis/Valkey connection pool and namespace configuration (omit addrs for single-node in-memory fallback)"`
 	Storage       storage.Config            `json:"storage,omitzero" doc:"Optional S3/R2/MinIO object storage configuration"`
 	I18N          i18n.Config               `json:"i18n" doc:"Platform BCP 47 locale negotiation and default fallback configuration"`
 	IAM           iam.Config                `json:"iam" doc:"IAM domain configuration"`
-	Notifications notifications.Config      `json:"notifications" doc:"Notifications email delivery, inbox, and suppression configuration"`
+	Notifications notifications.Config      `json:"notifications" doc:"Personal in-app inbox and 4NF notification preference configuration"`
 }
 
 // WorkerProcessConfig is the least-privilege configuration for dedicated worker processes (zero HTTP or migrator credentials).
 type WorkerProcessConfig struct {
 	Env           string                    `json:"env" doc:"Lowercase deployment environment name (^[a-z][a-z0-9_-]{1,31}$); dev modes: dev, development, local, test"`
 	CellID        string                    `json:"cell_id,omitzero" doc:"Optional share-nothing deployment cell identifier (empty for standalone OSS)"`
+	Security      SecurityConfig            `json:"security,omitzero" doc:"Master secret HKDF derivation and transport TLS policy configuration"`
 	Telemetry     telemetry.Config          `json:"telemetry" doc:"Structured logging and OpenTelemetry tracing configuration"`
 	Diagnostics   httpkit.DiagnosticsConfig `json:"diagnostics,omitzero" doc:"Optional fail-closed runtime diagnostics listener configuration (loopback-only pprof)"`
 	ProbeHTTP     httpkit.ServerConfig      `json:"probe_http" doc:"Kubernetes /healthz and /readyz HTTP probe listener (:18090)"`
 	DB            db.PoolConfig             `json:"db" doc:"Primary OLTP PostgreSQL worker connection pool (role_worker)"`
-	Redis         redis.Config              `json:"redis" doc:"Redis/Valkey connection pool and namespace configuration"`
+	Redis         redis.Config              `json:"redis" doc:"Optional Redis/Valkey connection pool and namespace configuration (omit addrs for single-node in-memory fallback)"`
 	Storage       storage.Config            `json:"storage,omitzero" doc:"Optional S3/R2/MinIO object storage configuration"`
 	Worker        jobs.WorkerConfig         `json:"worker" doc:"River worker polling and queue concurrency settings"`
 	I18N          i18n.Config               `json:"i18n" doc:"Platform BCP 47 locale negotiation and default fallback configuration"`
 	IAM           iam.Config                `json:"iam" doc:"IAM domain configuration"`
-	Notifications notifications.Config      `json:"notifications" doc:"Notifications email delivery, inbox, and suppression configuration"`
+	Notifications notifications.Config      `json:"notifications" doc:"Personal in-app inbox and 4NF notification preference configuration"`
 }
 
 // AllInOneConfig composes API, migrator, and least-privilege River worker configurations for single-binary deployments.
 type AllInOneConfig struct {
 	Env           string                    `json:"env" doc:"Lowercase deployment environment name (^[a-z][a-z0-9_-]{1,31}$); dev modes: dev, development, local, test"`
 	CellID        string                    `json:"cell_id,omitzero" doc:"Optional share-nothing deployment cell identifier (empty for standalone OSS)"`
+	Security      SecurityConfig            `json:"security,omitzero" doc:"Master secret HKDF derivation and transport TLS policy configuration"`
 	Telemetry     telemetry.Config          `json:"telemetry" doc:"Structured logging and OpenTelemetry tracing configuration"`
 	Diagnostics   httpkit.DiagnosticsConfig `json:"diagnostics,omitzero" doc:"Optional fail-closed runtime diagnostics listener configuration (loopback-only pprof)"`
 	PublicHTTP    httpkit.ServerConfig      `json:"public_http" doc:"Public customer HTTP/SSE listener configuration (:18080)"`
 	Edge          httpkit.EdgeConfig        `json:"edge,omitzero" doc:"CSRF, CORS, reverse-proxy CIDR, and edge request metadata configuration"`
-	AdminHTTP     httpkit.ServerConfig      `json:"admin_http" doc:"Isolated staff admin HTTP listener configuration (:18081)"`
-	InternalRPC   rpckit.ServerConfig       `json:"internal_rpc" doc:"Internal ConnectRPC H2C server configuration (:19090)"`
+	AdminHTTP     AdminServerConfig         `json:"admin_http" doc:"Optional isolated staff admin HTTP listener configuration (:18081)"`
+	InternalRPC   rpckit.ServerConfig       `json:"internal_rpc" doc:"Optional internal ConnectRPC H2C server configuration (:19090)"`
 	DB            db.PoolConfig             `json:"db" doc:"Primary OLTP PostgreSQL tenant connection pool (role_app_tenant)"`
 	AdminDB       db.PoolConfig             `json:"admin_db,omitzero" doc:"Optional read-only PostgreSQL pool (role_admin_ro) for staff admin reads"`
 	AdminRWDB     db.PoolConfig             `json:"admin_rw_db,omitzero" doc:"Optional read-write PostgreSQL pool (role_admin_rw) for staff admin mutations"`
 	WorkerDB      db.PoolConfig             `json:"worker_db,omitzero" doc:"Optional PostgreSQL pool (role_worker) for River workers and system reads"`
-	Migrator      db.MigrateConfig          `json:"migrator" doc:"Primary OLTP PostgreSQL Goose and River schema migration configuration"`
-	Redis         redis.Config              `json:"redis" doc:"Redis/Valkey connection pool and namespace configuration"`
+	Migrator      db.MigrateConfig          `json:"migrator" doc:"Primary OLTP PostgreSQL Goose and River schema migration configuration (falls back to db.dsn when omitted)"`
+	Redis         redis.Config              `json:"redis" doc:"Optional Redis/Valkey connection pool and namespace configuration (omit addrs for single-node in-memory fallback)"`
 	Storage       storage.Config            `json:"storage,omitzero" doc:"Optional S3/R2/MinIO object storage configuration"`
 	Worker        jobs.WorkerConfig         `json:"worker" doc:"River worker polling and queue concurrency settings"`
 	I18N          i18n.Config               `json:"i18n" doc:"Platform BCP 47 locale negotiation and default fallback configuration"`
 	IAM           iam.Config                `json:"iam" doc:"IAM domain configuration"`
-	Notifications notifications.Config      `json:"notifications" doc:"Notifications email delivery, inbox, and suppression configuration"`
+	Notifications notifications.Config      `json:"notifications" doc:"Personal in-app inbox and 4NF notification preference configuration"`
+}
+
+// DefaultAdminServerConfig returns fail-closed defaults for the optional staff admin listener (disabled by default).
+func DefaultAdminServerConfig(addr string) AdminServerConfig {
+	return AdminServerConfig{
+		Enabled:      false,
+		ServerConfig: httpkit.DefaultServerConfig(addr),
+	}
 }
 
 // DefaultAPIConfig returns fail-closed defaults for API processes and offline contract verification.
@@ -107,16 +133,18 @@ func DefaultAPIConfig() APIConfig {
 	adminPool.MinConns = 1
 
 	redisCfg := redis.DefaultConfig()
+	redisCfg.Addrs = nil
 	redisCfg.KeyPrefix = "memoh:"
 
 	return APIConfig{
 		Env:           "",
 		CellID:        "",
+		Security:      DefaultSecurityConfig(),
 		Telemetry:     telemetry.DefaultConfig("memoh-api"),
 		Diagnostics:   httpkit.DefaultDiagnosticsConfig(),
 		PublicHTTP:    httpkit.DefaultServerConfig(":18080"),
 		Edge:          httpkit.DefaultEdgeConfig(),
-		AdminHTTP:     httpkit.DefaultServerConfig(":18081"),
+		AdminHTTP:     DefaultAdminServerConfig(":18081"),
 		InternalRPC:   rpckit.DefaultServerConfig(":19090"),
 		DB:            db.DefaultPoolConfig(),
 		AdminDB:       adminPool,
@@ -132,11 +160,13 @@ func DefaultAPIConfig() APIConfig {
 // DefaultWorkerProcessConfig returns fail-closed defaults for dedicated worker processes.
 func DefaultWorkerProcessConfig() WorkerProcessConfig {
 	redisCfg := redis.DefaultConfig()
+	redisCfg.Addrs = nil
 	redisCfg.KeyPrefix = "memoh:"
 
 	return WorkerProcessConfig{
 		Env:           "",
 		CellID:        "",
+		Security:      DefaultSecurityConfig(),
 		Telemetry:     telemetry.DefaultConfig("memoh-worker"),
 		Diagnostics:   httpkit.DefaultDiagnosticsConfig(),
 		ProbeHTTP:     httpkit.DefaultServerConfig(":18090"),
@@ -157,6 +187,7 @@ func DefaultAllInOneConfig() AllInOneConfig {
 	return AllInOneConfig{
 		Env:           api.Env,
 		CellID:        api.CellID,
+		Security:      api.Security,
 		Telemetry:     api.Telemetry,
 		Diagnostics:   api.Diagnostics,
 		PublicHTTP:    api.PublicHTTP,
@@ -204,71 +235,125 @@ func BuildLocaleMatcher(cfg i18n.Config) *i18n.Matcher {
 	return m
 }
 
+// Validate enforces listener bounds when the isolated staff admin HTTP plane is enabled.
+func (c AdminServerConfig) Validate() error {
+	if !c.Enabled {
+		return nil
+	}
+	return c.ServerConfig.Validate()
+}
+
 // IsDevEnv reports whether c.Env is an explicit local development or test environment.
 func (c APIConfig) IsDevEnv() bool {
 	return IsDevEnv(c.Env)
 }
 
-// Validate enforces all APIConfig startup invariants, including fail-closed non-dev security checks.
+// ResolveSecurityDefaults returns a copy of c with omitted domain sub-keys derived via HKDF-SHA256 from Security.SecretKey.
+// Explicitly configured sub-keys always take precedence.
+func (c APIConfig) ResolveSecurityDefaults() (APIConfig, error) {
+	resolved, _, err := c.resolveSecurityDefaultsWithDerived()
+	return resolved, err
+}
+
+// Validate enforces all APIConfig startup invariants with default OSS options (EmailOTPEnabled=false).
 func (c APIConfig) Validate() error {
+	return c.ValidateWithOptions(ValidateOptions{})
+}
+
+// ValidateWithOptions enforces all APIConfig startup invariants using host-supplied ValidateOptions.
+func (c APIConfig) ValidateWithOptions(opts ValidateOptions) error {
 	isDev := c.IsDevEnv()
+	allowPrivate := c.Security.IsPrivateNetwork()
+	strictTLS := !isDev && !allowPrivate
 	i18nCfg := ResolveI18NConfig(c.I18N)
-	errs := []error{
+	resolved, resolveErr := c.ResolveSecurityDefaults()
+
+	errs := make([]error, 0, 20)
+	errs = append(errs,
 		validateEnvAndCell(c.Env, c.CellID),
+		c.Security.ValidateEnv(c.Env, isDev),
+		resolveErr,
 		c.Telemetry.Validate(),
 		c.Diagnostics.ValidateEnv(isDev),
 		c.PublicHTTP.Validate(),
-		c.Edge.ValidateEnv(isDev),
+		c.Edge.ValidateEnvWithTransport(isDev, allowPrivate),
 		c.AdminHTTP.Validate(),
 		c.InternalRPC.Validate(),
-		validateDistinctAddrs(map[string]string{
-			"public_http.addr":       c.PublicHTTP.Addr,
-			"admin_http.addr":        c.AdminHTTP.Addr,
-			"internal_rpc.http.addr": c.InternalRPC.HTTP.Addr,
-		}),
+		validateEnabledListenerAddrs(c),
 		c.DB.Validate(),
-		c.Redis.ValidateEnv(isDev),
-		c.Storage.ValidateEnv(isDev),
+		c.Redis.ValidateOptionalEnv(isDev, strictTLS),
+		c.Storage.ValidateEnvWithTransport(isDev, allowPrivate),
 		i18nCfg.Validate(),
-		c.IAM.ValidateEnv(isDev),
-		c.Notifications.ValidateEnv(isDev),
-		c.Notifications.Brand.Validate(),
-		validateAdminFrontendOrigin(c.IAM.AdminFrontendBaseURL),
-		validateInternalRPCSecret(c.Env, isDev, c.InternalRPC.SharedSecret),
-	}
-	errs = append(errs, validateOptionalPool(c.Env, isDev, "admin_db", c.AdminDB)...)
-	errs = append(errs, validateOptionalPool(c.Env, isDev, "admin_rw_db", c.AdminRWDB)...)
-	if !isDev {
-		if c.PublicHTTP.GRPCReflectionEnabled {
-			errs = append(errs, errPublicReflectionNonDev)
-		}
-		errs = append(errs, validateNonDevIAMURLs(c.Env, &c.IAM)...)
-		errs = append(errs, validateNonDevPostgresDSN(c.Env, "db.dsn", c.DB.DSN)...)
-	}
+		resolved.IAM.ValidateWithOptions(iam.ValidateOptions{
+			IsDev:            isDev,
+			AllowPrivateHTTP: allowPrivate,
+			AdminEnabled:     c.AdminHTTP.Enabled,
+			EmailOTPEnabled:  opts.EmailOTPEnabled,
+		}),
+		c.Notifications.Validate(),
+	)
+	errs = append(errs, validateOptionalPlanes(c, isDev, strictTLS)...)
+	errs = append(errs, validateAPINonDevRules(c, &resolved.IAM, isDev, strictTLS)...)
 	return errors.Join(errs...)
 }
 
-// Validate enforces all WorkerProcessConfig startup invariants, including fail-closed non-dev security checks.
+func (c APIConfig) resolveSecurityDefaultsWithDerived() (APIConfig, []string, error) {
+	iamCfg, derivedKeys, err := deriveIAMSecretsFromSecurity(c.Security, c.IAM)
+	if err != nil {
+		return c, nil, err
+	}
+	c.IAM = iamCfg
+	return c, derivedKeys, nil
+}
+
+// ResolveSecurityDefaults returns a copy of c with omitted domain sub-keys derived via HKDF-SHA256 from Security.SecretKey.
+func (c WorkerProcessConfig) ResolveSecurityDefaults() (WorkerProcessConfig, error) {
+	iamCfg, _, err := deriveIAMSecretsFromSecurity(c.Security, c.IAM)
+	if err != nil {
+		return c, err
+	}
+	c.IAM = iamCfg
+	return c, nil
+}
+
+// Validate enforces all WorkerProcessConfig startup invariants with default OSS options.
 func (c WorkerProcessConfig) Validate() error {
+	return c.ValidateWithOptions(ValidateOptions{})
+}
+
+// ValidateWithOptions enforces all WorkerProcessConfig startup invariants using host-supplied ValidateOptions.
+func (c WorkerProcessConfig) ValidateWithOptions(opts ValidateOptions) error {
 	isDev := IsDevEnv(c.Env)
+	allowPrivate := c.Security.IsPrivateNetwork()
+	strictTLS := !isDev && !allowPrivate
 	i18nCfg := ResolveI18NConfig(c.I18N)
+	resolved, resolveErr := c.ResolveSecurityDefaults()
+
 	errs := []error{
 		validateEnvAndCell(c.Env, c.CellID),
+		c.Security.ValidateEnv(c.Env, isDev),
+		resolveErr,
 		c.Telemetry.Validate(),
 		c.Diagnostics.ValidateEnv(isDev),
 		c.ProbeHTTP.Validate(),
 		c.DB.Validate(),
-		c.Redis.ValidateEnv(isDev),
-		c.Storage.ValidateEnv(isDev),
+		c.Redis.ValidateOptionalEnv(isDev, strictTLS),
+		c.Storage.ValidateEnvWithTransport(isDev, allowPrivate),
 		c.Worker.Validate(),
 		i18nCfg.Validate(),
-		c.IAM.ValidateEnv(isDev),
-		c.Notifications.ValidateEnv(isDev),
-		c.Notifications.Brand.Validate(),
+		resolved.IAM.ValidateWithOptions(iam.ValidateOptions{
+			IsDev:            isDev,
+			AllowPrivateHTTP: allowPrivate,
+			AdminEnabled:     false,
+			EmailOTPEnabled:  opts.EmailOTPEnabled,
+		}),
+		c.Notifications.Validate(),
 	}
 	if !isDev {
-		errs = append(errs, validateNonDevIAMURLs(c.Env, &c.IAM)...)
-		errs = append(errs, validateNonDevPostgresDSN(c.Env, "db.dsn", c.DB.DSN)...)
+		if strictTLS {
+			errs = append(errs, validateNonDevIAMURLs(c.Env, false, &resolved.IAM)...)
+		}
+		errs = append(errs, validateNonDevPostgresDSN(c.Env, strictTLS, "db.dsn", c.DB.DSN)...)
 	}
 	return errors.Join(errs...)
 }
@@ -278,6 +363,7 @@ func (c AllInOneConfig) ToAPIConfig() APIConfig {
 	return APIConfig{
 		Env:           c.Env,
 		CellID:        c.CellID,
+		Security:      c.Security,
 		Telemetry:     c.Telemetry,
 		Diagnostics:   c.Diagnostics,
 		PublicHTTP:    c.PublicHTTP,
@@ -304,6 +390,7 @@ func (c AllInOneConfig) ToWorkerProcessConfig() WorkerProcessConfig {
 	return WorkerProcessConfig{
 		Env:           c.Env,
 		CellID:        c.CellID,
+		Security:      c.Security,
 		Telemetry:     c.Telemetry,
 		Diagnostics:   c.Diagnostics,
 		ProbeHTTP:     httpkit.DefaultServerConfig(":18090"),
@@ -317,28 +404,98 @@ func (c AllInOneConfig) ToWorkerProcessConfig() WorkerProcessConfig {
 	}
 }
 
+// EffectiveMigratorConfig returns Migrator with its DSN falling back to DB.DSN when migrator.dsn is omitted.
+func (c AllInOneConfig) EffectiveMigratorConfig() db.MigrateConfig {
+	mig := c.Migrator
+	if mig.DSN.IsEmpty() && !c.DB.DSN.IsEmpty() {
+		mig.DSN = c.DB.DSN
+	}
+	return mig
+}
+
+// ResolveSecurityDefaults returns a copy of c with omitted domain sub-keys derived via HKDF-SHA256 from Security.SecretKey.
+func (c AllInOneConfig) ResolveSecurityDefaults() (AllInOneConfig, error) {
+	iamCfg, _, err := deriveIAMSecretsFromSecurity(c.Security, c.IAM)
+	if err != nil {
+		return c, err
+	}
+	c.IAM = iamCfg
+	return c, nil
+}
+
 // IsDevEnv reports whether c.Env is an explicit local development or test environment.
 func (c AllInOneConfig) IsDevEnv() bool {
 	return IsDevEnv(c.Env)
 }
 
-// Validate enforces API, migration, worker pool, and River worker invariants on AllInOneConfig.
+// Validate enforces API, migration, worker pool, and River worker invariants with default OSS options.
 func (c AllInOneConfig) Validate() error {
+	return c.ValidateWithOptions(ValidateOptions{})
+}
+
+// ValidateWithOptions enforces API, migration, worker pool, and River worker invariants using host-supplied ValidateOptions.
+func (c AllInOneConfig) ValidateWithOptions(opts ValidateOptions) error {
 	isDev := c.IsDevEnv()
+	strictTLS := !isDev && !c.Security.IsPrivateNetwork()
+	effMigrator := c.EffectiveMigratorConfig()
 	errs := []error{
-		c.ToAPIConfig().Validate(),
-		c.Migrator.Validate(),
+		c.ToAPIConfig().ValidateWithOptions(opts),
+		effMigrator.Validate(),
 		c.Worker.Validate(),
 	}
-	errs = append(errs, validateOptionalPool(c.Env, isDev, "worker_db", c.WorkerDB)...)
-	if !isDev {
-		errs = append(errs, validateNonDevPostgresDSN(c.Env, "migrator.dsn", c.Migrator.DSN)...)
+	errs = append(errs, validateOptionalPool(c.Env, isDev, strictTLS, "worker_db", c.WorkerDB)...)
+	if !isDev && !c.Migrator.DSN.IsEmpty() {
+		errs = append(errs, validateNonDevPostgresDSN(c.Env, strictTLS, "migrator.dsn", c.Migrator.DSN)...)
 	}
 	return errors.Join(errs...)
 }
 
 func (e defaultInternalRPCSecretError) Error() string {
 	return fmt.Sprintf("internal_rpc.shared_secret must not use a dev or placeholder secret in %q environment", e.env)
+}
+
+func validateOptionalPlanes(c APIConfig, isDev, strictTLS bool) []error {
+	var errs []error
+	if !c.AdminHTTP.Enabled && c.IAM.AdmissionMode == iampub.AdmissionWaitlist {
+		errs = append(errs, errWaitlistRequiresAdminHTTP)
+	}
+	if c.AdminHTTP.Enabled {
+		errs = append(errs, validateAdminFrontendOrigin(c.IAM.AdminFrontendBaseURL))
+		errs = append(errs, validateOptionalPool(c.Env, isDev, strictTLS, "admin_db", c.AdminDB)...)
+		errs = append(errs, validateOptionalPool(c.Env, isDev, strictTLS, "admin_rw_db", c.AdminRWDB)...)
+	}
+	if c.InternalRPC.Enabled {
+		errs = append(errs, validateInternalRPCSecret(c.Env, isDev, c.InternalRPC.SharedSecret))
+	}
+	return errs
+}
+
+func validateAPINonDevRules(c APIConfig, resolvedIAM *iam.Config, isDev, strictTLS bool) []error {
+	if isDev {
+		return nil
+	}
+	var errs []error
+	if c.PublicHTTP.GRPCReflectionEnabled {
+		errs = append(errs, errPublicReflectionNonDev)
+	}
+	if strictTLS {
+		errs = append(errs, validateNonDevIAMURLs(c.Env, c.AdminHTTP.Enabled, resolvedIAM)...)
+	}
+	errs = append(errs, validateNonDevPostgresDSN(c.Env, strictTLS, "db.dsn", c.DB.DSN)...)
+	return errs
+}
+
+func validateEnabledListenerAddrs(c APIConfig) error {
+	named := map[string]string{
+		"public_http.addr": c.PublicHTTP.Addr,
+	}
+	if c.AdminHTTP.Enabled {
+		named["admin_http.addr"] = c.AdminHTTP.Addr
+	}
+	if c.InternalRPC.Enabled {
+		named["internal_rpc.http.addr"] = c.InternalRPC.HTTP.Addr
+	}
+	return validateDistinctAddrs(named)
 }
 
 func validateEnvAndCell(env, cellID string) error {
@@ -376,7 +533,7 @@ func validateInternalRPCSecret(env string, isDev bool, secret config.Secret) err
 	return nil
 }
 
-func validateOptionalPool(env string, isDev bool, label string, cfg db.PoolConfig) []error {
+func validateOptionalPool(env string, isDev, strictTLS bool, label string, cfg db.PoolConfig) []error {
 	if cfg.DSN.IsEmpty() {
 		return nil
 	}
@@ -385,7 +542,7 @@ func validateOptionalPool(env string, isDev bool, label string, cfg db.PoolConfi
 		errs = append(errs, err)
 	}
 	if !isDev {
-		errs = append(errs, validateNonDevPostgresDSN(env, label+".dsn", cfg.DSN)...)
+		errs = append(errs, validateNonDevPostgresDSN(env, strictTLS, label+".dsn", cfg.DSN)...)
 	}
 	return errs
 }
@@ -407,7 +564,7 @@ func validateDistinctAddrs(named map[string]string) error {
 	return errors.Join(errs...)
 }
 
-func validateNonDevIAMURLs(env string, iamCfg *iam.Config) []error {
+func validateNonDevIAMURLs(env string, adminEnabled bool, iamCfg *iam.Config) []error {
 	if iamCfg == nil {
 		return nil
 	}
@@ -420,12 +577,15 @@ func validateNonDevIAMURLs(env string, iamCfg *iam.Config) []error {
 			errs = append(errs, err)
 		}
 	}
-	for label, rawURL := range map[string]string{
-		"iam.public_base_url":         iamCfg.PublicBaseURL,
-		"iam.admin_base_url":          iamCfg.AdminBaseURL,
-		"iam.frontend_base_url":       iamCfg.FrontendBaseURL,
-		"iam.admin_frontend_base_url": iamCfg.AdminFrontendBaseURL,
-	} {
+	urls := map[string]string{
+		"iam.public_base_url":   iamCfg.PublicBaseURL,
+		"iam.frontend_base_url": iamCfg.FrontendBaseURL,
+	}
+	if adminEnabled {
+		urls["iam.admin_base_url"] = iamCfg.AdminBaseURL
+		urls["iam.admin_frontend_base_url"] = iamCfg.AdminFrontendBaseURL
+	}
+	for label, rawURL := range urls {
 		if err := validateNonDevURL(env, label, rawURL); err != nil {
 			errs = append(errs, err)
 		}
@@ -451,14 +611,14 @@ func validateNonDevURL(env, label, rawURL string) error {
 	return nil
 }
 
-func validateNonDevPostgresDSN(env, label string, dsn config.Secret) []error {
+func validateNonDevPostgresDSN(env string, strictTLS bool, label string, dsn config.Secret) []error {
 	raw := strings.TrimSpace(dsn.ExposeSecret())
 	if raw == "" {
 		return nil
 	}
 	sslMode, pw := inspectPostgresDSN(raw)
 	var errs []error
-	if isWeakSSLMode(sslMode) {
+	if strictTLS && isWeakSSLMode(sslMode) {
 		errs = append(errs, fmt.Errorf("%s must require TLS (sslmode=require, verify-ca, or verify-full) in %q environment", label, env))
 	}
 	if isDevDBPassword(pw) {

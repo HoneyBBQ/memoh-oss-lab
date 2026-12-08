@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	ossModulePath        = "github.com/felinics/memoh/v2"
-	ruleNoDevToolImports = "rule_no_dev_tool_imports"
+	ossModulePath                = "github.com/felinics/memoh/v2"
+	ruleNoDevToolImports         = "rule_no_dev_tool_imports"
+	ruleIAMNoNotificationsImport = "rule_iam_no_notifications_import"
 )
 
 type parsedGoFile struct {
@@ -50,6 +51,45 @@ func evaluateBoundaries(files map[string]string, kernelPaths []string) ([]policy
 		return nil, err
 	}
 	violations = append(violations, devToolViolations...)
+
+	iamCouplingViolations, err := evaluateRuleIAMNoNotificationsImport(files)
+	if err != nil {
+		return nil, err
+	}
+	violations = append(violations, iamCouplingViolations...)
+	return violations, nil
+}
+
+func evaluateRuleIAMNoNotificationsImport(files map[string]string) ([]policy.Violation, error) {
+	const forbiddenPrefix = ossModulePath + "/domains/notifications"
+	var violations []policy.Violation
+	for _, relPath := range slices.Sorted(maps.Keys(files)) {
+		if !strings.HasPrefix(relPath, "domains/iam/") {
+			continue
+		}
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, relPath, files[relPath], parser.ImportsOnly)
+		if err != nil {
+			return nil, fmt.Errorf("parse %s: %w", relPath, err)
+		}
+		for _, imp := range file.Imports {
+			if imp.Path == nil {
+				continue
+			}
+			pkgPath, unqErr := strconv.Unquote(imp.Path.Value)
+			if unqErr != nil {
+				continue
+			}
+			if pkgPath == forbiddenPrefix || strings.HasPrefix(pkgPath, forbiddenPrefix+"/") {
+				violations = append(violations, policy.Violation{
+					Rule:    ruleIAMNoNotificationsImport,
+					File:    relPath,
+					Line:    fset.Position(imp.Pos()).Line,
+					Message: fmt.Sprintf("domains/iam package %q must not import %q (use domains/iam/spi.OutboundMailer or domain events instead)", relPath, pkgPath),
+				})
+			}
+		}
+	}
 	return violations, nil
 }
 

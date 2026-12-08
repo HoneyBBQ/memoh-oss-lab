@@ -53,7 +53,7 @@ Consumers using `@connectrpc/connect-query` can pass the same `transport` to `Tr
 ## Subpath Entrypoints by Plane
 
 - `@memoh/api-sdk` (default `"."`): Customer/public services (`SiteService`, `AuthService`, `AccountService`, `TeamService`, `CredentialService`, `NotificationService` under `memoh.*.v1`) plus error normalization and error-tracking helpers. Never re-exports staff admin or internal H2C services into customer browser bundles.
-- `@memoh/api-sdk/admin`: Staff-plane services (`AccountService`, `AuthService`, `StaffService`, `TeamService`, `NotificationService` under `memoh.*.admin.v1`) and their schemas/types for isolated admin UIs (`:18081`).
+- `@memoh/api-sdk/admin`: Staff-plane services (`AccountService`, `AuthService`, `StaffService`, `TeamService` under `memoh.iam.admin.v1`) and their schemas/types for isolated admin UIs (`:18081`).
 - `@memoh/api-sdk/internal`: Internal H2C service descriptors (`AuthzService` under `memoh.iam.authz.v1`) for trusted server/BFF TypeScript consumers (`:19090`).
 
 ## Error Tracking & React 19 Integration

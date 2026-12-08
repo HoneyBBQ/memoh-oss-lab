@@ -63,6 +63,12 @@ type IamEmailChangeRequest struct {
 	CompletedAt             *time.Time
 }
 
+type IamInstanceState struct {
+	Singleton     bool
+	DefaultTeamID uuid.UUID
+	InitializedAt time.Time
+}
+
 type IamMfaChallenge struct {
 	ID               uuid.UUID
 	UserID           uuid.UUID
@@ -188,6 +194,12 @@ type IamUser struct {
 	Locale          string
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
+}
+
+type IamUserPassword struct {
+	UserID       uuid.UUID
+	PasswordHash string
+	UpdatedAt    time.Time
 }
 
 type IamWaitlistEntry struct {

@@ -28,14 +28,8 @@ type CoreCounts struct {
 	SecurityEvents int `json:"auth_security_events"`
 	// InboxItems is the number of seeded notification inbox items.
 	InboxItems int `json:"inbox_items"`
-	// Announcements is the number of seeded system announcements.
-	Announcements int `json:"announcements"`
-	// Preferences is the number of seeded notification preferences.
+	// Preferences is the number of seeded 4NF notification preference rows.
 	Preferences int `json:"preferences"`
-	// Deliveries is the number of seeded notification delivery logs.
-	Deliveries int `json:"deliveries"`
-	// Suppressions is the number of seeded email suppression entries.
-	Suppressions int `json:"suppressions"`
 }
 
 // CheatSheetSection groups a header title and pre-formatted lines for human-readable seed output.
@@ -68,10 +62,7 @@ func NewCoreCounts(iamRes IAMSummary, notifRes NotificationsSummary) CoreCounts 
 		PATs:            iamRes.PATs,
 		SecurityEvents:  iamRes.SecurityEvents,
 		InboxItems:      notifRes.InboxItems,
-		Announcements:   notifRes.Announcements,
 		Preferences:     notifRes.Preferences,
-		Deliveries:      notifRes.Deliveries,
-		Suppressions:    notifRes.Suppressions,
 	}
 }
 

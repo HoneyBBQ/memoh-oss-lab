@@ -32,13 +32,16 @@ const (
 	// DefaultRecoveryCodeCount is the number of single-use recovery codes minted per set.
 	DefaultRecoveryCodeCount = 10
 
-	totpKeyringPurpose       = "iam.totp.secret"
-	legacyTOTPHKDFInfo       = "memoh.iam.totp.v1"
-	totpAES256KeyBytes       = 32
-	recoveryCodeAlphabet     = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-	recoveryCodeEntropyBytes = 10
-	recoveryCodeLen          = 16
-	recoveryCodeGroupLen     = 4
+	totpKeyringPurpose         = "iam.totp.secret"
+	legacyTOTPHKDFInfo         = "memoh.iam.totp.v1"
+	recoveryPepperHKDFSalt     = "memoh.iam.recovery_codes.salt.v1"
+	recoveryPepperHKDFInfo     = "memoh.iam.recovery_code_pepper.v1"
+	recoveryPepperDerivedBytes = 32
+	totpAES256KeyBytes         = 32
+	recoveryCodeAlphabet       = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+	recoveryCodeEntropyBytes   = 10
+	recoveryCodeLen            = 16
+	recoveryCodeGroupLen       = 4
 )
 
 var recoveryEncoding = base32.NewEncoding(recoveryCodeAlphabet).WithPadding(base32.NoPadding)
@@ -225,6 +228,20 @@ func NormalizeRecoveryCode(raw string) (string, bool) {
 // RecoveryCodeHMAC binds a normalized recovery code to its owning user via HMAC-SHA256.
 func RecoveryCodeHMAC(pepper []byte, user public.UserID, normalizedCode string) []byte {
 	return crypto.HMACSHA256(pepper, user.UUID().String()+"\x00"+normalizedCode)
+}
+
+// DeriveRecoveryCodePepper derives a domain-separated 32-byte HMAC pepper via HKDF-SHA256 from keyMaterial
+// when otp_pepper is omitted in deployments without outbound email delivery.
+func DeriveRecoveryCodePepper(keyMaterial string) ([]byte, error) {
+	trimmed := strings.TrimSpace(keyMaterial)
+	if trimmed == "" {
+		return nil, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "recovery code pepper is not configured")
+	}
+	derived, err := hkdf.Key(sha256.New, []byte(trimmed), []byte(recoveryPepperHKDFSalt), recoveryPepperHKDFInfo, recoveryPepperDerivedBytes)
+	if err != nil {
+		return nil, apperr.Wrap(err, apperr.KindInternal, public.CodeStoreFailed, "failed to derive recovery code pepper")
+	}
+	return derived, nil
 }
 
 // IntersectPermissions returns the ordered subset of perms present in scopes, deduplicated.

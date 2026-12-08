@@ -8,6 +8,14 @@ FROM iam_sessions WHERE id = $1 FOR UPDATE;
 -- name: VerifySessionStepUp :exec
 UPDATE iam_sessions SET aal = $2, step_up_verified_at = $3 WHERE id = $1;
 
+-- name: ClearOtherSessionsStepUp :exec
+UPDATE iam_sessions
+SET step_up_verified_at = NULL
+WHERE user_id = sqlc.arg(user_id)::uuid
+  AND id <> sqlc.arg(keep_id)::uuid
+  AND revoked_at IS NULL
+  AND step_up_verified_at IS NOT NULL;
+
 -- name: ListPasskeys :many
 SELECT * FROM iam_passkey_credentials WHERE user_id = $1 ORDER BY created_at DESC, id DESC;
 
@@ -45,7 +53,8 @@ UPDATE iam_webauthn_challenges SET consumed_at = $2 WHERE id = $1;
 -- name: GetMFAStatus :one
 SELECT EXISTS (SELECT 1 FROM iam_totp_factors AS t WHERE t.user_id = sqlc.arg(user_id) AND t.verified_at IS NOT NULL) AS totp_enabled,
     (SELECT count(*)::int FROM iam_passkey_credentials AS p WHERE p.user_id = sqlc.arg(user_id)) AS passkey_count,
-    (SELECT count(*)::int FROM iam_recovery_codes AS r WHERE r.user_id = sqlc.arg(user_id) AND r.used_at IS NULL) AS recovery_codes_remaining;
+    (SELECT count(*)::int FROM iam_recovery_codes AS r WHERE r.user_id = sqlc.arg(user_id) AND r.used_at IS NULL) AS recovery_codes_remaining,
+    EXISTS (SELECT 1 FROM public.iam_user_passwords AS pw WHERE pw.user_id = sqlc.arg(user_id)) AS has_password;
 
 -- name: GetTOTPFactor :one
 SELECT * FROM iam_totp_factors WHERE user_id = $1;
@@ -90,3 +99,26 @@ WHERE id = sqlc.arg(id);
 
 -- name: LockStepUpOTP :one
 SELECT * FROM iam_otp_challenges WHERE id = $1 AND purpose = 'STEP_UP' FOR UPDATE;
+
+-- name: GetUserPasswordHash :one
+SELECT user_id, password_hash, updated_at
+FROM public.iam_user_passwords
+WHERE user_id = sqlc.arg(user_id)::uuid;
+
+-- name: HasUserPassword :one
+SELECT EXISTS (
+    SELECT 1
+    FROM public.iam_user_passwords
+    WHERE user_id = sqlc.arg(user_id)::uuid
+);
+
+-- name: UpsertUserPassword :exec
+INSERT INTO public.iam_user_passwords (user_id, password_hash, updated_at)
+VALUES (sqlc.arg(user_id)::uuid, sqlc.arg(password_hash)::text, sqlc.arg(updated_at)::timestamptz)
+ON CONFLICT (user_id) DO UPDATE
+SET password_hash = EXCLUDED.password_hash,
+    updated_at = EXCLUDED.updated_at;
+
+-- name: DeleteUserPassword :exec
+DELETE FROM public.iam_user_passwords
+WHERE user_id = sqlc.arg(user_id)::uuid;

@@ -34,13 +34,6 @@ const (
 	explainDueInviteCount       = 50
 	explainInboxPerUser         = 10
 	explainTargetUserExtraInbox = 200
-	explainRecentDeliveryCount  = 5000
-	explainFailedDeliveryCount  = 10000
-	explainDueDeliveryCount     = 50
-	explainActiveCooldownCount  = 10000
-	explainDueCooldownCount     = 50
-	explainRecentDedupCount     = 10000
-	explainDueDedupCount        = 50
 	explainEventsPerTeam        = 40
 	explainGlobalEventCount     = 500
 	explainCleanupBatchLimit    = int32(2000)
@@ -157,13 +150,13 @@ ORDER BY m.joined_at ASC, m.team_id ASC`
 
 	sqlListInboxItems = `
 SELECT created_at, id, recipient_user_id, scope_team_id, category, severity, locale,
-       title, body, action_path, read_at, dedup_key
-FROM notif_inbox_items
+       title, body, template_id, template_params, action_path, read_at, dedup_key
+FROM public.notif_inbox_items
 WHERE recipient_user_id = $1
   AND (
-    $2::boolean IS NULL
-    OR ($2::boolean = true AND read_at IS NOT NULL)
-    OR ($2::boolean = false AND read_at IS NULL)
+    $2::text IN ('', 'ALL')
+    OR ($2::text = 'READ' AND read_at IS NOT NULL)
+    OR ($2::text = 'UNREAD' AND read_at IS NULL)
   )
   AND ($3::uuid IS NULL OR scope_team_id = $3::uuid)
   AND (COALESCE(cardinality($4::text[]), 0) = 0 OR category = ANY($4::text[]))
@@ -177,10 +170,20 @@ LIMIT $8`
 
 	sqlCountUnreadInboxItems = `
 SELECT count(*)
-FROM notif_inbox_items
+FROM public.notif_inbox_items
 WHERE recipient_user_id = $1
   AND read_at IS NULL
   AND ($2::uuid IS NULL OR scope_team_id = $2::uuid)`
+
+	sqlListUserPreferencesForScopes = `
+SELECT id, user_id, scope_team_id, category, channel, enabled, updated_at
+FROM public.notif_preferences
+WHERE user_id = $1
+  AND (
+    scope_team_id IS NULL
+    OR ($2::uuid IS NOT NULL AND scope_team_id = $2::uuid)
+  )
+ORDER BY category ASC, channel ASC, (scope_team_id IS NOT NULL) ASC`
 
 	sqlPurgeExpiredOTPChallenges = `
 DELETE FROM iam_otp_challenges
@@ -220,31 +223,6 @@ WHERE status = 'PENDING_DELETION'
   )
 ORDER BY delete_after ASC, id ASC
 LIMIT $4`
-
-	sqlPurgeExpiredCooldowns = `
-DELETE FROM notif_cooldowns
-WHERE ctid IN (
-    SELECT ctid FROM notif_cooldowns
-    WHERE expires_at <= $1::timestamptz
-    LIMIT $2::int
-)`
-
-	sqlPurgeAgedDeliveryDedup = `
-DELETE FROM notif_delivery_dedup
-WHERE ctid IN (
-    SELECT ctid FROM notif_delivery_dedup
-    WHERE status = 'SENT'
-      AND created_at < $1::timestamptz
-    LIMIT $2::int
-)`
-
-	sqlPurgeAgedDeliveries = `
-DELETE FROM notif_deliveries
-WHERE ctid IN (
-    SELECT ctid FROM notif_deliveries
-    WHERE created_at < $1::timestamptz
-    LIMIT $2::int
-)`
 
 	sqlLoadStoredDomainEvent = `
 SELECT id, source, event_type, team_id, subject, occurred_at, traceparent, payload
@@ -348,7 +326,6 @@ func TestOSSExplainPlans100k(t *testing.T) {
 
 func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) []explainPlanCase {
 	var (
-		nilBool *bool
 		nilUUID *uuid.UUID
 		nilTime *time.Time
 		noTags  []string
@@ -498,7 +475,7 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 			run: func(ctx context.Context) (harness.ExplainPlan, error) {
 				return harness.ExplainActorRead(
 					ctx, appPool, fx.targetUserID, sqlListInboxItems,
-					fx.targetUserID, nilBool, nilUUID, noTags, noTags, nilTime, nilUUID, int32(25),
+					fx.targetUserID, "ALL", nilUUID, noTags, noTags, nilTime, nilUUID, int32(25),
 				)
 			},
 			checkNoSeqScan:           true,
@@ -515,7 +492,7 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 			run: func(ctx context.Context) (harness.ExplainPlan, error) {
 				return harness.ExplainActorRead(
 					ctx, appPool, fx.targetUserID, sqlListInboxItems,
-					fx.targetUserID, nilBool, nilUUID, noTags, noTags, &cursorTS, &cursorID, int32(25),
+					fx.targetUserID, "ALL", nilUUID, noTags, noTags, &cursorTS, &cursorID, int32(25),
 				)
 			},
 			checkNoSeqScan:           true,
@@ -539,6 +516,20 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 			requireIndexOnly:         true,
 			forbidBareCurrentSetting: true,
 			maxSharedBlocks:          25,
+			maxFilteredRows:          5,
+		},
+		{
+			name:      "ListUserPreferencesForScopes",
+			roleScope: "role_app_tenant/WithinActorRead",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				targetTeam := fx.targetTeamID
+				return harness.ExplainActorRead(ctx, appPool, fx.targetUserID, sqlListUserPreferencesForScopes, fx.targetUserID, &targetTeam)
+			},
+			checkNoSeqScan:           true,
+			forbidBitmapOr:           true,
+			requireInitPlan:          true,
+			forbidBareCurrentSetting: true,
+			maxSharedBlocks:          20,
 			maxFilteredRows:          5,
 		},
 		{
@@ -590,45 +581,6 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 			forbidBitmapOr:  true,
 			maxSharedBlocks: 30,
 			maxFilteredRows: 20,
-		},
-		{
-			name:      "Notif_PurgeExpiredCooldowns",
-			roleScope: "role_worker/RollbackTx",
-			run: func(ctx context.Context) (harness.ExplainPlan, error) {
-				return harness.ExplainRollbackTx(ctx, workerPool, nil, sqlPurgeExpiredCooldowns, fx.now, explainCleanupBatchLimit)
-			},
-			checkNoSeqScan:  true,
-			forbidBitmapOr:  true,
-			maxSharedBlocks: 500,
-			maxFilteredRows: 10,
-		},
-		{
-			name:      "Notif_PurgeAgedDeliveryDedup",
-			roleScope: "role_worker/RollbackTx",
-			run: func(ctx context.Context) (harness.ExplainPlan, error) {
-				return harness.ExplainRollbackTx(
-					ctx, workerPool, nil, sqlPurgeAgedDeliveryDedup,
-					fx.now.Add(-7*24*time.Hour), explainCleanupBatchLimit,
-				)
-			},
-			checkNoSeqScan:  true,
-			forbidBitmapOr:  true,
-			maxSharedBlocks: 500,
-			maxFilteredRows: 50,
-		},
-		{
-			name:      "Notif_PurgeAgedDeliveries",
-			roleScope: "role_worker/RollbackTx",
-			run: func(ctx context.Context) (harness.ExplainPlan, error) {
-				return harness.ExplainRollbackTx(
-					ctx, workerPool, nil, sqlPurgeAgedDeliveries,
-					fx.now.Add(-90*24*time.Hour), explainCleanupBatchLimit,
-				)
-			},
-			checkNoSeqScan:  true,
-			forbidBitmapOr:  true,
-			maxSharedBlocks: 500,
-			maxFilteredRows: 10,
 		},
 		{
 			name:      "SysDomainEvents_LoadTeamEvent",
@@ -1049,71 +1001,21 @@ func seedNotificationTables(
 		return fmt.Errorf("copy notif_inbox_items: %w", err)
 	}
 
-	wideMeta := fmt.Sprintf(`{"detail":%q,"template_version":"v1","channel":"smtp"}`, strings.Repeat("meta-payload-", 256))
-	totalDeliveries := explainRecentDeliveryCount + explainFailedDeliveryCount + explainDueDeliveryCount
-	deliveryRows := make([][]any, totalDeliveries)
-	for i := range totalDeliveries {
-		created := now.Add(-time.Duration(i+1) * time.Minute)
-		status := "SENT"
-		meta := `{"template_version":"v1"}`
-		switch {
-		case i >= explainRecentDeliveryCount+explainFailedDeliveryCount:
-			created = now.Add(-120*24*time.Hour - time.Duration(i)*time.Second)
-			meta = wideMeta
-		case i >= explainRecentDeliveryCount:
-			status = "FAILED"
-			if i%5 == 0 {
-				meta = wideMeta
-			}
-		}
-		deliveryRows[i] = []any{
-			created, uuid.NewV7(), "transactional", deterministicDigest("recip", i), "u***@example.test",
-			"auth.otp.v1", meta, "", status, "",
-		}
+	prefRows := make([][]any, 0, len(users)*2)
+	for uIdx, uid := range users {
+		tid := teams[uIdx%len(teams)]
+		prefRows = append(prefRows,
+			[]any{uuid.NewV7(), uid, (*uuid.UUID)(nil), "ACCOUNT", "in_app", true, now},
+			[]any{uuid.NewV7(), uid, &tid, "TEAM", "in_app", uIdx%2 == 0, now},
+		)
 	}
 	if _, err := conn.CopyFrom(
 		ctx,
-		pgx.Identifier{"notif_deliveries"},
-		[]string{"created_at", "id", "stream", "recipient_hmac", "recipient_masked", "template_id", "template_meta", "provider_message_id", "status", "error_code"},
-		pgx.CopyFromRows(deliveryRows),
+		pgx.Identifier{"notif_preferences"},
+		[]string{"id", "user_id", "scope_team_id", "category", "channel", "enabled", "updated_at"},
+		pgx.CopyFromRows(prefRows),
 	); err != nil {
-		return fmt.Errorf("copy notif_deliveries: %w", err)
-	}
-
-	totalCooldowns := explainActiveCooldownCount + explainDueCooldownCount
-	cooldownRows := make([][]any, totalCooldowns)
-	for i := range totalCooldowns {
-		expiresAt := now.Add(24 * time.Hour)
-		if i >= explainActiveCooldownCount {
-			expiresAt = now.Add(-time.Duration(i-explainActiveCooldownCount+1) * time.Minute)
-		}
-		cooldownRows[i] = []any{fmt.Sprintf("cooldown:%06d", i), expiresAt}
-	}
-	if _, err := conn.CopyFrom(
-		ctx,
-		pgx.Identifier{"notif_cooldowns"},
-		[]string{"cooldown_key", "expires_at"},
-		pgx.CopyFromRows(cooldownRows),
-	); err != nil {
-		return fmt.Errorf("copy notif_cooldowns: %w", err)
-	}
-
-	totalDedup := explainRecentDedupCount + explainDueDedupCount
-	dedupRows := make([][]any, totalDedup)
-	for i := range totalDedup {
-		created := now.Add(-time.Hour)
-		if i >= explainRecentDedupCount {
-			created = now.Add(-30*24*time.Hour - time.Duration(i)*time.Second)
-		}
-		dedupRows[i] = []any{fmt.Sprintf("dedup:%06d", i), uuid.NewV7(), "SENT", created, created}
-	}
-	if _, err := conn.CopyFrom(
-		ctx,
-		pgx.Identifier{"notif_delivery_dedup"},
-		[]string{"dedup_key", "delivery_id", "status", "created_at", "updated_at"},
-		pgx.CopyFromRows(dedupRows),
-	); err != nil {
-		return fmt.Errorf("copy notif_delivery_dedup: %w", err)
+		return fmt.Errorf("copy notif_preferences: %w", err)
 	}
 	return nil
 }

@@ -40,6 +40,8 @@ const (
 type AuthIdentityService interface {
 	SendEmailOTP(ctx context.Context, in public.SendEmailOTPInput, acceptLang string) (public.SendEmailOTPResult, error)
 	VerifyEmailOTP(ctx context.Context, in public.VerifyEmailOTPInput) (public.LoginResult, error)
+	RegisterWithPassword(ctx context.Context, in public.RegisterWithPasswordInput) (public.LoginResult, error)
+	LoginWithPassword(ctx context.Context, in public.LoginWithPasswordInput) (public.LoginResult, error)
 	SubmitWaitlist(ctx context.Context, in public.SubmitWaitlistInput, acceptLang string) error
 	Logout(ctx context.Context, userID public.UserID, currentID uuid.UUID) error
 }
@@ -77,6 +79,7 @@ type AccountIdentityService interface {
 	ConfirmEmailChange(ctx context.Context, actor public.SessionActor, proof public.EmailChangeProof) (public.RotatedSession, error)
 	AbortPendingEmailChange(ctx context.Context, actor public.SessionActor) error
 	CancelEmailChange(ctx context.Context, token, clientIP string) error
+	ChangePassword(ctx context.Context, in public.ChangePasswordInput) error
 }
 
 // AccountFactorService is the narrow factor sub-service contract used by AccountHandler.
@@ -117,9 +120,9 @@ type TeamService interface {
 	ListTeamMembers(ctx context.Context, in public.ListTeamMembersInput) (public.ListTeamMembersResult, error)
 	UpdateMemberRole(ctx context.Context, in public.UpdateMemberRoleInput) (public.TeamMember, error)
 	RemoveMember(ctx context.Context, in public.TeamMemberInput) error
-	CreateInvitation(ctx context.Context, in public.CreateInvitationInput) (public.TeamInvitation, error)
+	CreateInvitation(ctx context.Context, in public.CreateInvitationInput) (public.IssuedInvitation, error)
 	ListInvitations(ctx context.Context, in public.ListTeamInvitationsInput) (public.ListTeamInvitationsResult, error)
-	ResendInvitation(ctx context.Context, in public.ResendInvitationInput) (public.TeamInvitation, error)
+	ResendInvitation(ctx context.Context, in public.ResendInvitationInput) (public.IssuedInvitation, error)
 	RevokeInvitation(ctx context.Context, in public.RevokeInvitationInput) (public.TeamInvitation, error)
 	InspectInvitation(ctx context.Context, in public.InspectInvitationInput) (public.InvitationPreview, error)
 	AcceptInvitation(ctx context.Context, in public.RespondInvitationInput) (public.Membership, error)
@@ -219,6 +222,7 @@ type Options struct {
 	DeviceVerifyPath         string
 	EmailChangeCancelPath    string
 	EmailChangeResultPath    string
+	EmailChangeEnabled       bool
 }
 
 // Handlers holds the 9 symmetric ConnectRPC handlers and HTTP federation route mounts for IAM.
@@ -263,7 +267,9 @@ func (h *Handlers) RegisterPublic(reg *rpckit.ServiceRegistrar, router *httpkit.
 		return
 	}
 	h.oauth.register(router)
-	h.Account.registerEmailChangeCancelPage(router)
+	if h.options.EmailChangeEnabled {
+		h.Account.registerEmailChangeCancelPage(router)
+	}
 	reg.MountRouter(router, iamv1.File_memoh_iam_v1_auth_proto.Services().ByName(serviceNameAuth), func(opts ...connect.HandlerOption) (string, http.Handler) {
 		return iamv1connect.NewAuthServiceHandler(h.Auth, opts...)
 	})

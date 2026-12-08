@@ -11,6 +11,7 @@ import (
 	sitev1 "github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1/sitev1connect"
 	"github.com/felinics/memoh/v2/domains/site/internal/ports"
+	sitepub "github.com/felinics/memoh/v2/domains/site/public"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
 )
@@ -53,9 +54,12 @@ func (h *Handler) GetSiteMeta(
 		Edition: meta.Edition,
 		CellId:  meta.CellID,
 		Capabilities: &sitev1.SiteCapabilities{
-			WaitlistEnabled: meta.Capabilities.WaitlistEnabled,
-			AuthMethods:     slices.Clone(meta.Capabilities.AuthMethods),
-			Features:        slices.Clone(meta.Capabilities.Features),
+			WaitlistEnabled:   meta.Capabilities.WaitlistEnabled,
+			AuthMethods:       slices.Clone(meta.Capabilities.AuthMethods),
+			Features:          slices.Clone(meta.Capabilities.Features),
+			TenancyMode:       toProtoTenancyMode(meta.Capabilities.TenancyMode),
+			AdmissionMode:     toProtoAdmissionMode(meta.Capabilities.AdmissionMode),
+			NeedsInitialSetup: meta.Capabilities.NeedsInitialSetup,
 		},
 		DefaultLocale:    meta.DefaultLocale,
 		SupportedLocales: slices.Clone(meta.SupportedLocales),
@@ -69,4 +73,28 @@ func (h *Handler) GetSiteMeta(
 		}
 	}
 	return connect.NewResponse(resp), nil
+}
+
+func toProtoTenancyMode(mode sitepub.TenancyMode) sitev1.TenancyMode {
+	switch mode {
+	case sitepub.TenancyModeSingle:
+		return sitev1.TenancyMode_TENANCY_MODE_SINGLE
+	case sitepub.TenancyModeMulti:
+		return sitev1.TenancyMode_TENANCY_MODE_MULTI
+	default:
+		return sitev1.TenancyMode_TENANCY_MODE_UNSPECIFIED
+	}
+}
+
+func toProtoAdmissionMode(mode sitepub.AdmissionMode) sitev1.AdmissionMode {
+	switch mode {
+	case sitepub.AdmissionModeOpen:
+		return sitev1.AdmissionMode_ADMISSION_MODE_OPEN
+	case sitepub.AdmissionModeInviteOnly:
+		return sitev1.AdmissionMode_ADMISSION_MODE_INVITE_ONLY
+	case sitepub.AdmissionModeWaitlist:
+		return sitev1.AdmissionMode_ADMISSION_MODE_WAITLIST
+	default:
+		return sitev1.AdmissionMode_ADMISSION_MODE_UNSPECIFIED
+	}
 }

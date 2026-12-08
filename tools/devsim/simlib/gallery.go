@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"mime"
 	"mime/multipart"
 	"mime/quotedprintable"
@@ -14,11 +13,6 @@ import (
 	"strings"
 	"time"
 	"uuid"
-
-	"github.com/felinics/memoh/v2/domains/notifications"
-	notifpub "github.com/felinics/memoh/v2/domains/notifications/public"
-	"github.com/felinics/memoh/v2/kernel/config"
-	"github.com/felinics/memoh/v2/kernel/crypto"
 )
 
 const (
@@ -44,20 +38,12 @@ var (
 
 	// GalleryLocales lists all locales rendered for every notification template in gallery audits.
 	GalleryLocales = []string{
-		notifpub.LocaleEnUS,
-		notifpub.LocaleZhCN,
-		notifpub.LocaleZhHK,
-		notifpub.LocaleJaJP,
+		"en-US",
+		"zh-CN",
+		"zh-HK",
+		"ja-JP",
 	}
 )
-
-// SamplePayloadEntry provides either an email or an inbox sample payload for a registered template ID.
-type SamplePayloadEntry struct {
-	// EmailPayload holds a typed email preview payload when rendering email templates.
-	EmailPayload notifpub.EmailPayload
-	// InboxPayload holds a typed inbox preview payload when rendering inbox templates.
-	InboxPayload notifpub.InboxPayload
-}
 
 // RenderedEmailItem holds a rendered email preview ready for SMTP delivery and Mailpit HTML auditing.
 type RenderedEmailItem struct {
@@ -159,168 +145,6 @@ type GalleryAuditReport struct {
 	Emails []GalleryEmailAuditResult `json:"emails"`
 	// Inbox holds rendered inbox preview summaries.
 	Inbox []GalleryInboxResult `json:"inbox"`
-}
-
-// OSSSamplePayloads returns sample payloads for all core OSS email and inbox notification templates.
-func OSSSamplePayloads(workspaceReadyBody string) map[string]SamplePayloadEntry {
-	out := OSSEmailSamplePayloads()
-	maps.Copy(out, OSSInboxSamplePayloads(workspaceReadyBody))
-	return out
-}
-
-// OSSEmailSamplePayloads returns sample payloads for core OSS email templates.
-func OSSEmailSamplePayloads() map[string]SamplePayloadEntry {
-	return map[string]SamplePayloadEntry{
-		notifpub.TemplateAuthOTPV1: {
-			EmailPayload: notifpub.AuthOTPPayload{
-				Code:         crypto.NewBearer("482910"),
-				ValidMinutes: 10,
-			},
-		},
-		notifpub.TemplateAuthEmailChangeV1: {
-			EmailPayload: notifpub.EmailChangeConfirmPayload{
-				VerifyCode:     crypto.NewBearer("739104"),
-				NewEmailMasked: "n***@dev.memoh.ai",
-				ValidMinutes:   15,
-				CancelURL:      crypto.NewBearer("http://127.0.0.1:18080/auth/email-change/cancel/devsim-token"),
-			},
-		},
-		notifpub.TemplateSecurityAlertV1: {
-			EmailPayload: notifpub.SecurityAlertPayload{
-				AlertKind:     notifpub.SecurityAlertPasskeyAdded,
-				OccurredAtUTC: "2026-12-01T09:30:00Z",
-				CancelURL:     crypto.NewBearer("http://127.0.0.1:3000/settings/security"),
-			},
-		},
-		notifpub.TemplateSecurityBreakGlassV1: {
-			EmailPayload: notifpub.BreakGlassAlertPayload{
-				OperatorID: "staff_01900000000070008000000000000020",
-				Reason:     "Emergency recovery drill for primary cluster failover",
-			},
-		},
-		notifpub.TemplateTeamInvitedV1: {
-			EmailPayload: notifpub.TeamInvitedPayload{
-				TeamName:    GalleryTeamName,
-				InviterName: "Founder Dev",
-				ActionPath:  crypto.NewBearer("/teams/invites/devsim-invite-token"),
-			},
-		},
-		notifpub.TemplateOperationalNoticeV1: {
-			EmailPayload: notifpub.OperationalNoticePayload{
-				Title:        "Scheduled Maintenance Window",
-				MarkdownBody: "Planned database maintenance starts **Sunday 02:00 UTC**.\n\n- Estimated duration: 15 minutes\n- Zero data loss expected",
-				ActionPath:   "/status",
-				ActionLabel:  "View Status",
-			},
-		},
-		notifpub.TemplateWaitlistJoinedV1: {
-			EmailPayload: notifpub.WaitlistJoinedPayload{
-				ActionPath: "/docs/getting-started",
-			},
-		},
-		notifpub.TemplateWaitlistApprovedV1: {
-			EmailPayload: notifpub.WaitlistApprovedPayload{
-				ActionPath: "/login?welcome=1",
-			},
-		},
-	}
-}
-
-// OSSInboxSamplePayloads returns sample payloads for core OSS inbox templates.
-func OSSInboxSamplePayloads(workspaceReadyBody string) map[string]SamplePayloadEntry {
-	if workspaceReadyBody == "" {
-		workspaceReadyBody = "Your self-hosted Memoh 2.0 developer workspace is ready."
-	}
-	return map[string]SamplePayloadEntry{
-		notifpub.TemplateInboxSecurityAlertV1: {
-			InboxPayload: notifpub.SecurityAlertInboxPayload{
-				AlertKind:     notifpub.SecurityAlertTOTPEnabled,
-				OccurredAtUTC: "2026-12-01T09:30:00Z",
-			},
-		},
-		notifpub.TemplateInboxSystemNoticeV1: {
-			InboxPayload: notifpub.SystemNoticeInboxPayload{
-				Title: "Workspace Provisioned",
-				Body:  workspaceReadyBody,
-			},
-		},
-	}
-}
-
-// DefaultDevNotificationsConfig returns an offline-safe development notifications configuration for preview rendering.
-func DefaultDevNotificationsConfig() notifications.Config {
-	cfg := notifications.DefaultConfig()
-	cfg.SuppressionPepper = config.NewSecret("devsim-notifications-suppression-pepper")
-	cfg.UnsubscribeSecret = config.NewSecret("devsim-notifications-unsubscribe-secret")
-	cfg.JobPayloadEncryptionKey = config.NewSecret("devsim-notifications-job-payload-key")
-	cfg.SMTP.TLSPolicy = notifications.SMTPTLSNone
-	return cfg
-}
-
-// RenderGallery renders every template registered on mod across all GalleryLocales using samples.
-func RenderGallery(
-	mod *notifications.Module,
-	samples map[string]SamplePayloadEntry,
-) ([]RenderedEmailItem, []RenderedInboxItem, error) {
-	registered := mod.RegisteredTemplateIDs()
-	if len(registered) == 0 {
-		return nil, nil, errors.New("devsim: notifications module returned no registered templates")
-	}
-
-	var (
-		emails []RenderedEmailItem
-		inbox  []RenderedInboxItem
-	)
-	for _, id := range registered {
-		sample, ok := samples[id]
-		if !ok {
-			return nil, nil, fmt.Errorf("%w: %q", ErrMissingSamplePayload, id)
-		}
-		if err := renderTemplateAcrossLocales(mod, id, sample, &emails, &inbox); err != nil {
-			return nil, nil, err
-		}
-	}
-	return emails, inbox, nil
-}
-
-func renderTemplateAcrossLocales(
-	mod *notifications.Module,
-	templateID string,
-	sample SamplePayloadEntry,
-	emails *[]RenderedEmailItem,
-	inbox *[]RenderedInboxItem,
-) error {
-	for _, loc := range GalleryLocales {
-		switch {
-		case sample.EmailPayload != nil:
-			out, err := mod.RenderEmailPreview(loc, templateID, sample.EmailPayload, GalleryUnsubURL)
-			if err != nil {
-				return fmt.Errorf("render email (%s, %s): %w", templateID, loc, err)
-			}
-			*emails = append(*emails, RenderedEmailItem{
-				TemplateID: templateID,
-				Locale:     loc,
-				Subject:    out.Subject,
-				TextBody:   out.TextBody,
-				HTMLBody:   out.HTMLBody,
-				HTMLBytes:  len(out.HTMLBody),
-			})
-		case sample.InboxPayload != nil:
-			_, out, err := mod.RenderInboxPreview(loc, sample.InboxPayload)
-			if err != nil {
-				return fmt.Errorf("render inbox (%s, %s): %w", templateID, loc, err)
-			}
-			*inbox = append(*inbox, RenderedInboxItem{
-				TemplateID: templateID,
-				Locale:     loc,
-				Title:      out.Title,
-				TextBody:   out.TextBody,
-			})
-		default:
-			return fmt.Errorf("%w: empty sample entry for %q", ErrMissingSamplePayload, templateID)
-		}
-	}
-	return nil
 }
 
 // DeliverAndAuditGallery sends rendered emails via SMTP to Mailpit and runs HTML/link audits against every message.

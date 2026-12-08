@@ -1,9 +1,13 @@
-// Package inbox implements personal notification inbox delivery/queries, open-channel user preferences,
-// and site-wide localized announcement banner retrieval with configurable caching.
+// Package inbox implements personal in-app notification inbox delivery/queries
+// and 4NF per-channel user notification preferences.
 package inbox
 
 import (
 	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 	"uuid"
@@ -19,56 +23,55 @@ import (
 	"github.com/felinics/memoh/v2/kernel/pagination"
 )
 
-const defaultMaxActiveAnnouncements int32 = 10
+var (
+	_ public.InAppWriter             = (*Service)(nil)
+	_ public.PreferenceReader        = (*Service)(nil)
+	_ public.ChannelPreferenceWriter = (*Service)(nil)
+)
 
-// Options configures pagination, banner caching, and suppression pepper for inbox and preferences operations.
-// Note: AnnouncementCacheTTL == 0 explicitly disables banner caching.
+// Options configures pagination bounds for personal inbox operations.
 type Options struct {
-	DefaultPageSize        int32
-	MaxPageSize            int32
-	AnnouncementCacheTTL   time.Duration
-	MaxActiveAnnouncements int32
-	SuppressionPepper      []byte
+	DefaultPageSize int32
+	MaxPageSize     int32
 }
 
-// Dependencies holds the narrow ports required by the inbox service.
+// Dependencies holds the narrow ports required by the personal inbox and 4NF preferences service.
 type Dependencies struct {
 	GlobalTx      db.GlobalTransactor
 	ActorRead     db.ActorReadRunner
-	GlobalRead    db.GlobalReader
-	AdminRead     db.GlobalReader
 	Store         ports.InboxStore
-	Templates     ports.TemplateEngine
+	Templates     ports.InboxTemplateEngine
 	Categories    *notifspi.CategoryRegistry
+	Channels      *notifspi.ChannelRegistry
 	Metrics       ports.MetricsRecorder
 	LocaleMatcher *i18n.Matcher
 	Users         iampub.DirectoryReader
 	Teams         iampub.TeamReader
+	Logger        *slog.Logger
 	Now           func() time.Time
 }
 
-// Service owns personal inbox items, open-channel notification preferences, and active banner reads.
+// Service owns personal inbox items and 4NF per-channel notification preferences.
 type Service struct {
 	opts          Options
 	globalTx      db.GlobalTransactor
 	actorRead     db.ActorReadRunner
-	globalRead    db.GlobalReader
-	adminRead     db.GlobalReader
 	store         ports.InboxStore
-	templates     ports.TemplateEngine
+	templates     ports.InboxTemplateEngine
 	categories    *notifspi.CategoryRegistry
+	channels      *notifspi.ChannelRegistry
 	metrics       ports.MetricsRecorder
 	localeMatcher *i18n.Matcher
 	users         iampub.DirectoryReader
 	teams         iampub.TeamReader
+	logger        *slog.Logger
 	now           func() time.Time
 
-	bannerMu      sync.RWMutex
-	cachedBanners []public.Announcement
-	bannerExp     time.Time
+	hookMu     sync.RWMutex
+	extraHooks map[public.Channel][]notifspi.PreferenceHook
 }
 
-// New constructs an inbox Service preserving explicit AnnouncementCacheTTL == 0 as cache-disabled.
+// New constructs an inbox Service with fail-safe defaults.
 func New(opts Options, deps Dependencies) *Service {
 	if opts.DefaultPageSize <= 0 {
 		opts.DefaultPageSize = pagination.DefaultLimit
@@ -76,13 +79,14 @@ func New(opts Options, deps Dependencies) *Service {
 	if opts.MaxPageSize <= 0 {
 		opts.MaxPageSize = pagination.MaxLimit
 	}
-	if opts.MaxActiveAnnouncements <= 0 {
-		opts.MaxActiveAnnouncements = defaultMaxActiveAnnouncements
-	}
 
 	categories := deps.Categories
 	if categories == nil {
 		categories = domain.MustDefaultCategoryRegistry()
+	}
+	channels := deps.Channels
+	if channels == nil {
+		channels = domain.MustDefaultChannelRegistry()
 	}
 	metricsRec := deps.Metrics
 	if metricsRec == nil {
@@ -91,6 +95,10 @@ func New(opts Options, deps Dependencies) *Service {
 	matcher := deps.LocaleMatcher
 	if matcher == nil {
 		matcher = i18n.DefaultMatcher()
+	}
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
 	}
 	nowFn := deps.Now
 	if nowFn == nil {
@@ -105,17 +113,33 @@ func New(opts Options, deps Dependencies) *Service {
 		opts:          opts,
 		globalTx:      deps.GlobalTx,
 		actorRead:     actorRead,
-		globalRead:    deps.GlobalRead,
-		adminRead:     deps.AdminRead,
 		store:         deps.Store,
 		templates:     deps.Templates,
 		categories:    categories,
+		channels:      channels,
 		metrics:       metricsRec,
 		localeMatcher: matcher,
 		users:         deps.Users,
 		teams:         deps.Teams,
+		logger:        logger,
 		now:           nowFn,
+		extraHooks:    make(map[public.Channel][]notifspi.PreferenceHook),
 	}
+}
+
+// RegisterPreferenceHook appends a post-commit PreferenceHook to a registered delivery channel.
+func (s *Service) RegisterPreferenceHook(channel public.Channel, hook notifspi.PreferenceHook) error {
+	if hook == nil {
+		return apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "preference hook must not be nil")
+	}
+	normCh := public.Channel(strings.ToLower(strings.TrimSpace(string(channel))))
+	if !s.channels.Valid(normCh) {
+		return apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "unregistered preference channel")
+	}
+	s.hookMu.Lock()
+	s.extraHooks[normCh] = append(s.extraHooks[normCh], hook)
+	s.hookMu.Unlock()
+	return nil
 }
 
 func (s *Service) withActorTx(ctx context.Context, userID uuid.UUID, fn func(context.Context, db.GlobalTx) error) error {
@@ -141,4 +165,44 @@ func (s *Service) withActorRead(ctx context.Context, userID uuid.UUID, fn func(c
 			return fn(aCtx, tx)
 		})
 	})
+}
+
+func (s *Service) dispatchPreferenceHooks(ctx context.Context, changes []notifspi.PreferenceChangeEvent) error {
+	var errs []error
+	for _, evt := range changes {
+		hooks := s.hooksForChannel(evt.Channel)
+		for _, hook := range hooks {
+			if err := hook(ctx, evt); err != nil {
+				s.metrics.RecordPreferenceHookError(ctx, evt.Channel)
+				s.logger.ErrorContext(ctx, "notifications_preference_hook_failed",
+					slog.String("user_id", evt.UserID.String()),
+					slog.String("category", string(evt.Category)),
+					slog.String("channel", string(evt.Channel)),
+					slog.Bool("enabled", evt.Enabled),
+					slog.Bool("reset_to_default", evt.ResetToDefault),
+					slog.String("error", err.Error()),
+				)
+				if _, ok := errors.AsType[*apperr.Error](err); ok {
+					errs = append(errs, err)
+				} else {
+					errs = append(errs, apperr.Wrap(err, apperr.KindInternal, public.CodeStoreFailed, "notification preference hook failed"))
+				}
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Service) hooksForChannel(channel public.Channel) []notifspi.PreferenceHook {
+	var out []notifspi.PreferenceHook
+	if chSpec, ok := s.channels.Lookup(channel); ok && chSpec.OnChanged != nil {
+		out = append(out, chSpec.OnChanged)
+	}
+	s.hookMu.RLock()
+	extra := slices.Clone(s.extraHooks[channel])
+	s.hookMu.RUnlock()
+	if len(extra) > 0 {
+		out = append(out, extra...)
+	}
+	return out
 }

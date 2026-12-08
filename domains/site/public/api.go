@@ -3,14 +3,41 @@ package public
 
 import "context"
 
+// Supported deployment tenancy topology and customer signup admission modes advertised by SiteService.
+const (
+	// TenancyModeSingle operates the deployment as a single shared default workspace.
+	TenancyModeSingle TenancyMode = "single_tenant"
+	// TenancyModeMulti allows users to create and belong to multiple isolated tenant teams.
+	TenancyModeMulti TenancyMode = "multi_tenant"
+
+	// AdmissionModeOpen allows any eligible user to sign up without an invitation or waitlist approval.
+	AdmissionModeOpen AdmissionMode = "OPEN"
+	// AdmissionModeInviteOnly restricts new signups to callers with a valid invitation (except initial single-tenant setup).
+	AdmissionModeInviteOnly AdmissionMode = "INVITE_ONLY"
+	// AdmissionModeWaitlist gates new signups behind staff waitlist approval.
+	AdmissionModeWaitlist AdmissionMode = "WAITLIST"
+)
+
+// TenancyMode describes whether the deployment operates as a single shared workspace or multi-tenant teams.
+type TenancyMode string
+
+// AdmissionMode describes how new customer identities are admitted to the deployment.
+type AdmissionMode string
+
 // Capabilities describes edition-level and runtime capabilities advertised to clients for discovery.
 type Capabilities struct {
 	// WaitlistEnabled reports whether customer self-registration is currently gated behind a waitlist.
 	WaitlistEnabled bool
-	// AuthMethods lists enabled authentication methods advertised to clients (e.g. email_otp, passkey, oauth_google).
+	// AuthMethods lists enabled authentication methods advertised to clients (e.g. local_password, email_otp, passkey, oauth_google).
 	AuthMethods []string
 	// Features lists deduplicated, sorted runtime capability feature identifiers contributed by active modules.
 	Features []string
+	// TenancyMode reports whether the deployment runs in single-tenant or multi-tenant topology.
+	TenancyMode TenancyMode
+	// AdmissionMode reports the active customer signup admission policy (OPEN, INVITE_ONLY, or WAITLIST).
+	AdmissionMode AdmissionMode
+	// NeedsInitialSetup reports whether a single-tenant deployment is awaiting initial owner setup.
+	NeedsInitialSetup bool
 }
 
 // ErrorTrackingConfig advertises optional public client-side error tracking settings.
@@ -46,4 +73,14 @@ type Meta struct {
 type MetaProvider interface {
 	// GetSiteMeta returns the current public deployment capability metadata snapshot.
 	GetSiteMeta(ctx context.Context) (Meta, error)
+}
+
+// Valid reports whether m is a supported site tenancy mode.
+func (m TenancyMode) Valid() bool {
+	return m == TenancyModeSingle || m == TenancyModeMulti
+}
+
+// Valid reports whether m is a supported site admission mode.
+func (m AdmissionMode) Valid() bool {
+	return m == AdmissionModeOpen || m == AdmissionModeInviteOnly || m == AdmissionModeWaitlist
 }

@@ -2,14 +2,19 @@ package inbox
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"strings"
 	"uuid"
 
+	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/domain"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/ports"
 	"github.com/felinics/memoh/v2/domains/notifications/public"
+	notifspi "github.com/felinics/memoh/v2/domains/notifications/spi"
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/i18n"
 	"github.com/felinics/memoh/v2/kernel/pagination"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
@@ -19,31 +24,31 @@ const (
 	skipReasonInAppPrefOff = "in_app_preference_disabled"
 )
 
-// CreateInboxItem validates, enforces effective in_app preference (unless mandatory),
+// CreateInboxItem validates, enforces effective in_app preference per CategoryRegistry OptOutPolicy,
 // and inserts a personal inbox item using actor-scoped FORCE RLS and optional idempotent DedupKey.
-func (s *Service) CreateInboxItem(ctx context.Context, in public.CreateInboxItemInput) (public.InboxItem, error) {
-	item, mandatory, err := s.prepareInboxItem(in)
+func (s *Service) CreateInboxItem(ctx context.Context, in public.CreateInboxItemInput) (public.CreateInboxItemResult, error) {
+	item, spec, err := s.prepareInboxItem(in)
 	if err != nil {
-		return public.InboxItem{}, err
+		return public.CreateInboxItemResult{}, err
 	}
 	dedupKey := strings.TrimSpace(in.DedupKey)
 
-	var out public.InboxItem
+	var out public.CreateInboxItemResult
 	err = s.withActorTx(ctx, item.RecipientUserID, func(txCtx context.Context, tx db.GlobalTx) error {
 		var insertErr error
-		out, insertErr = s.insertIfInAppAllowed(txCtx, tx, item, mandatory, dedupKey)
+		out, insertErr = s.insertIfInAppAllowed(txCtx, tx, ports.StoredInboxItem{Item: item}, spec, dedupKey)
 		return insertErr
 	})
 	return out, err
 }
 
 // CreateTemplatedInboxItem renders a registered inbox template payload in the target locale and inserts it
-// using actor-scoped FORCE RLS while enforcing effective in_app preference unless mandatory.
-func (s *Service) CreateTemplatedInboxItem(ctx context.Context, in public.CreateTemplatedInboxItemInput) (public.InboxItem, error) {
+// using actor-scoped FORCE RLS while enforcing effective in_app preference per CategoryRegistry OptOutPolicy.
+func (s *Service) CreateTemplatedInboxItem(ctx context.Context, in public.CreateTemplatedInboxItemInput) (public.CreateInboxItemResult, error) {
 	if in.RecipientUserID == uuid.Nil() {
-		return public.InboxItem{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "recipient_user_id is required")
+		return public.CreateInboxItemResult{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "recipient_user_id is required")
 	}
-	var out public.InboxItem
+	var out public.CreateInboxItemResult
 	err := s.withActorTx(ctx, in.RecipientUserID, func(txCtx context.Context, tx db.GlobalTx) error {
 		var createErr error
 		out, createErr = s.CreateTemplatedInboxItemInTx(txCtx, tx, in)
@@ -58,39 +63,21 @@ func (s *Service) CreateTemplatedInboxItemInTx(
 	ctx context.Context,
 	tx db.GlobalTx,
 	in public.CreateTemplatedInboxItemInput,
-) (public.InboxItem, error) {
-	if s.templates == nil {
-		return public.InboxItem{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "template engine is not configured")
-	}
+) (public.CreateInboxItemResult, error) {
 	if s.store == nil {
-		return public.InboxItem{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification persistence is not configured")
+		return public.CreateInboxItemResult{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification persistence is not configured")
 	}
-	loc, rendered, err := s.templates.RenderInbox(in.Locale, in.Payload)
+	stored, spec, err := s.prepareTemplatedInboxItem(ctx, in)
 	if err != nil {
-		return public.InboxItem{}, apperr.Wrap(err, apperr.KindInvalidInput, public.CodeInvalidInput, "invalid inbox template payload")
+		return public.CreateInboxItemResult{}, err
 	}
-	item, mandatory, err := s.prepareInboxItem(public.CreateInboxItemInput{
-		RecipientUserID: in.RecipientUserID,
-		ScopeTeamID:     in.ScopeTeamID,
-		Category:        in.Category,
-		Severity:        in.Severity,
-		Locale:          loc,
-		Title:           rendered.Title,
-		Body:            rendered.TextBody,
-		ActionPath:      in.ActionPath,
-		Mandatory:       in.Mandatory,
-		DedupKey:        in.DedupKey,
-	})
-	if err != nil {
-		return public.InboxItem{}, err
-	}
-	var out public.InboxItem
+	var out public.CreateInboxItemResult
 	if err := db.WithActorScope(ctx, tx, in.RecipientUserID, func(aCtx context.Context) error {
 		var insertErr error
-		out, insertErr = s.insertIfInAppAllowed(aCtx, tx, item, mandatory, strings.TrimSpace(in.DedupKey))
+		out, insertErr = s.insertIfInAppAllowed(aCtx, tx, stored, spec, strings.TrimSpace(in.DedupKey))
 		return insertErr
 	}); err != nil {
-		return public.InboxItem{}, err
+		return public.CreateInboxItemResult{}, err
 	}
 	return out, nil
 }
@@ -111,40 +98,14 @@ func (s *Service) GetUnreadCount(ctx context.Context, userID uuid.UUID, scopeTea
 }
 
 // ListInboxItems returns a keyset-paginated, server-filtered page of personal inbox items for params.RecipientUserID.
+// Templated rows are re-rendered at read time in the caller's active locale with transparent fallback to stored snapshots.
 func (s *Service) ListInboxItems(ctx context.Context, params public.ListInboxItemsParams) (public.InboxItemPage, error) {
-	if params.RecipientUserID == uuid.Nil() {
-		return public.InboxItemPage{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "recipient_user_id is required")
-	}
-	categories, err := domain.NormalizeCategoryFilter(params.Categories)
+	query, limit, err := s.buildInboxListQuery(params)
 	if err != nil {
 		return public.InboxItemPage{}, err
-	}
-	severities, err := domain.NormalizeSeverityFilter(params.Severities)
-	if err != nil {
-		return public.InboxItemPage{}, err
-	}
-	cursorTS, cursorID, err := pagination.DecodeTimeUUID(params.PageToken)
-	if err != nil {
-		return public.InboxItemPage{}, err
-	}
-	limit, err := pagination.ValidateLimit(params.Limit, s.opts.DefaultPageSize, s.opts.MaxPageSize)
-	if err != nil {
-		return public.InboxItemPage{}, err
-	}
-	isRead := resolveTriStateIsRead(params.IsRead, params.UnreadOnly)
-
-	query := ports.InboxListQuery{
-		RecipientUserID: params.RecipientUserID,
-		IsRead:          isRead,
-		ScopeTeamID:     domain.NormalizeOptionalUUID(params.ScopeTeamID),
-		Categories:      categories,
-		Severities:      severities,
-		CursorTS:        cursorTS,
-		CursorID:        cursorID,
-		PageLimit:       limit + 1,
 	}
 
-	var rows []public.InboxItem
+	var rows []ports.StoredInboxItem
 	if err := s.withActorRead(ctx, params.RecipientUserID, func(txCtx context.Context, r db.GlobalReader) error {
 		var listErr error
 		rows, listErr = s.store.ListInboxItems(txCtx, r, query)
@@ -154,13 +115,14 @@ func (s *Service) ListInboxItems(ctx context.Context, params public.ListInboxIte
 	}
 
 	trimmed, hasMore := pagination.TrimPage(rows, limit)
+	items := s.projectInboxItemsForRead(ctx, params.RecipientUserID, trimmed)
 	var nextToken string
-	if hasMore && len(trimmed) > 0 {
-		last := trimmed[len(trimmed)-1]
+	if hasMore && len(items) > 0 {
+		last := items[len(items)-1]
 		nextToken = pagination.EncodeTimeUUID(last.CreatedAt, last.ID.UUID())
 	}
 	return public.InboxItemPage{
-		Items:         trimmed,
+		Items:         items,
 		NextPageToken: nextToken,
 	}, nil
 }
@@ -170,13 +132,21 @@ func (s *Service) MarkInboxItemRead(ctx context.Context, userID uuid.UUID, itemI
 	if userID == uuid.Nil() || itemID.IsZero() {
 		return public.InboxItem{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "user_id and item_id are required")
 	}
-	var item public.InboxItem
+	var stored ports.StoredInboxItem
 	err := s.withActorTx(ctx, userID, func(txCtx context.Context, tx db.GlobalTx) error {
 		var markErr error
-		item, markErr = s.store.MarkInboxItemRead(txCtx, tx, userID, itemID, s.now())
+		stored, markErr = s.store.MarkInboxItemRead(txCtx, tx, userID, itemID, s.now())
 		return markErr
 	})
-	return item, err
+	if err != nil {
+		return public.InboxItem{}, err
+	}
+	item := s.projectInboxItemForRead(ctx, userID, stored)
+	s.logger.InfoContext(ctx, "notifications_inbox_item_marked_read",
+		slog.String("user_id", userID.String()),
+		slog.String("inbox_item_id", item.ID.String()),
+	)
+	return item, nil
 }
 
 // MarkAllInboxRead transitions all unread personal inbox items for userID to read.
@@ -191,7 +161,14 @@ func (s *Service) MarkAllInboxRead(ctx context.Context, userID uuid.UUID, scopeT
 		n, markErr = s.store.MarkAllInboxRead(txCtx, tx, userID, normTeam, s.now())
 		return markErr
 	})
-	return n, err
+	if err != nil {
+		return 0, err
+	}
+	s.logger.InfoContext(ctx, "notifications_inbox_marked_all_read",
+		slog.String("user_id", userID.String()),
+		slog.Int64("marked_count", n),
+	)
+	return n, nil
 }
 
 // DeleteInboxItem deletes one personal inbox item owned by userID using actor-scoped FORCE RLS.
@@ -199,7 +176,7 @@ func (s *Service) DeleteInboxItem(ctx context.Context, userID uuid.UUID, itemID 
 	if userID == uuid.Nil() || itemID.IsZero() {
 		return apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "user_id and item_id are required")
 	}
-	return s.withActorTx(ctx, userID, func(txCtx context.Context, tx db.GlobalTx) error {
+	if err := s.withActorTx(ctx, userID, func(txCtx context.Context, tx db.GlobalTx) error {
 		deleted, err := s.store.DeleteInboxItem(txCtx, tx, userID, itemID)
 		if err != nil {
 			return err
@@ -208,70 +185,248 @@ func (s *Service) DeleteInboxItem(ctx context.Context, userID uuid.UUID, itemID 
 			return apperr.New(apperr.KindNotFound, public.CodeInboxItemNotFound, "inbox item not found")
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	s.logger.InfoContext(ctx, "notifications_inbox_item_deleted",
+		slog.String("user_id", userID.String()),
+		slog.String("inbox_item_id", itemID.String()),
+	)
+	return nil
 }
 
-func (s *Service) prepareInboxItem(in public.CreateInboxItemInput) (public.InboxItem, bool, error) {
+func (s *Service) buildInboxListQuery(params public.ListInboxItemsParams) (ports.InboxListQuery, int32, error) {
+	if params.RecipientUserID == uuid.Nil() {
+		return ports.InboxListQuery{}, 0, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "recipient_user_id is required")
+	}
+	readState, err := domain.NormalizeReadStateFilter(params.ReadState)
+	if err != nil {
+		return ports.InboxListQuery{}, 0, err
+	}
+	categories, err := domain.NormalizeCategoryFilter(params.Categories)
+	if err != nil {
+		return ports.InboxListQuery{}, 0, err
+	}
+	severities, err := domain.NormalizeSeverityFilter(params.Severities)
+	if err != nil {
+		return ports.InboxListQuery{}, 0, err
+	}
+	cursorTS, cursorID, err := pagination.DecodeTimeUUID(params.PageToken)
+	if err != nil {
+		return ports.InboxListQuery{}, 0, err
+	}
+	limit, err := pagination.ValidateLimit(params.Limit, s.opts.DefaultPageSize, s.opts.MaxPageSize)
+	if err != nil {
+		return ports.InboxListQuery{}, 0, err
+	}
+	return ports.InboxListQuery{
+		RecipientUserID: params.RecipientUserID,
+		ReadState:       readState,
+		ScopeTeamID:     domain.NormalizeOptionalUUID(params.ScopeTeamID),
+		Categories:      categories,
+		Severities:      severities,
+		CursorTS:        cursorTS,
+		CursorID:        cursorID,
+		PageLimit:       limit + 1,
+	}, limit, nil
+}
+
+func (s *Service) prepareInboxItem(in public.CreateInboxItemInput) (public.InboxItem, notifspi.CategorySpec, error) {
 	item, err := domain.NewInboxItem(in, s.localeMatcher.Normalize(in.Locale), s.now())
 	if err != nil {
-		return public.InboxItem{}, false, err
+		return public.InboxItem{}, notifspi.CategorySpec{}, err
 	}
 	spec, ok := s.categories.Lookup(item.Category)
 	if !ok {
-		return public.InboxItem{}, false, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "unregistered inbox category")
+		return public.InboxItem{}, notifspi.CategorySpec{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "unregistered inbox category")
 	}
-	return item, in.Mandatory || spec.Mandatory, nil
+	return item, spec, nil
+}
+
+func (s *Service) prepareTemplatedInboxItem(
+	ctx context.Context,
+	in public.CreateTemplatedInboxItemInput,
+) (ports.StoredInboxItem, notifspi.CategorySpec, error) {
+	if s.templates == nil {
+		return ports.StoredInboxItem{}, notifspi.CategorySpec{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "template engine is not configured")
+	}
+	if in.Payload == nil {
+		return ports.StoredInboxItem{}, notifspi.CategorySpec{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "inbox template payload is required")
+	}
+	templateID := strings.TrimSpace(in.Payload.InboxTemplateID())
+	if !notifspi.ValidTemplateID(templateID) {
+		return ports.StoredInboxItem{}, notifspi.CategorySpec{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "invalid inbox template id")
+	}
+	rawParams, err := notifspi.MarshalInboxParams(in.Payload)
+	if err != nil {
+		s.logger.WarnContext(ctx, "notifications_inbox_template_params_marshal_failed",
+			slog.String("recipient_user_id", in.RecipientUserID.String()),
+			slog.String("template_id", templateID),
+			slog.String("error", err.Error()),
+		)
+		return ports.StoredInboxItem{}, notifspi.CategorySpec{}, apperr.Wrap(err, apperr.KindInvalidInput, public.CodeInvalidInput, "invalid inbox template payload")
+	}
+	loc, rendered, err := s.templates.RenderInbox(in.Locale, in.Payload)
+	if err != nil {
+		s.logger.WarnContext(ctx, "notifications_inbox_template_render_failed",
+			slog.String("recipient_user_id", in.RecipientUserID.String()),
+			slog.String("category", string(in.Category)),
+			slog.String("template_id", templateID),
+			slog.String("error", err.Error()),
+		)
+		return ports.StoredInboxItem{}, notifspi.CategorySpec{}, apperr.Wrap(err, apperr.KindInvalidInput, public.CodeInvalidInput, "invalid inbox template payload")
+	}
+	item, spec, err := s.prepareInboxItem(public.CreateInboxItemInput{
+		RecipientUserID: in.RecipientUserID,
+		ScopeTeamID:     in.ScopeTeamID,
+		Category:        in.Category,
+		Severity:        in.Severity,
+		Locale:          loc,
+		Title:           rendered.Title,
+		Body:            rendered.Body,
+		ActionPath:      in.ActionPath,
+		DedupKey:        in.DedupKey,
+	})
+	if err != nil {
+		return ports.StoredInboxItem{}, notifspi.CategorySpec{}, err
+	}
+	return ports.StoredInboxItem{
+		Item:           item,
+		TemplateID:     templateID,
+		TemplateParams: rawParams,
+	}, spec, nil
 }
 
 func (s *Service) insertIfInAppAllowed(
 	ctx context.Context,
 	tx db.GlobalTx,
-	item public.InboxItem,
-	mandatory bool,
+	stored ports.StoredInboxItem,
+	spec notifspi.CategorySpec,
 	dedupKey string,
-) (public.InboxItem, error) {
-	if !mandatory {
-		enabled, err := s.isInAppEnabled(ctx, tx, item.RecipientUserID, item.ScopeTeamID, item.Category)
+) (public.CreateInboxItemResult, error) {
+	item := stored.Item
+	if spec.OptOutPolicy != public.OptOutRequired {
+		enabled, err := s.resolveChannelEnabledReader(ctx, tx, item.RecipientUserID, item.ScopeTeamID, spec, public.ChannelInApp)
 		if err != nil {
-			return public.InboxItem{}, err
+			return public.CreateInboxItemResult{}, err
 		}
 		if !enabled {
 			telemetry.SetDiagnosticTags(ctx, map[string]string{diagKeySkipReason: skipReasonInAppPrefOff})
-			return public.InboxItem{}, nil
+			s.metrics.RecordInboxItem(ctx, item.Category, public.InboxOutcomeSkippedByPreference)
+			s.logger.InfoContext(ctx, "notifications_inbox_item_skipped",
+				slog.String("recipient_user_id", item.RecipientUserID.String()),
+				slog.String("category", string(item.Category)),
+				slog.String("reason", skipReasonInAppPrefOff),
+			)
+			return public.CreateInboxItemResult{
+				Outcome: public.InboxOutcomeSkippedByPreference,
+			}, nil
 		}
 	}
-	return s.store.InsertInboxItem(ctx, tx, item, dedupKey)
-}
 
-func (s *Service) isInAppEnabled(
-	ctx context.Context,
-	reader db.GlobalReader,
-	userID uuid.UUID,
-	scopeTeamID *uuid.UUID,
-	category public.Category,
-) (bool, error) {
-	return domain.ResolveEffectiveChannel(
-		s.categories,
-		category,
-		public.ChannelInApp,
-		scopeTeamID,
-		func(scopeID uuid.UUID) (public.Preference, bool, error) {
-			return s.store.GetEffectivePreference(ctx, reader, userID, scopeID, category)
-		},
-		func() (public.Preference, bool, error) {
-			return s.store.GetPreference(ctx, reader, userID, uuid.Nil(), category)
-		},
+	inserted, deduplicated, err := s.store.InsertInboxItem(ctx, tx, stored, dedupKey)
+	if err != nil {
+		s.logger.ErrorContext(ctx, "notifications_inbox_item_insert_failed",
+			slog.String("recipient_user_id", item.RecipientUserID.String()),
+			slog.String("category", string(item.Category)),
+			slog.String("error", err.Error()),
+		)
+		return public.CreateInboxItemResult{}, err
+	}
+	outcome := public.InboxOutcomeCreated
+	if deduplicated {
+		outcome = public.InboxOutcomeDeduplicated
+	}
+	persisted := inserted.Item
+	s.metrics.RecordInboxItem(ctx, persisted.Category, outcome)
+	s.logger.InfoContext(ctx, "notifications_inbox_item_persisted",
+		slog.String("inbox_item_id", persisted.ID.String()),
+		slog.String("recipient_user_id", persisted.RecipientUserID.String()),
+		slog.String("category", string(persisted.Category)),
+		slog.String("severity", string(persisted.Severity)),
+		slog.String("outcome", string(outcome)),
 	)
+	return public.CreateInboxItemResult{
+		Outcome: outcome,
+		Item:    &persisted,
+	}, nil
 }
 
-func resolveTriStateIsRead(isRead *bool, legacyUnreadOnly bool) *bool {
-	if isRead != nil {
-		v := *isRead
-		return &v
+func (s *Service) projectInboxItemsForRead(ctx context.Context, userID uuid.UUID, rows []ports.StoredInboxItem) []public.InboxItem {
+	out := make([]public.InboxItem, len(rows))
+	hasTemplated := false
+	for i, row := range rows {
+		out[i] = row.Item
+		if strings.TrimSpace(row.TemplateID) != "" {
+			hasTemplated = true
+		}
 	}
-	if legacyUnreadOnly {
-		f := false
-		return &f
+	if !hasTemplated {
+		return out
 	}
-	return nil
+	targetLocale := s.resolveReadLocale(ctx, userID)
+	for i, row := range rows {
+		if strings.TrimSpace(row.TemplateID) == "" {
+			continue
+		}
+		out[i] = s.renderStoredItem(ctx, row, targetLocale)
+	}
+	return out
+}
+
+func (s *Service) projectInboxItemForRead(ctx context.Context, userID uuid.UUID, row ports.StoredInboxItem) public.InboxItem {
+	if strings.TrimSpace(row.TemplateID) == "" {
+		return row.Item
+	}
+	return s.renderStoredItem(ctx, row, s.resolveReadLocale(ctx, userID))
+}
+
+func (s *Service) resolveReadLocale(ctx context.Context, userID uuid.UUID) string {
+	if ctxLoc, ok := i18n.LocaleFromContext(ctx); ok {
+		if matched, matchedOK := s.localeMatcher.MatchTag(ctxLoc); matchedOK {
+			return matched
+		}
+	}
+	if s.users != nil && userID != uuid.Nil() {
+		u, err := s.users.GetUserByIDGlobal(ctx, iampub.UserIDFromUUID(userID))
+		if err == nil {
+			if matched, matchedOK := s.localeMatcher.MatchTag(u.Locale); matchedOK {
+				return matched
+			}
+		} else if ae, ok := errors.AsType[*apperr.Error](err); !ok || ae.Kind != apperr.KindNotFound {
+			s.logger.WarnContext(ctx, "notifications_inbox_read_locale_lookup_failed",
+				slog.String("user_id", userID.String()),
+				slog.String("error", err.Error()),
+			)
+		}
+	}
+	return s.localeMatcher.DefaultLocale()
+}
+
+func (s *Service) renderStoredItem(ctx context.Context, row ports.StoredInboxItem, targetLocale string) public.InboxItem {
+	templateID := strings.TrimSpace(row.TemplateID)
+	if s.templates == nil {
+		s.logger.WarnContext(ctx, "notifications_inbox_render_at_read_fallback",
+			slog.String("inbox_item_id", row.Item.ID.String()),
+			slog.String("template_id", templateID),
+			slog.String("requested_locale", targetLocale),
+			slog.String("error", "inbox template engine is not configured"),
+		)
+		return row.Item
+	}
+	resolvedLocale, rendered, err := s.templates.RenderInboxFromJSON(targetLocale, templateID, row.TemplateParams)
+	if err != nil {
+		s.logger.WarnContext(ctx, "notifications_inbox_render_at_read_fallback",
+			slog.String("inbox_item_id", row.Item.ID.String()),
+			slog.String("template_id", templateID),
+			slog.String("requested_locale", targetLocale),
+			slog.String("error", err.Error()),
+		)
+		return row.Item
+	}
+	projected := row.Item
+	projected.Locale = resolvedLocale
+	projected.Title = rendered.Title
+	projected.Body = rendered.Body
+	return projected
 }

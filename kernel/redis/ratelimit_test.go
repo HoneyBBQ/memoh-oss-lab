@@ -82,6 +82,63 @@ func TestMemoryRateLimiterGCRAWindowAndFallback(t *testing.T) {
 	})
 }
 
+func TestMemoryRateLimiterBoundedUnderKeyFloodAndPreservesThrottledKey(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	limiter := redis.NewMemoryRateLimiterWithClock(func() time.Time { return now })
+	ctx := t.Context()
+
+	const (
+		targetKey = "login:email:victim@example.com"
+		maxKeys   = 4096
+		floodKeys = 20000
+	)
+
+	// Exhaust quota on targetKey so its TAT sits at the far end of the 10m window.
+	for i := range 5 {
+		res, err := limiter.Allow(ctx, targetKey, 5, 10*time.Minute)
+		if err != nil || !res.Allowed {
+			t.Fatalf("target Allow #%d = (%+v, %v), want allowed", i+1, res, err)
+		}
+	}
+	if denied, err := limiter.Allow(ctx, targetKey, 5, 10*time.Minute); err != nil || denied.Allowed {
+		t.Fatalf("expected targetKey throttled after burst, got (%+v, %v)", denied, err)
+	}
+
+	// Flood 20,000 distinct single-hit keys inside the same window; memory must stay strictly
+	// capped at 4096 with O(log K) updates and targetKey must NOT be evicted by lower-TAT flood keys.
+	for i := range floodKeys {
+		res, err := limiter.Allow(ctx, fmt.Sprintf("login:email:flood-%d@example.com", i), 5, 10*time.Minute)
+		if err != nil || !res.Allowed {
+			t.Fatalf("flood key #%d = (%+v, %v), want allowed", i, res, err)
+		}
+		if got := limiter.TrackedKeyCountForTest(); got > maxKeys {
+			t.Fatalf("tracked keys grew to %d > cap %d at flood iteration %d", got, maxKeys, i)
+		}
+	}
+	if got := limiter.TrackedKeyCountForTest(); got != maxKeys {
+		t.Fatalf("tracked keys after flood = %d, want %d", got, maxKeys)
+	}
+
+	if stillDenied, err := limiter.Allow(ctx, targetKey, 5, 10*time.Minute); err != nil || stillDenied.Allowed {
+		t.Fatalf("throttled targetKey was unexpectedly evicted by key flood: (%+v, %v)", stillDenied, err)
+	}
+
+	// After the window expires, amortized pruning reclaims expired entries cleanly and targetKey recovers.
+	now = now.Add(11 * time.Minute)
+	beforePrune := limiter.TrackedKeyCountForTest()
+	if res, err := limiter.Allow(ctx, "login:email:post-expiry@example.com", 5, 10*time.Minute); err != nil || !res.Allowed {
+		t.Fatalf("post-expiry Allow = (%+v, %v), want allowed", res, err)
+	}
+	if afterPrune := limiter.TrackedKeyCountForTest(); afterPrune >= beforePrune {
+		t.Fatalf("expected amortized expiry pruning to shrink tracked keys: before=%d after=%d", beforePrune, afterPrune)
+	}
+	if recovered, err := limiter.Allow(ctx, targetKey, 5, 10*time.Minute); err != nil || !recovered.Allowed {
+		t.Fatalf("expected targetKey recovery after window expiry, got (%+v, %v)", recovered, err)
+	}
+}
+
 func TestRedisRateLimiterDelegatesWithConfiguredKeyPrefix(t *testing.T) {
 	t.Parallel()
 

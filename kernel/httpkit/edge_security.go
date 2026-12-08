@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"uuid"
@@ -73,11 +74,17 @@ func (c EdgeConfig) Validate() error {
 // Outside development (!isDev), AllowLocalPlainHTTP must remain false so loopback sidecar proxies
 // can never downgrade Secure cookies.
 func (c EdgeConfig) ValidateEnv(isDev bool) error {
+	return c.ValidateEnvWithTransport(isDev, false)
+}
+
+// ValidateEnvWithTransport enforces environment-aware edge security invariants in addition to Validate.
+// When neither isDev nor allowPrivateNetwork is true, AllowLocalPlainHTTP must remain false.
+func (c EdgeConfig) ValidateEnvWithTransport(isDev, allowPrivateNetwork bool) error {
 	var errs []error
 	if err := c.Validate(); err != nil {
 		errs = append(errs, err)
 	}
-	if !isDev && c.AllowLocalPlainHTTP {
+	if !isDev && !allowPrivateNetwork && c.AllowLocalPlainHTTP {
 		errs = append(errs, errors.New("httpkit: allow_local_plain_http must not be enabled outside dev"))
 	}
 	return errors.Join(errs...)
@@ -175,6 +182,16 @@ func shouldRejectAuthAtEdge(r *http.Request, err error) bool {
 }
 
 func extractRequestMeta(r *http.Request, requestID string, trustedProxies []netip.Prefix, allowLocalPlainHTTP bool) RequestMeta {
+	return extractRequestMetaWithPolicy(r, requestID, trustedProxies, allowLocalPlainHTTP, false)
+}
+
+func extractRequestMetaWithPolicy(
+	r *http.Request,
+	requestID string,
+	trustedProxies []netip.Prefix,
+	allowLocalPlainHTTP bool,
+	allowPrivateNetworkPlainHTTP bool,
+) RequestMeta {
 	if r == nil {
 		return RequestMeta{RequestID: requestID}
 	}
@@ -187,12 +204,14 @@ func extractRequestMeta(r *http.Request, requestID string, trustedProxies []neti
 	if len(al) > maxAcceptLanguageBytes {
 		al = al[:maxAcceptLanguageBytes]
 	}
+	localPlain := (allowLocalPlainHTTP && isLocalPlainHTTP(r) && (!clientValid || clientAddr.IsLoopback())) ||
+		(allowPrivateNetworkPlainHTTP && isPrivateNetworkPlainHTTP(r, clientAddr, clientValid))
 	return RequestMeta{
 		RequestID:      requestID,
 		ClientIP:       clientIP,
 		UserAgent:      ua,
 		AcceptLanguage: al,
-		LocalPlainHTTP: allowLocalPlainHTTP && isLocalPlainHTTP(r) && (!clientValid || clientAddr.IsLoopback()),
+		LocalPlainHTTP: localPlain,
 	}
 }
 
@@ -307,4 +326,122 @@ func isLocalPlainHTTP(r *http.Request) bool {
 		return false
 	}
 	return httpclient.IsLoopbackHost(r.Host)
+}
+
+func isPrivateNetworkPlainHTTP(r *http.Request, clientAddr netip.Addr, clientValid bool) bool {
+	if !isPlainHTTPPrivateOrLoopbackPeer(r) {
+		return false
+	}
+	return !clientValid || isLocalOrPrivateAddr(clientAddr)
+}
+
+func isPlainHTTPPrivateOrLoopbackPeer(r *http.Request) bool {
+	if r == nil || r.TLS != nil || strings.EqualFold(r.URL.Scheme, SchemeHTTPS) || strings.EqualFold(r.Header.Get(HeaderForwardedProto), SchemeHTTPS) {
+		return false
+	}
+	if meta, ok := r.Context().Value(requestMetaKey{}).(RequestMeta); ok && !meta.LocalPlainHTTP {
+		return false
+	}
+	_, remoteAddr, ok := parsePeerAddr(r.RemoteAddr)
+	if !ok || !isLocalOrPrivateAddr(remoteAddr) {
+		return false
+	}
+	return isPrivateNetworkHost(r.Host) && hasOnlyPrivateForwardedHosts(r)
+}
+
+func hasOnlyPrivateForwardedHosts(r *http.Request) bool {
+	values := r.Header.Values(HeaderForwardedHost)
+	if len(values) == 0 {
+		return true
+	}
+	for _, raw := range values {
+		for part := range strings.SplitSeq(raw, ",") {
+			if !isPrivateNetworkHost(part) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isPrivateNetworkHost(rawHost string) bool {
+	host, ok := normalizeHostCandidate(rawHost)
+	if !ok {
+		return false
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Zone() == "" && isLocalOrPrivateAddr(addr)
+	}
+	return isPrivateNetworkDNSName(host)
+}
+
+func normalizeHostCandidate(rawHost string) (string, bool) {
+	trimmed := strings.TrimSpace(rawHost)
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n/@\\") {
+		return "", false
+	}
+	host := trimmed
+	switch {
+	case strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]"):
+		host = trimmed[1 : len(trimmed)-1]
+	default:
+		if splitHost, port, err := net.SplitHostPort(trimmed); err == nil {
+			if port == "" {
+				return "", false
+			}
+			host = splitHost
+		} else if strings.Contains(trimmed, ":") {
+			if _, parseErr := netip.ParseAddr(trimmed); parseErr != nil {
+				return "", false
+			}
+		}
+	}
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return "", false
+	}
+	return host, true
+}
+
+func isPrivateNetworkDNSName(raw string) bool {
+	lower := strings.ToLower(strings.TrimSuffix(raw, "."))
+	if !isValidDNSNameSyntax(lower) {
+		return false
+	}
+	if !strings.Contains(lower, ".") {
+		_, err := strconv.ParseUint(lower, 0, 64)
+		return err != nil
+	}
+	if lower == "home.arpa" {
+		return true
+	}
+	for _, suffix := range []string{".localhost", ".local", ".lan", ".home.arpa", ".internal"} {
+		if strings.HasSuffix(lower, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isValidDNSNameSyntax(lower string) bool {
+	if lower == "" || strings.HasPrefix(lower, ".") || strings.HasSuffix(lower, ".") || strings.Contains(lower, "..") {
+		return false
+	}
+	for i := range len(lower) {
+		c := lower[i]
+		isAlpha := c >= 'a' && c <= 'z'
+		isDigit := c >= '0' && c <= '9'
+		if !isAlpha && !isDigit && c != '-' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func isLocalOrPrivateAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	unmapped := addr.Unmap()
+	return unmapped.IsLoopback() || unmapped.IsPrivate() || unmapped.IsLinkLocalUnicast()
 }

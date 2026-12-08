@@ -160,6 +160,9 @@ func isAllowedSPIImporter(pf parsedGoFile, targetOwner string, rules Rules) bool
 		}
 		return strings.HasPrefix(targetOwner, modulePath+"/domains/")
 	}
+	if pf.relDir == "e2e/harness" && !rules.isHostModule() {
+		return strings.HasPrefix(targetOwner, modulePath+"/domains/")
+	}
 	if rules.isHostModule() && strings.HasPrefix(targetOwner, modulePath+"/domains/") {
 		return strings.HasPrefix(pf.relPath, "domains/")
 	}

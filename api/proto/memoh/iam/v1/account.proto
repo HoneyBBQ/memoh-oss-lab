@@ -88,6 +88,7 @@ message GetMFAStatusResponse {
   bool totp_enabled = 1;
   int32 passkey_count = 2;
   int32 recovery_codes_remaining = 3;
+  bool has_password = 4;
 }
 
 message BeginTOTPEnrollmentRequest {}
@@ -127,9 +128,18 @@ message VerifyStepUpRequest {
   string challenge_id = 1;
   string otp_code = 2;
   string totp_code = 3;
+  string password = 4;
 }
 
 message VerifyStepUpResponse {}
+
+message ChangePasswordRequest {
+  optional string current_password = 1;
+  string new_password = 2;
+  bool revoke_other_sessions = 3;
+}
+
+message ChangePasswordResponse {}
 
 message BeginPasskeyStepUpRequest {}
 
@@ -330,6 +340,13 @@ service AccountService {
   }
 
   rpc VerifyStepUp(VerifyStepUpRequest) returns (VerifyStepUpResponse) {
+    option (memoh.common.v1.method_auth) = {
+      auth: AUTH_REQUIREMENT_REQUIRED
+      scope: AUTH_SCOPE_ACCOUNT
+    };
+  }
+
+  rpc ChangePassword(ChangePasswordRequest) returns (ChangePasswordResponse) {
     option (memoh.common.v1.method_auth) = {
       auth: AUTH_REQUIREMENT_REQUIRED
       scope: AUTH_SCOPE_ACCOUNT

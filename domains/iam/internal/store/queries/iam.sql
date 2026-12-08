@@ -7,6 +7,19 @@ SELECT pg_advisory_xact_lock(hashtextextended('memoh:team_owner:' || sqlc.arg(ow
 -- name: LockTeamLifecycle :exec
 SELECT pg_advisory_xact_lock(hashtextextended('memoh:team_lifecycle:' || sqlc.arg(team_id)::text, 0));
 
+-- name: LockInstanceBootstrap :exec
+SELECT pg_advisory_xact_lock(hashtextextended('memoh:iam:instance_bootstrap', 0));
+
+-- name: GetInstanceState :one
+SELECT singleton, default_team_id, initialized_at
+FROM public.iam_instance_state
+WHERE singleton = TRUE;
+
+-- name: InsertInstanceState :one
+INSERT INTO public.iam_instance_state (singleton, default_team_id, initialized_at)
+VALUES (TRUE, sqlc.arg(default_team_id)::uuid, sqlc.arg(initialized_at)::timestamptz)
+RETURNING singleton, default_team_id, initialized_at;
+
 -- name: SetAPIKeySHA256 :exec
 SELECT set_config('app.api_key_sha256', encode(sqlc.arg(token_sha256)::bytea, 'hex'), true);
 

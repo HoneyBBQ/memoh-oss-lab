@@ -5,10 +5,9 @@ import (
 	notifspi "github.com/felinics/memoh/v2/domains/notifications/spi"
 )
 
-// TemplateEngine renders localized email and personal inbox templates via the open TemplateRegistry SPI.
-type TemplateEngine interface {
+// InboxTemplateEngine renders localized plain-text personal inbox templates via spi.InboxTemplateRegistry.
+type InboxTemplateEngine interface {
 	NormalizeLocale(locale string) string
-	DecodeEmailPayload(templateID string, rawJSON []byte) (any, error)
-	RenderEmail(locale, templateID string, payload any, frontendBaseURL, unsubscribeURL string) (notifspi.RenderedTemplate, error)
-	RenderInbox(locale string, payload public.InboxPayload) (resolvedLocale string, rendered notifspi.RenderedTemplate, err error)
+	RenderInbox(locale string, payload public.InboxTemplatePayload) (resolvedLocale string, rendered notifspi.RenderedInboxItem, err error)
+	RenderInboxFromJSON(locale, templateID string, rawParams []byte) (resolvedLocale string, rendered notifspi.RenderedInboxItem, err error)
 }

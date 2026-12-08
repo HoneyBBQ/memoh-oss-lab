@@ -105,22 +105,35 @@ func TestBuildSiteConfigReflectsAdmissionAndWebAuthnConfig(t *testing.T) {
 
 	cfg := bootstrap.DefaultAPIConfig()
 	cfg.IAM.AdmissionMode = iampub.AdmissionWaitlist
+	cfg.IAM.WebAuthn = iam.WebAuthnConfig{
+		RPID:          "app.memoh.example",
+		RPDisplayName: "Memoh",
+		RPOrigins:     []string{"https://app.memoh.example"},
+	}
+	cfg.IAM.OAuth.OIDC.Enabled = true
 	meta := bootstrap.BuildSiteConfig(cfg)
 	if !meta.WaitlistEnabled {
 		t.Fatal("expected WaitlistEnabled=true when IAM admission_mode is WAITLIST")
 	}
-	if !slices.Contains(meta.AuthMethods, "passkey") {
-		t.Fatalf("expected passkey in AuthMethods when WebAuthn is configured, got %v", meta.AuthMethods)
+	if meta.TenancyMode != "single_tenant" || meta.AdmissionMode != "WAITLIST" {
+		t.Fatalf("unexpected TenancyMode/AdmissionMode: %q / %q", meta.TenancyMode, meta.AdmissionMode)
+	}
+	for _, want := range []string{"password", "passkey", "oauth_oidc"} {
+		if !slices.Contains(meta.AuthMethods, want) {
+			t.Fatalf("expected %q in AuthMethods, got %v", want, meta.AuthMethods)
+		}
 	}
 
 	cfg.IAM.AdmissionMode = iampub.AdmissionInviteOnly
 	cfg.IAM.WebAuthn = iam.WebAuthnConfig{}
+	cfg.IAM.LocalPassword.Enabled = false
+	cfg.IAM.OAuth.OIDC.Enabled = false
 	disabledMeta := bootstrap.BuildSiteConfig(cfg)
 	if disabledMeta.WaitlistEnabled {
 		t.Fatal("expected WaitlistEnabled=false when IAM admission_mode is INVITE_ONLY")
 	}
-	if slices.Contains(disabledMeta.AuthMethods, "passkey") {
-		t.Fatalf("expected passkey omitted from AuthMethods when WebAuthn is disabled, got %v", disabledMeta.AuthMethods)
+	if len(disabledMeta.AuthMethods) != 0 {
+		t.Fatalf("expected empty AuthMethods when all auth methods are disabled, got %v", disabledMeta.AuthMethods)
 	}
 }
 
@@ -128,6 +141,8 @@ func TestSiteMetaAggregatesModuleSiteFeaturesAndDynamicWaitlistFlag(t *testing.T
 	t.Parallel()
 
 	cfg := bootstrap.DefaultAPIConfig()
+	cfg.AdminHTTP.Enabled = true
+	cfg.IAM.Tenancy.Mode = iampub.TenancyModeMulti
 	cfg.IAM.AdmissionMode = iampub.AdmissionWaitlist
 	asm, err := bootstrap.AssembleWithExtension(cfg, bootstrap.InfraDeps{}, bootstrap.Extension{
 		SiteEdition: "cloud",
@@ -136,6 +151,7 @@ func TestSiteMetaAggregatesModuleSiteFeaturesAndDynamicWaitlistFlag(t *testing.T
 	if err != nil {
 		t.Fatalf("AssembleWithExtension: %v", err)
 	}
+	t.Cleanup(func() { _ = asm.Close() })
 	pubSrv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(
 		asm.PublicRouter,
 		cfg.Edge,
@@ -152,11 +168,17 @@ func TestSiteMetaAggregatesModuleSiteFeaturesAndDynamicWaitlistFlag(t *testing.T
 	if resp.Msg.GetEdition() != "cloud" {
 		t.Fatalf("edition = %q, want cloud", resp.Msg.GetEdition())
 	}
-	if !resp.Msg.GetCapabilities().GetWaitlistEnabled() {
-		t.Fatal("expected WaitlistEnabled=true from YAML iam.admission_mode=WAITLIST flag default")
+	caps := resp.Msg.GetCapabilities()
+	if !caps.GetWaitlistEnabled() ||
+		caps.GetAdmissionMode() != sitev1.AdmissionMode_ADMISSION_MODE_WAITLIST ||
+		caps.GetTenancyMode() != sitev1.TenancyMode_TENANCY_MODE_MULTI ||
+		caps.GetNeedsInitialSetup() {
+		t.Fatalf("unexpected capabilities: %+v", caps)
 	}
-	if !slices.Equal(resp.Msg.GetCapabilities().GetFeatures(), []string{"billing", "deployments"}) {
-		t.Fatalf("features = %v, want [billing deployments]", resp.Msg.GetCapabilities().GetFeatures())
+	for _, wantFeat := range []string{"billing", "deployments", "iam.invite_link", "iam.multi_team", "iam.totp", "iam.waitlist", "notifications.in_app"} {
+		if !slices.Contains(caps.GetFeatures(), wantFeat) {
+			t.Fatalf("features = %v, missing %q", caps.GetFeatures(), wantFeat)
+		}
 	}
 }
 
@@ -164,6 +186,12 @@ func TestSiteMetaReflectsCustomSPIIdentityProvidersFromIAMRegistry(t *testing.T)
 	t.Parallel()
 
 	cfg := bootstrap.DefaultAPIConfig()
+	cfg.IAM.LocalPassword.Enabled = false
+	cfg.IAM.WebAuthn = iam.WebAuthnConfig{
+		RPID:          "localhost",
+		RPDisplayName: "Memoh",
+		RPOrigins:     []string{"http://localhost:3000"},
+	}
 	cfg.IAM.OAuth.Google.Enabled = true
 	cfg.IAM.OAuth.Google.ClientID = "google-client-id"
 	cfg.IAM.OAuth.Google.ClientSecret = config.NewSecret("google-client-secret")
@@ -194,8 +222,11 @@ func TestSiteMetaReflectsCustomSPIIdentityProvidersFromIAMRegistry(t *testing.T)
 	if err != nil {
 		t.Fatalf("GetSiteMeta: %v", err)
 	}
-	wantMethods := []string{"email_otp", "passkey", "oauth_corp_sso", "oauth_google"}
+	wantMethods := []string{"passkey", "oauth_corp_sso", "oauth_google"}
 	if got := resp.Msg.GetCapabilities().GetAuthMethods(); !slices.Equal(got, wantMethods) {
 		t.Fatalf("GetSiteMeta AuthMethods = %v, want %v", got, wantMethods)
+	}
+	if slices.Contains(resp.Msg.GetCapabilities().GetAuthMethods(), "email_otp") {
+		t.Fatal("GetSiteMeta must never fabricate email_otp when no mailer is configured")
 	}
 }

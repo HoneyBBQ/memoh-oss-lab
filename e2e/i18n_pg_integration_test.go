@@ -1,17 +1,12 @@
 package e2e_test
 
 import (
-	"regexp"
 	"testing"
-	"time"
 
 	"connectrpc.com/connect"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
-	notificationsadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/admin/v1"
-	"github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/admin/v1/notificationsadminv1connect"
 	notificationsv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1/notificationsv1connect"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
@@ -20,31 +15,26 @@ import (
 	"github.com/felinics/memoh/v2/kernel/flags"
 )
 
-var (
-	zhOTPPattern      = regexp.MustCompile(`您的验证码为：([0-9]{6})`)
-	zhHKOTPPattern    = regexp.MustCompile(`您的驗證碼為：([0-9]{6})`)
-	enOTPPattern      = regexp.MustCompile(`Your verification code is: ([0-9]{6})`)
-	zhWaitlistPattern = regexp.MustCompile(`(访问申请已通过)`)
-	zhInvitePattern   = regexp.MustCompile(`(邀请您加入团队)`)
-)
-
-func TestI18nPostgres18RedisRiverSMTPIntegration(t *testing.T) {
-	app := harness.StartOSSApp(t, harness.WithSMTP(), harness.WithWorker())
+func TestI18nPostgres18RedisRiverIntegration(t *testing.T) {
+	app := harness.StartOSSApp(t, harness.WithMemoryMailer(), harness.WithWorker())
 
 	t.Run("anonymous_otp_accept_language_persists_user_locale_and_update_profile", func(t *testing.T) {
 		browser := app.NewBrowser(t)
 		const email = "zh-user@example.com"
-		before := len(app.Mail())
+		before := app.Mailer.Count()
 		otpReq := harness.BrowserRequest(browser, &iamv1.SendEmailOTPRequest{Email: email})
 		otpReq.Header().Set("Accept-Language", "zh-TW,zh;q=0.9,en;q=0.8")
 		sent, err := browser.SendEmailOTP(t.Context(), otpReq)
 		challengeID := harness.Must(t, sent, err).GetChallengeId()
-		code := harness.WaitMail(t, app.Mail, before, email, zhHKOTPPattern)
+		otpMail := app.Mailer.WaitAuthOTP(t, before, email)
+		if otpMail.Locale != "zh-HK" {
+			t.Fatalf("OTP mail locale = %q, want zh-HK", otpMail.Locale)
+		}
 
 		login := harness.Complete(t, browser, &iamv1.VerifyEmailOTPRequest{
 			Email:       email,
 			ChallengeId: challengeID,
-			Code:        code,
+			Code:        otpMail.Code,
 		})
 		if login.GetUser().GetLocale() != "zh-HK" {
 			t.Fatalf("expected persisted user locale zh-HK, got %q", login.GetUser().GetLocale())
@@ -68,12 +58,15 @@ func TestI18nPostgres18RedisRiverSMTPIntegration(t *testing.T) {
 		}
 
 		// Stored user locale (en-US) must win over Accept-Language (zh-CN) when req.locale is empty.
-		beforeEN := len(app.Mail())
+		beforeEN := app.Mailer.Count()
 		nextOTP := harness.BrowserRequest(browser, &iamv1.SendEmailOTPRequest{Email: email})
 		nextOTP.Header().Set("Accept-Language", "zh-CN")
 		nextResp, err := browser.SendEmailOTP(t.Context(), nextOTP)
 		harness.Must(t, nextResp, err)
-		harness.WaitMail(t, app.Mail, beforeEN, email, enOTPPattern)
+		enMail := app.Mailer.WaitAuthOTP(t, beforeEN, email)
+		if enMail.Locale != "en-US" {
+			t.Fatalf("second OTP mail locale = %q, want en-US", enMail.Locale)
+		}
 	})
 
 	t.Run("waitlist_captures_applicant_locale_across_staff_approval", func(t *testing.T) {
@@ -102,40 +95,43 @@ func TestI18nPostgres18RedisRiverSMTPIntegration(t *testing.T) {
 			t.Fatalf("expected waitlist entry locale zh-CN for %s, got %+v", email, entry)
 		}
 
-		before := len(app.Mail())
 		approveReq := harness.StaffRequest(staffHeader, &iamadminv1.ApproveWaitlistEntryRequest{
 			EntryId: entry.GetId(),
 			Reason:  "Approve zh applicant from en-US staff browser",
 		})
 		approveReq.Header().Set("Accept-Language", "en-US")
 		approvedResp, err := app.Staff.ApproveWaitlistEntry(t.Context(), approveReq)
-		if harness.Must(t, approvedResp, err).GetEntry().GetStatus() != string(iampub.WaitlistApproved) {
-			t.Fatal("expected APPROVED waitlist status")
+		gotEntry := harness.Must(t, approvedResp, err).GetEntry()
+		if gotEntry.GetStatus() != string(iampub.WaitlistApproved) || gotEntry.GetLocale() != "zh-CN" {
+			t.Fatalf("expected APPROVED waitlist entry keeping zh-CN locale, got %+v", gotEntry)
 		}
-		harness.WaitMail(t, app.Mail, before, email, zhWaitlistPattern)
 	})
 
 	t.Run("team_invitation_uses_registered_invitee_locale_and_inviter_fallback", func(t *testing.T) {
 		app.Flags.Replace(nil)
-		// Invitee registered with zh-CN
+
 		inviteeBrowser := app.NewBrowser(t)
 		const inviteeEmail = "registered-invitee-zh@example.com"
-		beforeZh := len(app.Mail())
-		sentZh, err := inviteeBrowser.SendEmailOTP(t.Context(), harness.BrowserRequest(inviteeBrowser, &iamv1.SendEmailOTPRequest{Email: inviteeEmail, Locale: "zh-CN"}))
-		codeZh := harness.WaitMail(t, app.Mail, beforeZh, inviteeEmail, zhOTPPattern)
+		beforeZh := app.Mailer.Count()
+		sentZh, err := inviteeBrowser.SendEmailOTP(t.Context(), harness.BrowserRequest(inviteeBrowser, &iamv1.SendEmailOTPRequest{
+			Email:  inviteeEmail,
+			Locale: "zh-CN",
+		}))
+		zhMail := app.Mailer.WaitAuthOTP(t, beforeZh, inviteeEmail)
+		if zhMail.Locale != "zh-CN" {
+			t.Fatalf("invitee OTP locale = %q, want zh-CN", zhMail.Locale)
+		}
 		_ = harness.Complete(t, inviteeBrowser, &iamv1.VerifyEmailOTPRequest{
 			Email:       inviteeEmail,
 			ChallengeId: harness.Must(t, sentZh, err).GetChallengeId(),
-			Code:        codeZh,
+			Code:        zhMail.Code,
 		})
 
-		// Inviter registered with en-US creates team
 		inviterBrowser := app.NewBrowser(t)
-		inviterLogin := harness.Login(t, inviterBrowser, app.Mail, "inviter-en@example.com", "")
+		inviterLogin := harness.LoginWithMailer(t, inviterBrowser, app.Mailer, "inviter-en@example.com", "")
 		teamID := inviterLogin.GetActiveTeamId()
 
-		// Inviting registered zh-CN user sends zh-CN email regardless of inviter locale or Accept-Language
-		beforeInv1 := len(app.Mail())
+		beforeInv1 := app.Mailer.Count()
 		inv1Req := harness.BrowserTeamRequest(inviterBrowser, teamID, &iamv1.CreateTeamInvitationRequest{
 			Email: inviteeEmail,
 			Role:  string(iampub.RoleMember),
@@ -145,16 +141,18 @@ func TestI18nPostgres18RedisRiverSMTPIntegration(t *testing.T) {
 		if harness.Must(t, inv1Resp, err).GetInvitation().GetId() == "" {
 			t.Fatal("expected invitation id")
 		}
-		harness.WaitMail(t, app.Mail, beforeInv1, inviteeEmail, zhInvitePattern)
+		invMail1 := app.Mailer.WaitTeamInvitation(t, beforeInv1, inviteeEmail)
+		if invMail1.Locale != "zh-CN" {
+			t.Fatalf("registered invitee invitation locale = %q, want zh-CN", invMail1.Locale)
+		}
 
-		// Unregistered invitee without req.locale or Accept-Language falls back to inviter's stored locale (zh-CN after update)
 		_, err = inviterBrowser.UpdateMyProfile(t.Context(), harness.BrowserRequest(inviterBrowser, &iamv1.UpdateMyProfileRequest{Locale: new("zh-CN")}))
 		if err != nil {
 			t.Fatalf("UpdateMyProfile inviter failed: %v", err)
 		}
 
 		const unknownEmail = "unregistered-invitee@example.com"
-		beforeInv2 := len(app.Mail())
+		beforeInv2 := app.Mailer.Count()
 		inv2Resp, err := inviterBrowser.CreateTeamInvitation(t.Context(), harness.BrowserTeamRequest(inviterBrowser, teamID, &iamv1.CreateTeamInvitationRequest{
 			Email: unknownEmail,
 			Role:  string(iampub.RoleMember),
@@ -162,51 +160,90 @@ func TestI18nPostgres18RedisRiverSMTPIntegration(t *testing.T) {
 		if harness.Must(t, inv2Resp, err).GetInvitation().GetId() == "" {
 			t.Fatal("expected second invitation id")
 		}
-		harness.WaitMail(t, app.Mail, beforeInv2, unknownEmail, zhInvitePattern)
+		invMail2 := app.Mailer.WaitTeamInvitation(t, beforeInv2, unknownEmail)
+		if invMail2.Locale != "zh-CN" {
+			t.Fatalf("unregistered invitee fallback invitation locale = %q, want zh-CN", invMail2.Locale)
+		}
 	})
 
-	t.Run("announcements_resolve_caller_locale_and_fallback_to_default", func(t *testing.T) {
-		adminNotif := notificationsadminv1connect.NewNotificationServiceClient(app.Admin.Client(), app.Admin.URL)
-		pubNotif := notificationsv1connect.NewNotificationServiceClient(app.Public.Client(), app.Public.URL)
-		auth := harness.IssueStaffSession(t, app.Deps.AdminRWPool, "ops-i18n-announcements@memoh.test", "OPS")
+	t.Run("inbox_templated_security_alert_renders_at_read_with_snapshot_fallback", func(t *testing.T) {
+		browser := app.NewBrowser(t)
+		login := harness.LoginWithMailer(t, browser, app.Mailer, "inbox-i18n@example.com", "")
+		userID, err := iampub.ParseUserUUID(login.GetUser().GetId())
+		if err != nil {
+			t.Fatalf("ParseUserUUID: %v", err)
+		}
 
-		if _, err := adminNotif.CreateAnnouncement(t.Context(), harness.StaffRequest(auth, &notificationsadminv1.CreateAnnouncementRequest{
-			Severity: string(notifpub.SeverityInfo),
-			Locales: map[string]*notificationsv1.LocalizedAnnouncementText{
-				"en-US": {Title: "Region Upgrade", Body: "EN details"},
-				"zh-CN": {Title: "区域升级通知", Body: "中文详情"},
+		// Write one templated security alert in en-US and one free-text snapshot item in en-US.
+		tplRes, err := app.Assembly.Notifications.InAppWriter().CreateTemplatedInboxItem(t.Context(), notifpub.CreateTemplatedInboxItemInput{
+			RecipientUserID: userID,
+			Category:        notifpub.CategorySecurity,
+			Severity:        notifpub.SeverityWarning,
+			Locale:          notifpub.LocaleEnUS,
+			Payload: notifpub.SecurityAlertInboxPayload{
+				AlertKind:     notifpub.SecurityAlertPasskeyAdded,
+				OccurredAtUTC: "2026-12-07T12:00:00Z",
 			},
-			StartsAt: timestamppb.New(time.Now().UTC().Add(-time.Minute)),
-			EndsAt:   timestamppb.New(time.Now().UTC().Add(time.Hour)),
-			Reason:   "CHG-I18N-1",
-		})); err != nil {
-			t.Fatalf("CreateAnnouncement bilingual failed: %v", err)
+		})
+		if err != nil || tplRes.Outcome != notifpub.InboxOutcomeCreated || tplRes.Item == nil {
+			t.Fatalf("CreateTemplatedInboxItem(en-US): res=%+v err=%v", tplRes, err)
+		}
+		freeRes, err := app.Assembly.Notifications.InAppWriter().CreateInboxItem(t.Context(), notifpub.CreateInboxItemInput{
+			RecipientUserID: userID,
+			Category:        notifpub.CategoryAccount,
+			Severity:        notifpub.SeverityInfo,
+			Locale:          notifpub.LocaleEnUS,
+			Title:           "Static Free-Text Notice",
+			Body:            "Preserved verbatim across locale switches.",
+		})
+		if err != nil || freeRes.Outcome != notifpub.InboxOutcomeCreated || freeRes.Item == nil {
+			t.Fatalf("CreateInboxItem(free-text): res=%+v err=%v", freeRes, err)
 		}
 
-		if _, err := adminNotif.CreateAnnouncement(t.Context(), harness.StaffRequest(auth, &notificationsadminv1.CreateAnnouncementRequest{
-			Severity: string(notifpub.SeverityWarning),
-			Locales: map[string]*notificationsv1.LocalizedAnnouncementText{
-				"en-US": {Title: "English Fallback Only", Body: "Only EN provided"},
-			},
-			StartsAt: timestamppb.New(time.Now().UTC().Add(-time.Minute)),
-			EndsAt:   timestamppb.New(time.Now().UTC().Add(time.Hour)),
-			Reason:   "CHG-I18N-2",
-		})); err != nil {
-			t.Fatalf("CreateAnnouncement en-only failed: %v", err)
+		notifClient := notificationsv1connect.NewNotificationServiceClient(browser.Client, app.Public.URL)
+		findByID := func(items []*notificationsv1.InboxItem, id string) *notificationsv1.InboxItem {
+			for _, it := range items {
+				if it.GetId() == id {
+					return it
+				}
+			}
+			t.Fatalf("inbox item %s not found in response", id)
+			return nil
 		}
 
-		zhListReq := connect.NewRequest(&notificationsv1.ListActiveAnnouncementsRequest{})
-		zhListReq.Header().Set("Accept-Language", "zh-CN")
-		zhList, err := pubNotif.ListActiveAnnouncements(t.Context(), zhListReq)
-		if err != nil || len(zhList.Msg.GetItems()) != 2 {
-			t.Fatalf("ListActiveAnnouncements(zh-CN) = (%+v, %v), want 2 items", zhList, err)
+		// 1. Read with Accept-Language: zh-CN -> historical templated item re-renders in zh-CN; free-text stays snapshot.
+		reqZh := connect.NewRequest(&notificationsv1.ListInboxItemsRequest{Limit: 10})
+		reqZh.Header().Set("Accept-Language", "zh-CN,zh;q=0.9")
+		respZh, err := notifClient.ListInboxItems(t.Context(), reqZh)
+		itemsZh := harness.Must(t, respZh, err).GetItems()
+		tplZh := findByID(itemsZh, tplRes.Item.ID.String())
+		freeZh := findByID(itemsZh, freeRes.Item.ID.String())
+		if tplZh.GetLocale() != notifpub.LocaleZhCN || tplZh.GetTitle() == "" || tplZh.GetTitle() == tplRes.Item.Title {
+			t.Fatalf("expected zh-CN live render distinct from en-US (%q), got %+v", tplRes.Item.Title, tplZh)
 		}
-		gotByTitle := make(map[string]string, 2)
-		for _, item := range zhList.Msg.GetItems() {
-			gotByTitle[item.GetTitle()] = item.GetResolvedLocale()
+		if freeZh.GetLocale() != notifpub.LocaleEnUS || freeZh.GetTitle() != "Static Free-Text Notice" {
+			t.Fatalf("expected free-text snapshot unchanged under zh-CN read, got %+v", freeZh)
 		}
-		if gotByTitle["区域升级通知"] != "zh-CN" || gotByTitle["English Fallback Only"] != "en-US" {
-			t.Fatalf("unexpected resolved announcement locales for zh-CN caller: %v", gotByTitle)
+
+		// 2. Switch to Accept-Language: ja-JP -> same historical item immediately re-renders in ja-JP.
+		reqJa := connect.NewRequest(&notificationsv1.ListInboxItemsRequest{Limit: 10})
+		reqJa.Header().Set("Accept-Language", "ja-JP,ja;q=0.9")
+		respJa, err := notifClient.ListInboxItems(t.Context(), reqJa)
+		itemsJa := harness.Must(t, respJa, err).GetItems()
+		tplJa := findByID(itemsJa, tplRes.Item.ID.String())
+		if tplJa.GetLocale() != notifpub.LocaleJaJP || tplJa.GetTitle() == tplZh.GetTitle() || tplJa.GetTitle() == tplRes.Item.Title {
+			t.Fatalf("expected ja-JP live render distinct from en-US/zh-CN, got %+v", tplJa)
+		}
+
+		// 3. Update persisted user profile locale to zh-CN and read without Accept-Language -> profile locale applies.
+		updResp, err := browser.UpdateMyProfile(t.Context(), harness.BrowserRequest(browser, &iamv1.UpdateMyProfileRequest{
+			Locale: new(notifpub.LocaleZhCN),
+		}))
+		harness.Must(t, updResp, err)
+		respProfile, err := notifClient.ListInboxItems(t.Context(), connect.NewRequest(&notificationsv1.ListInboxItemsRequest{Limit: 10}))
+		tplProfile := findByID(harness.Must(t, respProfile, err).GetItems(), tplRes.Item.ID.String())
+		if tplProfile.GetLocale() != notifpub.LocaleZhCN || tplProfile.GetTitle() != tplZh.GetTitle() {
+			t.Fatalf("expected profile locale zh-CN render matching %q, got %+v", tplZh.GetTitle(), tplProfile)
 		}
 	})
 }

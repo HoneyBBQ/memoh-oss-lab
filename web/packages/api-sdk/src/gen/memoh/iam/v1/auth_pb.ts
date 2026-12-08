@@ -15,7 +15,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file memoh/iam/v1/auth.proto.
  */
 export const file_memoh_iam_v1_auth: GenFile = /*@__PURE__*/
-  fileDesc("ChdtZW1vaC9pYW0vdjEvYXV0aC5wcm90bxIMbWVtb2guaWFtLnYxIkoKE1NlbmRFbWFpbE9UUFJlcXVlc3QSDQoFZW1haWwYASABKAkSFAoMaW52aXRlX3Rva2VuGAIgASgJEg4KBmxvY2FsZRgDIAEoCSJcChRTZW5kRW1haWxPVFBSZXNwb25zZRIUCgxjaGFsbGVuZ2VfaWQYASABKAkSLgoKZXhwaXJlc19hdBgCIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAilgEKFVZlcmlmeUVtYWlsT1RQUmVxdWVzdBINCgVlbWFpbBgBIAEoCRIUCgxjaGFsbGVuZ2VfaWQYAiABKAkSDAoEY29kZRgDIAEoCRIUCgxpbnZpdGVfdG9rZW4YBCABKAkSGQoRdXNlcl9kaXNwbGF5X25hbWUYBSABKAkSGQoRdGVhbV9kaXNwbGF5X25hbWUYBiABKAki0wEKFlZlcmlmeUVtYWlsT1RQUmVzcG9uc2USKQoHb3V0Y29tZRgBIAEoDjIYLm1lbW9oLmlhbS52MS5PdHBPdXRjb21lEiAKBHVzZXIYAiABKAsyEi5tZW1vaC5pYW0udjEuVXNlchIrCgV0ZWFtcxgDIAMoCzIcLm1lbW9oLmlhbS52MS5UZWFtTWVtYmVyc2hpcBIWCg5hY3RpdmVfdGVhbV9pZBgEIAEoCRISCgptZmFfdGlja2V0GAUgASgJEhMKC21mYV9tZXRob2RzGAYgAygJIhoKGEJlZ2luUGFzc2tleUxvZ2luUmVxdWVzdCJHChlCZWdpblBhc3NrZXlMb2dpblJlc3BvbnNlEhQKDGNoYWxsZW5nZV9pZBgBIAEoCRIUCgxvcHRpb25zX2pzb24YAiABKAkiXQoZRmluaXNoUGFzc2tleUxvZ2luUmVxdWVzdBIUCgxjaGFsbGVuZ2VfaWQYASABKAkSKgoiY3JlZGVudGlhbF9hc3NlcnRpb25fcmVzcG9uc2VfanNvbhgCIAEoCSKuAQoaRmluaXNoUGFzc2tleUxvZ2luUmVzcG9uc2USKQoHb3V0Y29tZRgBIAEoDjIYLm1lbW9oLmlhbS52MS5PdHBPdXRjb21lEiAKBHVzZXIYAiABKAsyEi5tZW1vaC5pYW0udjEuVXNlchIrCgV0ZWFtcxgDIAMoCzIcLm1lbW9oLmlhbS52MS5UZWFtTWVtYmVyc2hpcBIWCg5hY3RpdmVfdGVhbV9pZBgEIAEoCSJZChlWZXJpZnlNRkFDaGFsbGVuZ2VSZXF1ZXN0EhIKCm1mYV90aWNrZXQYASABKAkSEQoJdG90cF9jb2RlGAIgASgJEhUKDXJlY292ZXJ5X2NvZGUYAyABKAkirgEKGlZlcmlmeU1GQUNoYWxsZW5nZVJlc3BvbnNlEikKB291dGNvbWUYASABKA4yGC5tZW1vaC5pYW0udjEuT3RwT3V0Y29tZRIgCgR1c2VyGAIgASgLMhIubWVtb2guaWFtLnYxLlVzZXISKwoFdGVhbXMYAyADKAsyHC5tZW1vaC5pYW0udjEuVGVhbU1lbWJlcnNoaXASFgoOYWN0aXZlX3RlYW1faWQYBCABKAkiNQofQmVnaW5QYXNza2V5TUZBQ2hhbGxlbmdlUmVxdWVzdBISCgptZmFfdGlja2V0GAEgASgJIk4KIEJlZ2luUGFzc2tleU1GQUNoYWxsZW5nZVJlc3BvbnNlEhQKDGNoYWxsZW5nZV9pZBgBIAEoCRIUCgxvcHRpb25zX2pzb24YAiABKAkiZAogRmluaXNoUGFzc2tleU1GQUNoYWxsZW5nZVJlcXVlc3QSEgoKbWZhX3RpY2tldBgBIAEoCRIUCgxjaGFsbGVuZ2VfaWQYAiABKAkSFgoOYXNzZXJ0aW9uX2pzb24YAyABKAkitQEKIUZpbmlzaFBhc3NrZXlNRkFDaGFsbGVuZ2VSZXNwb25zZRIpCgdvdXRjb21lGAEgASgOMhgubWVtb2guaWFtLnYxLk90cE91dGNvbWUSIAoEdXNlchgCIAEoCzISLm1lbW9oLmlhbS52MS5Vc2VyEisKBXRlYW1zGAMgAygLMhwubWVtb2guaWFtLnYxLlRlYW1NZW1iZXJzaGlwEhYKDmFjdGl2ZV90ZWFtX2lkGAQgASgJImMKFVN1Ym1pdFdhaXRsaXN0UmVxdWVzdBINCgVlbWFpbBgBIAEoCRIUCgxkaXNwbGF5X25hbWUYAiABKAkSFQoNdXNlX2Nhc2Vfbm90ZRgDIAEoCRIOCgZsb2NhbGUYBCABKAkiGAoWU3VibWl0V2FpdGxpc3RSZXNwb25zZSIPCg1Mb2dvdXRSZXF1ZXN0IhAKDkxvZ291dFJlc3BvbnNlIl4KH1N0YXJ0RGV2aWNlQXV0aG9yaXphdGlvblJlcXVlc3QSEwoLY2xpZW50X25hbWUYASABKAkSDgoGc2NvcGVzGAIgAygJEhYKDnNjb3BlZF90ZWFtX2lkGAMgASgJIq0BCiBTdGFydERldmljZUF1dGhvcml6YXRpb25SZXNwb25zZRITCgtkZXZpY2VfY29kZRgBIAEoCRIRCgl1c2VyX2NvZGUYAiABKAkSGAoQdmVyaWZpY2F0aW9uX3VyaRgDIAEoCRIhChl2ZXJpZmljYXRpb25fdXJpX2NvbXBsZXRlGAQgASgJEhIKCmV4cGlyZXNfaW4YBSABKAUSEAoIaW50ZXJ2YWwYBiABKAUiNgohSW5zcGVjdERldmljZUF1dGhvcml6YXRpb25SZXF1ZXN0EhEKCXVzZXJfY29kZRgBIAEoCSKbAQoiSW5zcGVjdERldmljZUF1dGhvcml6YXRpb25SZXNwb25zZRITCgtjbGllbnRfbmFtZRgBIAEoCRIYChByZXF1ZXN0ZWRfc2NvcGVzGAIgAygJEhYKDnNjb3BlZF90ZWFtX2lkGAMgASgJEi4KCmV4cGlyZXNfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIk4KIUFwcHJvdmVEZXZpY2VBdXRob3JpemF0aW9uUmVxdWVzdBIRCgl1c2VyX2NvZGUYASABKAkSFgoOc2NvcGVkX3RlYW1faWQYAiABKAkiJAoiQXBwcm92ZURldmljZUF1dGhvcml6YXRpb25SZXNwb25zZSIzCh5EZW55RGV2aWNlQXV0aG9yaXphdGlvblJlcXVlc3QSEQoJdXNlcl9jb2RlGAEgASgJIiEKH0RlbnlEZXZpY2VBdXRob3JpemF0aW9uUmVzcG9uc2UiLQoWUG9sbERldmljZVRva2VuUmVxdWVzdBITCgtkZXZpY2VfY29kZRgBIAEoCSKjAQoXUG9sbERldmljZVRva2VuUmVzcG9uc2USFAoMYWNjZXNzX3Rva2VuGAEgASgJEhIKCnRva2VuX3R5cGUYAiABKAkSLgoKZXhwaXJlc19hdBgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLgoDcGF0GAQgASgLMiEubWVtb2guaWFtLnYxLlBlcnNvbmFsQWNjZXNzVG9rZW4y8gwKC0F1dGhTZXJ2aWNlEl0KDFNlbmRFbWFpbE9UUBIhLm1lbW9oLmlhbS52MS5TZW5kRW1haWxPVFBSZXF1ZXN0GiIubWVtb2guaWFtLnYxLlNlbmRFbWFpbE9UUFJlc3BvbnNlIgaKtRgCCAESYwoOVmVyaWZ5RW1haWxPVFASIy5tZW1vaC5pYW0udjEuVmVyaWZ5RW1haWxPVFBSZXF1ZXN0GiQubWVtb2guaWFtLnYxLlZlcmlmeUVtYWlsT1RQUmVzcG9uc2UiBoq1GAIIARJsChFCZWdpblBhc3NrZXlMb2dpbhImLm1lbW9oLmlhbS52MS5CZWdpblBhc3NrZXlMb2dpblJlcXVlc3QaJy5tZW1vaC5pYW0udjEuQmVnaW5QYXNza2V5TG9naW5SZXNwb25zZSIGirUYAggBEm8KEkZpbmlzaFBhc3NrZXlMb2dpbhInLm1lbW9oLmlhbS52MS5GaW5pc2hQYXNza2V5TG9naW5SZXF1ZXN0GigubWVtb2guaWFtLnYxLkZpbmlzaFBhc3NrZXlMb2dpblJlc3BvbnNlIgaKtRgCCAESbwoSVmVyaWZ5TUZBQ2hhbGxlbmdlEicubWVtb2guaWFtLnYxLlZlcmlmeU1GQUNoYWxsZW5nZVJlcXVlc3QaKC5tZW1vaC5pYW0udjEuVmVyaWZ5TUZBQ2hhbGxlbmdlUmVzcG9uc2UiBoq1GAIIARKBAQoYQmVnaW5QYXNza2V5TUZBQ2hhbGxlbmdlEi0ubWVtb2guaWFtLnYxLkJlZ2luUGFzc2tleU1GQUNoYWxsZW5nZVJlcXVlc3QaLi5tZW1vaC5pYW0udjEuQmVnaW5QYXNza2V5TUZBQ2hhbGxlbmdlUmVzcG9uc2UiBoq1GAIIARKEAQoZRmluaXNoUGFzc2tleU1GQUNoYWxsZW5nZRIuLm1lbW9oLmlhbS52MS5GaW5pc2hQYXNza2V5TUZBQ2hhbGxlbmdlUmVxdWVzdBovLm1lbW9oLmlhbS52MS5GaW5pc2hQYXNza2V5TUZBQ2hhbGxlbmdlUmVzcG9uc2UiBoq1GAIIARJjCg5TdWJtaXRXYWl0bGlzdBIjLm1lbW9oLmlhbS52MS5TdWJtaXRXYWl0bGlzdFJlcXVlc3QaJC5tZW1vaC5pYW0udjEuU3VibWl0V2FpdGxpc3RSZXNwb25zZSIGirUYAggBEk0KBkxvZ291dBIbLm1lbW9oLmlhbS52MS5Mb2dvdXRSZXF1ZXN0GhwubWVtb2guaWFtLnYxLkxvZ291dFJlc3BvbnNlIgiKtRgECAIQARKBAQoYU3RhcnREZXZpY2VBdXRob3JpemF0aW9uEi0ubWVtb2guaWFtLnYxLlN0YXJ0RGV2aWNlQXV0aG9yaXphdGlvblJlcXVlc3QaLi5tZW1vaC5pYW0udjEuU3RhcnREZXZpY2VBdXRob3JpemF0aW9uUmVzcG9uc2UiBoq1GAIIARKMAQoaSW5zcGVjdERldmljZUF1dGhvcml6YXRpb24SLy5tZW1vaC5pYW0udjEuSW5zcGVjdERldmljZUF1dGhvcml6YXRpb25SZXF1ZXN0GjAubWVtb2guaWFtLnYxLkluc3BlY3REZXZpY2VBdXRob3JpemF0aW9uUmVzcG9uc2UiC5ACAYq1GAQIAhABEokBChpBcHByb3ZlRGV2aWNlQXV0aG9yaXphdGlvbhIvLm1lbW9oLmlhbS52MS5BcHByb3ZlRGV2aWNlQXV0aG9yaXphdGlvblJlcXVlc3QaMC5tZW1vaC5pYW0udjEuQXBwcm92ZURldmljZUF1dGhvcml6YXRpb25SZXNwb25zZSIIirUYBAgCEAESgAEKF0RlbnlEZXZpY2VBdXRob3JpemF0aW9uEiwubWVtb2guaWFtLnYxLkRlbnlEZXZpY2VBdXRob3JpemF0aW9uUmVxdWVzdBotLm1lbW9oLmlhbS52MS5EZW55RGV2aWNlQXV0aG9yaXphdGlvblJlc3BvbnNlIgiKtRgECAIQARJmCg9Qb2xsRGV2aWNlVG9rZW4SJC5tZW1vaC5pYW0udjEuUG9sbERldmljZVRva2VuUmVxdWVzdBolLm1lbW9oLmlhbS52MS5Qb2xsRGV2aWNlVG9rZW5SZXNwb25zZSIGirUYAggBGgaKtRgCCAFCPFo6Z2l0aHViLmNvbS9mZWxpbmljcy9tZW1vaC92Mi9hcGkvZ2VuL2dvL21lbW9oL2lhbS92MTtpYW12MWIGcHJvdG8z", [file_google_protobuf_timestamp, file_memoh_common_v1_options, file_memoh_iam_v1_types]);
+  fileDesc("ChdtZW1vaC9pYW0vdjEvYXV0aC5wcm90bxIMbWVtb2guaWFtLnYxIkoKE1NlbmRFbWFpbE9UUFJlcXVlc3QSDQoFZW1haWwYASABKAkSFAoMaW52aXRlX3Rva2VuGAIgASgJEg4KBmxvY2FsZRgDIAEoCSJcChRTZW5kRW1haWxPVFBSZXNwb25zZRIUCgxjaGFsbGVuZ2VfaWQYASABKAkSLgoKZXhwaXJlc19hdBgCIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAilgEKFVZlcmlmeUVtYWlsT1RQUmVxdWVzdBINCgVlbWFpbBgBIAEoCRIUCgxjaGFsbGVuZ2VfaWQYAiABKAkSDAoEY29kZRgDIAEoCRIUCgxpbnZpdGVfdG9rZW4YBCABKAkSGQoRdXNlcl9kaXNwbGF5X25hbWUYBSABKAkSGQoRdGVhbV9kaXNwbGF5X25hbWUYBiABKAki0wEKFlZlcmlmeUVtYWlsT1RQUmVzcG9uc2USKQoHb3V0Y29tZRgBIAEoDjIYLm1lbW9oLmlhbS52MS5PdHBPdXRjb21lEiAKBHVzZXIYAiABKAsyEi5tZW1vaC5pYW0udjEuVXNlchIrCgV0ZWFtcxgDIAMoCzIcLm1lbW9oLmlhbS52MS5UZWFtTWVtYmVyc2hpcBIWCg5hY3RpdmVfdGVhbV9pZBgEIAEoCRISCgptZmFfdGlja2V0GAUgASgJEhMKC21mYV9tZXRob2RzGAYgAygJIpUBChtSZWdpc3RlcldpdGhQYXNzd29yZFJlcXVlc3QSDQoFZW1haWwYASABKAkSEAoIcGFzc3dvcmQYAiABKAkSFAoMZGlzcGxheV9uYW1lGAMgASgJEhQKDGludml0ZV90b2tlbhgEIAEoCRIOCgZsb2NhbGUYBSABKAkSGQoRdGVhbV9kaXNwbGF5X25hbWUYBiABKAkisAEKHFJlZ2lzdGVyV2l0aFBhc3N3b3JkUmVzcG9uc2USKQoHb3V0Y29tZRgBIAEoDjIYLm1lbW9oLmlhbS52MS5PdHBPdXRjb21lEiAKBHVzZXIYAiABKAsyEi5tZW1vaC5pYW0udjEuVXNlchIrCgV0ZWFtcxgDIAMoCzIcLm1lbW9oLmlhbS52MS5UZWFtTWVtYmVyc2hpcBIWCg5hY3RpdmVfdGVhbV9pZBgEIAEoCSI7ChhMb2dpbldpdGhQYXNzd29yZFJlcXVlc3QSDQoFZW1haWwYASABKAkSEAoIcGFzc3dvcmQYAiABKAki1gEKGUxvZ2luV2l0aFBhc3N3b3JkUmVzcG9uc2USKQoHb3V0Y29tZRgBIAEoDjIYLm1lbW9oLmlhbS52MS5PdHBPdXRjb21lEiAKBHVzZXIYAiABKAsyEi5tZW1vaC5pYW0udjEuVXNlchIrCgV0ZWFtcxgDIAMoCzIcLm1lbW9oLmlhbS52MS5UZWFtTWVtYmVyc2hpcBIWCg5hY3RpdmVfdGVhbV9pZBgEIAEoCRISCgptZmFfdGlja2V0GAUgASgJEhMKC21mYV9tZXRob2RzGAYgAygJIhoKGEJlZ2luUGFzc2tleUxvZ2luUmVxdWVzdCJHChlCZWdpblBhc3NrZXlMb2dpblJlc3BvbnNlEhQKDGNoYWxsZW5nZV9pZBgBIAEoCRIUCgxvcHRpb25zX2pzb24YAiABKAkiXQoZRmluaXNoUGFzc2tleUxvZ2luUmVxdWVzdBIUCgxjaGFsbGVuZ2VfaWQYASABKAkSKgoiY3JlZGVudGlhbF9hc3NlcnRpb25fcmVzcG9uc2VfanNvbhgCIAEoCSKuAQoaRmluaXNoUGFzc2tleUxvZ2luUmVzcG9uc2USKQoHb3V0Y29tZRgBIAEoDjIYLm1lbW9oLmlhbS52MS5PdHBPdXRjb21lEiAKBHVzZXIYAiABKAsyEi5tZW1vaC5pYW0udjEuVXNlchIrCgV0ZWFtcxgDIAMoCzIcLm1lbW9oLmlhbS52MS5UZWFtTWVtYmVyc2hpcBIWCg5hY3RpdmVfdGVhbV9pZBgEIAEoCSJZChlWZXJpZnlNRkFDaGFsbGVuZ2VSZXF1ZXN0EhIKCm1mYV90aWNrZXQYASABKAkSEQoJdG90cF9jb2RlGAIgASgJEhUKDXJlY292ZXJ5X2NvZGUYAyABKAkirgEKGlZlcmlmeU1GQUNoYWxsZW5nZVJlc3BvbnNlEikKB291dGNvbWUYASABKA4yGC5tZW1vaC5pYW0udjEuT3RwT3V0Y29tZRIgCgR1c2VyGAIgASgLMhIubWVtb2guaWFtLnYxLlVzZXISKwoFdGVhbXMYAyADKAsyHC5tZW1vaC5pYW0udjEuVGVhbU1lbWJlcnNoaXASFgoOYWN0aXZlX3RlYW1faWQYBCABKAkiNQofQmVnaW5QYXNza2V5TUZBQ2hhbGxlbmdlUmVxdWVzdBISCgptZmFfdGlja2V0GAEgASgJIk4KIEJlZ2luUGFzc2tleU1GQUNoYWxsZW5nZVJlc3BvbnNlEhQKDGNoYWxsZW5nZV9pZBgBIAEoCRIUCgxvcHRpb25zX2pzb24YAiABKAkiZAogRmluaXNoUGFzc2tleU1GQUNoYWxsZW5nZVJlcXVlc3QSEgoKbWZhX3RpY2tldBgBIAEoCRIUCgxjaGFsbGVuZ2VfaWQYAiABKAkSFgoOYXNzZXJ0aW9uX2pzb24YAyABKAkitQEKIUZpbmlzaFBhc3NrZXlNRkFDaGFsbGVuZ2VSZXNwb25zZRIpCgdvdXRjb21lGAEgASgOMhgubWVtb2guaWFtLnYxLk90cE91dGNvbWUSIAoEdXNlchgCIAEoCzISLm1lbW9oLmlhbS52MS5Vc2VyEisKBXRlYW1zGAMgAygLMhwubWVtb2guaWFtLnYxLlRlYW1NZW1iZXJzaGlwEhYKDmFjdGl2ZV90ZWFtX2lkGAQgASgJImMKFVN1Ym1pdFdhaXRsaXN0UmVxdWVzdBINCgVlbWFpbBgBIAEoCRIUCgxkaXNwbGF5X25hbWUYAiABKAkSFQoNdXNlX2Nhc2Vfbm90ZRgDIAEoCRIOCgZsb2NhbGUYBCABKAkiGAoWU3VibWl0V2FpdGxpc3RSZXNwb25zZSIPCg1Mb2dvdXRSZXF1ZXN0IhAKDkxvZ291dFJlc3BvbnNlIl4KH1N0YXJ0RGV2aWNlQXV0aG9yaXphdGlvblJlcXVlc3QSEwoLY2xpZW50X25hbWUYASABKAkSDgoGc2NvcGVzGAIgAygJEhYKDnNjb3BlZF90ZWFtX2lkGAMgASgJIq0BCiBTdGFydERldmljZUF1dGhvcml6YXRpb25SZXNwb25zZRITCgtkZXZpY2VfY29kZRgBIAEoCRIRCgl1c2VyX2NvZGUYAiABKAkSGAoQdmVyaWZpY2F0aW9uX3VyaRgDIAEoCRIhChl2ZXJpZmljYXRpb25fdXJpX2NvbXBsZXRlGAQgASgJEhIKCmV4cGlyZXNfaW4YBSABKAUSEAoIaW50ZXJ2YWwYBiABKAUiNgohSW5zcGVjdERldmljZUF1dGhvcml6YXRpb25SZXF1ZXN0EhEKCXVzZXJfY29kZRgBIAEoCSKbAQoiSW5zcGVjdERldmljZUF1dGhvcml6YXRpb25SZXNwb25zZRITCgtjbGllbnRfbmFtZRgBIAEoCRIYChByZXF1ZXN0ZWRfc2NvcGVzGAIgAygJEhYKDnNjb3BlZF90ZWFtX2lkGAMgASgJEi4KCmV4cGlyZXNfYXQYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIk4KIUFwcHJvdmVEZXZpY2VBdXRob3JpemF0aW9uUmVxdWVzdBIRCgl1c2VyX2NvZGUYASABKAkSFgoOc2NvcGVkX3RlYW1faWQYAiABKAkiJAoiQXBwcm92ZURldmljZUF1dGhvcml6YXRpb25SZXNwb25zZSIzCh5EZW55RGV2aWNlQXV0aG9yaXphdGlvblJlcXVlc3QSEQoJdXNlcl9jb2RlGAEgASgJIiEKH0RlbnlEZXZpY2VBdXRob3JpemF0aW9uUmVzcG9uc2UiLQoWUG9sbERldmljZVRva2VuUmVxdWVzdBITCgtkZXZpY2VfY29kZRgBIAEoCSKjAQoXUG9sbERldmljZVRva2VuUmVzcG9uc2USFAoMYWNjZXNzX3Rva2VuGAEgASgJEhIKCnRva2VuX3R5cGUYAiABKAkSLgoKZXhwaXJlc19hdBgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLgoDcGF0GAQgASgLMiEubWVtb2guaWFtLnYxLlBlcnNvbmFsQWNjZXNzVG9rZW4y1w4KC0F1dGhTZXJ2aWNlEl0KDFNlbmRFbWFpbE9UUBIhLm1lbW9oLmlhbS52MS5TZW5kRW1haWxPVFBSZXF1ZXN0GiIubWVtb2guaWFtLnYxLlNlbmRFbWFpbE9UUFJlc3BvbnNlIgaKtRgCCAESYwoOVmVyaWZ5RW1haWxPVFASIy5tZW1vaC5pYW0udjEuVmVyaWZ5RW1haWxPVFBSZXF1ZXN0GiQubWVtb2guaWFtLnYxLlZlcmlmeUVtYWlsT1RQUmVzcG9uc2UiBoq1GAIIARJ1ChRSZWdpc3RlcldpdGhQYXNzd29yZBIpLm1lbW9oLmlhbS52MS5SZWdpc3RlcldpdGhQYXNzd29yZFJlcXVlc3QaKi5tZW1vaC5pYW0udjEuUmVnaXN0ZXJXaXRoUGFzc3dvcmRSZXNwb25zZSIGirUYAggBEmwKEUxvZ2luV2l0aFBhc3N3b3JkEiYubWVtb2guaWFtLnYxLkxvZ2luV2l0aFBhc3N3b3JkUmVxdWVzdBonLm1lbW9oLmlhbS52MS5Mb2dpbldpdGhQYXNzd29yZFJlc3BvbnNlIgaKtRgCCAESbAoRQmVnaW5QYXNza2V5TG9naW4SJi5tZW1vaC5pYW0udjEuQmVnaW5QYXNza2V5TG9naW5SZXF1ZXN0GicubWVtb2guaWFtLnYxLkJlZ2luUGFzc2tleUxvZ2luUmVzcG9uc2UiBoq1GAIIARJvChJGaW5pc2hQYXNza2V5TG9naW4SJy5tZW1vaC5pYW0udjEuRmluaXNoUGFzc2tleUxvZ2luUmVxdWVzdBooLm1lbW9oLmlhbS52MS5GaW5pc2hQYXNza2V5TG9naW5SZXNwb25zZSIGirUYAggBEm8KElZlcmlmeU1GQUNoYWxsZW5nZRInLm1lbW9oLmlhbS52MS5WZXJpZnlNRkFDaGFsbGVuZ2VSZXF1ZXN0GigubWVtb2guaWFtLnYxLlZlcmlmeU1GQUNoYWxsZW5nZVJlc3BvbnNlIgaKtRgCCAESgQEKGEJlZ2luUGFzc2tleU1GQUNoYWxsZW5nZRItLm1lbW9oLmlhbS52MS5CZWdpblBhc3NrZXlNRkFDaGFsbGVuZ2VSZXF1ZXN0Gi4ubWVtb2guaWFtLnYxLkJlZ2luUGFzc2tleU1GQUNoYWxsZW5nZVJlc3BvbnNlIgaKtRgCCAEShAEKGUZpbmlzaFBhc3NrZXlNRkFDaGFsbGVuZ2USLi5tZW1vaC5pYW0udjEuRmluaXNoUGFzc2tleU1GQUNoYWxsZW5nZVJlcXVlc3QaLy5tZW1vaC5pYW0udjEuRmluaXNoUGFzc2tleU1GQUNoYWxsZW5nZVJlc3BvbnNlIgaKtRgCCAESYwoOU3VibWl0V2FpdGxpc3QSIy5tZW1vaC5pYW0udjEuU3VibWl0V2FpdGxpc3RSZXF1ZXN0GiQubWVtb2guaWFtLnYxLlN1Ym1pdFdhaXRsaXN0UmVzcG9uc2UiBoq1GAIIARJNCgZMb2dvdXQSGy5tZW1vaC5pYW0udjEuTG9nb3V0UmVxdWVzdBocLm1lbW9oLmlhbS52MS5Mb2dvdXRSZXNwb25zZSIIirUYBAgCEAESgQEKGFN0YXJ0RGV2aWNlQXV0aG9yaXphdGlvbhItLm1lbW9oLmlhbS52MS5TdGFydERldmljZUF1dGhvcml6YXRpb25SZXF1ZXN0Gi4ubWVtb2guaWFtLnYxLlN0YXJ0RGV2aWNlQXV0aG9yaXphdGlvblJlc3BvbnNlIgaKtRgCCAESjAEKGkluc3BlY3REZXZpY2VBdXRob3JpemF0aW9uEi8ubWVtb2guaWFtLnYxLkluc3BlY3REZXZpY2VBdXRob3JpemF0aW9uUmVxdWVzdBowLm1lbW9oLmlhbS52MS5JbnNwZWN0RGV2aWNlQXV0aG9yaXphdGlvblJlc3BvbnNlIguQAgGKtRgECAIQARKJAQoaQXBwcm92ZURldmljZUF1dGhvcml6YXRpb24SLy5tZW1vaC5pYW0udjEuQXBwcm92ZURldmljZUF1dGhvcml6YXRpb25SZXF1ZXN0GjAubWVtb2guaWFtLnYxLkFwcHJvdmVEZXZpY2VBdXRob3JpemF0aW9uUmVzcG9uc2UiCIq1GAQIAhABEoABChdEZW55RGV2aWNlQXV0aG9yaXphdGlvbhIsLm1lbW9oLmlhbS52MS5EZW55RGV2aWNlQXV0aG9yaXphdGlvblJlcXVlc3QaLS5tZW1vaC5pYW0udjEuRGVueURldmljZUF1dGhvcml6YXRpb25SZXNwb25zZSIIirUYBAgCEAESZgoPUG9sbERldmljZVRva2VuEiQubWVtb2guaWFtLnYxLlBvbGxEZXZpY2VUb2tlblJlcXVlc3QaJS5tZW1vaC5pYW0udjEuUG9sbERldmljZVRva2VuUmVzcG9uc2UiBoq1GAIIARoGirUYAggBQjxaOmdpdGh1Yi5jb20vZmVsaW5pY3MvbWVtb2gvdjIvYXBpL2dlbi9nby9tZW1vaC9pYW0vdjE7aWFtdjFiBnByb3RvMw", [file_google_protobuf_timestamp, file_memoh_common_v1_options, file_memoh_iam_v1_types]);
 
 /**
  * @generated from message memoh.iam.v1.SendEmailOTPRequest
@@ -151,6 +151,144 @@ export const VerifyEmailOTPResponseSchema: GenMessage<VerifyEmailOTPResponse> = 
   messageDesc(file_memoh_iam_v1_auth, 3);
 
 /**
+ * @generated from message memoh.iam.v1.RegisterWithPasswordRequest
+ */
+export type RegisterWithPasswordRequest = Message<"memoh.iam.v1.RegisterWithPasswordRequest"> & {
+  /**
+   * @generated from field: string email = 1;
+   */
+  email: string;
+
+  /**
+   * @generated from field: string password = 2;
+   */
+  password: string;
+
+  /**
+   * @generated from field: string display_name = 3;
+   */
+  displayName: string;
+
+  /**
+   * @generated from field: string invite_token = 4;
+   */
+  inviteToken: string;
+
+  /**
+   * @generated from field: string locale = 5;
+   */
+  locale: string;
+
+  /**
+   * @generated from field: string team_display_name = 6;
+   */
+  teamDisplayName: string;
+};
+
+/**
+ * Describes the message memoh.iam.v1.RegisterWithPasswordRequest.
+ * Use `create(RegisterWithPasswordRequestSchema)` to create a new message.
+ */
+export const RegisterWithPasswordRequestSchema: GenMessage<RegisterWithPasswordRequest> = /*@__PURE__*/
+  messageDesc(file_memoh_iam_v1_auth, 4);
+
+/**
+ * @generated from message memoh.iam.v1.RegisterWithPasswordResponse
+ */
+export type RegisterWithPasswordResponse = Message<"memoh.iam.v1.RegisterWithPasswordResponse"> & {
+  /**
+   * @generated from field: memoh.iam.v1.OtpOutcome outcome = 1;
+   */
+  outcome: OtpOutcome;
+
+  /**
+   * @generated from field: memoh.iam.v1.User user = 2;
+   */
+  user?: User | undefined;
+
+  /**
+   * @generated from field: repeated memoh.iam.v1.TeamMembership teams = 3;
+   */
+  teams: TeamMembership[];
+
+  /**
+   * @generated from field: string active_team_id = 4;
+   */
+  activeTeamId: string;
+};
+
+/**
+ * Describes the message memoh.iam.v1.RegisterWithPasswordResponse.
+ * Use `create(RegisterWithPasswordResponseSchema)` to create a new message.
+ */
+export const RegisterWithPasswordResponseSchema: GenMessage<RegisterWithPasswordResponse> = /*@__PURE__*/
+  messageDesc(file_memoh_iam_v1_auth, 5);
+
+/**
+ * @generated from message memoh.iam.v1.LoginWithPasswordRequest
+ */
+export type LoginWithPasswordRequest = Message<"memoh.iam.v1.LoginWithPasswordRequest"> & {
+  /**
+   * @generated from field: string email = 1;
+   */
+  email: string;
+
+  /**
+   * @generated from field: string password = 2;
+   */
+  password: string;
+};
+
+/**
+ * Describes the message memoh.iam.v1.LoginWithPasswordRequest.
+ * Use `create(LoginWithPasswordRequestSchema)` to create a new message.
+ */
+export const LoginWithPasswordRequestSchema: GenMessage<LoginWithPasswordRequest> = /*@__PURE__*/
+  messageDesc(file_memoh_iam_v1_auth, 6);
+
+/**
+ * @generated from message memoh.iam.v1.LoginWithPasswordResponse
+ */
+export type LoginWithPasswordResponse = Message<"memoh.iam.v1.LoginWithPasswordResponse"> & {
+  /**
+   * @generated from field: memoh.iam.v1.OtpOutcome outcome = 1;
+   */
+  outcome: OtpOutcome;
+
+  /**
+   * @generated from field: memoh.iam.v1.User user = 2;
+   */
+  user?: User | undefined;
+
+  /**
+   * @generated from field: repeated memoh.iam.v1.TeamMembership teams = 3;
+   */
+  teams: TeamMembership[];
+
+  /**
+   * @generated from field: string active_team_id = 4;
+   */
+  activeTeamId: string;
+
+  /**
+   * @generated from field: string mfa_ticket = 5;
+   */
+  mfaTicket: string;
+
+  /**
+   * @generated from field: repeated string mfa_methods = 6;
+   */
+  mfaMethods: string[];
+};
+
+/**
+ * Describes the message memoh.iam.v1.LoginWithPasswordResponse.
+ * Use `create(LoginWithPasswordResponseSchema)` to create a new message.
+ */
+export const LoginWithPasswordResponseSchema: GenMessage<LoginWithPasswordResponse> = /*@__PURE__*/
+  messageDesc(file_memoh_iam_v1_auth, 7);
+
+/**
  * @generated from message memoh.iam.v1.BeginPasskeyLoginRequest
  */
 export type BeginPasskeyLoginRequest = Message<"memoh.iam.v1.BeginPasskeyLoginRequest"> & {
@@ -161,7 +299,7 @@ export type BeginPasskeyLoginRequest = Message<"memoh.iam.v1.BeginPasskeyLoginRe
  * Use `create(BeginPasskeyLoginRequestSchema)` to create a new message.
  */
 export const BeginPasskeyLoginRequestSchema: GenMessage<BeginPasskeyLoginRequest> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 4);
+  messageDesc(file_memoh_iam_v1_auth, 8);
 
 /**
  * @generated from message memoh.iam.v1.BeginPasskeyLoginResponse
@@ -183,7 +321,7 @@ export type BeginPasskeyLoginResponse = Message<"memoh.iam.v1.BeginPasskeyLoginR
  * Use `create(BeginPasskeyLoginResponseSchema)` to create a new message.
  */
 export const BeginPasskeyLoginResponseSchema: GenMessage<BeginPasskeyLoginResponse> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 5);
+  messageDesc(file_memoh_iam_v1_auth, 9);
 
 /**
  * @generated from message memoh.iam.v1.FinishPasskeyLoginRequest
@@ -205,7 +343,7 @@ export type FinishPasskeyLoginRequest = Message<"memoh.iam.v1.FinishPasskeyLogin
  * Use `create(FinishPasskeyLoginRequestSchema)` to create a new message.
  */
 export const FinishPasskeyLoginRequestSchema: GenMessage<FinishPasskeyLoginRequest> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 6);
+  messageDesc(file_memoh_iam_v1_auth, 10);
 
 /**
  * @generated from message memoh.iam.v1.FinishPasskeyLoginResponse
@@ -237,7 +375,7 @@ export type FinishPasskeyLoginResponse = Message<"memoh.iam.v1.FinishPasskeyLogi
  * Use `create(FinishPasskeyLoginResponseSchema)` to create a new message.
  */
 export const FinishPasskeyLoginResponseSchema: GenMessage<FinishPasskeyLoginResponse> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 7);
+  messageDesc(file_memoh_iam_v1_auth, 11);
 
 /**
  * @generated from message memoh.iam.v1.VerifyMFAChallengeRequest
@@ -264,7 +402,7 @@ export type VerifyMFAChallengeRequest = Message<"memoh.iam.v1.VerifyMFAChallenge
  * Use `create(VerifyMFAChallengeRequestSchema)` to create a new message.
  */
 export const VerifyMFAChallengeRequestSchema: GenMessage<VerifyMFAChallengeRequest> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 8);
+  messageDesc(file_memoh_iam_v1_auth, 12);
 
 /**
  * @generated from message memoh.iam.v1.VerifyMFAChallengeResponse
@@ -296,7 +434,7 @@ export type VerifyMFAChallengeResponse = Message<"memoh.iam.v1.VerifyMFAChalleng
  * Use `create(VerifyMFAChallengeResponseSchema)` to create a new message.
  */
 export const VerifyMFAChallengeResponseSchema: GenMessage<VerifyMFAChallengeResponse> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 9);
+  messageDesc(file_memoh_iam_v1_auth, 13);
 
 /**
  * @generated from message memoh.iam.v1.BeginPasskeyMFAChallengeRequest
@@ -313,7 +451,7 @@ export type BeginPasskeyMFAChallengeRequest = Message<"memoh.iam.v1.BeginPasskey
  * Use `create(BeginPasskeyMFAChallengeRequestSchema)` to create a new message.
  */
 export const BeginPasskeyMFAChallengeRequestSchema: GenMessage<BeginPasskeyMFAChallengeRequest> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 10);
+  messageDesc(file_memoh_iam_v1_auth, 14);
 
 /**
  * @generated from message memoh.iam.v1.BeginPasskeyMFAChallengeResponse
@@ -335,7 +473,7 @@ export type BeginPasskeyMFAChallengeResponse = Message<"memoh.iam.v1.BeginPasske
  * Use `create(BeginPasskeyMFAChallengeResponseSchema)` to create a new message.
  */
 export const BeginPasskeyMFAChallengeResponseSchema: GenMessage<BeginPasskeyMFAChallengeResponse> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 11);
+  messageDesc(file_memoh_iam_v1_auth, 15);
 
 /**
  * @generated from message memoh.iam.v1.FinishPasskeyMFAChallengeRequest
@@ -362,7 +500,7 @@ export type FinishPasskeyMFAChallengeRequest = Message<"memoh.iam.v1.FinishPassk
  * Use `create(FinishPasskeyMFAChallengeRequestSchema)` to create a new message.
  */
 export const FinishPasskeyMFAChallengeRequestSchema: GenMessage<FinishPasskeyMFAChallengeRequest> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 12);
+  messageDesc(file_memoh_iam_v1_auth, 16);
 
 /**
  * @generated from message memoh.iam.v1.FinishPasskeyMFAChallengeResponse
@@ -394,7 +532,7 @@ export type FinishPasskeyMFAChallengeResponse = Message<"memoh.iam.v1.FinishPass
  * Use `create(FinishPasskeyMFAChallengeResponseSchema)` to create a new message.
  */
 export const FinishPasskeyMFAChallengeResponseSchema: GenMessage<FinishPasskeyMFAChallengeResponse> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 13);
+  messageDesc(file_memoh_iam_v1_auth, 17);
 
 /**
  * @generated from message memoh.iam.v1.SubmitWaitlistRequest
@@ -426,7 +564,7 @@ export type SubmitWaitlistRequest = Message<"memoh.iam.v1.SubmitWaitlistRequest"
  * Use `create(SubmitWaitlistRequestSchema)` to create a new message.
  */
 export const SubmitWaitlistRequestSchema: GenMessage<SubmitWaitlistRequest> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 14);
+  messageDesc(file_memoh_iam_v1_auth, 18);
 
 /**
  * @generated from message memoh.iam.v1.SubmitWaitlistResponse
@@ -439,7 +577,7 @@ export type SubmitWaitlistResponse = Message<"memoh.iam.v1.SubmitWaitlistRespons
  * Use `create(SubmitWaitlistResponseSchema)` to create a new message.
  */
 export const SubmitWaitlistResponseSchema: GenMessage<SubmitWaitlistResponse> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 15);
+  messageDesc(file_memoh_iam_v1_auth, 19);
 
 /**
  * @generated from message memoh.iam.v1.LogoutRequest
@@ -452,7 +590,7 @@ export type LogoutRequest = Message<"memoh.iam.v1.LogoutRequest"> & {
  * Use `create(LogoutRequestSchema)` to create a new message.
  */
 export const LogoutRequestSchema: GenMessage<LogoutRequest> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 16);
+  messageDesc(file_memoh_iam_v1_auth, 20);
 
 /**
  * @generated from message memoh.iam.v1.LogoutResponse
@@ -465,7 +603,7 @@ export type LogoutResponse = Message<"memoh.iam.v1.LogoutResponse"> & {
  * Use `create(LogoutResponseSchema)` to create a new message.
  */
 export const LogoutResponseSchema: GenMessage<LogoutResponse> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 17);
+  messageDesc(file_memoh_iam_v1_auth, 21);
 
 /**
  * @generated from message memoh.iam.v1.StartDeviceAuthorizationRequest
@@ -492,7 +630,7 @@ export type StartDeviceAuthorizationRequest = Message<"memoh.iam.v1.StartDeviceA
  * Use `create(StartDeviceAuthorizationRequestSchema)` to create a new message.
  */
 export const StartDeviceAuthorizationRequestSchema: GenMessage<StartDeviceAuthorizationRequest> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 18);
+  messageDesc(file_memoh_iam_v1_auth, 22);
 
 /**
  * @generated from message memoh.iam.v1.StartDeviceAuthorizationResponse
@@ -534,7 +672,7 @@ export type StartDeviceAuthorizationResponse = Message<"memoh.iam.v1.StartDevice
  * Use `create(StartDeviceAuthorizationResponseSchema)` to create a new message.
  */
 export const StartDeviceAuthorizationResponseSchema: GenMessage<StartDeviceAuthorizationResponse> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 19);
+  messageDesc(file_memoh_iam_v1_auth, 23);
 
 /**
  * @generated from message memoh.iam.v1.InspectDeviceAuthorizationRequest
@@ -551,7 +689,7 @@ export type InspectDeviceAuthorizationRequest = Message<"memoh.iam.v1.InspectDev
  * Use `create(InspectDeviceAuthorizationRequestSchema)` to create a new message.
  */
 export const InspectDeviceAuthorizationRequestSchema: GenMessage<InspectDeviceAuthorizationRequest> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 20);
+  messageDesc(file_memoh_iam_v1_auth, 24);
 
 /**
  * @generated from message memoh.iam.v1.InspectDeviceAuthorizationResponse
@@ -583,7 +721,7 @@ export type InspectDeviceAuthorizationResponse = Message<"memoh.iam.v1.InspectDe
  * Use `create(InspectDeviceAuthorizationResponseSchema)` to create a new message.
  */
 export const InspectDeviceAuthorizationResponseSchema: GenMessage<InspectDeviceAuthorizationResponse> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 21);
+  messageDesc(file_memoh_iam_v1_auth, 25);
 
 /**
  * @generated from message memoh.iam.v1.ApproveDeviceAuthorizationRequest
@@ -605,7 +743,7 @@ export type ApproveDeviceAuthorizationRequest = Message<"memoh.iam.v1.ApproveDev
  * Use `create(ApproveDeviceAuthorizationRequestSchema)` to create a new message.
  */
 export const ApproveDeviceAuthorizationRequestSchema: GenMessage<ApproveDeviceAuthorizationRequest> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 22);
+  messageDesc(file_memoh_iam_v1_auth, 26);
 
 /**
  * @generated from message memoh.iam.v1.ApproveDeviceAuthorizationResponse
@@ -618,7 +756,7 @@ export type ApproveDeviceAuthorizationResponse = Message<"memoh.iam.v1.ApproveDe
  * Use `create(ApproveDeviceAuthorizationResponseSchema)` to create a new message.
  */
 export const ApproveDeviceAuthorizationResponseSchema: GenMessage<ApproveDeviceAuthorizationResponse> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 23);
+  messageDesc(file_memoh_iam_v1_auth, 27);
 
 /**
  * @generated from message memoh.iam.v1.DenyDeviceAuthorizationRequest
@@ -635,7 +773,7 @@ export type DenyDeviceAuthorizationRequest = Message<"memoh.iam.v1.DenyDeviceAut
  * Use `create(DenyDeviceAuthorizationRequestSchema)` to create a new message.
  */
 export const DenyDeviceAuthorizationRequestSchema: GenMessage<DenyDeviceAuthorizationRequest> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 24);
+  messageDesc(file_memoh_iam_v1_auth, 28);
 
 /**
  * @generated from message memoh.iam.v1.DenyDeviceAuthorizationResponse
@@ -648,7 +786,7 @@ export type DenyDeviceAuthorizationResponse = Message<"memoh.iam.v1.DenyDeviceAu
  * Use `create(DenyDeviceAuthorizationResponseSchema)` to create a new message.
  */
 export const DenyDeviceAuthorizationResponseSchema: GenMessage<DenyDeviceAuthorizationResponse> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 25);
+  messageDesc(file_memoh_iam_v1_auth, 29);
 
 /**
  * @generated from message memoh.iam.v1.PollDeviceTokenRequest
@@ -665,7 +803,7 @@ export type PollDeviceTokenRequest = Message<"memoh.iam.v1.PollDeviceTokenReques
  * Use `create(PollDeviceTokenRequestSchema)` to create a new message.
  */
 export const PollDeviceTokenRequestSchema: GenMessage<PollDeviceTokenRequest> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 26);
+  messageDesc(file_memoh_iam_v1_auth, 30);
 
 /**
  * @generated from message memoh.iam.v1.PollDeviceTokenResponse
@@ -697,7 +835,7 @@ export type PollDeviceTokenResponse = Message<"memoh.iam.v1.PollDeviceTokenRespo
  * Use `create(PollDeviceTokenResponseSchema)` to create a new message.
  */
 export const PollDeviceTokenResponseSchema: GenMessage<PollDeviceTokenResponse> = /*@__PURE__*/
-  messageDesc(file_memoh_iam_v1_auth, 27);
+  messageDesc(file_memoh_iam_v1_auth, 31);
 
 /**
  * AuthService exposes customer authentication, MFA login challenge, device authorization, waitlist, and logout RPCs.
@@ -720,6 +858,22 @@ export const AuthService: GenService<{
     methodKind: "unary";
     input: typeof VerifyEmailOTPRequestSchema;
     output: typeof VerifyEmailOTPResponseSchema;
+  },
+  /**
+   * @generated from rpc memoh.iam.v1.AuthService.RegisterWithPassword
+   */
+  registerWithPassword: {
+    methodKind: "unary";
+    input: typeof RegisterWithPasswordRequestSchema;
+    output: typeof RegisterWithPasswordResponseSchema;
+  },
+  /**
+   * @generated from rpc memoh.iam.v1.AuthService.LoginWithPassword
+   */
+  loginWithPassword: {
+    methodKind: "unary";
+    input: typeof LoginWithPasswordRequestSchema;
+    output: typeof LoginWithPasswordResponseSchema;
   },
   /**
    * @generated from rpc memoh.iam.v1.AuthService.BeginPasskeyLogin

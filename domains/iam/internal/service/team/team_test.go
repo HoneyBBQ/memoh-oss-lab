@@ -95,7 +95,7 @@ func TestSingleTxSPIMiddlewareAndPATScopeEnforcementAndPagination(t *testing.T) 
 		Events:       pub,
 		Jobs:         enq,
 		Flags:        flags.NewStore(nil),
-		DefaultMail:  &iamtest.FakeDefaultMailer{},
+		Mailer:       shared.NewOutboundMailer(&iamtest.FakeOutboundMailer{}, enq, nil),
 		Middlewares:  mw,
 		Sessions:     sessions,
 		Security:     security,
@@ -245,7 +245,8 @@ func TestInvitationDedupResendGetCurrentTeamRoleAndNegativeLimit(t *testing.T) {
 
 	st := iamtest.NewMemStore()
 	st.Users.Seed(owner)
-	mailer := &iamtest.FakeDefaultMailer{}
+	mailer := &iamtest.FakeOutboundMailer{}
+	enq := jobstest.NewFakeEnqueuer(jobs.NewRegistry())
 	tx := &dbtest.FakeTeamTransactor{}
 	globalTx := &dbtest.FakeGlobalTransactor{}
 	pub := &eventstest.FakePublisher{}
@@ -258,7 +259,7 @@ func TestInvitationDedupResendGetCurrentTeamRoleAndNegativeLimit(t *testing.T) {
 
 	svc := team.New(team.Deps{
 		Tx: tx, Teams: st.Teams, TeamMembers: st.Teams, TeamPurge: st.Teams, Invitations: st.Invitations,
-		Events: pub, DefaultMail: mailer, Sessions: sessions, Security: security, Rates: rates,
+		Events: pub, Jobs: enq, Mailer: shared.NewOutboundMailer(mailer, enq, nil), Sessions: sessions, Security: security, Rates: rates,
 		Policy: policy, Clock: clock, Settings: settings,
 	})
 
@@ -281,7 +282,7 @@ func TestInvitationDedupResendGetCurrentTeamRoleAndNegativeLimit(t *testing.T) {
 	}
 
 	// 2. Duplicate simultaneous PENDING invitation returns 409 Conflict (iam.invitation_already_pending).
-	inv1, err := svc.CreateInvitation(ownerCtx, public.CreateInvitationInput{
+	issued1, err := svc.CreateInvitation(ownerCtx, public.CreateInvitationInput{
 		TeamID:  teamID,
 		ActorID: owner.ID,
 		Email:   "Guest@Example.com",
@@ -290,6 +291,10 @@ func TestInvitationDedupResendGetCurrentTeamRoleAndNegativeLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first CreateInvitation failed: %v", err)
 	}
+	if issued1.DeliveryMode != public.InvitationDeliveryModeEmail || issued1.ManualInvitePath != "" {
+		t.Fatalf("CreateInvitation with mailer = (%q, %q), want EMAIL with empty ManualInvitePath", issued1.DeliveryMode, issued1.ManualInvitePath)
+	}
+	inv1 := issued1.Invitation
 	origDigest := st.Invitations.Digest(inv1.ID)
 	_, dupErr := svc.CreateInvitation(ownerCtx, public.CreateInvitationInput{
 		TeamID:  teamID,
@@ -301,7 +306,7 @@ func TestInvitationDedupResendGetCurrentTeamRoleAndNegativeLimit(t *testing.T) {
 
 	// 3. ResendInvitation rotates token digest, extends expiry, and uses a distinct dedup key.
 	curTime = now.Add(2 * time.Hour)
-	resent, err := svc.ResendInvitation(ownerCtx, public.ResendInvitationInput{
+	resentIssued, err := svc.ResendInvitation(ownerCtx, public.ResendInvitationInput{
 		TeamID:       teamID,
 		ActorID:      owner.ID,
 		InvitationID: inv1.ID,
@@ -309,12 +314,19 @@ func TestInvitationDedupResendGetCurrentTeamRoleAndNegativeLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResendInvitation failed: %v", err)
 	}
+	if resentIssued.DeliveryMode != public.InvitationDeliveryModeEmail || resentIssued.ManualInvitePath != "" {
+		t.Fatalf("ResendInvitation with mailer = (%q, %q), want EMAIL with empty ManualInvitePath", resentIssued.DeliveryMode, resentIssued.ManualInvitePath)
+	}
+	resent := resentIssued.Invitation
 	if resent.ID != inv1.ID || !resent.ExpiresAt.After(inv1.ExpiresAt) || bytes.Equal(origDigest, st.Invitations.Digest(inv1.ID)) {
 		t.Fatalf("ResendInvitation did not rotate token & extend expiry: before=%+v after=%+v", inv1, resent)
 	}
-	enqueued := mailer.Enqueued()
+	enqueued := mailer.TeamInvitations()
 	if len(enqueued) != 2 || enqueued[0].DedupKey == enqueued[1].DedupKey {
 		t.Fatalf("expected distinct dedup keys for initial and resent invites, got %+v", enqueued)
+	}
+	if enq.InsertTxCalls != 2 || len(enq.Enqueued()) != 2 {
+		t.Fatalf("expected 2 transactional River job inserts for invites, got insertTxCalls=%d enqueued=%d", enq.InsertTxCalls, len(enq.Enqueued()))
 	}
 
 	// 4. Revoked invite rejects ResendInvitation (KindPrecondition) and allows creating a fresh invite for same email.
@@ -338,4 +350,129 @@ func TestInvitationDedupResendGetCurrentTeamRoleAndNegativeLimit(t *testing.T) {
 	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
 	_, err = svc.ListInvitations(ownerCtx, public.ListTeamInvitationsInput{TeamID: teamID, ActorID: owner.ID, Limit: -5})
 	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
+
+	// 6. Without OutboundMailer wired, CreateInvitation and ResendInvitation emit MANUAL_LINK with a one-time path and enqueue zero mail jobs.
+	noMailSvc := team.New(team.Deps{
+		Tx: tx, Teams: st.Teams, TeamMembers: st.Teams, TeamPurge: st.Teams, Invitations: st.Invitations,
+		Events: pub, Jobs: enq, Sessions: sessions, Security: security, Rates: rates,
+		Policy: policy, Clock: clock, Settings: settings,
+	})
+	jobsBeforeManual := enq.InsertTxCalls
+	manualCreated, noMailCreateErr := noMailSvc.CreateInvitation(ownerCtx, public.CreateInvitationInput{
+		TeamID: teamID, ActorID: owner.ID, Email: "nomail-guest@example.com", Role: public.RoleMember,
+	})
+	if noMailCreateErr != nil {
+		t.Fatalf("CreateInvitation without mailer failed: %v", noMailCreateErr)
+	}
+	if manualCreated.DeliveryMode != public.InvitationDeliveryModeManualLink || manualCreated.ManualInvitePath == "" {
+		t.Fatalf("CreateInvitation without mailer = (%q, %q), want MANUAL_LINK with non-empty path", manualCreated.DeliveryMode, manualCreated.ManualInvitePath)
+	}
+	manualDigest1 := st.Invitations.Digest(manualCreated.Invitation.ID)
+	curTime = now.Add(4 * time.Hour)
+	manualResent, noMailResendErr := noMailSvc.ResendInvitation(ownerCtx, public.ResendInvitationInput{
+		TeamID: teamID, ActorID: owner.ID, InvitationID: manualCreated.Invitation.ID,
+	})
+	if noMailResendErr != nil {
+		t.Fatalf("ResendInvitation without mailer failed: %v", noMailResendErr)
+	}
+	if manualResent.DeliveryMode != public.InvitationDeliveryModeManualLink || manualResent.ManualInvitePath == "" || manualResent.ManualInvitePath == manualCreated.ManualInvitePath {
+		t.Fatalf("ResendInvitation without mailer did not rotate manual link: before=%q after=%q", manualCreated.ManualInvitePath, manualResent.ManualInvitePath)
+	}
+	if bytes.Equal(manualDigest1, st.Invitations.Digest(manualCreated.Invitation.ID)) {
+		t.Fatal("ResendInvitation without mailer did not rotate persisted SHA-256 digest")
+	}
+	if enq.InsertTxCalls != jobsBeforeManual {
+		t.Fatalf("manual link invitations unexpectedly enqueued %d mail jobs", enq.InsertTxCalls-jobsBeforeManual)
+	}
+}
+
+func TestIsTeamMemberChecksActiveTeamAndActiveMembership(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 7, 13, 0, 0, 0, time.UTC)
+	teamsRepo := iamtest.NewTeamRepo()
+	tx := &dbtest.FakeTeamTransactor{}
+	svc := team.New(team.Deps{
+		Tx:          tx,
+		Teams:       teamsRepo,
+		TeamMembers: teamsRepo,
+		Clock:       shared.NewClock(func() time.Time { return now }),
+	})
+
+	activeTeam := public.TeamIDFromUUID(uuid.NewV7())
+	suspendedTeam := public.TeamIDFromUUID(uuid.NewV7())
+	pendingDelTeam := public.TeamIDFromUUID(uuid.NewV7())
+	deletedTeam := public.TeamIDFromUUID(uuid.NewV7())
+	missingTeam := public.TeamIDFromUUID(uuid.NewV7())
+
+	ownerID := public.UserIDFromUUID(uuid.NewV7())
+	coOwnerID := public.UserIDFromUUID(uuid.NewV7())
+	adminID := public.UserIDFromUUID(uuid.NewV7())
+	memberID := public.UserIDFromUUID(uuid.NewV7())
+	suspendedUserID := public.UserIDFromUUID(uuid.NewV7())
+	outsiderID := public.UserIDFromUUID(uuid.NewV7())
+
+	teamsRepo.SeedTeam(public.Team{ID: activeTeam, Slug: "active-tm", Status: public.TeamActive})
+	teamsRepo.SeedTeam(public.Team{ID: suspendedTeam, Slug: "susp-tm", Status: public.TeamSuspended})
+	teamsRepo.SeedTeam(public.Team{ID: pendingDelTeam, Slug: "del-pending-tm", Status: public.TeamPendingDeletion})
+	teamsRepo.SeedTeam(public.Team{ID: deletedTeam, Slug: "deleted-tm", Status: public.TeamDeleted})
+
+	for _, m := range []public.TeamMember{
+		{TeamID: activeTeam, UserID: ownerID, Role: public.RoleOwner, UserStatus: public.UserActive},
+		{TeamID: activeTeam, UserID: coOwnerID, Role: public.RoleOwner, UserStatus: public.UserActive},
+		{TeamID: activeTeam, UserID: adminID, Role: public.RoleAdmin, UserStatus: public.UserActive},
+		{TeamID: activeTeam, UserID: memberID, Role: public.RoleMember, UserStatus: public.UserActive},
+		{TeamID: activeTeam, UserID: suspendedUserID, Role: public.RoleMember, UserStatus: public.UserSuspended},
+		{TeamID: suspendedTeam, UserID: memberID, Role: public.RoleMember, UserStatus: public.UserActive},
+		{TeamID: pendingDelTeam, UserID: ownerID, Role: public.RoleOwner, UserStatus: public.UserActive},
+		{TeamID: deletedTeam, UserID: ownerID, Role: public.RoleOwner, UserStatus: public.UserActive},
+	} {
+		teamsRepo.SeedMember(m)
+	}
+
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name   string
+		teamID public.TeamID
+		userID public.UserID
+		want   bool
+	}{
+		{name: "primary_owner_active_team", teamID: activeTeam, userID: ownerID, want: true},
+		{name: "secondary_owner_active_team", teamID: activeTeam, userID: coOwnerID, want: true},
+		{name: "admin_active_team", teamID: activeTeam, userID: adminID, want: true},
+		{name: "member_active_team", teamID: activeTeam, userID: memberID, want: true},
+		{name: "suspended_member_denied", teamID: activeTeam, userID: suspendedUserID, want: false},
+		{name: "outsider_denied", teamID: activeTeam, userID: outsiderID, want: false},
+		{name: "missing_team_denied", teamID: missingTeam, userID: ownerID, want: false},
+		{name: "suspended_team_denied", teamID: suspendedTeam, userID: memberID, want: false},
+		{name: "pending_deletion_team_denied", teamID: pendingDelTeam, userID: ownerID, want: false},
+		{name: "deleted_team_denied", teamID: deletedTeam, userID: ownerID, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := svc.IsTeamMember(ctx, tc.teamID, tc.userID)
+			if err != nil {
+				t.Fatalf("IsTeamMember(%s) unexpected error: %v", tc.name, err)
+			}
+			if got != tc.want {
+				t.Fatalf("IsTeamMember(%s) = %t, want %t", tc.name, got, tc.want)
+			}
+		})
+	}
+
+	if _, err := svc.IsTeamMember(ctx, public.TeamID{}, ownerID); err == nil {
+		t.Fatal("expected error for zero team_id")
+	} else {
+		_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
+	}
+	if _, err := svc.IsTeamMember(ctx, activeTeam, public.UserID{}); err == nil {
+		t.Fatal("expected error for zero user_id")
+	} else {
+		_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, public.CodeInvalidInput)
+	}
+
+	unconfigured := team.New(team.Deps{})
+	if _, err := unconfigured.IsTeamMember(ctx, activeTeam, ownerID); err == nil {
+		t.Fatal("expected fail-closed error when transactor is nil")
+	}
 }

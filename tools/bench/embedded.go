@@ -12,7 +12,6 @@ import (
 
 	"github.com/felinics/memoh/v2/bootstrap"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
-	"github.com/felinics/memoh/v2/domains/notifications"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/events"
@@ -141,11 +140,11 @@ func (s *embeddedOSSStack) assembleAndServe(ctx context.Context) error {
 	logger := slog.New(slog.DiscardHandler)
 	ext := ossBenchEventExtension()
 
-	if err := s.assembleAPI(cfg, logger, ext); err != nil { //nolint:contextcheck // bootstrap.AssembleWithExtension does not accept a context parameter.
+	if err := s.assembleAPI(cfg, logger, ext); err != nil {
 		return err
 	}
-	workerCfg := jobs.DefaultWorkerConfig()                               // Production PollOnly (250ms) polling interval.
-	if err := s.assembleWorker(cfg, workerCfg, logger, ext); err != nil { //nolint:contextcheck // bootstrap.AssembleWorkersWithExtension does not accept a context parameter.
+	workerCfg := jobs.DefaultWorkerConfig() // Production PollOnly (250ms) polling interval.
+	if err := s.assembleWorker(cfg, workerCfg, logger, ext); err != nil {
 		return err
 	}
 	if err := s.workerCli.Start(ctx); err != nil {
@@ -243,16 +242,6 @@ func buildEmbeddedOSSAPIConfig(infra *benchlib.DurableInfra) bootstrap.APIConfig
 	cfg.IAM.CredentialEnvironment = iampub.EnvLive
 	cfg.IAM.OTPPepper = config.NewSecret("bench-otp-pepper-" + uuid.NewV4().String())
 	cfg.IAM.TOTPEncryptionKey = config.NewSecret("bench-totp-key-32-bytes-01234567")
-
-	cfg.Notifications.Provider = notifications.ProviderSMTP
-	cfg.Notifications.PublicBaseURL = "http://127.0.0.1:18080"
-	cfg.Notifications.FrontendBaseURL = benchlib.BenchOriginHeader
-	cfg.Notifications.SuppressionPepper = config.NewSecret("bench-suppression-" + uuid.NewV4().String())
-	cfg.Notifications.UnsubscribeSecret = config.NewSecret("bench-unsubscribe-" + uuid.NewV4().String())
-	cfg.Notifications.JobPayloadEncryptionKey = config.NewSecret("bench-job-payload-" + uuid.NewV4().String())
-	cfg.Notifications.SMTP.Host = infra.SMTPHost
-	cfg.Notifications.SMTP.Port = infra.SMTPPort
-	cfg.Notifications.SMTP.TLSPolicy = notifications.SMTPTLSNone
 
 	cfg.Redis = infra.RedisConfig
 	return cfg

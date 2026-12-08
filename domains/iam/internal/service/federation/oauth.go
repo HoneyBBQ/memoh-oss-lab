@@ -78,8 +78,8 @@ func (s *Service) BeginOAuthLink(ctx context.Context, actor public.SessionActor,
 	if s.oauth == nil {
 		return public.OAuthStart{}, shared.NotConfigured("oauth repository")
 	}
-	if err := s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, _ public.User, session public.Session) error {
-		if stepErr := domain.CheckStepUp(session.StepUpVerifiedAt, s.customerSettings.StepUpWindow, s.clock.Now()); stepErr != nil {
+	if err := s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, session public.Session) error {
+		if stepErr := s.sessions.CheckSessionStepUp(txCtx, tx, user.ID, session, s.clock.Now()); stepErr != nil {
 			return stepErr
 		}
 		return s.oauth.CreateOAuthState(txCtx, tx, stateRow)
@@ -160,7 +160,7 @@ func (s *Service) UnlinkOAuthIdentity(ctx context.Context, actor public.SessionA
 	}
 	return s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, session public.Session) error {
 		now := s.clock.Now()
-		if err := domain.CheckStepUp(session.StepUpVerifiedAt, s.customerSettings.StepUpWindow, now); err != nil {
+		if err := s.sessions.CheckSessionStepUp(txCtx, tx, user.ID, session, now); err != nil {
 			return err
 		}
 		enrolled, err := s.sessions.LoadEnrolledFactors(txCtx, tx, user)
@@ -477,6 +477,7 @@ func (s *Service) oauthSignup(
 		Client:          client,
 		InvitationToken: stateRow.InviteToken,
 		UserDisplayName: ext.DisplayName,
+		AuthMethod:      primaryMethodOAuth,
 		Validate: func(ctx context.Context, tx db.Tx, _ string) error {
 			if err := s.oauth.LockOAuthSubject(ctx, tx, providerName, ext.Subject); err != nil {
 				return err

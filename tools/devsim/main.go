@@ -1,4 +1,4 @@
-// Command devsim runs on-demand OSS development scenarios, real-renderer email-gallery Mailpit audits,
+// Command devsim runs on-demand OSS workspace and security verification scenarios
 // and opt-in bounded continuous load against local development services.
 package main
 
@@ -15,13 +15,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
 	"github.com/felinics/memoh/v2/tools/devsim/simlib"
 )
 
 const (
 	scenarioAuthOnboarding = "auth-onboarding"
-	scenarioEmailGallery   = "email-gallery"
 	scenarioSecurity       = "security"
 	scenarioAll            = "all"
 
@@ -32,7 +32,6 @@ const (
 	defaultInternalURL  = "http://127.0.0.1:19090"
 	defaultMailpitURL   = "http://127.0.0.1:18025"
 	defaultSMTPAddr     = "127.0.0.1:11025"
-	defaultMinHTMLScore = 85.0
 	defaultLoadRPS      = 2.0
 	defaultLoadDuration = 30 * time.Second
 	defaultOSSConfig    = "deploy/configs/oss.yaml"
@@ -40,11 +39,10 @@ const (
 
 var (
 	errRemoteTargetRefused = simlib.ErrRemoteTargetRefused
-	errInvalidScenario     = errors.New("devsim: unsupported scenario (want auth-onboarding, email-gallery, security, or all)")
+	errInvalidScenario     = errors.New("devsim: unsupported scenario (want auth-onboarding, security, or all)")
 )
 
 type (
-	mailpitClient        = simlib.MailpitClient
 	stepTrace            = simlib.StepTrace
 	authOnboardingReport = simlib.AuthOnboardingReport
 	galleryAuditReport   = simlib.GalleryAuditReport
@@ -52,30 +50,27 @@ type (
 )
 
 type simOptions struct {
-	scenario     string
-	baseURL      string
-	adminURL     string
-	internalURL  string
-	mailpitURL   string
-	smtpAddr     string
-	allowRemote  bool
-	jsonOut      bool
-	checkLinks   bool
-	minHTMLScore float64
-	continuous   bool
-	rps          float64
-	duration     time.Duration
-	cfgPath      string
-	seedJSON     string
-	stdout       io.Writer
-	stderr       io.Writer
+	scenario    string
+	baseURL     string
+	adminURL    string
+	internalURL string
+	mailpitURL  string
+	smtpAddr    string
+	allowRemote bool
+	jsonOut     bool
+	continuous  bool
+	rps         float64
+	duration    time.Duration
+	cfgPath     string
+	seedJSON    string
+	stdout      io.Writer
+	stderr      io.Writer
 }
 
 type simReport struct {
 	Scenario       string                `json:"scenario"`
 	Continuous     bool                  `json:"continuous,omitzero"`
 	AuthOnboarding *authOnboardingReport `json:"auth_onboarding,omitempty"`
-	EmailGallery   *galleryAuditReport   `json:"email_gallery,omitempty"`
 	Security       *securityReport       `json:"security,omitempty"`
 	Load           *loadReport           `json:"load,omitempty"`
 }
@@ -91,16 +86,14 @@ func main() {
 
 func parseFlags() simOptions {
 	var opts simOptions
-	flag.StringVar(&opts.scenario, "scenario", scenarioAll, "scenario to execute: auth-onboarding, email-gallery, security, or all")
+	flag.StringVar(&opts.scenario, "scenario", scenarioAll, "scenario to execute: auth-onboarding, security, or all")
 	flag.StringVar(&opts.baseURL, "base-url", defaultBaseURL, "public customer API base URL")
 	flag.StringVar(&opts.adminURL, "admin-url", defaultAdminURL, "admin staff API base URL")
 	flag.StringVar(&opts.internalURL, "internal-url", defaultInternalURL, "internal RPC base URL")
-	flag.StringVar(&opts.mailpitURL, "mailpit-url", defaultMailpitURL, "Mailpit HTTP API base URL")
-	flag.StringVar(&opts.smtpAddr, "smtp-addr", defaultSMTPAddr, "Mailpit SMTP listen host:port")
+	flag.StringVar(&opts.mailpitURL, "mailpit-url", defaultMailpitURL, "optional local Mailpit HTTP API base URL (validated against remote targets)")
+	flag.StringVar(&opts.smtpAddr, "smtp-addr", defaultSMTPAddr, "optional local SMTP host:port (validated against remote targets)")
 	flag.BoolVar(&opts.allowRemote, "allow-remote", false, "explicitly allow targeting non-loopback hosts")
 	flag.BoolVar(&opts.jsonOut, "json", false, "emit structured JSON report to stdout")
-	flag.BoolVar(&opts.checkLinks, "check-links", false, "also run Mailpit live outbound HTTP /link-check crawl (disabled by default for deterministic offline audits)")
-	flag.Float64Var(&opts.minHTMLScore, "min-html-score", defaultMinHTMLScore, "minimum Mailpit caniemail HTML support score (0-100)")
 	flag.BoolVar(&opts.continuous, "continuous", false, "run opt-in bounded load against dedicated sim-load tenant")
 	flag.Float64Var(&opts.rps, "rps", defaultLoadRPS, "target requests per second in -continuous mode")
 	flag.DurationVar(&opts.duration, "duration", defaultLoadDuration, "maximum run duration in -continuous mode")
@@ -119,13 +112,12 @@ func runSim(parent context.Context, opts simOptions, logger *slog.Logger) error 
 	if err := validateTargetSafety(opts); err != nil {
 		return err
 	}
-	mp := simlib.NewMailpitClient(opts.mailpitURL, nil, simlib.DefaultMailpitListLimit)
-	report, runErr := executeSimMode(ctx, opts, mp, logger)
+	report, runErr := executeSimMode(ctx, opts, logger)
 
 	if opts.stdout == nil {
 		opts.stdout = os.Stdout
 	}
-	if opts.jsonOut || report.EmailGallery != nil {
+	if opts.jsonOut {
 		if writeErr := simlib.WriteJSON(opts.stdout, report); writeErr != nil && runErr == nil {
 			return writeErr
 		}
@@ -140,21 +132,34 @@ func runSim(parent context.Context, opts simOptions, logger *slog.Logger) error 
 func executeSimMode(
 	ctx context.Context,
 	opts simOptions,
-	mp *mailpitClient,
 	logger *slog.Logger,
 ) (simReport, error) {
 	if opts.continuous {
+		creds, err := resolveSeedCreds(opts)
+		if err != nil {
+			return simReport{}, err
+		}
 		logger.InfoContext(ctx, "devsim_continuous_starting",
 			slog.Float64("rps", opts.rps),
 			slog.Duration("duration", opts.duration),
 		)
-		res, err := simlib.RunContinuousLoad(ctx, opts.baseURL, opts.rps, opts.duration, mp, simlib.AuthOnboardingOptions{}, simlib.DefaultOSSLoadOp)
+		res, err := simlib.RunContinuousLoadWithSession(
+			ctx,
+			opts.baseURL,
+			creds.customerSessionToken,
+			opts.rps,
+			opts.duration,
+			simlib.AuthOnboardingOptions{
+				ExtraQuotaErrorCodes: []string{public.CodeSingleTenantMode},
+			},
+			simlib.DefaultOSSLoadOp,
+		)
 		return simReport{Scenario: "continuous", Continuous: true, Load: &res}, err
 	}
 
 	scenario := strings.ToLower(strings.TrimSpace(opts.scenario))
 	switch scenario {
-	case scenarioAuthOnboarding, scenarioEmailGallery, scenarioSecurity, scenarioAll:
+	case scenarioAuthOnboarding, scenarioSecurity, scenarioAll:
 	default:
 		return simReport{}, fmt.Errorf("%w: %q", errInvalidScenario, opts.scenario)
 	}
@@ -163,23 +168,15 @@ func executeSimMode(
 	var errs []error
 	if scenario == scenarioAuthOnboarding || scenario == scenarioAll {
 		logger.InfoContext(ctx, "devsim_scenario_starting", slog.String("scenario", scenarioAuthOnboarding))
-		authRes, err := simlib.RunAuthOnboarding(ctx, opts.baseURL, mp, simlib.AuthOnboardingOptions{})
+		authRes, err := runOSSWorkspaceScenario(ctx, opts)
 		report.AuthOnboarding = &authRes
-		if err != nil {
-			errs = append(errs, err)
-		}
-	}
-	if scenario == scenarioEmailGallery || scenario == scenarioAll {
-		logger.InfoContext(ctx, "devsim_scenario_starting", slog.String("scenario", scenarioEmailGallery))
-		galRes, err := runEmailGallery(ctx, opts, mp)
-		report.EmailGallery = &galRes
 		if err != nil {
 			errs = append(errs, err)
 		}
 	}
 	if scenario == scenarioSecurity || scenario == scenarioAll {
 		logger.InfoContext(ctx, "devsim_scenario_starting", slog.String("scenario", scenarioSecurity))
-		secRes, err := runSecurityScenario(ctx, opts, mp)
+		secRes, err := runSecurityScenario(ctx, opts)
 		report.Security = &secRes
 		if err != nil {
 			errs = append(errs, err)

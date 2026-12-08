@@ -22,20 +22,173 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// Severity classifies display urgency for personal in-app inbox items.
+type Severity int32
+
+const (
+	Severity_SEVERITY_UNSPECIFIED Severity = 0
+	Severity_SEVERITY_INFO        Severity = 1
+	Severity_SEVERITY_WARNING     Severity = 2
+	Severity_SEVERITY_CRITICAL    Severity = 3
+)
+
+// Enum value maps for Severity.
+var (
+	Severity_name = map[int32]string{
+		0: "SEVERITY_UNSPECIFIED",
+		1: "SEVERITY_INFO",
+		2: "SEVERITY_WARNING",
+		3: "SEVERITY_CRITICAL",
+	}
+	Severity_value = map[string]int32{
+		"SEVERITY_UNSPECIFIED": 0,
+		"SEVERITY_INFO":        1,
+		"SEVERITY_WARNING":     2,
+		"SEVERITY_CRITICAL":    3,
+	}
+)
+
+func (x Severity) Enum() *Severity {
+	p := new(Severity)
+	*p = x
+	return p
+}
+
+func (x Severity) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (Severity) Descriptor() protoreflect.EnumDescriptor {
+	return file_memoh_notifications_v1_types_proto_enumTypes[0].Descriptor()
+}
+
+func (Severity) Type() protoreflect.EnumType {
+	return &file_memoh_notifications_v1_types_proto_enumTypes[0]
+}
+
+func (x Severity) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use Severity.Descriptor instead.
+func (Severity) EnumDescriptor() ([]byte, []int) {
+	return file_memoh_notifications_v1_types_proto_rawDescGZIP(), []int{0}
+}
+
+// ReadStateFilter filters personal inbox items by read state.
+type ReadStateFilter int32
+
+const (
+	ReadStateFilter_READ_STATE_FILTER_UNSPECIFIED ReadStateFilter = 0
+	ReadStateFilter_READ_STATE_FILTER_UNREAD      ReadStateFilter = 1
+	ReadStateFilter_READ_STATE_FILTER_READ        ReadStateFilter = 2
+)
+
+// Enum value maps for ReadStateFilter.
+var (
+	ReadStateFilter_name = map[int32]string{
+		0: "READ_STATE_FILTER_UNSPECIFIED",
+		1: "READ_STATE_FILTER_UNREAD",
+		2: "READ_STATE_FILTER_READ",
+	}
+	ReadStateFilter_value = map[string]int32{
+		"READ_STATE_FILTER_UNSPECIFIED": 0,
+		"READ_STATE_FILTER_UNREAD":      1,
+		"READ_STATE_FILTER_READ":        2,
+	}
+)
+
+func (x ReadStateFilter) Enum() *ReadStateFilter {
+	p := new(ReadStateFilter)
+	*p = x
+	return p
+}
+
+func (x ReadStateFilter) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ReadStateFilter) Descriptor() protoreflect.EnumDescriptor {
+	return file_memoh_notifications_v1_types_proto_enumTypes[1].Descriptor()
+}
+
+func (ReadStateFilter) Type() protoreflect.EnumType {
+	return &file_memoh_notifications_v1_types_proto_enumTypes[1]
+}
+
+func (x ReadStateFilter) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ReadStateFilter.Descriptor instead.
+func (ReadStateFilter) EnumDescriptor() ([]byte, []int) {
+	return file_memoh_notifications_v1_types_proto_rawDescGZIP(), []int{1}
+}
+
+// OptOutPolicy declares whether recipients may disable delivery for a notification category.
+type OptOutPolicy int32
+
+const (
+	OptOutPolicy_OPT_OUT_POLICY_UNSPECIFIED  OptOutPolicy = 0
+	OptOutPolicy_OPT_OUT_POLICY_REQUIRED     OptOutPolicy = 1
+	OptOutPolicy_OPT_OUT_POLICY_CONFIGURABLE OptOutPolicy = 2
+)
+
+// Enum value maps for OptOutPolicy.
+var (
+	OptOutPolicy_name = map[int32]string{
+		0: "OPT_OUT_POLICY_UNSPECIFIED",
+		1: "OPT_OUT_POLICY_REQUIRED",
+		2: "OPT_OUT_POLICY_CONFIGURABLE",
+	}
+	OptOutPolicy_value = map[string]int32{
+		"OPT_OUT_POLICY_UNSPECIFIED":  0,
+		"OPT_OUT_POLICY_REQUIRED":     1,
+		"OPT_OUT_POLICY_CONFIGURABLE": 2,
+	}
+)
+
+func (x OptOutPolicy) Enum() *OptOutPolicy {
+	p := new(OptOutPolicy)
+	*p = x
+	return p
+}
+
+func (x OptOutPolicy) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (OptOutPolicy) Descriptor() protoreflect.EnumDescriptor {
+	return file_memoh_notifications_v1_types_proto_enumTypes[2].Descriptor()
+}
+
+func (OptOutPolicy) Type() protoreflect.EnumType {
+	return &file_memoh_notifications_v1_types_proto_enumTypes[2]
+}
+
+func (x OptOutPolicy) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use OptOutPolicy.Descriptor instead.
+func (OptOutPolicy) EnumDescriptor() ([]byte, []int) {
+	return file_memoh_notifications_v1_types_proto_rawDescGZIP(), []int{2}
+}
+
 // InboxItem represents a personal in-app notification item.
 type InboxItem struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Id              string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	RecipientUserId string                 `protobuf:"bytes,2,opt,name=recipient_user_id,json=recipientUserId,proto3" json:"recipient_user_id,omitempty"`
-	ScopeTeamId     string                 `protobuf:"bytes,3,opt,name=scope_team_id,json=scopeTeamId,proto3" json:"scope_team_id,omitempty"`
+	ScopeTeamId     *string                `protobuf:"bytes,3,opt,name=scope_team_id,json=scopeTeamId,proto3,oneof" json:"scope_team_id,omitempty"`
 	Category        string                 `protobuf:"bytes,4,opt,name=category,proto3" json:"category,omitempty"`
-	Severity        string                 `protobuf:"bytes,5,opt,name=severity,proto3" json:"severity,omitempty"`
+	Severity        Severity               `protobuf:"varint,5,opt,name=severity,proto3,enum=memoh.notifications.v1.Severity" json:"severity,omitempty"`
 	Title           string                 `protobuf:"bytes,6,opt,name=title,proto3" json:"title,omitempty"`
 	Body            string                 `protobuf:"bytes,7,opt,name=body,proto3" json:"body,omitempty"`
-	ActionPath      string                 `protobuf:"bytes,8,opt,name=action_path,json=actionPath,proto3" json:"action_path,omitempty"`
+	ActionPath      *string                `protobuf:"bytes,8,opt,name=action_path,json=actionPath,proto3,oneof" json:"action_path,omitempty"`
 	CreatedAt       *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	ReadAt          *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=read_at,json=readAt,proto3" json:"read_at,omitempty"`
-	Locale          string                 `protobuf:"bytes,12,opt,name=locale,proto3" json:"locale,omitempty"`
+	Locale          string                 `protobuf:"bytes,11,opt,name=locale,proto3" json:"locale,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -85,8 +238,8 @@ func (x *InboxItem) GetRecipientUserId() string {
 }
 
 func (x *InboxItem) GetScopeTeamId() string {
-	if x != nil {
-		return x.ScopeTeamId
+	if x != nil && x.ScopeTeamId != nil {
+		return *x.ScopeTeamId
 	}
 	return ""
 }
@@ -98,11 +251,11 @@ func (x *InboxItem) GetCategory() string {
 	return ""
 }
 
-func (x *InboxItem) GetSeverity() string {
+func (x *InboxItem) GetSeverity() Severity {
 	if x != nil {
 		return x.Severity
 	}
-	return ""
+	return Severity_SEVERITY_UNSPECIFIED
 }
 
 func (x *InboxItem) GetTitle() string {
@@ -120,8 +273,8 @@ func (x *InboxItem) GetBody() string {
 }
 
 func (x *InboxItem) GetActionPath() string {
-	if x != nil {
-		return x.ActionPath
+	if x != nil && x.ActionPath != nil {
+		return *x.ActionPath
 	}
 	return ""
 }
@@ -147,31 +300,33 @@ func (x *InboxItem) GetLocale() string {
 	return ""
 }
 
-// NotificationPreference represents a user's per-channel delivery preferences for a non-mandatory category.
-type NotificationPreference struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Category      string                 `protobuf:"bytes,1,opt,name=category,proto3" json:"category,omitempty"`
-	ScopeTeamId   string                 `protobuf:"bytes,2,opt,name=scope_team_id,json=scopeTeamId,proto3" json:"scope_team_id,omitempty"`
-	Channels      map[string]bool        `protobuf:"bytes,3,rep,name=channels,proto3" json:"channels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
-	UpdatedAt     *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+// ChannelPreference represents the effective preference, default, and inheritance status
+// for one delivery channel within a notification category.
+type ChannelPreference struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Channel        string                 `protobuf:"bytes,1,opt,name=channel,proto3" json:"channel,omitempty"`
+	Enabled        bool                   `protobuf:"varint,2,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	DefaultEnabled bool                   `protobuf:"varint,3,opt,name=default_enabled,json=defaultEnabled,proto3" json:"default_enabled,omitempty"`
+	Inherited      bool                   `protobuf:"varint,4,opt,name=inherited,proto3" json:"inherited,omitempty"`
+	UpdatedAt      *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
-func (x *NotificationPreference) Reset() {
-	*x = NotificationPreference{}
+func (x *ChannelPreference) Reset() {
+	*x = ChannelPreference{}
 	mi := &file_memoh_notifications_v1_types_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *NotificationPreference) String() string {
+func (x *ChannelPreference) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*NotificationPreference) ProtoMessage() {}
+func (*ChannelPreference) ProtoMessage() {}
 
-func (x *NotificationPreference) ProtoReflect() protoreflect.Message {
+func (x *ChannelPreference) ProtoReflect() protoreflect.Message {
 	mi := &file_memoh_notifications_v1_types_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -183,422 +338,269 @@ func (x *NotificationPreference) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use NotificationPreference.ProtoReflect.Descriptor instead.
-func (*NotificationPreference) Descriptor() ([]byte, []int) {
+// Deprecated: Use ChannelPreference.ProtoReflect.Descriptor instead.
+func (*ChannelPreference) Descriptor() ([]byte, []int) {
 	return file_memoh_notifications_v1_types_proto_rawDescGZIP(), []int{1}
 }
 
-func (x *NotificationPreference) GetCategory() string {
+func (x *ChannelPreference) GetChannel() string {
 	if x != nil {
-		return x.Category
+		return x.Channel
 	}
 	return ""
 }
 
-func (x *NotificationPreference) GetScopeTeamId() string {
-	if x != nil {
-		return x.ScopeTeamId
-	}
-	return ""
-}
-
-func (x *NotificationPreference) GetChannels() map[string]bool {
-	if x != nil {
-		return x.Channels
-	}
-	return nil
-}
-
-func (x *NotificationPreference) GetUpdatedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.UpdatedAt
-	}
-	return nil
-}
-
-// PreferencePatch updates or resets a single category's per-channel delivery toggles.
-type PreferencePatch struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Category       string                 `protobuf:"bytes,1,opt,name=category,proto3" json:"category,omitempty"`
-	Channels       map[string]bool        `protobuf:"bytes,2,rep,name=channels,proto3" json:"channels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
-	ResetToDefault bool                   `protobuf:"varint,3,opt,name=reset_to_default,json=resetToDefault,proto3" json:"reset_to_default,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *PreferencePatch) Reset() {
-	*x = PreferencePatch{}
-	mi := &file_memoh_notifications_v1_types_proto_msgTypes[2]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *PreferencePatch) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*PreferencePatch) ProtoMessage() {}
-
-func (x *PreferencePatch) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_notifications_v1_types_proto_msgTypes[2]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use PreferencePatch.ProtoReflect.Descriptor instead.
-func (*PreferencePatch) Descriptor() ([]byte, []int) {
-	return file_memoh_notifications_v1_types_proto_rawDescGZIP(), []int{2}
-}
-
-func (x *PreferencePatch) GetCategory() string {
-	if x != nil {
-		return x.Category
-	}
-	return ""
-}
-
-func (x *PreferencePatch) GetChannels() map[string]bool {
-	if x != nil {
-		return x.Channels
-	}
-	return nil
-}
-
-func (x *PreferencePatch) GetResetToDefault() bool {
-	if x != nil {
-		return x.ResetToDefault
-	}
-	return false
-}
-
-// PreferenceCategoryMeta describes policy, supported channels, defaults, and inheritance state
-// for a registered notification category.
-type PreferenceCategoryMeta struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	Category          string                 `protobuf:"bytes,1,opt,name=category,proto3" json:"category,omitempty"`
-	Mandatory         bool                   `protobuf:"varint,2,opt,name=mandatory,proto3" json:"mandatory,omitempty"`
-	SupportedChannels []string               `protobuf:"bytes,3,rep,name=supported_channels,json=supportedChannels,proto3" json:"supported_channels,omitempty"`
-	Inherited         bool                   `protobuf:"varint,4,opt,name=inherited,proto3" json:"inherited,omitempty"`
-	DefaultChannels   map[string]bool        `protobuf:"bytes,5,rep,name=default_channels,json=defaultChannels,proto3" json:"default_channels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
-}
-
-func (x *PreferenceCategoryMeta) Reset() {
-	*x = PreferenceCategoryMeta{}
-	mi := &file_memoh_notifications_v1_types_proto_msgTypes[3]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *PreferenceCategoryMeta) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*PreferenceCategoryMeta) ProtoMessage() {}
-
-func (x *PreferenceCategoryMeta) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_notifications_v1_types_proto_msgTypes[3]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use PreferenceCategoryMeta.ProtoReflect.Descriptor instead.
-func (*PreferenceCategoryMeta) Descriptor() ([]byte, []int) {
-	return file_memoh_notifications_v1_types_proto_rawDescGZIP(), []int{3}
-}
-
-func (x *PreferenceCategoryMeta) GetCategory() string {
-	if x != nil {
-		return x.Category
-	}
-	return ""
-}
-
-func (x *PreferenceCategoryMeta) GetMandatory() bool {
-	if x != nil {
-		return x.Mandatory
-	}
-	return false
-}
-
-func (x *PreferenceCategoryMeta) GetSupportedChannels() []string {
-	if x != nil {
-		return x.SupportedChannels
-	}
-	return nil
-}
-
-func (x *PreferenceCategoryMeta) GetInherited() bool {
-	if x != nil {
-		return x.Inherited
-	}
-	return false
-}
-
-func (x *PreferenceCategoryMeta) GetDefaultChannels() map[string]bool {
-	if x != nil {
-		return x.DefaultChannels
-	}
-	return nil
-}
-
-// LocalizedAnnouncementText holds localized title and body copy for a single locale.
-type LocalizedAnnouncementText struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Title         string                 `protobuf:"bytes,1,opt,name=title,proto3" json:"title,omitempty"`
-	Body          string                 `protobuf:"bytes,2,opt,name=body,proto3" json:"body,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *LocalizedAnnouncementText) Reset() {
-	*x = LocalizedAnnouncementText{}
-	mi := &file_memoh_notifications_v1_types_proto_msgTypes[4]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *LocalizedAnnouncementText) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*LocalizedAnnouncementText) ProtoMessage() {}
-
-func (x *LocalizedAnnouncementText) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_notifications_v1_types_proto_msgTypes[4]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use LocalizedAnnouncementText.ProtoReflect.Descriptor instead.
-func (*LocalizedAnnouncementText) Descriptor() ([]byte, []int) {
-	return file_memoh_notifications_v1_types_proto_rawDescGZIP(), []int{4}
-}
-
-func (x *LocalizedAnnouncementText) GetTitle() string {
-	if x != nil {
-		return x.Title
-	}
-	return ""
-}
-
-func (x *LocalizedAnnouncementText) GetBody() string {
-	if x != nil {
-		return x.Body
-	}
-	return ""
-}
-
-// Announcement represents a site-wide maintenance or release banner.
-type Announcement struct {
-	state          protoimpl.MessageState                `protogen:"open.v1"`
-	Id             string                                `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Severity       string                                `protobuf:"bytes,2,opt,name=severity,proto3" json:"severity,omitempty"`
-	Title          string                                `protobuf:"bytes,3,opt,name=title,proto3" json:"title,omitempty"`
-	Body           string                                `protobuf:"bytes,4,opt,name=body,proto3" json:"body,omitempty"`
-	ResolvedLocale string                                `protobuf:"bytes,5,opt,name=resolved_locale,json=resolvedLocale,proto3" json:"resolved_locale,omitempty"`
-	Locales        map[string]*LocalizedAnnouncementText `protobuf:"bytes,6,rep,name=locales,proto3" json:"locales,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	ActionPath     string                                `protobuf:"bytes,7,opt,name=action_path,json=actionPath,proto3" json:"action_path,omitempty"`
-	StartsAt       *timestamppb.Timestamp                `protobuf:"bytes,8,opt,name=starts_at,json=startsAt,proto3" json:"starts_at,omitempty"`
-	EndsAt         *timestamppb.Timestamp                `protobuf:"bytes,9,opt,name=ends_at,json=endsAt,proto3" json:"ends_at,omitempty"`
-	Enabled        bool                                  `protobuf:"varint,10,opt,name=enabled,proto3" json:"enabled,omitempty"`
-	CreatedAt      *timestamppb.Timestamp                `protobuf:"bytes,11,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
-}
-
-func (x *Announcement) Reset() {
-	*x = Announcement{}
-	mi := &file_memoh_notifications_v1_types_proto_msgTypes[5]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *Announcement) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*Announcement) ProtoMessage() {}
-
-func (x *Announcement) ProtoReflect() protoreflect.Message {
-	mi := &file_memoh_notifications_v1_types_proto_msgTypes[5]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use Announcement.ProtoReflect.Descriptor instead.
-func (*Announcement) Descriptor() ([]byte, []int) {
-	return file_memoh_notifications_v1_types_proto_rawDescGZIP(), []int{5}
-}
-
-func (x *Announcement) GetId() string {
-	if x != nil {
-		return x.Id
-	}
-	return ""
-}
-
-func (x *Announcement) GetSeverity() string {
-	if x != nil {
-		return x.Severity
-	}
-	return ""
-}
-
-func (x *Announcement) GetTitle() string {
-	if x != nil {
-		return x.Title
-	}
-	return ""
-}
-
-func (x *Announcement) GetBody() string {
-	if x != nil {
-		return x.Body
-	}
-	return ""
-}
-
-func (x *Announcement) GetResolvedLocale() string {
-	if x != nil {
-		return x.ResolvedLocale
-	}
-	return ""
-}
-
-func (x *Announcement) GetLocales() map[string]*LocalizedAnnouncementText {
-	if x != nil {
-		return x.Locales
-	}
-	return nil
-}
-
-func (x *Announcement) GetActionPath() string {
-	if x != nil {
-		return x.ActionPath
-	}
-	return ""
-}
-
-func (x *Announcement) GetStartsAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.StartsAt
-	}
-	return nil
-}
-
-func (x *Announcement) GetEndsAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.EndsAt
-	}
-	return nil
-}
-
-func (x *Announcement) GetEnabled() bool {
+func (x *ChannelPreference) GetEnabled() bool {
 	if x != nil {
 		return x.Enabled
 	}
 	return false
 }
 
-func (x *Announcement) GetCreatedAt() *timestamppb.Timestamp {
+func (x *ChannelPreference) GetDefaultEnabled() bool {
 	if x != nil {
-		return x.CreatedAt
+		return x.DefaultEnabled
+	}
+	return false
+}
+
+func (x *ChannelPreference) GetInherited() bool {
+	if x != nil {
+		return x.Inherited
+	}
+	return false
+}
+
+func (x *ChannelPreference) GetUpdatedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.UpdatedAt
 	}
 	return nil
 }
+
+// CategoryPreference pairs a registered notification category's opt-out policy
+// with per-channel effective preferences at the requested scope.
+type CategoryPreference struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Category      string                 `protobuf:"bytes,1,opt,name=category,proto3" json:"category,omitempty"`
+	OptOutPolicy  OptOutPolicy           `protobuf:"varint,2,opt,name=opt_out_policy,json=optOutPolicy,proto3,enum=memoh.notifications.v1.OptOutPolicy" json:"opt_out_policy,omitempty"`
+	ScopeTeamId   *string                `protobuf:"bytes,3,opt,name=scope_team_id,json=scopeTeamId,proto3,oneof" json:"scope_team_id,omitempty"`
+	Channels      []*ChannelPreference   `protobuf:"bytes,4,rep,name=channels,proto3" json:"channels,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CategoryPreference) Reset() {
+	*x = CategoryPreference{}
+	mi := &file_memoh_notifications_v1_types_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CategoryPreference) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CategoryPreference) ProtoMessage() {}
+
+func (x *CategoryPreference) ProtoReflect() protoreflect.Message {
+	mi := &file_memoh_notifications_v1_types_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CategoryPreference.ProtoReflect.Descriptor instead.
+func (*CategoryPreference) Descriptor() ([]byte, []int) {
+	return file_memoh_notifications_v1_types_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *CategoryPreference) GetCategory() string {
+	if x != nil {
+		return x.Category
+	}
+	return ""
+}
+
+func (x *CategoryPreference) GetOptOutPolicy() OptOutPolicy {
+	if x != nil {
+		return x.OptOutPolicy
+	}
+	return OptOutPolicy_OPT_OUT_POLICY_UNSPECIFIED
+}
+
+func (x *CategoryPreference) GetScopeTeamId() string {
+	if x != nil && x.ScopeTeamId != nil {
+		return *x.ScopeTeamId
+	}
+	return ""
+}
+
+func (x *CategoryPreference) GetChannels() []*ChannelPreference {
+	if x != nil {
+		return x.Channels
+	}
+	return nil
+}
+
+// ChannelPreferencePatch sets an explicit toggle or resets an override for one (category, channel) pair.
+type ChannelPreferencePatch struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Category string                 `protobuf:"bytes,1,opt,name=category,proto3" json:"category,omitempty"`
+	Channel  string                 `protobuf:"bytes,2,opt,name=channel,proto3" json:"channel,omitempty"`
+	// Types that are valid to be assigned to Action:
+	//
+	//	*ChannelPreferencePatch_Enabled
+	//	*ChannelPreferencePatch_ResetToDefault
+	Action        isChannelPreferencePatch_Action `protobuf_oneof:"action"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ChannelPreferencePatch) Reset() {
+	*x = ChannelPreferencePatch{}
+	mi := &file_memoh_notifications_v1_types_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ChannelPreferencePatch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ChannelPreferencePatch) ProtoMessage() {}
+
+func (x *ChannelPreferencePatch) ProtoReflect() protoreflect.Message {
+	mi := &file_memoh_notifications_v1_types_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ChannelPreferencePatch.ProtoReflect.Descriptor instead.
+func (*ChannelPreferencePatch) Descriptor() ([]byte, []int) {
+	return file_memoh_notifications_v1_types_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *ChannelPreferencePatch) GetCategory() string {
+	if x != nil {
+		return x.Category
+	}
+	return ""
+}
+
+func (x *ChannelPreferencePatch) GetChannel() string {
+	if x != nil {
+		return x.Channel
+	}
+	return ""
+}
+
+func (x *ChannelPreferencePatch) GetAction() isChannelPreferencePatch_Action {
+	if x != nil {
+		return x.Action
+	}
+	return nil
+}
+
+func (x *ChannelPreferencePatch) GetEnabled() bool {
+	if x != nil {
+		if x, ok := x.Action.(*ChannelPreferencePatch_Enabled); ok {
+			return x.Enabled
+		}
+	}
+	return false
+}
+
+func (x *ChannelPreferencePatch) GetResetToDefault() bool {
+	if x != nil {
+		if x, ok := x.Action.(*ChannelPreferencePatch_ResetToDefault); ok {
+			return x.ResetToDefault
+		}
+	}
+	return false
+}
+
+type isChannelPreferencePatch_Action interface {
+	isChannelPreferencePatch_Action()
+}
+
+type ChannelPreferencePatch_Enabled struct {
+	Enabled bool `protobuf:"varint,3,opt,name=enabled,proto3,oneof"`
+}
+
+type ChannelPreferencePatch_ResetToDefault struct {
+	ResetToDefault bool `protobuf:"varint,4,opt,name=reset_to_default,json=resetToDefault,proto3,oneof"`
+}
+
+func (*ChannelPreferencePatch_Enabled) isChannelPreferencePatch_Action() {}
+
+func (*ChannelPreferencePatch_ResetToDefault) isChannelPreferencePatch_Action() {}
 
 var File_memoh_notifications_v1_types_proto protoreflect.FileDescriptor
 
 const file_memoh_notifications_v1_types_proto_rawDesc = "" +
 	"\n" +
-	"\"memoh/notifications/v1/types.proto\x12\x16memoh.notifications.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x89\x03\n" +
+	"\"memoh/notifications/v1/types.proto\x12\x16memoh.notifications.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xc4\x03\n" +
 	"\tInboxItem\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12*\n" +
-	"\x11recipient_user_id\x18\x02 \x01(\tR\x0frecipientUserId\x12\"\n" +
-	"\rscope_team_id\x18\x03 \x01(\tR\vscopeTeamId\x12\x1a\n" +
-	"\bcategory\x18\x04 \x01(\tR\bcategory\x12\x1a\n" +
-	"\bseverity\x18\x05 \x01(\tR\bseverity\x12\x14\n" +
+	"\x11recipient_user_id\x18\x02 \x01(\tR\x0frecipientUserId\x12'\n" +
+	"\rscope_team_id\x18\x03 \x01(\tH\x00R\vscopeTeamId\x88\x01\x01\x12\x1a\n" +
+	"\bcategory\x18\x04 \x01(\tR\bcategory\x12<\n" +
+	"\bseverity\x18\x05 \x01(\x0e2 .memoh.notifications.v1.SeverityR\bseverity\x12\x14\n" +
 	"\x05title\x18\x06 \x01(\tR\x05title\x12\x12\n" +
-	"\x04body\x18\a \x01(\tR\x04body\x12\x1f\n" +
-	"\vaction_path\x18\b \x01(\tR\n" +
-	"actionPath\x129\n" +
+	"\x04body\x18\a \x01(\tR\x04body\x12$\n" +
+	"\vaction_path\x18\b \x01(\tH\x01R\n" +
+	"actionPath\x88\x01\x01\x129\n" +
 	"\n" +
 	"created_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x123\n" +
 	"\aread_at\x18\n" +
 	" \x01(\v2\x1a.google.protobuf.TimestampR\x06readAt\x12\x16\n" +
-	"\x06locale\x18\f \x01(\tR\x06localeJ\x04\b\v\x10\fR\varchived_at\"\xaa\x02\n" +
-	"\x16NotificationPreference\x12\x1a\n" +
-	"\bcategory\x18\x01 \x01(\tR\bcategory\x12\"\n" +
-	"\rscope_team_id\x18\x02 \x01(\tR\vscopeTeamId\x12X\n" +
-	"\bchannels\x18\x03 \x03(\v2<.memoh.notifications.v1.NotificationPreference.ChannelsEntryR\bchannels\x129\n" +
+	"\x06locale\x18\v \x01(\tR\x06localeB\x10\n" +
+	"\x0e_scope_team_idB\x0e\n" +
+	"\f_action_path\"\xc9\x01\n" +
+	"\x11ChannelPreference\x12\x18\n" +
+	"\achannel\x18\x01 \x01(\tR\achannel\x12\x18\n" +
+	"\aenabled\x18\x02 \x01(\bR\aenabled\x12'\n" +
+	"\x0fdefault_enabled\x18\x03 \x01(\bR\x0edefaultEnabled\x12\x1c\n" +
+	"\tinherited\x18\x04 \x01(\bR\tinherited\x129\n" +
 	"\n" +
-	"updated_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x1a;\n" +
-	"\rChannelsEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\bR\x05value:\x028\x01\"\xe7\x01\n" +
-	"\x0fPreferencePatch\x12\x1a\n" +
-	"\bcategory\x18\x01 \x01(\tR\bcategory\x12Q\n" +
-	"\bchannels\x18\x02 \x03(\v25.memoh.notifications.v1.PreferencePatch.ChannelsEntryR\bchannels\x12(\n" +
-	"\x10reset_to_default\x18\x03 \x01(\bR\x0eresetToDefault\x1a;\n" +
-	"\rChannelsEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\bR\x05value:\x028\x01\"\xd3\x02\n" +
-	"\x16PreferenceCategoryMeta\x12\x1a\n" +
-	"\bcategory\x18\x01 \x01(\tR\bcategory\x12\x1c\n" +
-	"\tmandatory\x18\x02 \x01(\bR\tmandatory\x12-\n" +
-	"\x12supported_channels\x18\x03 \x03(\tR\x11supportedChannels\x12\x1c\n" +
-	"\tinherited\x18\x04 \x01(\bR\tinherited\x12n\n" +
-	"\x10default_channels\x18\x05 \x03(\v2C.memoh.notifications.v1.PreferenceCategoryMeta.DefaultChannelsEntryR\x0fdefaultChannels\x1aB\n" +
-	"\x14DefaultChannelsEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\bR\x05value:\x028\x01\"E\n" +
-	"\x19LocalizedAnnouncementText\x12\x14\n" +
-	"\x05title\x18\x01 \x01(\tR\x05title\x12\x12\n" +
-	"\x04body\x18\x02 \x01(\tR\x04body\"\xad\x04\n" +
-	"\fAnnouncement\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1a\n" +
-	"\bseverity\x18\x02 \x01(\tR\bseverity\x12\x14\n" +
-	"\x05title\x18\x03 \x01(\tR\x05title\x12\x12\n" +
-	"\x04body\x18\x04 \x01(\tR\x04body\x12'\n" +
-	"\x0fresolved_locale\x18\x05 \x01(\tR\x0eresolvedLocale\x12K\n" +
-	"\alocales\x18\x06 \x03(\v21.memoh.notifications.v1.Announcement.LocalesEntryR\alocales\x12\x1f\n" +
-	"\vaction_path\x18\a \x01(\tR\n" +
-	"actionPath\x127\n" +
-	"\tstarts_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\bstartsAt\x123\n" +
-	"\aends_at\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\x06endsAt\x12\x18\n" +
-	"\aenabled\x18\n" +
-	" \x01(\bR\aenabled\x129\n" +
-	"\n" +
-	"created_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x1am\n" +
-	"\fLocalesEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x12G\n" +
-	"\x05value\x18\x02 \x01(\v21.memoh.notifications.v1.LocalizedAnnouncementTextR\x05value:\x028\x01BPZNgithub.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1;notificationsv1b\x06proto3"
+	"updated_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\xfe\x01\n" +
+	"\x12CategoryPreference\x12\x1a\n" +
+	"\bcategory\x18\x01 \x01(\tR\bcategory\x12J\n" +
+	"\x0eopt_out_policy\x18\x02 \x01(\x0e2$.memoh.notifications.v1.OptOutPolicyR\foptOutPolicy\x12'\n" +
+	"\rscope_team_id\x18\x03 \x01(\tH\x00R\vscopeTeamId\x88\x01\x01\x12E\n" +
+	"\bchannels\x18\x04 \x03(\v2).memoh.notifications.v1.ChannelPreferenceR\bchannelsB\x10\n" +
+	"\x0e_scope_team_id\"\xa0\x01\n" +
+	"\x16ChannelPreferencePatch\x12\x1a\n" +
+	"\bcategory\x18\x01 \x01(\tR\bcategory\x12\x18\n" +
+	"\achannel\x18\x02 \x01(\tR\achannel\x12\x1a\n" +
+	"\aenabled\x18\x03 \x01(\bH\x00R\aenabled\x12*\n" +
+	"\x10reset_to_default\x18\x04 \x01(\bH\x00R\x0eresetToDefaultB\b\n" +
+	"\x06action*d\n" +
+	"\bSeverity\x12\x18\n" +
+	"\x14SEVERITY_UNSPECIFIED\x10\x00\x12\x11\n" +
+	"\rSEVERITY_INFO\x10\x01\x12\x14\n" +
+	"\x10SEVERITY_WARNING\x10\x02\x12\x15\n" +
+	"\x11SEVERITY_CRITICAL\x10\x03*n\n" +
+	"\x0fReadStateFilter\x12!\n" +
+	"\x1dREAD_STATE_FILTER_UNSPECIFIED\x10\x00\x12\x1c\n" +
+	"\x18READ_STATE_FILTER_UNREAD\x10\x01\x12\x1a\n" +
+	"\x16READ_STATE_FILTER_READ\x10\x02*l\n" +
+	"\fOptOutPolicy\x12\x1e\n" +
+	"\x1aOPT_OUT_POLICY_UNSPECIFIED\x10\x00\x12\x1b\n" +
+	"\x17OPT_OUT_POLICY_REQUIRED\x10\x01\x12\x1f\n" +
+	"\x1bOPT_OUT_POLICY_CONFIGURABLE\x10\x02BPZNgithub.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1;notificationsv1b\x06proto3"
 
 var (
 	file_memoh_notifications_v1_types_proto_rawDescOnce sync.Once
@@ -612,37 +614,30 @@ func file_memoh_notifications_v1_types_proto_rawDescGZIP() []byte {
 	return file_memoh_notifications_v1_types_proto_rawDescData
 }
 
-var file_memoh_notifications_v1_types_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_memoh_notifications_v1_types_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_memoh_notifications_v1_types_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_memoh_notifications_v1_types_proto_goTypes = []any{
-	(*InboxItem)(nil),                 // 0: memoh.notifications.v1.InboxItem
-	(*NotificationPreference)(nil),    // 1: memoh.notifications.v1.NotificationPreference
-	(*PreferencePatch)(nil),           // 2: memoh.notifications.v1.PreferencePatch
-	(*PreferenceCategoryMeta)(nil),    // 3: memoh.notifications.v1.PreferenceCategoryMeta
-	(*LocalizedAnnouncementText)(nil), // 4: memoh.notifications.v1.LocalizedAnnouncementText
-	(*Announcement)(nil),              // 5: memoh.notifications.v1.Announcement
-	nil,                               // 6: memoh.notifications.v1.NotificationPreference.ChannelsEntry
-	nil,                               // 7: memoh.notifications.v1.PreferencePatch.ChannelsEntry
-	nil,                               // 8: memoh.notifications.v1.PreferenceCategoryMeta.DefaultChannelsEntry
-	nil,                               // 9: memoh.notifications.v1.Announcement.LocalesEntry
-	(*timestamppb.Timestamp)(nil),     // 10: google.protobuf.Timestamp
+	(Severity)(0),                  // 0: memoh.notifications.v1.Severity
+	(ReadStateFilter)(0),           // 1: memoh.notifications.v1.ReadStateFilter
+	(OptOutPolicy)(0),              // 2: memoh.notifications.v1.OptOutPolicy
+	(*InboxItem)(nil),              // 3: memoh.notifications.v1.InboxItem
+	(*ChannelPreference)(nil),      // 4: memoh.notifications.v1.ChannelPreference
+	(*CategoryPreference)(nil),     // 5: memoh.notifications.v1.CategoryPreference
+	(*ChannelPreferencePatch)(nil), // 6: memoh.notifications.v1.ChannelPreferencePatch
+	(*timestamppb.Timestamp)(nil),  // 7: google.protobuf.Timestamp
 }
 var file_memoh_notifications_v1_types_proto_depIdxs = []int32{
-	10, // 0: memoh.notifications.v1.InboxItem.created_at:type_name -> google.protobuf.Timestamp
-	10, // 1: memoh.notifications.v1.InboxItem.read_at:type_name -> google.protobuf.Timestamp
-	6,  // 2: memoh.notifications.v1.NotificationPreference.channels:type_name -> memoh.notifications.v1.NotificationPreference.ChannelsEntry
-	10, // 3: memoh.notifications.v1.NotificationPreference.updated_at:type_name -> google.protobuf.Timestamp
-	7,  // 4: memoh.notifications.v1.PreferencePatch.channels:type_name -> memoh.notifications.v1.PreferencePatch.ChannelsEntry
-	8,  // 5: memoh.notifications.v1.PreferenceCategoryMeta.default_channels:type_name -> memoh.notifications.v1.PreferenceCategoryMeta.DefaultChannelsEntry
-	9,  // 6: memoh.notifications.v1.Announcement.locales:type_name -> memoh.notifications.v1.Announcement.LocalesEntry
-	10, // 7: memoh.notifications.v1.Announcement.starts_at:type_name -> google.protobuf.Timestamp
-	10, // 8: memoh.notifications.v1.Announcement.ends_at:type_name -> google.protobuf.Timestamp
-	10, // 9: memoh.notifications.v1.Announcement.created_at:type_name -> google.protobuf.Timestamp
-	4,  // 10: memoh.notifications.v1.Announcement.LocalesEntry.value:type_name -> memoh.notifications.v1.LocalizedAnnouncementText
-	11, // [11:11] is the sub-list for method output_type
-	11, // [11:11] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	0, // 0: memoh.notifications.v1.InboxItem.severity:type_name -> memoh.notifications.v1.Severity
+	7, // 1: memoh.notifications.v1.InboxItem.created_at:type_name -> google.protobuf.Timestamp
+	7, // 2: memoh.notifications.v1.InboxItem.read_at:type_name -> google.protobuf.Timestamp
+	7, // 3: memoh.notifications.v1.ChannelPreference.updated_at:type_name -> google.protobuf.Timestamp
+	2, // 4: memoh.notifications.v1.CategoryPreference.opt_out_policy:type_name -> memoh.notifications.v1.OptOutPolicy
+	4, // 5: memoh.notifications.v1.CategoryPreference.channels:type_name -> memoh.notifications.v1.ChannelPreference
+	6, // [6:6] is the sub-list for method output_type
+	6, // [6:6] is the sub-list for method input_type
+	6, // [6:6] is the sub-list for extension type_name
+	6, // [6:6] is the sub-list for extension extendee
+	0, // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_memoh_notifications_v1_types_proto_init() }
@@ -650,18 +645,25 @@ func file_memoh_notifications_v1_types_proto_init() {
 	if File_memoh_notifications_v1_types_proto != nil {
 		return
 	}
+	file_memoh_notifications_v1_types_proto_msgTypes[0].OneofWrappers = []any{}
+	file_memoh_notifications_v1_types_proto_msgTypes[2].OneofWrappers = []any{}
+	file_memoh_notifications_v1_types_proto_msgTypes[3].OneofWrappers = []any{
+		(*ChannelPreferencePatch_Enabled)(nil),
+		(*ChannelPreferencePatch_ResetToDefault)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_memoh_notifications_v1_types_proto_rawDesc), len(file_memoh_notifications_v1_types_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   10,
+			NumEnums:      3,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_memoh_notifications_v1_types_proto_goTypes,
 		DependencyIndexes: file_memoh_notifications_v1_types_proto_depIdxs,
+		EnumInfos:         file_memoh_notifications_v1_types_proto_enumTypes,
 		MessageInfos:      file_memoh_notifications_v1_types_proto_msgTypes,
 	}.Build()
 	File_memoh_notifications_v1_types_proto = out.File

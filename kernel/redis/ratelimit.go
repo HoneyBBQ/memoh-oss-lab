@@ -1,6 +1,7 @@
 package redis
 
 import (
+	"container/heap"
 	"context"
 	"errors"
 	"fmt"
@@ -17,16 +18,17 @@ import (
 )
 
 const (
-	maxRateLimitTrackedKeys = 4096
-	redisScopeName          = "github.com/felinics/memoh/v2/kernel/redis"
-	metricRateLimitDecision = "ratelimit.decisions"
-	metricUnitDecision      = "{decision}"
-	attrBucket              = "bucket"
-	attrOutcome             = "outcome"
-	outcomeAllowed          = "allowed"
-	outcomeThrottled        = "throttled"
-	outcomeError            = "error"
-	unknownBucket           = "unknown"
+	maxRateLimitTrackedKeys  = 4096
+	maxExpiredPrunePerInsert = 4
+	redisScopeName           = "github.com/felinics/memoh/v2/kernel/redis"
+	metricRateLimitDecision  = "ratelimit.decisions"
+	metricUnitDecision       = "{decision}"
+	attrBucket               = "bucket"
+	attrOutcome              = "outcome"
+	outcomeAllowed           = "allowed"
+	outcomeThrottled         = "throttled"
+	outcomeError             = "error"
+	unknownBucket            = "unknown"
 )
 
 // RateLimitResult reports the outcome of a single rate-limit evaluation.
@@ -45,12 +47,23 @@ type RateLimiter interface {
 	Allow(ctx context.Context, key string, limit int64, window time.Duration) (RateLimitResult, error)
 }
 
-// MemoryRateLimiter is a thread-safe in-memory GCRA RateLimiter for offline unit tests when Redis is unavailable.
+type memoryRateLimitEntry struct {
+	key   string
+	tat   time.Time
+	index int
+}
+
+type memoryRateLimitHeap []*memoryRateLimitEntry
+
+// MemoryRateLimiter is a bounded, thread-safe in-memory GCRA RateLimiter for single-node
+// deployments without Redis and offline unit tests.
 type MemoryRateLimiter struct {
-	mu        sync.Mutex
-	tats      map[string]time.Time
-	nowFunc   func() time.Time
-	decisions metric.Int64Counter
+	mu         sync.Mutex
+	entries    map[string]*memoryRateLimitEntry
+	expiryHeap memoryRateLimitHeap
+	maxKeys    int
+	nowFunc    func() time.Time
+	decisions  metric.Int64Counter
 }
 
 type redisRateLimiter struct {
@@ -91,7 +104,8 @@ func NewMemoryRateLimiter() *MemoryRateLimiter {
 // NewMemoryRateLimiterWithMeterProvider constructs an in-memory GCRA RateLimiter wired to mp.
 func NewMemoryRateLimiterWithMeterProvider(mp metric.MeterProvider) *MemoryRateLimiter {
 	return &MemoryRateLimiter{
-		tats:      make(map[string]time.Time),
+		entries:   make(map[string]*memoryRateLimitEntry),
+		maxKeys:   maxRateLimitTrackedKeys,
 		nowFunc:   time.Now,
 		decisions: newRateLimitDecisionCounter(mp),
 	}
@@ -103,7 +117,8 @@ func NewMemoryRateLimiterWithClock(nowFunc func() time.Time) *MemoryRateLimiter 
 		nowFunc = time.Now
 	}
 	return &MemoryRateLimiter{
-		tats:      make(map[string]time.Time),
+		entries:   make(map[string]*memoryRateLimitEntry),
+		maxKeys:   maxRateLimitTrackedKeys,
 		nowFunc:   nowFunc,
 		decisions: newRateLimitDecisionCounter(nil),
 	}
@@ -124,16 +139,10 @@ func (m *MemoryRateLimiter) Allow(ctx context.Context, key string, limit int64, 
 	defer m.mu.Unlock()
 
 	now := m.nowFunc()
-	// Opportunistically prune expired keys when map grows so offline tests stay bounded.
-	if len(m.tats) > maxRateLimitTrackedKeys {
-		for k, tat := range m.tats {
-			if !tat.After(now) {
-				delete(m.tats, k)
-			}
-		}
+	var tat time.Time
+	if entry, ok := m.entries[key]; ok {
+		tat = entry.tat
 	}
-
-	tat := m.tats[key]
 	if now.After(tat) {
 		tat = now
 	}
@@ -149,7 +158,7 @@ func (m *MemoryRateLimiter) Allow(ctx context.Context, key string, limit int64, 
 		}, nil
 	}
 
-	m.tats[key] = newTAT
+	m.setEntryLocked(key, newTAT, now)
 	remaining := max(int64(window-newTAT.Sub(now))/int64(emissionInterval), 0)
 	recordRateLimitDecision(ctx, m.decisions, key, outcomeAllowed)
 	return RateLimitResult{
@@ -157,6 +166,71 @@ func (m *MemoryRateLimiter) Allow(ctx context.Context, key string, limit int64, 
 		Remaining:  remaining,
 		RetryAfter: 0,
 	}, nil
+}
+
+func (m *MemoryRateLimiter) setEntryLocked(key string, newTAT, now time.Time) {
+	if m.entries == nil {
+		m.entries = make(map[string]*memoryRateLimitEntry)
+	}
+	if entry, exists := m.entries[key]; exists {
+		entry.tat = newTAT
+		heap.Fix(&m.expiryHeap, entry.index)
+		return
+	}
+	m.pruneExpiredLocked(now, maxExpiredPrunePerInsert)
+	capKeys := m.maxKeys
+	if capKeys <= 0 {
+		capKeys = maxRateLimitTrackedKeys
+	}
+	for len(m.entries) >= capKeys && len(m.expiryHeap) > 0 {
+		m.popRootLocked()
+	}
+	entry := &memoryRateLimitEntry{key: key, tat: newTAT}
+	heap.Push(&m.expiryHeap, entry)
+	m.entries[key] = entry
+}
+
+func (m *MemoryRateLimiter) pruneExpiredLocked(now time.Time, budget int) {
+	for range budget {
+		if len(m.expiryHeap) == 0 || m.expiryHeap[0].tat.After(now) {
+			return
+		}
+		m.popRootLocked()
+	}
+}
+
+func (m *MemoryRateLimiter) popRootLocked() {
+	raw := heap.Pop(&m.expiryHeap)
+	if evicted, ok := raw.(*memoryRateLimitEntry); ok && evicted != nil {
+		delete(m.entries, evicted.key)
+	}
+}
+
+func (h *memoryRateLimitHeap) Len() int           { return len(*h) }
+func (h *memoryRateLimitHeap) Less(i, j int) bool { return (*h)[i].tat.Before((*h)[j].tat) }
+func (h *memoryRateLimitHeap) Swap(i, j int) {
+	(*h)[i], (*h)[j] = (*h)[j], (*h)[i]
+	(*h)[i].index = i
+	(*h)[j].index = j
+}
+
+func (h *memoryRateLimitHeap) Push(x any) {
+	entry, ok := x.(*memoryRateLimitEntry)
+	if !ok || entry == nil {
+		return
+	}
+	entry.index = len(*h)
+	*h = append(*h, entry)
+}
+
+func (h *memoryRateLimitHeap) Pop() any {
+	old := *h
+	n := len(old)
+	entry := old[n-1]
+	old[n-1] = nil
+	entry.index = -1
+	*h = old[:n-1]
+	return entry
 }
 
 func (r *redisRateLimiter) Allow(ctx context.Context, key string, limit int64, window time.Duration) (RateLimitResult, error) {

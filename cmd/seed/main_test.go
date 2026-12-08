@@ -18,8 +18,6 @@ import (
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1/iamadminv1connect"
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
-	notifadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/admin/v1"
-	"github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/admin/v1/notificationsadminv1connect"
 	notifv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1/notificationsv1connect"
 	"github.com/felinics/memoh/v2/bootstrap"
@@ -37,45 +35,14 @@ func TestSeedRefusesNonDevEnvironments(t *testing.T) {
 			t.Parallel()
 			cfgPath := filepath.Join(t.TempDir(), env+".yaml")
 			yamlBody := `env: ` + env + `
-public_http:
-  addr: ":18080"
-admin_http:
-  addr: ":18081"
-internal_rpc:
-  http:
-    addr: ":19090"
-  shared_secret: "prod-internal-rpc-secret-minimum-length"
+security:
+  secret_key: "prod-master-secret-key-at-least-32-chars!"
+  transport_mode: private_network
 db:
-  dsn: "postgres://role_app_tenant:prod-tenant-secret@db.memoh.example:5432/memoh?sslmode=require"
-migrator:
-  dsn: "postgres://role_migrator:prod-migrator-secret@db.memoh.example:5432/memoh?sslmode=require"
-redis:
-  addrs:
-    - "redis.memoh.example:6379"
-  tls_enabled: true
+  dsn: "postgres://role_app_tenant:prod-tenant-secret@db.memoh.example:5432/memoh?sslmode=disable"
 iam:
-  public_base_url: "https://api.memoh.example"
-  admin_base_url: "https://admin-api.memoh.example"
-  frontend_base_url: "https://app.memoh.example"
-  admin_frontend_base_url: "https://admin.memoh.example"
-  webauthn:
-    rp_id: "app.memoh.example"
-    rp_display_name: "Memoh"
-    rp_origins:
-      - "https://app.memoh.example"
-  otp_pepper: "prod-otp-pepper-minimum-16-chars"
-  totp_encryption_key: "prod-totp-encryption-key-32-chars"
-notifications:
-  provider: smtp
-  public_base_url: "https://api.memoh.example"
-  frontend_base_url: "https://app.memoh.example"
-  suppression_pepper: "prod-suppression-pepper-secret-32"
-  unsubscribe_secret: "prod-unsubscribe-secret-32-chars"
-  job_payload_encryption_key: "prod-job-payload-encryption-key-32"
-  smtp:
-    host: "smtp.memoh.example"
-    port: 587
-    tls_policy: mandatory
+  public_base_url: "http://memoh.internal:18080"
+  frontend_base_url: "http://memoh.internal:3000"
 `
 			if err := os.WriteFile(cfgPath, []byte(yamlBody), 0o600); err != nil {
 				t.Fatal(err)
@@ -187,8 +154,7 @@ func TestSeedMinimalAndRichIdempotentJSONAndLiveAuthPG18(t *testing.T) {
 		if rep1.Counts.Users != 4 || rep1.Counts.Teams != 4 || rep1.Counts.Invitations != 3 ||
 			rep1.Counts.WaitlistEntries != 25 || rep1.Counts.StaffUsers != 3 ||
 			rep1.Counts.TeamAPIKeys != 2 || rep1.Counts.PATs != 2 || rep1.Counts.SecurityEvents < 25 ||
-			rep1.Counts.InboxItems < 25 || rep1.Counts.Announcements != 3 ||
-			rep1.Counts.Preferences < 2 || rep1.Counts.Deliveries < 15 || rep1.Counts.Suppressions != 3 {
+			rep1.Counts.InboxItems < 25 || rep1.Counts.Preferences < 2 {
 			t.Fatalf("unexpected rich seed counts: %+v", rep1.Counts)
 		}
 
@@ -219,6 +185,51 @@ func TestSeedMinimalAndRichIdempotentJSONAndLiveAuthPG18(t *testing.T) {
 
 		// Live Auth Proof against real bootstrap.Assemble + NewHTTPServers!
 		verifyLiveSeededCredentials(t, testDB, rep1)
+	})
+
+	t.Run("novice_oss_yaml_single_tenant_no_admin", func(t *testing.T) {
+		t.Parallel()
+		testDB := cluster.NewDatabase(t)
+		cfgPath := writeTestNoviceOSSYAML(t, testDB)
+
+		var out1, err1 bytes.Buffer
+		if err := runWithOptions(t.Context(), seedOptions{
+			cfgPath: cfgPath,
+			profile: profileRich,
+			jsonOut: true,
+			stdout:  &out1,
+			stderr:  &err1,
+		}); err != nil {
+			t.Fatalf("first novice oss.yaml runWithOptions: %v", err)
+		}
+		var rep1 seedReport
+		if err := json.Unmarshal(out1.Bytes(), &rep1); err != nil {
+			t.Fatalf("unmarshal novice JSON 1: %v\nraw:\n%s", err, out1.String())
+		}
+
+		var out2, err2 bytes.Buffer
+		if err := runWithOptions(t.Context(), seedOptions{
+			cfgPath: cfgPath,
+			profile: profileRich,
+			jsonOut: true,
+			stdout:  &out2,
+			stderr:  &err2,
+		}); err != nil {
+			t.Fatalf("second novice oss.yaml runWithOptions: %v", err)
+		}
+		var rep2 seedReport
+		if err := json.Unmarshal(out2.Bytes(), &rep2); err != nil {
+			t.Fatalf("unmarshal novice JSON 2: %v\nraw:\n%s", err, out2.String())
+		}
+		if rep1 != rep2 {
+			t.Fatalf("non-idempotent novice seed report:\nfirst=%+v\nsecond=%+v", rep1, rep2)
+		}
+		if rep1.Counts.Teams != 1 || rep1.Counts.StaffUsers != 0 || rep1.Counts.WaitlistEntries != 0 ||
+			rep1.URLs.AdminAPI != "" || rep1.URLs.InternalRPC != "" {
+			t.Fatalf("unexpected novice single-tenant seed report: %+v", rep1)
+		}
+
+		verifyLiveNoviceSeededCredentials(t, testDB, cfgPath, rep1)
 	})
 }
 
@@ -275,6 +286,16 @@ func verifyLiveSeededCredentials(t *testing.T, testDB *dbtest.TestDatabase, rep 
 		t.Fatalf("expected paginated seeded inbox items, got count=%d next=%q", len(inboxResp.Msg.GetItems()), inboxResp.Msg.GetNextPageToken())
 	}
 
+	prefReq := connect.NewRequest(&notifv1.GetPreferencesRequest{})
+	prefReq.Header().Set("Cookie", rep.Credentials.CustomerSessionCookie)
+	prefResp, err := notifClient.GetPreferences(t.Context(), prefReq)
+	if err != nil {
+		t.Fatalf("Customer Session Cookie GetPreferences failed: %v", err)
+	}
+	if len(prefResp.Msg.GetPreferences()) == 0 {
+		t.Fatal("expected non-empty 4NF notification preferences")
+	}
+
 	// 2. Real PAT -> TeamService.GetCurrentTeam (HTTP 200).
 	teamClient := iamv1connect.NewTeamServiceClient(pubSrv.Client(), pubSrv.URL)
 	patReq := connect.NewRequest(&iamv1.GetCurrentTeamRequest{})
@@ -322,7 +343,7 @@ func verifyLiveSeededCredentials(t *testing.T, testDB *dbtest.TestDatabase, rep 
 		t.Fatalf("expected paginated seeded waitlist, got count=%d next=%q", len(wlResp.Msg.GetItems()), wlResp.Msg.GetNextPageToken())
 	}
 
-	// 5. Real Ops Staff Session -> Admin StaffService.GetStaffMe + NotificationService.ListDeliveries (HTTP 200).
+	// 5. Real Ops Staff Session -> Admin StaffService.GetStaffMe + AuthService.ListAuthSecurityEvents (HTTP 200).
 	opsReq := connect.NewRequest(&iamadminv1.GetStaffMeRequest{})
 	opsReq.Header().Set("Authorization", "Bearer "+rep.Credentials.OpsStaffToken)
 	opsResp, err := staffClient.GetStaffMe(t.Context(), opsReq)
@@ -333,15 +354,14 @@ func verifyLiveSeededCredentials(t *testing.T, testDB *dbtest.TestDatabase, rep 
 		t.Fatalf("unexpected ops staff profile: %+v", opsResp.Msg.GetStaff())
 	}
 
-	adminNotifClient := notificationsadminv1connect.NewNotificationServiceClient(adminSrv.Client(), adminSrv.URL)
-	delReq := connect.NewRequest(&notifadminv1.ListDeliveriesRequest{Limit: 10})
-	delReq.Header().Set("Authorization", "Bearer "+rep.Credentials.OpsStaffToken)
-	delResp, err := adminNotifClient.ListDeliveries(t.Context(), delReq)
+	secReq := connect.NewRequest(&iamadminv1.ListAuthSecurityEventsRequest{Limit: 10})
+	secReq.Header().Set("Authorization", "Bearer "+rep.Credentials.OpsStaffToken)
+	secResp, err := adminAuthClient.ListAuthSecurityEvents(t.Context(), secReq)
 	if err != nil {
-		t.Fatalf("Ops ListDeliveries failed: %v", err)
+		t.Fatalf("Ops ListAuthSecurityEvents failed: %v", err)
 	}
-	if len(delResp.Msg.GetItems()) != 10 || delResp.Msg.GetNextPageToken() == "" {
-		t.Fatalf("expected paginated seeded deliveries, got count=%d next=%q", len(delResp.Msg.GetItems()), delResp.Msg.GetNextPageToken())
+	if len(secResp.Msg.GetItems()) != 10 || secResp.Msg.GetNextPageToken() == "" {
+		t.Fatalf("expected paginated seeded auth security events, got count=%d next=%q", len(secResp.Msg.GetItems()), secResp.Msg.GetNextPageToken())
 	}
 
 	// 6. Verify HTTP status 200 directly on raw HTTP probe and rejection of synthetic Bearer dev: token.
@@ -361,6 +381,67 @@ func verifyLiveSeededCredentials(t *testing.T, testDB *dbtest.TestDatabase, rep 
 	}
 }
 
+func verifyLiveNoviceSeededCredentials(t *testing.T, testDB *dbtest.TestDatabase, cfgPath string, rep seedReport) {
+	t.Helper()
+
+	cfg, err := config.Load(bootstrap.DefaultAllInOneConfig(), []string{cfgPath}, "")
+	if err != nil {
+		t.Fatalf("load novice test yaml: %v", err)
+	}
+	apiCfg := cfg.ToAPIConfig()
+	appPool := testDB.OpenRolePool(t, dbtest.RoleAppTenant, 8)
+
+	var stateCount int
+	if scanErr := appPool.RawPool().QueryRow(t.Context(), `SELECT count(*) FROM public.iam_instance_state WHERE default_team_id = $1`, rep.DevTeamUUID).Scan(&stateCount); scanErr != nil {
+		t.Fatalf("query iam_instance_state: %v", scanErr)
+	}
+	if stateCount != 1 {
+		t.Fatalf("iam_instance_state count = %d, want 1", stateCount)
+	}
+
+	asm, err := bootstrap.Assemble(apiCfg, bootstrap.InfraDeps{
+		Pool:          appPool,
+		Env:           apiCfg.Env,
+		I18N:          &apiCfg.I18N,
+		IAM:           &apiCfg.IAM,
+		Notifications: &apiCfg.Notifications,
+	})
+	if err != nil {
+		t.Fatalf("bootstrap.Assemble(novice): %v", err)
+	}
+	t.Cleanup(func() { _ = asm.Close() })
+
+	servers := bootstrap.NewHTTPServers(apiCfg, asm, nil)
+	if servers.Admin != nil || servers.InternalRPC != nil {
+		t.Fatalf("expected novice oss.yaml to disable admin/internal servers, got admin=%v internal=%v", servers.Admin != nil, servers.InternalRPC != nil)
+	}
+	pubSrv := httptest.NewTestServer(t, servers.Public.Handler)
+	pubSrv.Start()
+
+	// Implicit X-Memoh-Team-ID resolution works under real FORCE RLS without sending team header.
+	teamClient := iamv1connect.NewTeamServiceClient(pubSrv.Client(), pubSrv.URL)
+	teamReq := connect.NewRequest(&iamv1.GetCurrentTeamRequest{})
+	teamReq.Header().Set("Cookie", rep.Credentials.CustomerSessionCookie)
+	teamResp, err := teamClient.GetCurrentTeam(t.Context(), teamReq)
+	if err != nil {
+		t.Fatalf("novice implicit-team GetCurrentTeam failed: %v", err)
+	}
+	if teamResp.Msg.GetTeam().GetId() != rep.DevTeamID || teamResp.Msg.GetTeam().GetSlug() != devTeamSlug {
+		t.Fatalf("novice GetCurrentTeam = %+v, want team %s (%s)", teamResp.Msg.GetTeam(), rep.DevTeamID, devTeamSlug)
+	}
+
+	notifClient := notificationsv1connect.NewNotificationServiceClient(pubSrv.Client(), pubSrv.URL)
+	inboxReq := connect.NewRequest(&notifv1.ListInboxItemsRequest{Limit: 10})
+	inboxReq.Header().Set("Cookie", rep.Credentials.CustomerSessionCookie)
+	inboxResp, err := notifClient.ListInboxItems(t.Context(), inboxReq)
+	if err != nil {
+		t.Fatalf("novice ListInboxItems failed: %v", err)
+	}
+	if len(inboxResp.Msg.GetItems()) != 10 {
+		t.Fatalf("novice ListInboxItems count = %d, want 10", len(inboxResp.Msg.GetItems()))
+	}
+}
+
 func buildTestAllInOneConfig(t *testing.T, testDB *dbtest.TestDatabase) bootstrap.AllInOneConfig {
 	t.Helper()
 	ossYAML := filepath.Join("..", "..", "deploy", "configs", "oss.yaml")
@@ -369,6 +450,11 @@ func buildTestAllInOneConfig(t *testing.T, testDB *dbtest.TestDatabase) bootstra
 		t.Fatalf("load oss.yaml: %v", err)
 	}
 	cfg.Env = "test"
+	cfg.AdminHTTP.Enabled = true
+	cfg.InternalRPC.Enabled = true
+	cfg.InternalRPC.SharedSecret = config.NewSecret(bootstrap.DevInternalRPCSharedSecret)
+	cfg.IAM.Tenancy.Mode = iampub.TenancyModeMulti
+	cfg.IAM.AdmissionMode = iampub.AdmissionOpen
 	cfg.DB = testDB.PoolConfig(dbtest.RoleAppTenant, 8)
 	cfg.AdminDB = testDB.PoolConfig(dbtest.RoleAdminRO, 4)
 	cfg.AdminRWDB = testDB.PoolConfig(dbtest.RoleAdminRW, 4)
@@ -377,29 +463,69 @@ func buildTestAllInOneConfig(t *testing.T, testDB *dbtest.TestDatabase) bootstra
 	return cfg
 }
 
-func writeTestDevYAML(t *testing.T, testDB *dbtest.TestDatabase) string {
+func writeTestNoviceOSSYAML(t *testing.T, testDB *dbtest.TestDatabase) string {
 	t.Helper()
 	ossYAML := filepath.Join("..", "..", "deploy", "configs", "oss.yaml")
 	raw, err := os.ReadFile(ossYAML)
 	if err != nil {
 		t.Fatalf("read oss.yaml: %v", err)
 	}
-	content := string(raw)
 	replacer := strings.NewReplacer(
 		"postgres://role_app_tenant:app_tenant_dev@127.0.0.1:15432/memoh?sslmode=disable", testDB.App,
-		"postgres://role_admin_ro:admin_ro_dev@127.0.0.1:15432/memoh?sslmode=disable", testDB.AdminRO,
-		"postgres://role_admin_rw:admin_rw_dev@127.0.0.1:15432/memoh?sslmode=disable", testDB.AdminRW,
 		"postgres://role_worker:worker_dev@127.0.0.1:15432/memoh?sslmode=disable", testDB.Worker,
 		"postgres://role_migrator:migrator_dev@127.0.0.1:15432/memoh?sslmode=disable", testDB.Migrator,
 	)
+	return writeTempYAML(t, "oss-novice.yaml", replacer.Replace(string(raw)))
+}
+
+func writeTestDevYAML(t *testing.T, testDB *dbtest.TestDatabase) string {
+	t.Helper()
+	yamlBody := `env: local
+security:
+  secret_key: "dev-only-memoh-master-secret-key-32bytes!"
+  transport_mode: private_network
+edge:
+  trusted_origins:
+    - "http://localhost:3000"
+    - "http://127.0.0.1:3000"
+  allow_local_plain_http: true
+admin_http:
+  enabled: true
+internal_rpc:
+  enabled: true
+  shared_secret: "` + bootstrap.DevInternalRPCSharedSecret + `"
+db:
+  dsn: "` + testDB.App + `"
+admin_db:
+  dsn: "` + testDB.AdminRO + `"
+admin_rw_db:
+  dsn: "` + testDB.AdminRW + `"
+worker_db:
+  dsn: "` + testDB.Worker + `"
+migrator:
+  dsn: "` + testDB.Migrator + `"
+iam:
+  public_base_url: "http://localhost:18080"
+  admin_base_url: "http://localhost:18081"
+  frontend_base_url: "http://localhost:3000"
+  admin_frontend_base_url: "http://localhost:3001"
+  tenancy:
+    mode: multi_tenant
+  admission_mode: OPEN
+`
+	return writeTempYAML(t, "oss-test.yaml", yamlBody)
+}
+
+func writeTempYAML(t *testing.T, name, content string) string {
+	t.Helper()
 	tmpDir := t.TempDir()
 	root, err := os.OpenRoot(tmpDir)
 	if err != nil {
 		t.Fatalf("open temp root: %v", err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	if err := root.WriteFile("oss-test.yaml", []byte(replacer.Replace(content)), 0o600); err != nil {
+	if err := root.WriteFile(name, []byte(content), 0o600); err != nil {
 		t.Fatalf("write test yaml: %v", err)
 	}
-	return filepath.Join(tmpDir, "oss-test.yaml")
+	return filepath.Join(tmpDir, name)
 }

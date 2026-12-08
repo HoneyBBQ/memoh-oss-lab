@@ -151,7 +151,7 @@ func (w *S1Workload) callInvalidToken(ctx context.Context, item WorkItem) OpResu
 func (w *S1Workload) callWithSession(ctx context.Context, tenant SeededTenant, unread bool) OpResult {
 	cookieVal := w.cookieName + "=" + tenant.SessionToken
 	if unread {
-		req := connect.NewRequest(&notifv1.GetUnreadCountRequest{ScopeTeamId: tenant.TeamIDStr})
+		req := connect.NewRequest(&notifv1.GetUnreadCountRequest{ScopeTeamId: &tenant.TeamIDStr})
 		req.Header().Set(httpkit.HeaderCookie, cookieVal)
 		_, err := w.notifClient.GetUnreadCount(ctx, req)
 		return ClassifyConnectError(err)

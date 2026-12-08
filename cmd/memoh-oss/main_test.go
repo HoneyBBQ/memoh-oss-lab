@@ -2,18 +2,24 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/felinics/memoh/v2/bootstrap"
+	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/buildinfo"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/redis"
 )
 
 func TestOSSConfigAndOfflineAssembly(t *testing.T) {
@@ -30,20 +36,28 @@ func TestOSSConfigAndOfflineAssembly(t *testing.T) {
 	if cfg.Telemetry.LogFormat != "text" {
 		t.Fatalf("log_format = %q, want text", cfg.Telemetry.LogFormat)
 	}
-	if !cfg.Diagnostics.PprofEnabled || cfg.Diagnostics.PprofAddr != "127.0.0.1:6060" {
-		t.Fatalf("unexpected diagnostics config in oss.yaml: %+v", cfg.Diagnostics)
+	if cfg.AdminHTTP.Enabled || cfg.InternalRPC.Enabled {
+		t.Fatalf("expected admin_http and internal_rpc disabled by default in oss.yaml, got admin=%v internal=%v",
+			cfg.AdminHTTP.Enabled, cfg.InternalRPC.Enabled)
 	}
-	if !cfg.PublicHTTP.GRPCReflectionEnabled || !cfg.AdminHTTP.GRPCReflectionEnabled || !cfg.InternalRPC.HTTP.GRPCReflectionEnabled {
-		t.Fatal("expected grpc_reflection_enabled=true on public, admin, and internal listeners in oss.yaml")
+	if cfg.Redis.Enabled() {
+		t.Fatalf("expected zero-Redis default in oss.yaml, got %v", cfg.Redis.Addrs)
+	}
+	if !cfg.Security.IsPrivateNetwork() {
+		t.Fatalf("expected security.transport_mode=private_network in oss.yaml, got %q", cfg.Security.TransportMode)
 	}
 	if !slices.Contains(cfg.Edge.TrustedOrigins, "http://127.0.0.1:3000") || !slices.Contains(cfg.Edge.TrustedOrigins, "http://localhost:3000") {
 		t.Fatalf("expected localhost and 127.0.0.1 trusted origins in oss.yaml, got %v", cfg.Edge.TrustedOrigins)
 	}
-	if cfg.AdminRWDB.DSN.IsEmpty() {
-		t.Fatal("expected non-empty admin_rw_db.dsn in oss.yaml")
+	if cfg.DB.DSN.IsEmpty() || cfg.WorkerDB.DSN.IsEmpty() || cfg.Migrator.DSN.IsEmpty() {
+		t.Fatal("expected non-empty db.dsn, worker_db.dsn, and migrator.dsn in 6-role local oss.yaml")
 	}
-	if cfg.WorkerDB.DSN.IsEmpty() {
-		t.Fatal("expected non-empty worker_db.dsn in oss.yaml")
+	if !strings.Contains(cfg.WorkerDB.DSN.ExposeSecret(), "role_worker") {
+		t.Fatalf("expected oss.yaml worker_db.dsn to use role_worker, got redacted non-worker DSN")
+	}
+	if cfg.IAM.Tenancy.Mode != iampub.TenancyModeSingle || cfg.IAM.AdmissionMode != iampub.AdmissionInviteOnly || !cfg.IAM.LocalPassword.Enabled {
+		t.Fatalf("unexpected OSS IAM defaults: tenancy=%q admission=%q password=%v",
+			cfg.IAM.Tenancy.Mode, cfg.IAM.AdmissionMode, cfg.IAM.LocalPassword.Enabled)
 	}
 
 	asm, err := bootstrap.AssembleWithExtension(cfg.ToAPIConfig(), bootstrap.InfraDeps{}, bootstrap.Extension{})
@@ -54,14 +68,119 @@ func TestOSSConfigAndOfflineAssembly(t *testing.T) {
 	if err := asm.PublicRegistrar.ValidateAllAnnotated(); err != nil {
 		t.Fatalf("PublicRegistrar.ValidateAllAnnotated failed: %v", err)
 	}
-	if err := asm.AdminRegistrar.ValidateAllAnnotated(); err != nil {
-		t.Fatalf("AdminRegistrar.ValidateAllAnnotated failed: %v", err)
-	}
-	if err := asm.InternalRegistrar.ValidateAllAnnotated(); err != nil {
-		t.Fatalf("InternalRegistrar.ValidateAllAnnotated failed: %v", err)
+	if asm.AdminRegistrar != nil || asm.InternalRegistrar != nil {
+		t.Fatal("expected nil AdminRegistrar and InternalRegistrar when optional planes are disabled")
 	}
 	if asm.IAM == nil || asm.Notifications == nil || asm.Site == nil {
 		t.Fatal("expected non-nil IAM, Notifications, and Site modules on OSS assembly")
+	}
+
+	// Readiness checks omit Redis cleanly when redisClient is nil and include it when configured.
+	checksNoRedis := buildOSSReadinessChecks(&ossRuntimeDeps{pool: &db.Pool{}})
+	if len(checksNoRedis) != 1 || checksNoRedis[0].Name != "db" {
+		t.Fatalf("expected only db readiness check without Redis, got %+v", checksNoRedis)
+	}
+	checksWithRedis := buildOSSReadinessChecks(&ossRuntimeDeps{pool: &db.Pool{}, redisClient: &redis.Client{}, workerPool: &db.Pool{}})
+	if len(checksWithRedis) != 3 || checksWithRedis[1].Name != "redis" || checksWithRedis[2].Name != "worker_db" {
+		t.Fatalf("expected db + redis + worker_db readiness checks, got %+v", checksWithRedis)
+	}
+}
+
+func TestZeroFilePureEnvBootAndStrictExplicitMissingConfig(t *testing.T) {
+	t.Setenv("MEMOH_DB__DSN", "postgres://memoh:StrongSelfHostPass#2026@postgres:5432/memoh?sslmode=disable")
+	t.Setenv("MEMOH_SECURITY__SECRET_KEY", "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")
+
+	cfg, err := loadOSSConfig("")
+	if err != nil {
+		t.Fatalf("zero-file loadOSSConfig(\"\") failed: %v", err)
+	}
+	if cfg.Env != "production" || !cfg.Security.IsPrivateNetwork() {
+		t.Fatalf("unexpected default OSS env/transport: env=%q transport=%q", cfg.Env, cfg.Security.TransportMode)
+	}
+	if cfg.AdminHTTP.Enabled || cfg.InternalRPC.Enabled || cfg.Redis.Enabled() {
+		t.Fatalf("unexpected optional planes/redis in zero-file boot: admin=%v internal=%v redis=%v",
+			cfg.AdminHTTP.Enabled, cfg.InternalRPC.Enabled, cfg.Redis.Enabled())
+	}
+	if !cfg.Migrator.DSN.IsEmpty() || cfg.EffectiveMigratorConfig().DSN.ExposeSecret() != cfg.DB.DSN.ExposeSecret() {
+		t.Fatal("expected zero-file boot to fall back migrator.dsn to db.dsn")
+	}
+
+	// Explicit missing -config path MUST fail strictly.
+	missingPath := filepath.Join(t.TempDir(), "missing.yaml")
+	if _, missingErr := loadOSSConfig(missingPath); !errors.Is(missingErr, os.ErrNotExist) {
+		t.Fatalf("expected os.ErrNotExist for missing explicit -config path, got %v", missingErr)
+	}
+}
+
+func TestResetPasswordCommandValidationAndNoSecretLeak(t *testing.T) {
+	t.Setenv("MEMOH_DB__DSN", "postgres://memoh:StrongSelfHostPass#2026@postgres:5432/memoh?sslmode=disable")
+	t.Setenv("MEMOH_SECURITY__SECRET_KEY", "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")
+
+	var stdout, stderr bytes.Buffer
+	if code := runResetPasswordWithRunner(t.Context(), nil, strings.NewReader("pass\n"), &stdout, &stderr, nil); code != 2 {
+		t.Fatalf("missing -email exit code = %d, want 2", code)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := runResetPasswordWithRunner(t.Context(), []string{"-email", "admin@example.com", "extra-arg"}, strings.NewReader("pass\n"), &stdout, &stderr, nil); code != 2 {
+		t.Fatalf("unexpected positional arg exit code = %d, want 2", code)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := runResetPasswordWithRunner(t.Context(), []string{"-email", "admin@example.com", "-password-stdin"}, strings.NewReader("\r\n"), &stdout, &stderr, nil); code != 1 {
+		t.Fatalf("empty stdin password exit code = %d, want 1", code)
+	}
+
+	const (
+		targetEmail    = "owner@example.com"
+		secretPassword = "Correct Horse Battery Staple 2026!"
+	)
+	var gotEmail, gotPassword string
+	stdout.Reset()
+	stderr.Reset()
+	code := runResetPasswordWithRunner(
+		t.Context(),
+		[]string{"-email", " " + targetEmail + " ", "-password-stdin"},
+		strings.NewReader(secretPassword+"\r\n"),
+		&stdout,
+		&stderr,
+		func(_ context.Context, cfg bootstrap.AllInOneConfig, email, newPassword string, _ *slog.Logger) error {
+			if cfg.DB.DSN.IsEmpty() {
+				t.Error("expected loaded DB DSN in reset-password runner")
+			}
+			gotEmail = email
+			gotPassword = newPassword
+			return nil
+		},
+	)
+	if code != 0 {
+		t.Fatalf("valid reset-password exit code = %d, want 0 (stderr=%q)", code, stderr.String())
+	}
+	if gotEmail != targetEmail || gotPassword != secretPassword {
+		t.Fatalf("runner received email=%q password_match=%v", gotEmail, gotPassword == secretPassword)
+	}
+	combinedOut := stdout.String() + "\n" + stderr.String()
+	if strings.Contains(combinedOut, secretPassword) || strings.Contains(combinedOut, targetEmail) {
+		t.Fatalf("reset-password output leaked sensitive input: %q", combinedOut)
+	}
+
+	// Runner error propagates cleanly as exit code 1 without leaking password.
+	stdout.Reset()
+	stderr.Reset()
+	failCode := runResetPasswordWithRunner(
+		t.Context(),
+		[]string{"-email", targetEmail, "-password-stdin"},
+		strings.NewReader(secretPassword+"\n"),
+		&stdout,
+		&stderr,
+		func(context.Context, bootstrap.AllInOneConfig, string, string, *slog.Logger) error {
+			return errors.New("user not found")
+		},
+	)
+	if failCode != 1 || !strings.Contains(stderr.String(), "user not found") || strings.Contains(stderr.String(), secretPassword) {
+		t.Fatalf("unexpected failure handling: code=%d stderr=%q", failCode, stderr.String())
 	}
 }
 

@@ -1,9 +1,0 @@
-{{ t "email.security_alert.heading" }}
-
-{{ t "email.security_alert.label_event" }}: {{ .EventSummary }}
-{{ t "email.security_alert.label_time" }}: {{ .OccurredAtUTC }}
-
-{{ t "email.security_alert.advice" }}
-{{ if .CancelURL }}
-{{ t "email.common.cancel_change_link" }}: {{ .CancelURL }}
-{{ end }}

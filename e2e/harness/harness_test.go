@@ -2,10 +2,18 @@ package harness
 
 import (
 	"testing"
+	"time"
+	"uuid"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/instrumentation"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
+	iampub "github.com/felinics/memoh/v2/domains/iam/public"
+	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
+	"github.com/felinics/memoh/v2/kernel/crypto"
+	"github.com/felinics/memoh/v2/kernel/jobs"
+	"github.com/felinics/memoh/v2/kernel/jobs/jobstest"
 )
 
 func TestParseExplainJSONAndPredicates(t *testing.T) {
@@ -195,5 +203,96 @@ func TestTableStatsDiffAndBudgetAssertions(t *testing.T) {
 	snap.AssertMaxSQLQueries(t, 2)
 	if snap.Summary() == "" {
 		t.Fatal("BudgetSnapshot.Summary must not be empty")
+	}
+}
+
+func TestMemoryMailerSealsAndCapturesAllIAMMailTypesThroughRiver(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	mailer := NewMemoryMailer()
+	reg := jobs.NewRegistry()
+	jobs.RegisterStandardQueues(reg)
+	mailer.RegisterWorker(reg)
+	if err := reg.Validate(5 * time.Minute); err != nil {
+		t.Fatalf("reg.Validate: %v", err)
+	}
+
+	enq := jobstest.NewFakeEnqueuer(reg)
+	ctx := t.Context()
+	teamID := uuid.NewV7()
+
+	items := make([]jobs.BatchItem, 0, 5)
+	it1, err := mailer.PrepareAuthOTP(ctx, iamspi.AuthOTPMail{
+		DedupKey: "otp:1", ToEmail: "otp@example.com", Locale: "en-US",
+		ExpiresAt: now.Add(10 * time.Minute), Code: crypto.NewBearer("482910"), ValidMinutes: 10,
+	})
+	if err != nil {
+		t.Fatalf("PrepareAuthOTP: %v", err)
+	}
+	items = append(items, it1)
+
+	it2, err := mailer.PrepareEmailChangeConfirm(ctx, iamspi.EmailChangeConfirmMail{
+		DedupKey: "ec:1", ToEmail: "new@example.com", Locale: "zh-CN", NewEmailMasked: "n***@example.com",
+		ExpiresAt: now.Add(15 * time.Minute), VerifyCode: crypto.NewBearer("739104"),
+		CancelURL: crypto.NewBearer("https://api.example.com/cancel#mc_ecc_tok"), ValidMinutes: 15,
+	})
+	if err != nil {
+		t.Fatalf("PrepareEmailChangeConfirm: %v", err)
+	}
+	items = append(items, it2)
+
+	it3, err := mailer.PrepareSecurityAlert(ctx, iamspi.SecurityAlertMail{
+		DedupKey: "sec:1", ToEmail: "old@example.com", Locale: "en-US", AlertKind: iampub.SecurityAlertEmailChanged,
+		NewEmailMasked: "n***@example.com", OccurredAtUTC: now.Format(time.RFC3339), ExpiresAt: now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("PrepareSecurityAlert: %v", err)
+	}
+	items = append(items, it3)
+
+	it4, err := mailer.PrepareBreakGlassAlert(ctx, iamspi.BreakGlassAlertMail{
+		DedupKey: "bg:1", ToEmail: "ops@example.com", Locale: "en-US",
+		OperatorID: "stf_1", Reason: "emergency-drill", ExpiresAt: now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("PrepareBreakGlassAlert: %v", err)
+	}
+	items = append(items, it4)
+
+	it5, err := mailer.PrepareTeamInvitation(ctx, iamspi.TeamInvitationMail{
+		DedupKey: "inv:1", ToEmail: "guest@example.com", Locale: "ja-JP",
+		TeamName: "Alpha", InviterName: "Alice", ScopeTeamID: teamID,
+		ActionPath: crypto.NewBearer("/teams/invites/mc_inv_abc"),
+	})
+	if err != nil {
+		t.Fatalf("PrepareTeamInvitation: %v", err)
+	}
+	items = append(items, it5)
+
+	if _, err := enq.InsertMany(ctx, items); err != nil {
+		t.Fatalf("InsertMany: %v", err)
+	}
+	if _, err := jobstest.Drain(ctx, reg, enq, 16); err != nil {
+		t.Fatalf("jobstest.Drain: %v", err)
+	}
+
+	if got := mailer.Count(); got != 5 {
+		t.Fatalf("MemoryMailer.Count() = %d, want 5", got)
+	}
+	if got := mailer.WaitAuthOTP(t, 0, "otp@example.com"); got.Code != "482910" || got.Locale != "en-US" {
+		t.Fatalf("unexpected AuthOTP capture: %+v", got)
+	}
+	if got := mailer.WaitEmailChangeConfirm(t, 0, "new@example.com"); got.VerifyCode != "739104" || got.CancelURL != "https://api.example.com/cancel#mc_ecc_tok" {
+		t.Fatalf("unexpected EmailChangeConfirm capture: %+v", got)
+	}
+	if got := mailer.WaitSecurityAlert(t, 0, "old@example.com", iampub.SecurityAlertEmailChanged); got.NewEmailMasked != "n***@example.com" {
+		t.Fatalf("unexpected SecurityAlert capture: %+v", got)
+	}
+	if got := mailer.WaitBreakGlassAlert(t, 0, "ops@example.com"); got.Reason != "emergency-drill" || got.OperatorID != "stf_1" {
+		t.Fatalf("unexpected BreakGlassAlert capture: %+v", got)
+	}
+	if got := mailer.WaitTeamInvitation(t, 0, "guest@example.com"); got.ActionPath != "/teams/invites/mc_inv_abc" || got.ScopeTeamID != teamID {
+		t.Fatalf("unexpected TeamInvitation capture: %+v", got)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 	"uuid"
 
 	"connectrpc.com/connect"
@@ -26,6 +26,7 @@ import (
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
 	notifv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1/notificationsv1connect"
+	"github.com/felinics/memoh/v2/cmd/seed/seedlib"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	notifpub "github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
@@ -35,122 +36,76 @@ import (
 	"github.com/felinics/memoh/v2/tools/devsim/simlib"
 )
 
-type mockSecurityBackend struct {
+type mockOSSBackend struct {
 	mu               sync.Mutex
-	mailSeq          int
-	mailMessages     []simlib.MailpitMessageSummary
-	mailDetails      map[string]simlib.MailpitMessageDetail
 	userID           string
 	teamID           string
 	userEmail        string
 	sessionCookieVal string
 	narrowPAT        string
-	inviteID         string
-	inviteEmail      string
-	inviteToken      string
-	pendingChangeID  string
-	pendingNextEmail string
 	superadminID     string
 	superadminToken  string
 	opsID            string
 	opsToken         string
 	unauthStaff      bool
+	singleTenant     bool
+	opInAppEnabled   bool
 }
 
 type mockAuthHandler struct {
 	iamv1connect.UnimplementedAuthServiceHandler
-	m *mockSecurityBackend
+	m *mockOSSBackend
 }
 
 type mockAccountHandler struct {
 	iamv1connect.UnimplementedAccountServiceHandler
-	m *mockSecurityBackend
+	m *mockOSSBackend
 }
 
 type mockTeamHandler struct {
 	iamv1connect.UnimplementedTeamServiceHandler
-	m *mockSecurityBackend
+	m *mockOSSBackend
 }
 
 type mockCredHandler struct {
 	iamv1connect.UnimplementedCredentialServiceHandler
-	m *mockSecurityBackend
+	m *mockOSSBackend
 }
 
 type mockNotifHandler struct {
 	notificationsv1connect.UnimplementedNotificationServiceHandler
-	m *mockSecurityBackend
+	m *mockOSSBackend
 }
 
 type mockStaffHandler struct {
 	iamadminv1connect.UnimplementedStaffServiceHandler
-	m *mockSecurityBackend
+	m *mockOSSBackend
 }
 
-func newMockSecurityBackend(unauthStaff bool) *mockSecurityBackend {
-	return &mockSecurityBackend{
-		mailDetails:      make(map[string]simlib.MailpitMessageDetail),
-		userID:           iampub.UserIDFromUUID(uuid.NewV7()).String(),
-		teamID:           iampub.TeamIDFromUUID(uuid.NewV7()).String(),
-		sessionCookieVal: "mock-sec-session-cookie-value",
+func newMockOSSBackend(unauthStaff bool) *mockOSSBackend {
+	return &mockOSSBackend{
+		userID:           iampub.UserIDFromUUID(seedlib.FounderUserID).String(),
+		teamID:           iampub.TeamIDFromUUID(seedlib.DevTeamID).String(),
+		userEmail:        seedlib.FounderEmail,
+		sessionCookieVal: seedlib.DeriveDevSessionSecret("customer-founder").Plaintext,
 		narrowPAT:        "mc_pat_live_mocknarrowtoken",
-		inviteID:         uuid.NewV7().String(),
-		superadminID:     iampub.FormatStaffID(uuid.MustParse("01900000-0000-7000-8000-000000000020")),
+		superadminID:     iampub.FormatStaffID(seedlib.SuperadminStaffID),
 		superadminToken:  "mock-superadmin-bearer",
-		opsID:            iampub.FormatStaffID(uuid.MustParse("01900000-0000-7000-8000-000000000021")),
+		opsID:            iampub.FormatStaffID(seedlib.OpsStaffID),
 		opsToken:         "mock-ops-bearer",
 		unauthStaff:      unauthStaff,
+		opInAppEnabled:   true,
 	}
 }
 
-func (m *mockSecurityBackend) addMail(toEmail, subject, text string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.mailSeq++
-	id := fmt.Sprintf("mp-%d", m.mailSeq)
-	m.mailMessages = append([]simlib.MailpitMessageSummary{{
-		ID:      id,
-		Subject: subject,
-		To:      []simlib.MailpitAddress{{Address: toEmail}},
-	}}, m.mailMessages...)
-	m.mailDetails[id] = simlib.MailpitMessageDetail{
-		ID:      id,
-		Subject: subject,
-		Text:    text,
-		To:      []simlib.MailpitAddress{{Address: toEmail}},
+func (m *mockOSSBackend) requireCustomerSession(header http.Header) error {
+	if strings.Contains(header.Get("Cookie"), iampub.LocalSessionCookieName+"="+m.sessionCookieVal) {
+		return nil
 	}
+	return apperr.New(apperr.KindUnauthenticated, iampub.CodeSessionNotFound, "missing customer session cookie")
 }
 
-func (m *mockSecurityBackend) mailpitHandler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/messages", func(w http.ResponseWriter, _ *http.Request) {
-		m.mu.Lock()
-		msgs := append([]simlib.MailpitMessageSummary(nil), m.mailMessages...)
-		m.mu.Unlock()
-		raw, _ := json.Marshal(simlib.MailpitMessagesResponse{
-			Total:         len(msgs),
-			MessagesCount: len(msgs),
-			Messages:      msgs,
-		})
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(raw)
-	})
-	mux.HandleFunc("GET /api/v1/message/{id}", func(w http.ResponseWriter, r *http.Request) {
-		m.mu.Lock()
-		detail, ok := m.mailDetails[r.PathValue("id")]
-		m.mu.Unlock()
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		raw, _ := json.Marshal(detail)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(raw)
-	})
-	return mux
-}
-
-func (m *mockSecurityBackend) publicHandler() http.Handler {
+func (m *mockOSSBackend) publicHandler() http.Handler {
 	mux := http.NewServeMux()
 	p, h := iamv1connect.NewAuthServiceHandler(mockAuthHandler{m: m})
 	mux.Handle(p, h)
@@ -180,128 +135,91 @@ func (m *mockSecurityBackend) publicHandler() http.Handler {
 	})
 }
 
-func (m *mockSecurityBackend) adminHandler() http.Handler {
+func (m *mockOSSBackend) adminHandler() http.Handler {
 	mux := http.NewServeMux()
 	p, h := iamadminv1connect.NewStaffServiceHandler(mockStaffHandler{m: m})
 	mux.Handle(p, h)
 	return mux
 }
 
-func (h mockAuthHandler) SendEmailOTP(_ context.Context, req *connect.Request[iamv1.SendEmailOTPRequest]) (*connect.Response[iamv1.SendEmailOTPResponse], error) {
-	h.m.mu.Lock()
-	h.m.userEmail = req.Msg.GetEmail()
-	h.m.mu.Unlock()
-	h.m.addMail(req.Msg.GetEmail(), "Sign-in code", "Your verification code is: 654321")
-	return connect.NewResponse(&iamv1.SendEmailOTPResponse{
-		ChallengeId: uuid.NewV4().String(),
-		ExpiresAt:   timestamppb.New(time.Now().Add(10 * time.Minute)),
-	}), nil
+func (mockAuthHandler) SendEmailOTP(ctx context.Context, _ *connect.Request[iamv1.SendEmailOTPRequest]) (*connect.Response[iamv1.SendEmailOTPResponse], error) {
+	return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindPrecondition, iampub.CodeEmailDeliveryUnavailable, "outbound email delivery is not configured"))
 }
 
-func (h mockAuthHandler) VerifyEmailOTP(ctx context.Context, req *connect.Request[iamv1.VerifyEmailOTPRequest]) (*connect.Response[iamv1.VerifyEmailOTPResponse], error) {
-	if req.Msg.GetCode() != "654321" {
-		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindUnauthenticated, iampub.CodeOTPInvalid, "invalid otp"))
+func (h mockAccountHandler) GetMe(ctx context.Context, req *connect.Request[iamv1.GetMeRequest]) (*connect.Response[iamv1.GetMeResponse], error) {
+	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+		return nil, rpckit.ToConnectError(ctx, err)
 	}
-	resp := connect.NewResponse(&iamv1.VerifyEmailOTPResponse{
-		Outcome:      iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED,
-		User:         &iamv1.User{Id: h.m.userID, Email: req.Msg.GetEmail(), DisplayName: req.Msg.GetUserDisplayName(), Status: string(iampub.UserActive)},
-		ActiveTeamId: h.m.teamID,
-	})
-	//nolint:gosec // Plain loopback HTTP mock test server sets non-Secure local dev session cookie.
-	cookie := &http.Cookie{Name: iampub.LocalSessionCookieName, Value: h.m.sessionCookieVal, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode}
-	resp.Header().Add("Set-Cookie", cookie.String())
-	return resp, nil
-}
-
-func (h mockAccountHandler) GetMe(_ context.Context, _ *connect.Request[iamv1.GetMeRequest]) (*connect.Response[iamv1.GetMeResponse], error) {
-	h.m.mu.Lock()
-	email := h.m.userEmail
-	h.m.mu.Unlock()
 	return connect.NewResponse(&iamv1.GetMeResponse{
-		User: &iamv1.User{Id: h.m.userID, Email: email, DisplayName: simlib.UserDisplayName, Status: string(iampub.UserActive)},
+		User: &iamv1.User{Id: h.m.userID, Email: h.m.userEmail, DisplayName: seedlib.FounderName, Status: string(iampub.UserActive)},
 	}), nil
 }
 
-func (mockAccountHandler) UpdateMyProfile(ctx context.Context, req *connect.Request[iamv1.UpdateMyProfileRequest]) (*connect.Response[iamv1.UpdateMyProfileResponse], error) {
+func (h mockAccountHandler) UpdateMyProfile(ctx context.Context, req *connect.Request[iamv1.UpdateMyProfileRequest]) (*connect.Response[iamv1.UpdateMyProfileResponse], error) {
+	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+		return nil, rpckit.ToConnectError(ctx, err)
+	}
 	if err := rpckit.ValidateProtoMessage(req.Msg); err != nil {
 		return nil, rpckit.ToConnectError(ctx, err)
 	}
 	return connect.NewResponse(&iamv1.UpdateMyProfileResponse{}), nil
 }
 
-func (h mockAccountHandler) BeginStepUp(_ context.Context, _ *connect.Request[iamv1.BeginStepUpRequest]) (*connect.Response[iamv1.BeginStepUpResponse], error) {
-	h.m.mu.Lock()
-	email := h.m.userEmail
-	h.m.mu.Unlock()
-	h.m.addMail(email, "Step-up code", "Your verification code is: 778899")
-	return connect.NewResponse(&iamv1.BeginStepUpResponse{
-		Methods:     []string{"email_otp"},
-		ChallengeId: uuid.NewV4().String(),
-		ExpiresAt:   timestamppb.New(time.Now().Add(5 * time.Minute)),
-	}), nil
-}
-
-func (mockAccountHandler) VerifyStepUp(ctx context.Context, req *connect.Request[iamv1.VerifyStepUpRequest]) (*connect.Response[iamv1.VerifyStepUpResponse], error) {
-	if req.Msg.GetOtpCode() != "778899" {
-		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindUnauthenticated, iampub.CodeOTPInvalid, "invalid stepup otp"))
+func (h mockTeamHandler) ListMyTeams(ctx context.Context, req *connect.Request[iamv1.ListMyTeamsRequest]) (*connect.Response[iamv1.ListMyTeamsResponse], error) {
+	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+		return nil, rpckit.ToConnectError(ctx, err)
 	}
-	return connect.NewResponse(&iamv1.VerifyStepUpResponse{}), nil
-}
-
-func (h mockAccountHandler) BeginEmailChange(_ context.Context, req *connect.Request[iamv1.BeginEmailChangeRequest]) (*connect.Response[iamv1.BeginEmailChangeResponse], error) {
-	id := uuid.NewV4().String()
-	h.m.mu.Lock()
-	h.m.pendingChangeID = id
-	h.m.pendingNextEmail = req.Msg.GetNewEmail()
-	h.m.mu.Unlock()
-	return connect.NewResponse(&iamv1.BeginEmailChangeResponse{
-		RequestId: id,
-		ExpiresAt: timestamppb.New(time.Now().Add(20 * time.Minute)),
+	return connect.NewResponse(&iamv1.ListMyTeamsResponse{
+		Items: []*iamv1.TeamMembership{{
+			Team:   &iamv1.Team{Id: h.m.teamID, Slug: seedlib.DevTeamSlug, DisplayName: seedlib.DevTeamName, Status: string(iampub.TeamActive)},
+			Member: &iamv1.TeamMember{TeamId: h.m.teamID, UserId: h.m.userID, Role: string(iampub.RoleOwner)},
+		}},
 	}), nil
 }
 
-func (h mockAccountHandler) GetPendingEmailChange(_ context.Context, _ *connect.Request[iamv1.GetPendingEmailChangeRequest]) (*connect.Response[iamv1.GetPendingEmailChangeResponse], error) {
-	h.m.mu.Lock()
-	id, next := h.m.pendingChangeID, h.m.pendingNextEmail
-	h.m.mu.Unlock()
-	if id == "" {
-		return connect.NewResponse(&iamv1.GetPendingEmailChangeResponse{}), nil
+func (h mockTeamHandler) CreateTeam(ctx context.Context, req *connect.Request[iamv1.CreateTeamRequest]) (*connect.Response[iamv1.CreateTeamResponse], error) {
+	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+		return nil, rpckit.ToConnectError(ctx, err)
 	}
-	return connect.NewResponse(&iamv1.GetPendingEmailChangeResponse{
-		Pending: &iamv1.PendingEmailChange{RequestId: id, NewEmail: next},
+	if h.m.singleTenant {
+		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindPrecondition, iampub.CodeSingleTenantMode, "team creation is disabled in single_tenant mode"))
+	}
+	newID := iampub.TeamIDFromUUID(uuid.NewV7()).String()
+	return connect.NewResponse(&iamv1.CreateTeamResponse{
+		Membership: &iamv1.TeamMembership{
+			Team:   &iamv1.Team{Id: newID, Slug: req.Msg.GetSlug(), DisplayName: req.Msg.GetDisplayName(), Status: string(iampub.TeamActive)},
+			Member: &iamv1.TeamMember{TeamId: newID, UserId: h.m.userID, Role: string(iampub.RoleOwner)},
+		},
 	}), nil
 }
 
-func (h mockAccountHandler) AbortPendingEmailChange(_ context.Context, _ *connect.Request[iamv1.AbortPendingEmailChangeRequest]) (*connect.Response[iamv1.AbortPendingEmailChangeResponse], error) {
-	h.m.mu.Lock()
-	h.m.pendingChangeID = ""
-	h.m.pendingNextEmail = ""
-	h.m.mu.Unlock()
-	return connect.NewResponse(&iamv1.AbortPendingEmailChangeResponse{}), nil
-}
-
-func (h mockTeamHandler) GetCurrentTeam(_ context.Context, _ *connect.Request[iamv1.GetCurrentTeamRequest]) (*connect.Response[iamv1.GetCurrentTeamResponse], error) {
+func (h mockTeamHandler) GetCurrentTeam(ctx context.Context, req *connect.Request[iamv1.GetCurrentTeamRequest]) (*connect.Response[iamv1.GetCurrentTeamResponse], error) {
+	if req.Header().Get(httpkit.HeaderAuthorization) != "Bearer "+h.m.narrowPAT {
+		if err := h.m.requireCustomerSession(req.Header()); err != nil {
+			return nil, rpckit.ToConnectError(ctx, err)
+		}
+	}
 	return connect.NewResponse(&iamv1.GetCurrentTeamResponse{
-		Team:        &iamv1.Team{Id: h.m.teamID, Slug: "sim-sec-team", DisplayName: "Sim Sec Team", Status: string(iampub.TeamActive)},
+		Team:        &iamv1.Team{Id: h.m.teamID, Slug: seedlib.DevTeamSlug, DisplayName: seedlib.DevTeamName, Status: string(iampub.TeamActive)},
 		MyRole:      string(iampub.RoleOwner),
 		Permissions: []string{string(iampub.PermTeamRead), string(iampub.PermInvitationManage)},
 	}), nil
 }
 
 func (h mockTeamHandler) ListTeamMembers(ctx context.Context, req *connect.Request[iamv1.ListTeamMembersRequest]) (*connect.Response[iamv1.ListTeamMembersResponse], error) {
+	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+		return nil, rpckit.ToConnectError(ctx, err)
+	}
 	if req.Msg.GetLimit() < 0 {
 		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindInvalidInput, pagination.CodeInvalidLimit, "limit must be non-negative"))
 	}
-	h.m.mu.Lock()
-	email := h.m.userEmail
-	h.m.mu.Unlock()
 	return connect.NewResponse(&iamv1.ListTeamMembersResponse{
 		Items: []*iamv1.TeamMember{{
 			TeamId:      h.m.teamID,
 			UserId:      h.m.userID,
 			Role:        string(iampub.RoleOwner),
-			Email:       email,
-			DisplayName: simlib.UserDisplayName,
+			Email:       h.m.userEmail,
+			DisplayName: seedlib.FounderName,
 			UserStatus:  string(iampub.UserActive),
 		}},
 	}), nil
@@ -311,62 +229,100 @@ func (h mockTeamHandler) CreateTeamInvitation(ctx context.Context, req *connect.
 	if req.Header().Get(httpkit.HeaderAuthorization) == "Bearer "+h.m.narrowPAT {
 		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindPermissionDenied, "auth.forbidden", "narrow pat denied"))
 	}
-	h.m.mu.Lock()
-	if strings.EqualFold(h.m.inviteEmail, req.Msg.GetEmail()) {
-		h.m.mu.Unlock()
-		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindConflict, iampub.CodeInvitationAlreadyPending, "already pending"))
+	return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindPrecondition, iampub.CodeEmailDeliveryUnavailable, "outbound email delivery is not configured"))
+}
+
+func (h mockCredHandler) CreatePersonalAccessToken(ctx context.Context, req *connect.Request[iamv1.CreatePersonalAccessTokenRequest]) (*connect.Response[iamv1.CreatePersonalAccessTokenResponse], error) {
+	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+		return nil, rpckit.ToConnectError(ctx, err)
 	}
-	h.m.inviteEmail = req.Msg.GetEmail()
-	h.m.inviteToken = "mc_inv_initialtoken123456"
-	tok := h.m.inviteToken
-	h.m.mu.Unlock()
-	h.m.addMail(req.Msg.GetEmail(), "Team Invite", "Accept: http://127.0.0.1:3000/teams/invites/"+tok)
-	return connect.NewResponse(&iamv1.CreateTeamInvitationResponse{
-		Invitation: &iamv1.TeamInvitation{Id: h.m.inviteID, TeamId: h.m.teamID, Email: req.Msg.GetEmail(), Status: string(iampub.InvitationPending)},
-	}), nil
-}
-
-func (h mockTeamHandler) ResendTeamInvitation(_ context.Context, _ *connect.Request[iamv1.ResendTeamInvitationRequest]) (*connect.Response[iamv1.ResendTeamInvitationResponse], error) {
-	h.m.mu.Lock()
-	h.m.inviteToken = "mc_inv_rotatedtoken654321"
-	email, tok := h.m.inviteEmail, h.m.inviteToken
-	h.m.mu.Unlock()
-	h.m.addMail(email, "Team Invite Resent", "Accept: http://127.0.0.1:3000/teams/invites/"+tok)
-	return connect.NewResponse(&iamv1.ResendTeamInvitationResponse{
-		Invitation: &iamv1.TeamInvitation{Id: h.m.inviteID, TeamId: h.m.teamID, Email: email, Status: string(iampub.InvitationPending)},
-	}), nil
-}
-
-func (h mockTeamHandler) InspectInvitation(ctx context.Context, req *connect.Request[iamv1.InspectInvitationRequest]) (*connect.Response[iamv1.InspectInvitationResponse], error) {
-	h.m.mu.Lock()
-	cur := h.m.inviteToken
-	h.m.mu.Unlock()
-	if req.Msg.GetToken() != cur {
-		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindNotFound, iampub.CodeInviteNotFound, "invite not found"))
-	}
-	return connect.NewResponse(&iamv1.InspectInvitationResponse{Status: string(iampub.InvitationPending)}), nil
-}
-
-func (h mockCredHandler) CreatePersonalAccessToken(_ context.Context, req *connect.Request[iamv1.CreatePersonalAccessTokenRequest]) (*connect.Response[iamv1.CreatePersonalAccessTokenResponse], error) {
 	return connect.NewResponse(&iamv1.CreatePersonalAccessTokenResponse{
 		Token:    &iamv1.PersonalAccessToken{Id: uuid.NewV7().String(), Scopes: req.Msg.GetScopes(), ScopedTeamId: req.Msg.GetScopedTeamId()},
 		RawToken: h.m.narrowPAT,
 	}), nil
 }
 
-func (mockCredHandler) RevokePersonalAccessToken(_ context.Context, _ *connect.Request[iamv1.RevokePersonalAccessTokenRequest]) (*connect.Response[iamv1.RevokePersonalAccessTokenResponse], error) {
+func (h mockCredHandler) RevokePersonalAccessToken(ctx context.Context, req *connect.Request[iamv1.RevokePersonalAccessTokenRequest]) (*connect.Response[iamv1.RevokePersonalAccessTokenResponse], error) {
+	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+		return nil, rpckit.ToConnectError(ctx, err)
+	}
 	return connect.NewResponse(&iamv1.RevokePersonalAccessTokenResponse{}), nil
 }
 
-func (mockNotifHandler) UpdatePreferences(ctx context.Context, req *connect.Request[notifv1.UpdatePreferencesRequest]) (*connect.Response[notifv1.UpdatePreferencesResponse], error) {
+func (h mockNotifHandler) GetPreferences(ctx context.Context, req *connect.Request[notifv1.GetPreferencesRequest]) (*connect.Response[notifv1.GetPreferencesResponse], error) {
+	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+		return nil, rpckit.ToConnectError(ctx, err)
+	}
+	return connect.NewResponse(&notifv1.GetPreferencesResponse{Preferences: h.preferencesSnapshot()}), nil
+}
+
+func (h mockNotifHandler) UpdatePreferences(ctx context.Context, req *connect.Request[notifv1.UpdatePreferencesRequest]) (*connect.Response[notifv1.UpdatePreferencesResponse], error) {
+	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+		return nil, rpckit.ToConnectError(ctx, err)
+	}
 	for _, p := range req.Msg.GetPatches() {
-		for ch := range p.GetChannels() {
-			if ch != notifpub.ChannelEmail && ch != notifpub.ChannelInApp {
-				return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindInvalidInput, notifpub.CodeInvalidInput, "unknown channel"))
+		if p.GetCategory() == string(notifpub.CategorySecurity) {
+			return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindInvalidInput, notifpub.CodeMandatoryCategory, "required category"))
+		}
+		if p.GetChannel() != string(notifpub.ChannelInApp) {
+			return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindInvalidInput, notifpub.CodeInvalidInput, "unknown channel"))
+		}
+		if p.GetCategory() == string(notifpub.CategoryOperational) {
+			if act, ok := p.GetAction().(*notifv1.ChannelPreferencePatch_Enabled); ok {
+				h.m.mu.Lock()
+				h.m.opInAppEnabled = act.Enabled
+				h.m.mu.Unlock()
 			}
 		}
 	}
-	return connect.NewResponse(&notifv1.UpdatePreferencesResponse{}), nil
+	return connect.NewResponse(&notifv1.UpdatePreferencesResponse{Preferences: h.preferencesSnapshot()}), nil
+}
+
+func (h mockNotifHandler) ResetPreferences(ctx context.Context, req *connect.Request[notifv1.ResetPreferencesRequest]) (*connect.Response[notifv1.ResetPreferencesResponse], error) {
+	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+		return nil, rpckit.ToConnectError(ctx, err)
+	}
+	h.m.mu.Lock()
+	h.m.opInAppEnabled = true
+	h.m.mu.Unlock()
+	return connect.NewResponse(&notifv1.ResetPreferencesResponse{Preferences: h.preferencesSnapshot()}), nil
+}
+
+func (h mockNotifHandler) ListInboxItems(ctx context.Context, req *connect.Request[notifv1.ListInboxItemsRequest]) (*connect.Response[notifv1.ListInboxItemsResponse], error) {
+	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+		return nil, rpckit.ToConnectError(ctx, err)
+	}
+	return connect.NewResponse(&notifv1.ListInboxItemsResponse{
+		Items: []*notifv1.InboxItem{{
+			Id:       notifpub.InboxItemIDFromUUID(uuid.NewV7()).String(),
+			Category: string(notifpub.CategorySystem),
+			Severity: notifv1.Severity_SEVERITY_INFO,
+			Title:    "Workspace Provisioned",
+			Body:     "Your self-hosted workspace is ready.",
+		}},
+	}), nil
+}
+
+func (h mockNotifHandler) preferencesSnapshot() []*notifv1.CategoryPreference {
+	h.m.mu.Lock()
+	opEnabled := h.m.opInAppEnabled
+	h.m.mu.Unlock()
+	return []*notifv1.CategoryPreference{
+		{
+			Category:     string(notifpub.CategorySecurity),
+			OptOutPolicy: notifv1.OptOutPolicy_OPT_OUT_POLICY_REQUIRED,
+			Channels: []*notifv1.ChannelPreference{
+				{Channel: string(notifpub.ChannelInApp), Enabled: true, DefaultEnabled: true},
+			},
+		},
+		{
+			Category:     string(notifpub.CategoryOperational),
+			OptOutPolicy: notifv1.OptOutPolicy_OPT_OUT_POLICY_CONFIGURABLE,
+			Channels: []*notifv1.ChannelPreference{
+				{Channel: string(notifpub.ChannelInApp), Enabled: opEnabled, DefaultEnabled: true},
+			},
+		},
+	}
 }
 
 func (h mockStaffHandler) GetStaffMe(ctx context.Context, req *connect.Request[iamadminv1.GetStaffMeRequest]) (*connect.Response[iamadminv1.GetStaffMeResponse], error) {
@@ -395,58 +351,6 @@ func (h mockStaffHandler) UpdateStaffUserStatus(ctx context.Context, req *connec
 		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindPermissionDenied, "auth.forbidden", "ops denied"))
 	}
 	return connect.NewResponse(&iamadminv1.UpdateStaffUserStatusResponse{}), nil
-}
-
-func TestOSSSamplePayloadsCoverAllRegisteredTemplates(t *testing.T) {
-	t.Parallel()
-
-	mod := newNotificationsModule("")
-	t.Cleanup(func() { _ = mod.Close() })
-
-	registered := mod.RegisteredTemplateIDs()
-	if len(registered) == 0 {
-		t.Fatal("expected non-empty OSS RegisteredTemplateIDs()")
-	}
-
-	samples := ossSamplePayloads()
-	for _, id := range registered {
-		if _, ok := samples[id]; !ok {
-			t.Errorf("registered OSS template %q has no sample payload in devsim", id)
-		}
-	}
-
-	emails, inboxItems, err := renderAllOSSGallery(mod)
-	if err != nil {
-		t.Fatalf("renderAllOSSGallery failed: %v", err)
-	}
-	const wantLocales = 4
-	if len(emails)+len(inboxItems) != len(registered)*wantLocales {
-		t.Fatalf("rendered total = %d (emails=%d inbox=%d), want %d (%d templates x %d locales)",
-			len(emails)+len(inboxItems), len(emails), len(inboxItems), len(registered)*wantLocales, len(registered), wantLocales)
-	}
-
-	for _, e := range emails {
-		if strings.TrimSpace(e.Subject) == "" {
-			t.Errorf("empty subject for (%s, %s)", e.TemplateID, e.Locale)
-		}
-		if strings.TrimSpace(e.TextBody) == "" {
-			t.Errorf("empty text body for (%s, %s)", e.TemplateID, e.Locale)
-		}
-		if strings.TrimSpace(e.HTMLBody) == "" {
-			t.Errorf("empty html body for (%s, %s)", e.TemplateID, e.Locale)
-		}
-		if !strings.Contains(e.HTMLBody, `style="`) {
-			t.Errorf("rendered HTML for (%s, %s) missing inline style attributes", e.TemplateID, e.Locale)
-		}
-		if e.HTMLBytes <= 0 || e.HTMLBytes >= 90*1024 {
-			t.Errorf("rendered HTML size for (%s, %s) = %d bytes, want (0, 90KB)", e.TemplateID, e.Locale, e.HTMLBytes)
-		}
-	}
-	for _, in := range inboxItems {
-		if strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.TextBody) == "" {
-			t.Errorf("empty inbox output for (%s, %s): %+v", in.TemplateID, in.Locale, in)
-		}
-	}
 }
 
 func TestMailpitAuditParsingAndThreshold(t *testing.T) {
@@ -601,36 +505,36 @@ func TestRefusesRemoteTargetWithoutFlag(t *testing.T) {
 	}
 }
 
-func TestSecurityScenarioEndToEndWithMockServer(t *testing.T) {
+func TestOSSScenariosEndToEndWithMockServer(t *testing.T) {
 	t.Parallel()
 
-	t.Run("with_explicit_seed_json_runs_staff_checks", func(t *testing.T) {
+	t.Run("all_scenarios_with_explicit_seed_json", func(t *testing.T) {
 		t.Parallel()
-		mock := newMockSecurityBackend(false)
+		mock := newMockOSSBackend(false)
 		pubSrv := httptest.NewTestServer(t, mock.publicHandler())
 		pubSrv.Start()
 		admSrv := httptest.NewTestServer(t, mock.adminHandler())
 		admSrv.Start()
-		mpSrv := httptest.NewTestServer(t, mock.mailpitHandler())
-		mpSrv.Start()
 
 		seedJSON := fmt.Sprintf(
-			`{"superadmin_staff_id":"01900000-0000-7000-8000-000000000020","credentials":{"superadmin_staff_token":%q,"ops_staff_token":%q}}`,
-			mock.superadminToken, mock.opsToken,
+			`{"superadmin_staff_id":"01900000-0000-7000-8000-000000000020","credentials":{"customer_session_token":%q,"superadmin_staff_token":%q,"ops_staff_token":%q}}`,
+			mock.sessionCookieVal, mock.superadminToken, mock.opsToken,
 		)
 		opts := simOptions{
-			scenario:   scenarioSecurity,
-			baseURL:    pubSrv.URL,
-			adminURL:   admSrv.URL,
-			mailpitURL: mpSrv.URL,
-			seedJSON:   seedJSON,
+			scenario: scenarioAll,
+			baseURL:  pubSrv.URL,
+			adminURL: admSrv.URL,
+			seedJSON: seedJSON,
 		}
 		logger := slog.New(slog.DiscardHandler)
-		rep, err := executeSimMode(t.Context(), opts, simlib.NewMailpitClient(mpSrv.URL, mpSrv.Client(), simlib.DefaultMailpitListLimit), logger)
+		rep, err := executeSimMode(t.Context(), opts, logger)
 		if err != nil {
-			t.Fatalf("executeSimMode(security) failed: %v", err)
+			t.Fatalf("executeSimMode(all) failed: %v", err)
 		}
-		if rep.Security == nil || !rep.Security.StaffChecked || len(rep.Security.Steps) < 12 {
+		if rep.AuthOnboarding == nil || rep.AuthOnboarding.InboxCount != 1 || len(rep.AuthOnboarding.Steps) != 4 {
+			t.Fatalf("unexpected onboarding report: %+v", rep.AuthOnboarding)
+		}
+		if rep.Security == nil || !rep.Security.StaffChecked || len(rep.Security.Steps) < 10 {
 			t.Fatalf("unexpected security report: %+v", rep.Security)
 		}
 		var out bytes.Buffer
@@ -644,19 +548,16 @@ func TestSecurityScenarioEndToEndWithMockServer(t *testing.T) {
 
 	t.Run("skips_staff_checks_gracefully_when_unseeded", func(t *testing.T) {
 		t.Parallel()
-		mock := newMockSecurityBackend(true)
+		mock := newMockOSSBackend(true)
 		pubSrv := httptest.NewTestServer(t, mock.publicHandler())
 		pubSrv.Start()
 		admSrv := httptest.NewTestServer(t, mock.adminHandler())
 		admSrv.Start()
-		mpSrv := httptest.NewTestServer(t, mock.mailpitHandler())
-		mpSrv.Start()
 
 		rep, err := runSecurityScenario(t.Context(), simOptions{
-			baseURL:    pubSrv.URL,
-			adminURL:   admSrv.URL,
-			mailpitURL: mpSrv.URL,
-		}, simlib.NewMailpitClient(mpSrv.URL, mpSrv.Client(), simlib.DefaultMailpitListLimit))
+			baseURL:  pubSrv.URL,
+			adminURL: admSrv.URL,
+		})
 		if err != nil {
 			t.Fatalf("runSecurityScenario(unseeded) failed: %v", err)
 		}
@@ -665,24 +566,59 @@ func TestSecurityScenarioEndToEndWithMockServer(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects_unknown_scenario_and_parses_seed_file", func(t *testing.T) {
+	t.Run("novice_single_tenant_and_disabled_admin_plane", func(t *testing.T) {
+		t.Parallel()
+		mock := newMockOSSBackend(false)
+		mock.singleTenant = true
+		pubSrv := httptest.NewTestServer(t, mock.publicHandler())
+		pubSrv.Start()
+
+		// Allocate and close a local TCP port to simulate admin_http.enabled=false (connection refused).
+		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen ephemeral port: %v", err)
+		}
+		closedAdminURL := "http://" + ln.Addr().String()
+		if closeErr := ln.Close(); closeErr != nil {
+			t.Fatalf("close ephemeral listener: %v", closeErr)
+		}
+
+		logger := slog.New(slog.DiscardHandler)
+		rep, err := executeSimMode(t.Context(), simOptions{
+			scenario: scenarioAll,
+			baseURL:  pubSrv.URL,
+			adminURL: closedAdminURL,
+		}, logger)
+		if err != nil {
+			t.Fatalf("executeSimMode(novice single_tenant + no admin) failed: %v", err)
+		}
+		if rep.AuthOnboarding == nil || rep.AuthOnboarding.TeamID != mock.teamID {
+			t.Fatalf("expected single_tenant onboarding to fall back to default team %q, got %+v", mock.teamID, rep.AuthOnboarding)
+		}
+		if rep.Security == nil || rep.Security.StaffChecked {
+			t.Fatalf("expected StaffChecked=false when admin plane is disabled, got %+v", rep.Security)
+		}
+	})
+
+	t.Run("rejects_unknown_and_retired_scenarios_and_parses_seed_file", func(t *testing.T) {
 		t.Parallel()
 		logger := slog.New(slog.DiscardHandler)
-		_, err := executeSimMode(t.Context(), simOptions{scenario: "nonexistent"}, simlib.NewMailpitClient("http://127.0.0.1:18025", nil, simlib.DefaultMailpitListLimit), logger)
-		if !errors.Is(err, errInvalidScenario) {
-			t.Fatalf("executeSimMode(nonexistent) = %v, want %v", err, errInvalidScenario)
+		for _, bad := range []string{"nonexistent", "email-gallery"} {
+			if _, err := executeSimMode(t.Context(), simOptions{scenario: bad}, logger); !errors.Is(err, errInvalidScenario) {
+				t.Fatalf("executeSimMode(%s) = %v, want %v", bad, err, errInvalidScenario)
+			}
 		}
 
 		seedFile := filepath.Join(t.TempDir(), "seed.json")
-		raw := `{"superadmin_staff_id":"01900000-0000-7000-8000-000000000020","credentials":{"superadmin_staff_token":"sa-tok","ops_staff_token":"ops-tok"}}`
+		raw := `{"superadmin_staff_id":"01900000-0000-7000-8000-000000000020","credentials":{"customer_session_token":"cust-tok","superadmin_staff_token":"sa-tok","ops_staff_token":"ops-tok"}}`
 		if writeErr := os.WriteFile(seedFile, []byte(raw), 0o600); writeErr != nil {
 			t.Fatal(writeErr)
 		}
-		creds, err := resolveSecurityStaffCreds(simOptions{seedJSON: seedFile})
+		creds, err := resolveSeedCreds(simOptions{seedJSON: seedFile})
 		if err != nil {
-			t.Fatalf("resolveSecurityStaffCreds(file) failed: %v", err)
+			t.Fatalf("resolveSeedCreds(file) failed: %v", err)
 		}
-		if !creds.explicit || creds.superadminBearer != "sa-tok" || creds.opsBearer != "ops-tok" || !strings.HasPrefix(creds.superadminID, "stf_") {
+		if !creds.explicit || creds.customerSessionToken != "cust-tok" || creds.superadminBearer != "sa-tok" || creds.opsBearer != "ops-tok" || !strings.HasPrefix(creds.superadminID, "stf_") {
 			t.Fatalf("unexpected parsed seed creds: %+v", creds)
 		}
 	})

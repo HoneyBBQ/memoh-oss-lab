@@ -174,6 +174,8 @@ type IAMOptions struct {
 	ExtraStaff []StaffFixture
 	// WaitlistUseCasePrefix overrides the waitlist use_case_note prefix when non-empty.
 	WaitlistUseCasePrefix string
+	// SingleTenant restricts seeded teams to the primary DevTeamID and records public.iam_instance_state.
+	SingleTenant bool
 }
 
 // IAMSummary reports the deterministic identities, tokens, and row counts created by SeedIAMFixtures.
@@ -261,8 +263,10 @@ func SeedIAMFixtures(
 	if err != nil {
 		return IAMSummary{}, err
 	}
-	if err := seedIAMAdminData(ctx, conns.AdminRW, profile, now, opts, &summary); err != nil {
-		return IAMSummary{}, err
+	if conns.AdminRW != nil {
+		if err := seedIAMAdminData(ctx, conns.AdminRW, profile, now, opts, &summary); err != nil {
+			return IAMSummary{}, err
+		}
 	}
 	return summary, nil
 }
@@ -286,22 +290,9 @@ func seedIAMCoreApp(
 		DevTeamID:   DevTeamID,
 		StaffTokens: make(map[string]string),
 	}
-	users := iamUsersForProfile(profile)
-	for _, u := range users {
-		if err := insertIAMUser(ctx, tx, u); err != nil {
-			return IAMSummary{}, err
-		}
+	if err := seedIAMCoreUsersAndTeams(ctx, tx, profile, now, opts, &summary); err != nil {
+		return IAMSummary{}, err
 	}
-	summary.Users = len(users)
-
-	teams := iamTeamsForProfile(profile, now)
-	for _, tm := range teams {
-		if err := insertIAMTeamAndMembers(ctx, tx, tm); err != nil {
-			return IAMSummary{}, err
-		}
-	}
-	summary.Teams = len(teams)
-
 	if err := seedIAMCustomerCredentials(ctx, tx, profile, credEnv, now, opts, &summary); err != nil {
 		return IAMSummary{}, err
 	}
@@ -323,6 +314,35 @@ func seedIAMCoreApp(
 		return IAMSummary{}, fmt.Errorf("commit iam app tx: %w", err)
 	}
 	return summary, nil
+}
+
+func seedIAMCoreUsersAndTeams(
+	ctx context.Context,
+	tx pgx.Tx,
+	profile Profile,
+	now time.Time,
+	opts IAMOptions,
+	summary *IAMSummary,
+) error {
+	users := iamUsersForProfile(profile)
+	for _, u := range users {
+		if err := insertIAMUser(ctx, tx, u); err != nil {
+			return err
+		}
+	}
+	summary.Users = len(users)
+
+	teams := iamTeamsForProfile(profile, now, opts.SingleTenant)
+	for _, tm := range teams {
+		if err := insertIAMTeamAndMembers(ctx, tx, tm); err != nil {
+			return err
+		}
+	}
+	summary.Teams = len(teams)
+	if opts.SingleTenant {
+		return insertIAMInstanceState(ctx, tx, DevTeamID, SeedBaseTimestamp)
+	}
+	return nil
 }
 
 func seedIAMAdminData(
@@ -386,7 +406,7 @@ func iamUsersForProfile(profile Profile) []iamUserFixture {
 	return users
 }
 
-func iamTeamsForProfile(profile Profile, now time.Time) []iamTeamFixture {
+func iamTeamsForProfile(profile Profile, now time.Time, singleTenant bool) []iamTeamFixture {
 	devMembers := []iamMemberFixture{{userID: FounderUserID, role: string(iampub.RoleOwner)}}
 	if profile == ProfileRich {
 		devMembers = append(devMembers,
@@ -400,7 +420,7 @@ func iamTeamsForProfile(profile Profile, now time.Time) []iamTeamFixture {
 			status: StatusActive, createdBy: FounderUserID, members: devMembers,
 		},
 	}
-	if profile == ProfileRich {
+	if profile == ProfileRich && !singleTenant {
 		deleteAfter := now.Add(7 * 24 * time.Hour)
 		teams = append(teams,
 			iamTeamFixture{
@@ -461,6 +481,18 @@ func insertIAMUser(ctx context.Context, tx pgx.Tx, u iamUserFixture) error {
 	)
 	if err != nil {
 		return fmt.Errorf("insert iam user %s: %w", u.email, err)
+	}
+	return nil
+}
+
+func insertIAMInstanceState(ctx context.Context, tx pgx.Tx, defaultTeamID uuid.UUID, initializedAt time.Time) error {
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO public.iam_instance_state (singleton, default_team_id, initialized_at)
+		VALUES (true, $1, $2)
+		ON CONFLICT (singleton) DO NOTHING`,
+		defaultTeamID, initializedAt,
+	); err != nil {
+		return fmt.Errorf("insert iam_instance_state: %w", err)
 	}
 	return nil
 }

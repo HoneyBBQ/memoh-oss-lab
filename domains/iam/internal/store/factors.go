@@ -40,6 +40,15 @@ func (s *Store) VerifySessionStepUp(ctx context.Context, tx db.GlobalTx, id uuid
 	}), "failed to verify session step-up")
 }
 
+// ClearOtherSessionsStepUp clears step_up_verified_at on all other active sessions for userID
+// so prior AAL1 step-up timestamps cannot outlive strong MFA enrollment.
+func (s *Store) ClearOtherSessionsStepUp(ctx context.Context, tx db.GlobalTx, userID public.UserID, keepID uuid.UUID) error {
+	return storeError(s.q.ClearOtherSessionsStepUp(ctx, raw.UnwrapGlobalTx(tx), sqlcgen.ClearOtherSessionsStepUpParams{
+		UserID: userID.UUID(),
+		KeepID: keepID,
+	}), "failed to clear other sessions step-up")
+}
+
 // ListPasskeys returns the customer's credential records, newest first.
 func (s *Store) ListPasskeys(ctx context.Context, tx db.GlobalTx, user public.UserID) ([]ports.Passkey, error) {
 	rows, err := s.q.ListPasskeys(ctx, raw.UnwrapGlobalTx(tx), user.UUID())
@@ -134,11 +143,72 @@ func (s *Store) ConsumeWebAuthnChallenge(ctx context.Context, tx db.GlobalTx, id
 	return storeError(s.q.ConsumeWebAuthnChallenge(ctx, raw.UnwrapGlobalTx(tx), sqlcgen.ConsumeWebAuthnChallengeParams{ID: id, ConsumedAt: &at}), "failed to consume passkey challenge")
 }
 
-// GetMFAStatus reads factor counts without selecting secret verifiers.
+// GetMFAStatus reads factor counts without selecting secret verifiers under actor-scoped FORCE RLS.
 func (s *Store) GetMFAStatus(ctx context.Context, tx db.GlobalTx, user public.UserID) (public.MFAStatus, error) {
-	row, err := s.q.GetMFAStatus(ctx, raw.UnwrapGlobalTx(tx), user.UUID())
-	return public.MFAStatus{TOTPEnabled: row.TotpEnabled, PasskeyCount: row.PasskeyCount, RecoveryCodesRemaining: row.RecoveryCodesRemaining},
-		storeError(err, "failed to get MFA status")
+	var row sqlcgen.GetMFAStatusRow
+	err := db.WithActorScope(ctx, tx, user.UUID(), func(actorCtx context.Context) error {
+		var qErr error
+		row, qErr = s.q.GetMFAStatus(actorCtx, raw.UnwrapGlobalTx(tx), user.UUID())
+		return qErr
+	})
+	return public.MFAStatus{
+		TOTPEnabled:            row.TotpEnabled,
+		PasskeyCount:           row.PasskeyCount,
+		RecoveryCodesRemaining: row.RecoveryCodesRemaining,
+		HasPassword:            row.HasPassword,
+	}, storeError(err, "failed to get MFA status")
+}
+
+// GetUserPasswordHash returns the stored Argon2id PHC hash for user under actor-scoped FORCE RLS,
+// or (zero, false, nil) if none is set.
+func (s *Store) GetUserPasswordHash(ctx context.Context, tx db.GlobalTx, user public.UserID) (ports.UserPassword, bool, error) {
+	var row sqlcgen.IamUserPassword
+	err := db.WithActorScope(ctx, tx, user.UUID(), func(actorCtx context.Context) error {
+		var qErr error
+		row, qErr = s.q.GetUserPasswordHash(actorCtx, raw.UnwrapGlobalTx(tx), user.UUID())
+		return qErr
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ports.UserPassword{}, false, nil
+	}
+	if err != nil {
+		return ports.UserPassword{}, false, storeError(err, "failed to query user password")
+	}
+	return ports.UserPassword{
+		UserID:       public.UserIDFromUUID(row.UserID),
+		PasswordHash: row.PasswordHash,
+		UpdatedAt:    row.UpdatedAt,
+	}, true, nil
+}
+
+// HasUserPassword reports whether user has a local password hash stored under actor-scoped FORCE RLS
+// without returning hash material.
+func (s *Store) HasUserPassword(ctx context.Context, tx db.GlobalTx, user public.UserID) (bool, error) {
+	var exists bool
+	err := db.WithActorScope(ctx, tx, user.UUID(), func(actorCtx context.Context) error {
+		var qErr error
+		exists, qErr = s.q.HasUserPassword(actorCtx, raw.UnwrapGlobalTx(tx), user.UUID())
+		return qErr
+	})
+	return exists, storeError(err, "failed to check user password")
+}
+
+// UpsertUserPassword inserts or rotates the Argon2id PHC hash for user under actor-scoped FORCE RLS.
+func (s *Store) UpsertUserPassword(ctx context.Context, tx db.WriteTx, user public.UserID, passwordHash string, updatedAt time.Time) error {
+	return db.WithActorScope(ctx, tx, user.UUID(), func(actorCtx context.Context) error {
+		return storeError(s.q.UpsertUserPassword(actorCtx, raw.UnwrapWriteTx(tx), sqlcgen.UpsertUserPasswordParams{
+			UserID:       user.UUID(),
+			PasswordHash: passwordHash,
+			UpdatedAt:    updatedAt,
+		}), "failed to save user password")
+	})
+}
+
+// DeleteUserPassword removes any stored local password hash for user under actor-scoped FORCE RLS.
+func (s *Store) DeleteUserPassword(ctx context.Context, tx db.WriteTx, user public.UserID) error {
+	return db.WithActorScope(ctx, tx, user.UUID(), func(actorCtx context.Context) error {
+		return storeError(s.q.DeleteUserPassword(actorCtx, raw.UnwrapWriteTx(tx), user.UUID()), "failed to delete user password")
+	})
 }
 
 // GetTOTPFactor returns the factor, or a zero value if none was enrolled.

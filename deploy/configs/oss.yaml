@@ -1,19 +1,18 @@
 # yaml-language-server: $schema=./schemas/allinone.schema.json
+# Local development default configuration for Memoh OSS.
+# Runs under real PG18 FORCE RLS (NOSUPERUSER NOBYPASSRLS roles) with novice OSS defaults:
+# single_tenant, INVITE_ONLY, local_password enabled, zero Redis,
+# admin_http disabled, and internal_rpc disabled.
 env: local
-cell_id: ""
 
 telemetry:
   service_name: memoh-oss
   log_level: info
   log_format: text
 
-diagnostics:
-  pprof_enabled: true
-  pprof_addr: "127.0.0.1:6060"
-
-public_http:
-  addr: ":18080"
-  grpc_reflection_enabled: true
+security:
+  secret_key: "dev-only-memoh-master-secret-key-32bytes!"
+  transport_mode: private_network
 
 edge:
   trusted_origins:
@@ -21,78 +20,35 @@ edge:
     - "http://127.0.0.1:3000"
   allow_local_plain_http: true
 
-admin_http:
-  addr: ":18081"
-  grpc_reflection_enabled: true
-
-internal_rpc:
-  http:
-    addr: ":19090"
-    grpc_reflection_enabled: true
-  shared_secret: "dev-internal-rpc-shared-secret-change-me"
-
 db:
   dsn: "postgres://role_app_tenant:app_tenant_dev@127.0.0.1:15432/memoh?sslmode=disable"
-  max_conns: 40
-
-admin_db:
-  dsn: "postgres://role_admin_ro:admin_ro_dev@127.0.0.1:15432/memoh?sslmode=disable"
-  max_conns: 8
-
-admin_rw_db:
-  dsn: "postgres://role_admin_rw:admin_rw_dev@127.0.0.1:15432/memoh?sslmode=disable"
-  max_conns: 8
 
 worker_db:
   dsn: "postgres://role_worker:worker_dev@127.0.0.1:15432/memoh?sslmode=disable"
-  max_conns: 16
 
 migrator:
   dsn: "postgres://role_migrator:migrator_dev@127.0.0.1:15432/memoh?sslmode=disable"
 
-redis:
-  addrs:
-    - "127.0.0.1:16379"
-  key_prefix: "memoh:oss:"
-
-worker:
-  default_queue_workers: 8
-
-i18n:
-  default_locale: "en-US"
-  supported_locales:
-    - "en-US"
-    - "zh-CN"
-    - "zh-HK"
-    - "ja-JP"
-
 iam:
   public_base_url: "http://localhost:18080"
-  admin_base_url: "http://localhost:18081"
   frontend_base_url: "http://localhost:3000"
-  admin_frontend_base_url: "http://localhost:3001"
-  oauth:
-    google: {enabled: false}
-    github: {enabled: false}
-    apple: {enabled: false}
-  staff_auth:
-    session_ttl_hours: 12
-    oidc: {enabled: false}
-    break_glass: {enabled: false}
-  totp_encryption_key: "dev-only-totp-encryption-key-32bytes!"
-  session_cookie_name: "__Host-memoh_sid"
-  session_ttl_hours: 168
-  max_teams_per_user: 1
-  otp_pepper: "dev-iam-otp-pepper-change-me"
-
-notifications:
-  provider: smtp
-  public_base_url: "http://localhost:18080"
-  frontend_base_url: "http://localhost:3000"
-  suppression_pepper: "dev-notifications-suppression-pepper-change-me"
-  unsubscribe_secret: "dev-notifications-unsubscribe-secret-change-me"
-  job_payload_encryption_key: "dev-notifications-job-payload-encryption-key-change-me"
-  smtp:
-    host: "127.0.0.1"
-    port: 11025
-    tls_policy: none
+# Optional knobs (uncomment to override OSS defaults):
+#   tenancy:
+#     mode: multi_tenant
+#   admission_mode: OPEN
+#   local_password:
+#     enabled: false
+#   oauth:
+#     oidc:
+#       enabled: true
+#       issuer_url: "http://127.0.0.1:18095/default"
+#       client_id: "memoh-customer-dev"
+#       client_secret: "dev-only-oidc-client-secret"
+# redis:
+#   addrs:
+#     - "127.0.0.1:16379"
+# admin_http:
+#   enabled: true
+# internal_rpc:
+#   enabled: true
+#   shared_secret: "dev-internal-rpc-shared-secret-change-me"

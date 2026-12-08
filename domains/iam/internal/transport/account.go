@@ -231,6 +231,7 @@ func (h *AccountHandler) GetMFAStatus(ctx context.Context, _ *connect.Request[ia
 		TotpEnabled:            out.TOTPEnabled,
 		PasskeyCount:           out.PasskeyCount,
 		RecoveryCodesRemaining: out.RecoveryCodesRemaining,
+		HasPassword:            out.HasPassword,
 	}), nil
 }
 
@@ -303,7 +304,7 @@ func (h *AccountHandler) BeginStepUp(ctx context.Context, _ *connect.Request[iam
 	return noStore(msg), nil
 }
 
-// VerifyStepUp submits an email OTP or a TOTP proof for this session.
+// VerifyStepUp submits an email OTP, TOTP, or local password proof for this session.
 func (h *AccountHandler) VerifyStepUp(ctx context.Context, req *connect.Request[iamv1.VerifyStepUpRequest]) (*connect.Response[iamv1.VerifyStepUpResponse], error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
@@ -320,10 +321,31 @@ func (h *AccountHandler) VerifyStepUp(ctx context.Context, req *connect.Request[
 		ChallengeID: id,
 		OTPCode:     req.Msg.GetOtpCode(),
 		TOTPCode:    req.Msg.GetTotpCode(),
+		Password:    req.Msg.GetPassword(),
 	}); err != nil {
 		return nil, err
 	}
 	return connect.NewResponse(&iamv1.VerifyStepUpResponse{}), nil
+}
+
+// ChangePassword sets or rotates the authenticated customer's local password.
+func (h *AccountHandler) ChangePassword(
+	ctx context.Context,
+	req *connect.Request[iamv1.ChangePasswordRequest],
+) (*connect.Response[iamv1.ChangePasswordResponse], error) {
+	actor, err := factorActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.identity.ChangePassword(ctx, public.ChangePasswordInput{
+		Actor:               actor,
+		CurrentPassword:     req.Msg.GetCurrentPassword(),
+		NewPassword:         req.Msg.GetNewPassword(),
+		RevokeOtherSessions: req.Msg.GetRevokeOtherSessions(),
+	}); err != nil {
+		return nil, err
+	}
+	return sensitiveResponse(&iamv1.ChangePasswordResponse{}), nil
 }
 
 // BeginPasskeyStepUp starts a passkey assertion for this session.

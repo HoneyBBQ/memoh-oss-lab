@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -29,10 +30,10 @@ import (
 
 var inviteTokenPattern = regexp.MustCompile(`/teams/invites/([[:alnum:]_]+)`)
 
-func TestIAMPostgres18RedisRiverSMTPIntegration(t *testing.T) {
+func TestIAMPostgres18RedisRiverIntegration(t *testing.T) {
 	app := harness.StartOSSApp(
 		t,
-		harness.WithSMTP(),
+		harness.WithMemoryMailer(),
 		harness.WithWorker(),
 		harness.WithConfigMutator(func(cfg *bootstrap.APIConfig) {
 			cfg.IAM.OTPMaxAttempts = 3
@@ -40,26 +41,29 @@ func TestIAMPostgres18RedisRiverSMTPIntegration(t *testing.T) {
 			cfg.IAM.CredentialEnvironment = iampub.EnvTest
 		}),
 	)
+	if !slices.Contains(app.Assembly.IAM.CustomerAuthMethods(), "email_otp") {
+		t.Fatalf("expected CustomerAuthMethods() to include email_otp when MemoryMailer is wired, got %v", app.Assembly.IAM.CustomerAuthMethods())
+	}
 	migrator := app.OpenMigrator(t)
 
 	t.Run("admission_waitlist_approval_and_invite_bypass", func(t *testing.T) {
-		assertIAMAdmissions(t, app.Public, app.Staff, app.Mail, app.Deps.AdminROPool, app.Deps.AdminRWPool, app.Flags)
+		assertIAMAdmissions(t, app.Public, app.Staff, app.Mailer, app.Deps.AdminROPool, app.Deps.AdminRWPool, app.Flags)
 	})
 	t.Run("otp_expiry_attempts_and_replay", func(t *testing.T) {
-		assertOTPFailures(t, app.Public, app.Mail, migrator, int(app.Stack.API.IAM.OTPMaxAttempts))
+		assertOTPFailures(t, app.Public, app.Mailer, migrator, int(app.Stack.API.IAM.OTPMaxAttempts))
 	})
 	t.Run("session_RLS_and_unrestricted_OSS_teams", func(t *testing.T) {
-		assertIAMSessionAndRLS(t, app.Public, app.Mail, app.Deps.Pool, migrator)
+		assertIAMSessionAndRLS(t, app.Public, app.Mailer, app.Deps.Pool, migrator)
 	})
 	t.Run("concurrent_team_limit_advisory_lock", func(t *testing.T) {
-		assertConcurrentTeamCreationLimit(t, app.Public, app.Mail, app.Stack.API.IAM.MaxTeamsPerUser)
+		assertConcurrentTeamCreationLimit(t, app.Public, app.Mailer, app.Stack.API.IAM.MaxTeamsPerUser)
 	})
 	t.Run("team_key_and_PAT_authority", func(t *testing.T) {
-		assertIAMMachineCredentials(t, app.Public, app.Mail)
+		assertIAMMachineCredentials(t, app.Public, app.Mailer)
 	})
 }
 
-func assertIAMAdmissions(t *testing.T, srv *httptest.Server, staff harness.StaffClients, smtp func() []string, adminRO, adminRW *db.Pool, flagsStore *flags.Store) {
+func assertIAMAdmissions(t *testing.T, srv *httptest.Server, staff harness.StaffClients, mailer *harness.MemoryMailer, adminRO, adminRW *db.Pool, flagsStore *flags.Store) {
 	t.Helper()
 	ctx := t.Context()
 	owner := harness.NewBrowser(t, srv)
@@ -69,7 +73,7 @@ func assertIAMAdmissions(t *testing.T, srv *httptest.Server, staff harness.Staff
 	}
 	t.Cleanup(func() { setMode(iampub.AdmissionOpen) })
 	setMode(iampub.AdmissionWaitlist)
-	first := harness.Challenge(t, owner, smtp, email, "")
+	first := harness.ChallengeWithMailer(t, owner, mailer, email, "")
 	resp, err := owner.VerifyEmailOTP(ctx, connect.NewRequest(first))
 	assertGatedOTP(t, owner, harness.Must(t, resp, err), iamv1.OtpOutcome_OTP_OUTCOME_WAITLIST_REQUIRED)
 	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_users`), 0)
@@ -90,7 +94,7 @@ func assertIAMAdmissions(t *testing.T, srv *httptest.Server, staff harness.Staff
 	}
 	_, err = owner.VerifyEmailOTP(ctx, connect.NewRequest(first))
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeOTPInvalid)
-	enrolled := harness.Login(t, owner, smtp, email, "")
+	enrolled := harness.LoginWithMailer(t, owner, mailer, email, "")
 	ownerTeam := enrolled.GetActiveTeamId()
 	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_waitlist_entries WHERE email_normalized = $1 AND status = 'CONVERTED'`, email), 1)
 
@@ -98,12 +102,12 @@ func assertIAMAdmissions(t *testing.T, srv *httptest.Server, staff harness.Staff
 	const blocked = "not-invited@example.com"
 	outsider := harness.NewBrowser(t, srv)
 	setMode(iampub.AdmissionOpen)
-	pending := harness.Challenge(t, outsider, smtp, blocked, "")
+	pending := harness.ChallengeWithMailer(t, outsider, mailer, blocked, "")
 	setMode(iampub.AdmissionInviteOnly)
 	denied, err := outsider.VerifyEmailOTP(ctx, connect.NewRequest(pending))
 	assertGatedOTP(t, outsider, harness.Must(t, denied, err), iamv1.OtpOutcome_OTP_OUTCOME_INVITE_REQUIRED)
 	_, err = outsider.SubmitWaitlist(ctx, connect.NewRequest(&iamv1.SubmitWaitlistRequest{Email: blocked}))
-	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeAdmissionDenied)
+	harness.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeWaitlistDisabled)
 	// New uninvited OTP commands in INVITE_ONLY are opaque and deliver no usable challenge.
 	sent, err := outsider.SendEmailOTP(ctx, connect.NewRequest(&iamv1.SendEmailOTPRequest{Email: blocked}))
 	suppressed := harness.Must(t, sent, err)
@@ -113,11 +117,11 @@ func assertIAMAdmissions(t *testing.T, srv *httptest.Server, staff harness.Staff
 	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_waitlist_entries`), 1)
 
 	const invitedEmail = "invited@example.com"
-	before := len(smtp())
+	before := mailer.Count()
 	invite, err := owner.CreateTeamInvitation(ctx, harness.TeamRequest(ownerTeam, &iamv1.CreateTeamInvitationRequest{Email: invitedEmail, Role: string(iampub.RoleMember)}))
 	invitationID := harness.Must(t, invite, err).GetInvitation().GetId()
-	token := harness.WaitMail(t, smtp, before, invitedEmail, inviteTokenPattern)
-	joined := harness.Login(t, harness.NewBrowser(t, srv), smtp, invitedEmail, token)
+	token := extractInviteToken(t, mailer.WaitTeamInvitation(t, before, invitedEmail).ActionPath)
+	joined := harness.LoginWithMailer(t, harness.NewBrowser(t, srv), mailer, invitedEmail, token)
 	if len(joined.GetTeams()) != 1 || joined.GetActiveTeamId() != ownerTeam || joined.GetTeams()[0].GetMember().GetRole() != string(iampub.RoleMember) {
 		t.Fatal("invite bypass did not place the new user in only the invited team as MEMBER")
 	}
@@ -125,7 +129,7 @@ func assertIAMAdmissions(t *testing.T, srv *httptest.Server, staff harness.Staff
 	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_teams`), 1)
 	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_team_invitations WHERE id = $1 AND status = 'ACCEPTED'`, invitationID), 1)
 	// Tightening admission is not a lock-out for existing users.
-	existing := harness.Login(t, harness.NewBrowser(t, srv), smtp, email, "")
+	existing := harness.LoginWithMailer(t, harness.NewBrowser(t, srv), mailer, email, "")
 	if existing.GetUser().GetId() != enrolled.GetUser().GetId() || existing.GetActiveTeamId() != ownerTeam {
 		t.Fatal("existing account changed after admission mode switch")
 	}
@@ -138,11 +142,11 @@ func assertGatedOTP(t *testing.T, b harness.Browser, got *iamv1.VerifyEmailOTPRe
 	}
 }
 
-func assertOTPFailures(t *testing.T, srv *httptest.Server, smtp func() []string, owner *pgx.Conn, maxAttempts int) {
+func assertOTPFailures(t *testing.T, srv *httptest.Server, mailer *harness.MemoryMailer, owner *pgx.Conn, maxAttempts int) {
 	t.Helper()
 	ctx := t.Context()
 	browser := harness.NewBrowser(t, srv)
-	expired := harness.Challenge(t, browser, smtp, "expired@example.com", "")
+	expired := harness.ChallengeWithMailer(t, browser, mailer, "expired@example.com", "")
 	// Backdate the challenge while preserving the constraint that it expires after creation.
 	tag, err := owner.Exec(ctx, `UPDATE iam_otp_challenges SET expires_at = clock_timestamp() - interval '1 second', created_at = clock_timestamp() - interval '2 seconds' WHERE id = $1`, expired.GetChallengeId())
 	if err != nil || tag.RowsAffected() != 1 {
@@ -151,7 +155,7 @@ func assertOTPFailures(t *testing.T, srv *httptest.Server, smtp func() []string,
 	_, err = browser.VerifyEmailOTP(ctx, connect.NewRequest(expired))
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeOTPInvalid)
 
-	locked := harness.Challenge(t, browser, smtp, "locked@example.com", "")
+	locked := harness.ChallengeWithMailer(t, browser, mailer, "locked@example.com", "")
 	wrong := proto.CloneOf(locked)
 	if wrong.GetCode() == "000000" {
 		wrong.Code = "111111"
@@ -167,7 +171,7 @@ func assertOTPFailures(t *testing.T, srv *httptest.Server, smtp func() []string,
 	harness.AssertCount(t, owner.QueryRow(ctx, `SELECT attempts FROM iam_otp_challenges WHERE id = $1`, locked.GetChallengeId()), maxAttempts)
 	harness.AssertCount(t, owner.QueryRow(ctx, `SELECT count(*) FROM iam_users WHERE email IN ($1, $2)`, expired.GetEmail(), locked.GetEmail()), 0)
 
-	used := harness.Challenge(t, browser, smtp, "replay@example.com", "")
+	used := harness.ChallengeWithMailer(t, browser, mailer, "replay@example.com", "")
 	_ = harness.Complete(t, browser, used)
 	replay := harness.NewBrowser(t, srv)
 	_, err = replay.VerifyEmailOTP(ctx, connect.NewRequest(used))
@@ -177,12 +181,12 @@ func assertOTPFailures(t *testing.T, srv *httptest.Server, smtp func() []string,
 	}
 }
 
-func assertIAMSessionAndRLS(t *testing.T, srv *httptest.Server, smtp func() []string, pool *db.Pool, owner *pgx.Conn) {
+func assertIAMSessionAndRLS(t *testing.T, srv *httptest.Server, mailer *harness.MemoryMailer, pool *db.Pool, owner *pgx.Conn) {
 	t.Helper()
 	ctx := t.Context()
 	browser := harness.NewBrowser(t, srv)
-	alice := harness.Login(t, browser, smtp, "alice@example.com", "")
-	bob := harness.Login(t, harness.NewBrowser(t, srv), smtp, "bob@example.com", "")
+	alice := harness.LoginWithMailer(t, browser, mailer, "alice@example.com", "")
+	bob := harness.LoginWithMailer(t, harness.NewBrowser(t, srv), mailer, "bob@example.com", "")
 	team := alice.GetActiveTeamId()
 	me, err := browser.GetMe(ctx, connect.NewRequest(&iamv1.GetMeRequest{}))
 	if got := harness.Must(t, me, err).GetUser(); got.GetId() != alice.GetUser().GetId() || got.GetEmail() != "alice@example.com" {
@@ -280,11 +284,11 @@ func assertIAMSessionAndRLS(t *testing.T, srv *httptest.Server, smtp func() []st
 	}
 }
 
-func assertConcurrentTeamCreationLimit(t *testing.T, srv *httptest.Server, smtp func() []string, maxTeams int) {
+func assertConcurrentTeamCreationLimit(t *testing.T, srv *httptest.Server, mailer *harness.MemoryMailer, maxTeams int) {
 	t.Helper()
 	ctx := t.Context()
 	browser := harness.NewBrowser(t, srv)
-	_ = harness.Login(t, browser, smtp, "race-owner@example.com", "")
+	_ = harness.LoginWithMailer(t, browser, mailer, "race-owner@example.com", "")
 
 	const workers = 6
 	var wg sync.WaitGroup
@@ -321,15 +325,15 @@ func assertConcurrentTeamCreationLimit(t *testing.T, srv *httptest.Server, smtp 
 	}
 }
 
-func assertIAMMachineCredentials(t *testing.T, srv *httptest.Server, smtp func() []string) {
+func assertIAMMachineCredentials(t *testing.T, srv *httptest.Server, mailer *harness.MemoryMailer) {
 	t.Helper()
 	ctx := t.Context()
 	owner := harness.NewBrowser(t, srv)
 	manager := harness.NewBrowser(t, srv)
-	team := harness.Login(t, owner, smtp, "key-owner@example.com", "").GetActiveTeamId()
+	team := harness.LoginWithMailer(t, owner, mailer, "key-owner@example.com", "").GetActiveTeamId()
 	const managerEmail = "pat-admin@example.com"
-	managerID := harness.Login(t, manager, smtp, managerEmail, "").GetUser().GetId()
-	inviteAndAccept(t, owner, manager, team, managerEmail, string(iampub.RoleAdmin), smtp)
+	managerID := harness.LoginWithMailer(t, manager, mailer, managerEmail, "").GetUser().GetId()
+	inviteAndAccept(t, owner, manager, team, managerEmail, string(iampub.RoleAdmin), mailer)
 
 	rawKey, err := owner.CreateTeamAPIKey(ctx, harness.TeamRequest(team, &iamv1.CreateTeamAPIKeyRequest{Name: "test key", Scopes: []string{string(iampub.PermTeamRead), string(iampub.PermInvitationManage)}, Environment: "test"}))
 	key := harness.Must(t, rawKey, err)
@@ -419,15 +423,24 @@ func assertIAMMachineCredentials(t *testing.T, srv *httptest.Server, smtp func()
 	harness.AssertCode(t, read(patNext.GetRawToken(), team), connect.CodeUnauthenticated, "auth.invalid_token")
 }
 
-func inviteAndAccept(t *testing.T, inviter, invitee harness.Browser, teamID, inviteeEmail, role string, smtp func() []string) {
+func inviteAndAccept(t *testing.T, inviter, invitee harness.Browser, teamID, inviteeEmail, role string, mailer *harness.MemoryMailer) {
 	t.Helper()
 	ctx := t.Context()
-	before := len(smtp())
+	before := mailer.Count()
 	invResp, err := inviter.CreateTeamInvitation(ctx, harness.BrowserTeamRequest(inviter, teamID, &iamv1.CreateTeamInvitationRequest{Email: inviteeEmail, Role: role}))
 	_ = harness.Must(t, invResp, err)
-	token := harness.WaitMail(t, smtp, before, inviteeEmail, inviteTokenPattern)
+	token := extractInviteToken(t, mailer.WaitTeamInvitation(t, before, inviteeEmail).ActionPath)
 	accResp, err := invitee.AcceptInvitation(ctx, harness.BrowserRequest(invitee, &iamv1.AcceptInvitationRequest{InviteToken: token}))
 	_ = harness.Must(t, accResp, err)
+}
+
+func extractInviteToken(t *testing.T, actionPath string) string {
+	t.Helper()
+	match := inviteTokenPattern.FindStringSubmatch(actionPath)
+	if len(match) != 2 {
+		t.Fatalf("invitation action path %q did not match %s", actionPath, inviteTokenPattern)
+	}
+	return match[1]
 }
 
 func corruptCredentialCRC(token string) string {

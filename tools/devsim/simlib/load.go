@@ -7,7 +7,9 @@ import (
 	"math"
 	"net/http"
 	"net/http/cookiejar"
+	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -18,6 +20,7 @@ import (
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1/notificationsv1connect"
 	sitev1 "github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1/sitev1connect"
+	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 )
 
@@ -91,6 +94,102 @@ func NewLoadClients(baseURL string) (LoadClients, error) {
 		Notif:      notificationsv1connect.NewNotificationServiceClient(httpClient, baseURL),
 		Site:       sitev1connect.NewSiteServiceClient(httpClient, baseURL),
 	}, nil
+}
+
+// AttachSessionCookie stores a customer session cookie matching baseURL's scheme into jar.
+func AttachSessionCookie(jar http.CookieJar, baseURL, sessionToken string) error {
+	if jar == nil {
+		return errors.New("devsim: cookie jar is required")
+	}
+	trimmed := strings.TrimSpace(sessionToken)
+	if trimmed == "" {
+		return errors.New("devsim: customer session token is required")
+	}
+	parsed, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return fmt.Errorf("devsim: invalid base URL %q", baseURL)
+	}
+	isTLS := strings.EqualFold(parsed.Scheme, "https")
+	rawCookie := iampub.SessionCookieName("", !isTLS) + "=" + trimmed + "; Path=/; HttpOnly; SameSite=Lax"
+	if isTLS {
+		rawCookie += "; Secure"
+	}
+	cookie, err := http.ParseSetCookie(rawCookie)
+	if err != nil {
+		return fmt.Errorf("devsim: build session cookie: %w", err)
+	}
+	jar.SetCookies(parsed, []*http.Cookie{cookie})
+	return nil
+}
+
+// RunContinuousLoadWithSession authenticates via an existing customer session token and executes op at targetRPS for duration.
+func RunContinuousLoadWithSession(
+	ctx context.Context,
+	baseURL string,
+	sessionToken string,
+	targetRPS float64,
+	duration time.Duration,
+	quotaOpts AuthOnboardingOptions,
+	op LoadOpFunc,
+) (LoadReport, error) {
+	if targetRPS <= 0 {
+		return LoadReport{}, errors.New("devsim: -rps must be positive")
+	}
+	if duration <= 0 {
+		return LoadReport{}, errors.New("devsim: -duration must be positive")
+	}
+	if op == nil {
+		op = DefaultOSSLoadOp
+	}
+
+	clients, err := NewLoadClients(baseURL)
+	if err != nil {
+		return LoadReport{}, err
+	}
+	if attachErr := AttachSessionCookie(clients.HTTPClient.Jar, baseURL, sessionToken); attachErr != nil {
+		return LoadReport{}, attachErr
+	}
+	teamID, err := bootstrapSeededLoadTenant(ctx, clients, quotaOpts)
+	if err != nil {
+		return LoadReport{}, fmt.Errorf("bootstrap seeded sim-load tenant: %w", err)
+	}
+
+	runCtx, cancel := context.WithTimeout(ctx, duration)
+	defer cancel()
+
+	interval := max(time.Duration(float64(time.Second)/targetRPS), time.Millisecond)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	return runLoadLoop(runCtx, ticker, clients, teamID, targetRPS, op), nil
+}
+
+func bootstrapSeededLoadTenant(
+	ctx context.Context,
+	clients LoadClients,
+	quotaOpts AuthOnboardingOptions,
+) (string, error) {
+	listed, err := clients.Team.ListMyTeams(ctx, connect.NewRequest(&iamv1.ListMyTeamsRequest{}))
+	if err != nil {
+		return "", fmt.Errorf("ListMyTeams: %w", err)
+	}
+	var fallbackTeamID string
+	for _, item := range listed.Msg.GetItems() {
+		team := item.GetTeam()
+		if team.GetSlug() == SimLoadTeamSlug {
+			return team.GetId(), nil
+		}
+		if fallbackTeamID == "" && team.GetId() != "" {
+			fallbackTeamID = team.GetId()
+		}
+	}
+	if teamID, _, createErr := StepCreateTeam(ctx, clients.Team, SimLoadTeamSlug, SimLoadTeamName, fallbackTeamID, quotaOpts); createErr == nil && teamID != "" {
+		return teamID, nil
+	}
+	if fallbackTeamID == "" {
+		return "", errors.New("seeded customer session has no active team")
+	}
+	return fallbackTeamID, nil
 }
 
 // RunContinuousLoad bootstraps the isolated sim-load tenant and executes op at targetRPS for duration.
@@ -207,13 +306,13 @@ func DefaultOSSLoadOp(ctx context.Context, clients LoadClients, teamID string, s
 		}))
 		return true, err
 	case slot >= 16:
-		_, err := clients.Notif.GetUnreadCount(ctx, connect.NewRequest(&notifv1.GetUnreadCountRequest{ScopeTeamId: teamID}))
+		_, err := clients.Notif.GetUnreadCount(ctx, connect.NewRequest(&notifv1.GetUnreadCountRequest{ScopeTeamId: &teamID}))
 		return false, err
 	case slot%4 == 0:
 		_, err := clients.Site.GetSiteMeta(ctx, connect.NewRequest(&sitev1.GetSiteMetaRequest{}))
 		return false, err
 	case slot%4 == 1:
-		_, err := clients.Notif.ListActiveAnnouncements(ctx, connect.NewRequest(&notifv1.ListActiveAnnouncementsRequest{}))
+		_, err := clients.Notif.GetPreferences(ctx, connect.NewRequest(&notifv1.GetPreferencesRequest{}))
 		return false, err
 	case slot%4 == 2:
 		_, err := clients.Notif.ListInboxItems(ctx, connect.NewRequest(&notifv1.ListInboxItemsRequest{Limit: 10}))

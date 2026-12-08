@@ -1,8 +1,0 @@
-{{- define "title" -}}{{ t "email.team_invited.heading" "team_name" .TeamName "app_name" .AppName }}{{- end -}}
-{{- define "content" -}}
-<tr><td class="cell-h1"><h1 class="heading">{{ t "email.team_invited.heading" "team_name" .TeamName "app_name" .AppName }}</h1></td></tr>
-<tr><td class="cell-lead"><p class="body-text">{{ if .InviterName }}{{ t "email.team_invited.body_with_inviter" "inviter_name" .InviterName "team_name" .TeamName "app_name" .AppName }}{{ else }}{{ t "email.team_invited.body_no_inviter" "team_name" .TeamName "app_name" .AppName }}{{ end }}</p></td></tr>
-{{ template "button" (dict "URL" .ActionURL "Label" (t "email.team_invited.cta")) }}
-<tr><td class="cell-muted-lg"><p class="muted-text">{{ t "email.team_invited.ignore_note" }}</p></td></tr>
-{{- end -}}
-{{- template "layout" . -}}

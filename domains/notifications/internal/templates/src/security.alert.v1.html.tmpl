@@ -1,9 +1,0 @@
-{{- define "title" -}}{{ t "email.security_alert.heading" }}{{- end -}}
-{{- define "content" -}}
-<tr><td class="cell-h1"><h1 class="heading">{{ t "email.security_alert.heading" }}</h1></td></tr>
-<tr><td class="cell-lead"><p class="body-text">{{ t "email.security_alert.lead" }}</p></td></tr>
-{{ template "detail_table" (dict "Rows" .DetailRows) }}
-<tr><td class="cell-muted-lg"><p class="muted-text">{{ t "email.security_alert.advice" }}</p></td></tr>
-{{ if .CancelURL }}<tr><td class="cell-muted"><p class="muted-text"><a href="{{ .CancelURL }}" class="muted-link">{{ t "email.common.cancel_change_link" }}</a></p></td></tr>{{ end }}
-{{- end -}}
-{{- template "layout" . -}}

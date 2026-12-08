@@ -19,16 +19,12 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
 	iamauthzv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/authz/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/authz/v1/iamauthzv1connect"
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
-	notifadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/admin/v1"
-	notifadminv1connect "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/admin/v1/notificationsadminv1connect"
-	notifv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1"
 	"github.com/felinics/memoh/v2/bootstrap"
 	"github.com/felinics/memoh/v2/domains/iam"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
@@ -73,10 +69,6 @@ func TestPostgres18ForceRLSOSSCoreAndOTelIntegration(t *testing.T) {
 	cfg.Edge.AllowLocalPlainHTTP = true
 	cfg.InternalRPC.SharedSecret = config.NewSecret(bootstrap.DevInternalRPCSharedSecret)
 	cfg.IAM.OTPPepper = config.NewSecret("dev-otp-pepper-16chars-minimum")
-	cfg.Notifications.FrontendBaseURL = "http://localhost:3000"
-	cfg.Notifications.SuppressionPepper = config.NewSecret("dev-suppression-pepper-32-chars!!")
-	cfg.Notifications.UnsubscribeSecret = config.NewSecret("dev-unsubscribe-secret-32-chars!!")
-	cfg.Notifications.JobPayloadEncryptionKey = config.NewSecret("dev-job-payload-encryption-key-32!!")
 
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("APIConfig.Validate failed: %v", err)
@@ -117,15 +109,7 @@ func TestPostgres18ForceRLSOSSCoreAndOTelIntegration(t *testing.T) {
 
 	var mu sync.Mutex
 	var deliveredEvents []events.StoredEvent
-	asm, err := bootstrap.AssembleWithExtension(cfg, bootstrap.InfraDeps{
-		Pool:         pool,
-		AdminROPool:  adminROPool,
-		AdminRWPool:  adminRWPool,
-		WorkerPool:   workerPool,
-		SystemReader: workerPool,
-		Limiter:      redistest.NewFakeRateLimiter(true),
-		Enqueuer:     enqueuer,
-	}, bootstrap.Extension{
+	ext := bootstrap.Extension{
 		RegisterEventSubscribers: func(reg *events.SubscriberRegistry) {
 			reg.Register(events.Subscriber{
 				Name:       "test.oss_audit_capture",
@@ -138,7 +122,17 @@ func TestPostgres18ForceRLSOSSCoreAndOTelIntegration(t *testing.T) {
 				},
 			})
 		},
-	})
+	}
+	ext.IAM.Mailer = harness.NewMemoryMailer()
+	asm, err := bootstrap.AssembleWithExtension(cfg, bootstrap.InfraDeps{
+		Pool:         pool,
+		AdminROPool:  adminROPool,
+		AdminRWPool:  adminRWPool,
+		WorkerPool:   workerPool,
+		SystemReader: workerPool,
+		Limiter:      redistest.NewFakeRateLimiter(true),
+		Enqueuer:     enqueuer,
+	}, ext)
 	if err != nil {
 		t.Fatalf("AssembleWithExtension: %v", err)
 	}
@@ -225,7 +219,7 @@ func TestPostgres18ForceRLSOSSCoreAndOTelIntegration(t *testing.T) {
 	assertAdminROCrossTeamReadAndWriteDenial(t, adminIAMClient, adminROPool, adminRWPool)
 
 	assertStaffOpsLifelineAndInternalAccess(
-		t, cfg, asm, pool, adminRWPool, pubSrv, adminSrv,
+		t, cfg, asm, pool, adminRWPool, pubSrv,
 		pubIAMClient, adminIAMClient,
 		teamARes, teamBRes, keyRespA.Msg.GetRawKey(), keyRespB.Msg.GetRawKey(),
 	)
@@ -787,10 +781,10 @@ func assertSysDomainEventsGlobalRLSAndZeroLeakage(
 	err := pool.WithinGlobalTx(ctx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
 		return globalPub.PublishGlobalTx(txCtx, tx, events.Envelope{
 			ID:      globalEventID,
-			Source:  "domains/billing",
-			Type:    "billing.global_reconcile.v1",
+			Source:  "domains/widgets",
+			Type:    "widgets.global_reconcile.v1",
 			Subject: "reconcile-1",
-			Data:    map[string]string{"plan": "pro"},
+			Data:    map[string]string{"tier": "standard"},
 		})
 	})
 	if err != nil {
@@ -800,7 +794,7 @@ func assertSysDomainEventsGlobalRLSAndZeroLeakage(
 	if err != nil {
 		t.Fatalf("LoadStoredEvent(globalEventID) failed: %v", err)
 	}
-	if loadedGlobal.Type != "billing.global_reconcile.v1" || loadedGlobal.TeamID != uuid.Nil() {
+	if loadedGlobal.Type != "widgets.global_reconcile.v1" || loadedGlobal.TeamID != uuid.Nil() {
 		t.Fatalf("unexpected loaded global event: %+v", loadedGlobal)
 	}
 
@@ -838,7 +832,7 @@ func assertSysDomainEventsGlobalRLSAndZeroLeakage(
 	_, teamErr := teamPgxTx.Exec(
 		ctx,
 		`INSERT INTO sys_domain_events (id, source, event_type, team_id, subject, occurred_at, traceparent, payload)
-		 VALUES ($1, 'domains/billing', 'billing.forged_global.v1', '00000000-0000-0000-0000-000000000000'::uuid, 'forged', now(), '', '{}'::jsonb)`,
+		 VALUES ($1, 'domains/widgets', 'widgets.forged_global.v1', '00000000-0000-0000-0000-000000000000'::uuid, 'forged', now(), '', '{}'::jsonb)`,
 		uuid.NewV7(),
 	)
 	_ = teamPgxTx.Rollback(ctx)
@@ -854,7 +848,6 @@ func assertStaffOpsLifelineAndInternalAccess(
 	pool *db.Pool,
 	adminRWPool *db.Pool,
 	pubSrv *httptest.Server,
-	adminSrv *httptest.Server,
 	pubIAMClient harness.PublicClients,
 	adminIAMClient harness.StaffClients,
 	teamA bootstrappedTeam,
@@ -866,7 +859,6 @@ func assertStaffOpsLifelineAndInternalAccess(
 	ctx := t.Context()
 
 	staffToken := harness.IssueStaffSession(t, adminRWPool, "superadmin-pg@memoh.test", "SUPERADMIN")
-	adminNotifClient := notifadminv1connect.NewNotificationServiceClient(adminSrv.Client(), adminSrv.URL)
 
 	// Verify :19090 AuthzService.ResolveAccess and WideEvent logging.
 	var internalLogBuf bytes.Buffer
@@ -949,32 +941,5 @@ func assertStaffOpsLifelineAndInternalAccess(
 	secID := secResp.Msg.GetItems()[0].GetId()
 	if _, delSecErr := pool.RawPool().Exec(ctx, `UPDATE iam_auth_security_events SET reason = 'tampered' WHERE id = $1`, uuid.MustParse(secID)); delSecErr == nil {
 		t.Fatal("expected UPDATE on iam_auth_security_events to be blocked by immutability trigger")
-	}
-
-	// Staff NotificationService: CreateAnnouncement, ListAnnouncements, DisableAnnouncement, ListDeliveries
-	annResp, err := adminNotifClient.CreateAnnouncement(ctx, harness.StaffRequest(staffToken, &notifadminv1.CreateAnnouncementRequest{
-		Severity: "INFO",
-		Locales: map[string]*notifv1.LocalizedAnnouncementText{
-			"en-US": {Title: "Maintenance", Body: "Scheduled window"},
-		},
-		StartsAt: timestamppb.New(time.Now().UTC().Add(-time.Minute)),
-		EndsAt:   timestamppb.New(time.Now().UTC().Add(time.Hour)),
-		Reason:   "announce maintenance window",
-	}))
-	if err != nil {
-		t.Fatalf("CreateAnnouncement failed: %v", err)
-	}
-	disableResp, err := adminNotifClient.DisableAnnouncement(ctx, harness.StaffRequest(staffToken, &notifadminv1.DisableAnnouncementRequest{
-		AnnouncementId: annResp.Msg.GetAnnouncement().GetId(),
-		Reason:         "maintenance finished early",
-	}))
-	if err != nil || disableResp.Msg.GetAnnouncement().GetEnabled() {
-		t.Fatalf("DisableAnnouncement failed: resp=%+v err=%v", disableResp, err)
-	}
-	if resp, err := adminNotifClient.ListAnnouncements(ctx, harness.StaffRequest(staffToken, &notifadminv1.ListAnnouncementsRequest{Limit: 10})); err != nil || len(resp.Msg.GetItems()) == 0 {
-		t.Fatalf("ListAnnouncements failed: resp=%+v err=%v", resp, err)
-	}
-	if _, err := adminNotifClient.ListDeliveries(ctx, harness.StaffRequest(staffToken, &notifadminv1.ListDeliveriesRequest{Limit: 10})); err != nil {
-		t.Fatalf("ListDeliveries failed: %v", err)
 	}
 }
