@@ -18,7 +18,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/felinics/memoh/v2/kernel/apperr"
@@ -100,7 +100,7 @@ func newOTelWorkerMiddleware(mp metric.MeterProvider, tp trace.TracerProvider, l
 
 func (m *otelWorkerMiddleware) Work(ctx context.Context, job *rivertype.JobRow, doInner func(context.Context) error) error {
 	attrs := []attribute.KeyValue{
-		semconv.MessagingSystemKey.String(messagingSystemRiver),
+		semconv.MessagingSystemNameKey.String(messagingSystemRiver),
 		semconv.MessagingDestinationName(job.Queue),
 		semconv.MessagingOperationName(messagingOpProcess),
 		attribute.String(attrRiverJobKind, job.Kind),

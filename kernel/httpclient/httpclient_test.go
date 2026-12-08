@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -42,9 +43,10 @@ func TestConfigValidateAndWiring(t *testing.T) {
 	if err := trustedCfg.Validate(); err != nil {
 		t.Fatalf("DefaultTrustedConfig().Validate() failed: %v", err)
 	}
+	wantTransportType := reflect.TypeOf(otelhttp.NewTransport(nil))
 	trustedClient := httpclient.NewTrusted(trustedCfg)
-	if _, ok := trustedClient.Transport.(*otelhttp.Transport); !ok {
-		t.Fatalf("expected *otelhttp.Transport on NewTrusted, got %T", trustedClient.Transport)
+	if reflect.TypeOf(trustedClient.Transport) != wantTransportType {
+		t.Fatalf("expected %v on NewTrusted, got %T", wantTransportType, trustedClient.Transport)
 	}
 	tr := httpclient.NewTrustedBaseTransportForTest(trustedCfg)
 	if trustedClient.Timeout != trustedCfg.Timeout ||
@@ -61,8 +63,8 @@ func TestConfigValidateAndWiring(t *testing.T) {
 		t.Fatalf("DefaultUntrustedConfig().Validate() failed: %v", err)
 	}
 	untrustedClient := httpclient.NewUntrusted(untrustedCfg)
-	if _, ok := untrustedClient.Transport.(*otelhttp.Transport); !ok {
-		t.Fatalf("expected *otelhttp.Transport on NewUntrusted, got %T", untrustedClient.Transport)
+	if reflect.TypeOf(untrustedClient.Transport) != wantTransportType {
+		t.Fatalf("expected %v on NewUntrusted, got %T", wantTransportType, untrustedClient.Transport)
 	}
 
 	badCfg := trustedCfg

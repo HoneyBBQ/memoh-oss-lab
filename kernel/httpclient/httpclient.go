@@ -374,7 +374,7 @@ func (t *tlsObservingRoundTripper) RoundTrip(req *http.Request) (*http.Response,
 	return resp, nil
 }
 
-func wrapUntrustedTransport(base http.RoundTripper, extraOpts ...otelhttp.Option) *otelhttp.Transport {
+func wrapUntrustedTransport(base http.RoundTripper, extraOpts ...otelhttp.Option) http.RoundTripper {
 	// Empty composite propagator records local client spans & metrics without leaking internal traceparent headers.
 	opts := make([]otelhttp.Option, 0, len(extraOpts)+1)
 	opts = append(opts, extraOpts...)

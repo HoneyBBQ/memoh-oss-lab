@@ -260,7 +260,7 @@ func TestOTelWorkerMiddlewareLinksMetadataTraceAndRecordsMetricsAndErrors(t *tes
 	for _, kv := range okSpan.Attributes {
 		attrs[kv.Key] = kv.Value.AsString()
 	}
-	if attrs["messaging.system"] != "river" ||
+	if attrs["messaging.system.name"] != "river" ||
 		attrs["messaging.destination.name"] != QueueDomainEvents ||
 		attrs["messaging.operation.name"] != "process" {
 		t.Fatalf("unexpected messaging attributes: %v", attrs)
