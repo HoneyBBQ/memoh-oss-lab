@@ -470,6 +470,13 @@ run = [
 
 [tasks."proto:gen"]
 description = "Generate Go and TypeScript Protobuf/ConnectRPC stubs"
+run = [
+  { task = "proto:gen:go" },
+  { task = "proto:gen:web" },
+]
+
+[tasks."proto:gen:go"]
+description = "Generate Go Protobuf/ConnectRPC stubs"
 sources = [
   "buf.yaml",
   "buf.gen.yaml",
@@ -478,12 +485,23 @@ sources = [
 ]
 outputs = [
   "api/gen/go/**/*",
+]
+run = "buf generate"
+
+[tasks."proto:gen:web"]
+description = "Generate TypeScript Protobuf/ConnectRPC SDK stubs"
+sources = [
+  "buf.yaml",
+  "web/packages/api-sdk/buf.gen.web.yaml",
+  "api/proto/**/*.proto",
+  "api/proto-internal/**/*.proto",
+]
+outputs = [
   "web/packages/api-sdk/src/gen/**/*",
 ]
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
-buf generate
 if [ ! -d web/node_modules ]; then
   pnpm --dir web install --frozen-lockfile
 fi
