@@ -96,3 +96,23 @@ updates:
     labels:
       - dependencies
       - docker
+
+  - package-ecosystem: docker-compose
+    directories:
+      - /deploy
+      - /deploy/dev
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: UTC
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      docker-compose-images:
+        patterns:
+          - "*"
+    labels:
+      - dependencies
+      - docker

@@ -4,7 +4,7 @@ Thank you for your interest in contributing to Memoh. This guide describes the l
 
 ## Prerequisites
 
-- **[mise](https://mise.jdx.dev/)** — installs and pins Go 1.27, Node.js 26, pnpm 11, Buf, sqlc, golangci-lint v2, Air, and govulncheck from [`mise.toml`](mise.toml)
+- **[mise](https://mise.jdx.dev/)** — installs and pins Go 1.27, Node.js 26, pnpm 12, Buf, sqlc, golangci-lint v2, Air, and govulncheck from [`mise.toml`](mise.toml)
 - **Docker** with Compose — runs PostgreSQL 18 (6 roles), Redis 8, Mailpit, RustFS S3, Mock OIDC, and optional Grafana OTEL-LGTM
 
 ## Local Development Workflow

@@ -173,7 +173,7 @@ jobs:
             oss-sec-${{ runner.os }}-
 
       - name: Run govulncheck reachability scan
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
       - name: Run pnpm high-severity dependency audit
         run: pnpm --dir web audit --audit-level=high
