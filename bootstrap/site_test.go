@@ -7,8 +7,6 @@ import (
 	"slices"
 	"testing"
 
-	"connectrpc.com/connect"
-
 	sitev1 "github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1/sitev1connect"
 	"github.com/felinics/memoh/v2/bootstrap"
@@ -17,6 +15,7 @@ import (
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
+	"github.com/felinics/memoh/v2/kernel/rpckit"
 )
 
 type siteFeatureStub struct {
@@ -83,12 +82,12 @@ func TestSiteMetaErrorTrackingVisibilityAndFallbacks(t *testing.T) {
 	))
 	pubSrv.Start()
 
-	siteClient := sitev1connect.NewSiteServiceClient(pubSrv.Client(), pubSrv.URL)
-	resp, err := siteClient.GetSiteMeta(t.Context(), connect.NewRequest(&sitev1.GetSiteMetaRequest{}))
+	siteClient := sitev1connect.NewSiteServiceClient(rpckit.NewClient(pubSrv.Client(), pubSrv.URL))
+	resp, err := siteClient.GetSiteMeta(t.Context(), &sitev1.GetSiteMetaRequest{})
 	if err != nil {
 		t.Fatalf("SiteService.GetSiteMeta failed: %v", err)
 	}
-	et := resp.Msg.GetErrorTracking()
+	et := resp.GetErrorTracking()
 	if et == nil {
 		t.Fatal("expected non-nil ErrorTracking in GetSiteMetaResponse")
 	}
@@ -160,15 +159,15 @@ func TestSiteMetaAggregatesModuleSiteFeaturesAndDynamicWaitlistFlag(t *testing.T
 	))
 	pubSrv.Start()
 
-	siteClient := sitev1connect.NewSiteServiceClient(pubSrv.Client(), pubSrv.URL)
-	resp, err := siteClient.GetSiteMeta(t.Context(), connect.NewRequest(&sitev1.GetSiteMetaRequest{}))
+	siteClient := sitev1connect.NewSiteServiceClient(rpckit.NewClient(pubSrv.Client(), pubSrv.URL))
+	resp, err := siteClient.GetSiteMeta(t.Context(), &sitev1.GetSiteMetaRequest{})
 	if err != nil {
 		t.Fatalf("GetSiteMeta: %v", err)
 	}
-	if resp.Msg.GetEdition() != "cloud" {
-		t.Fatalf("edition = %q, want cloud", resp.Msg.GetEdition())
+	if resp.GetEdition() != "cloud" {
+		t.Fatalf("edition = %q, want cloud", resp.GetEdition())
 	}
-	caps := resp.Msg.GetCapabilities()
+	caps := resp.GetCapabilities()
 	if !caps.GetWaitlistEnabled() ||
 		caps.GetAdmissionMode() != sitev1.AdmissionMode_ADMISSION_MODE_WAITLIST ||
 		caps.GetTenancyMode() != sitev1.TenancyMode_TENANCY_MODE_MULTI ||
@@ -217,16 +216,16 @@ func TestSiteMetaReflectsCustomSPIIdentityProvidersFromIAMRegistry(t *testing.T)
 	))
 	pubSrv.Start()
 
-	siteClient := sitev1connect.NewSiteServiceClient(pubSrv.Client(), pubSrv.URL)
-	resp, err := siteClient.GetSiteMeta(t.Context(), connect.NewRequest(&sitev1.GetSiteMetaRequest{}))
+	siteClient := sitev1connect.NewSiteServiceClient(rpckit.NewClient(pubSrv.Client(), pubSrv.URL))
+	resp, err := siteClient.GetSiteMeta(t.Context(), &sitev1.GetSiteMetaRequest{})
 	if err != nil {
 		t.Fatalf("GetSiteMeta: %v", err)
 	}
 	wantMethods := []string{"passkey", "oauth_corp_sso", "oauth_google"}
-	if got := resp.Msg.GetCapabilities().GetAuthMethods(); !slices.Equal(got, wantMethods) {
+	if got := resp.GetCapabilities().GetAuthMethods(); !slices.Equal(got, wantMethods) {
 		t.Fatalf("GetSiteMeta AuthMethods = %v, want %v", got, wantMethods)
 	}
-	if slices.Contains(resp.Msg.GetCapabilities().GetAuthMethods(), "email_otp") {
+	if slices.Contains(resp.GetCapabilities().GetAuthMethods(), "email_otp") {
 		t.Fatal("GetSiteMeta must never fabricate email_otp when no mailer is configured")
 	}
 }

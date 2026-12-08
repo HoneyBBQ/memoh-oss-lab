@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1/iamadminv1connect"
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
@@ -17,6 +17,7 @@ import (
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1/notificationsv1connect"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
+	"github.com/felinics/memoh/v2/kernel/rpckit"
 	"github.com/felinics/memoh/v2/tools/devsim/simlib"
 )
 
@@ -73,20 +74,22 @@ func newSecurityClients(baseURL, adminURL string) (securityClients, error) {
 	}
 	browserHTTP := &http.Client{Jar: jar, Timeout: simlib.DefaultHTTPTimeout}
 	rawHTTP := &http.Client{Timeout: simlib.DefaultHTTPTimeout}
+	browserRPC := rpckit.NewClient(browserHTTP, baseURL)
+	rawRPC := rpckit.NewClient(rawHTTP, baseURL)
 	out := securityClients{
 		baseURL:    strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		adminURL:   strings.TrimRight(strings.TrimSpace(adminURL), "/"),
 		httpClient: browserHTTP,
 		rawHTTP:    rawHTTP,
-		auth:       iamv1connect.NewAuthServiceClient(browserHTTP, baseURL),
-		account:    iamv1connect.NewAccountServiceClient(browserHTTP, baseURL),
-		team:       iamv1connect.NewTeamServiceClient(browserHTTP, baseURL),
-		cred:       iamv1connect.NewCredentialServiceClient(browserHTTP, baseURL),
-		notif:      notificationsv1connect.NewNotificationServiceClient(browserHTTP, baseURL),
-		machine:    iamv1connect.NewTeamServiceClient(rawHTTP, baseURL),
+		auth:       iamv1connect.NewAuthServiceClient(browserRPC),
+		account:    iamv1connect.NewAccountServiceClient(browserRPC),
+		team:       iamv1connect.NewTeamServiceClient(browserRPC),
+		cred:       iamv1connect.NewCredentialServiceClient(browserRPC),
+		notif:      notificationsv1connect.NewNotificationServiceClient(browserRPC),
+		machine:    iamv1connect.NewTeamServiceClient(rawRPC),
 	}
 	if out.adminURL != "" {
-		out.staff = iamadminv1connect.NewStaffServiceClient(rawHTTP, out.adminURL)
+		out.staff = iamadminv1connect.NewStaffServiceClient(rpckit.NewClient(rawHTTP, out.adminURL))
 	}
 	return out, nil
 }
@@ -172,12 +175,12 @@ func runSecurityEdgeAndHygieneChecks(
 
 func stepVerifyEmailOTPUnavailable(ctx context.Context, authClient iamv1connect.AuthServiceClient) (stepTrace, error) {
 	start := time.Now()
-	req := connect.NewRequest(&iamv1.SendEmailOTPRequest{
+	callCtx, info := connect.NewClientContext(ctx)
+	info.RequestHeader().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
+	_, err := authClient.SendEmailOTP(callCtx, &iamv1.SendEmailOTPRequest{
 		Email:  "sim-oss-failclosed@dev.memoh.local",
 		Locale: simlib.DefaultLocale,
 	})
-	req.Header().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
-	_, err := authClient.SendEmailOTP(ctx, req)
 	if checkErr := simlib.RequireConnectCode(err, connect.CodeFailedPrecondition, iampub.CodeEmailDeliveryUnavailable, "OSS SendEmailOTP fail-closed without mailer"); checkErr != nil {
 		return stepTrace{}, checkErr
 	}
@@ -194,30 +197,30 @@ func stepVerifyCurrentTeamAndMembers(
 	teamID, email string,
 ) (stepTrace, error) {
 	start := time.Now()
-	teamReq := connect.NewRequest(&iamv1.GetCurrentTeamRequest{})
-	teamReq.Header().Set(httpkit.DefaultTeamHeader, teamID)
-	teamResp, err := teamClient.GetCurrentTeam(ctx, teamReq)
+	teamCtx, teamInfo := connect.NewClientContext(ctx)
+	teamInfo.RequestHeader().Set(httpkit.DefaultTeamHeader, teamID)
+	teamResp, err := teamClient.GetCurrentTeam(teamCtx, &iamv1.GetCurrentTeamRequest{})
 	if err != nil {
 		return stepTrace{}, fmt.Errorf("security GetCurrentTeam: %w", err)
 	}
-	if valErr := validateCurrentTeamResponse(teamResp.Msg, teamID); valErr != nil {
+	if valErr := validateCurrentTeamResponse(teamResp, teamID); valErr != nil {
 		return stepTrace{}, valErr
 	}
 
-	memReq := connect.NewRequest(&iamv1.ListTeamMembersRequest{Limit: 20})
-	memReq.Header().Set(httpkit.DefaultTeamHeader, teamID)
-	memResp, err := teamClient.ListTeamMembers(ctx, memReq)
+	memCtx, memInfo := connect.NewClientContext(ctx)
+	memInfo.RequestHeader().Set(httpkit.DefaultTeamHeader, teamID)
+	memResp, err := teamClient.ListTeamMembers(memCtx, &iamv1.ListTeamMembersRequest{Limit: 20})
 	if err != nil {
 		return stepTrace{}, fmt.Errorf("security ListTeamMembers: %w", err)
 	}
-	if valErr := validateHydratedOwnerMember(memResp.Msg.GetItems(), email); valErr != nil {
+	if valErr := validateHydratedOwnerMember(memResp.GetItems(), email); valErr != nil {
 		return stepTrace{}, valErr
 	}
 	return stepTrace{
 		Name:       "TeamAndMemberHydration",
 		DurationMS: time.Since(start).Milliseconds(),
-		TraceID:    teamResp.Header().Get(httpkit.HeaderTraceID),
-		Note:       fmt.Sprintf("role=%s perms=%d", teamResp.Msg.GetMyRole(), len(teamResp.Msg.GetPermissions())),
+		TraceID:    teamInfo.ResponseHeader().Get(httpkit.HeaderTraceID),
+		Note:       fmt.Sprintf("role=%s perms=%d", teamResp.GetMyRole(), len(teamResp.GetPermissions())),
 	}, nil
 }
 

@@ -3,13 +3,12 @@ package transport
 
 import (
 	"context"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	iamadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1/iamadminv1connect"
@@ -272,17 +271,17 @@ func (h *Handlers) RegisterPublic(reg *rpckit.ServiceRegistrar, router *httpkit.
 	if h.options.EmailChangeEnabled {
 		h.Account.registerEmailChangeCancelPage(router)
 	}
-	reg.MountRouter(router, iamv1.File_memoh_iam_v1_auth_proto.Services().ByName(serviceNameAuth), func(opts ...connect.HandlerOption) (string, http.Handler) {
-		return iamv1connect.NewAuthServiceHandler(h.Auth, opts...)
+	reg.MountRouter(router, iamv1.File_memoh_iam_v1_auth_proto.Services().ByName(serviceNameAuth), func(srv *connect.Server) {
+		iamv1connect.RegisterAuthServiceHandler(srv, h.Auth)
 	})
-	reg.MountRouter(router, iamv1.File_memoh_iam_v1_account_proto.Services().ByName(serviceNameAccount), func(opts ...connect.HandlerOption) (string, http.Handler) {
-		return iamv1connect.NewAccountServiceHandler(h.Account, opts...)
+	reg.MountRouter(router, iamv1.File_memoh_iam_v1_account_proto.Services().ByName(serviceNameAccount), func(srv *connect.Server) {
+		iamv1connect.RegisterAccountServiceHandler(srv, h.Account)
 	})
-	reg.MountRouter(router, iamv1.File_memoh_iam_v1_team_proto.Services().ByName(serviceNameTeam), func(opts ...connect.HandlerOption) (string, http.Handler) {
-		return iamv1connect.NewTeamServiceHandler(h.Team, opts...)
+	reg.MountRouter(router, iamv1.File_memoh_iam_v1_team_proto.Services().ByName(serviceNameTeam), func(srv *connect.Server) {
+		iamv1connect.RegisterTeamServiceHandler(srv, h.Team)
 	})
-	reg.MountRouter(router, iamv1.File_memoh_iam_v1_credential_proto.Services().ByName(serviceNameCredential), func(opts ...connect.HandlerOption) (string, http.Handler) {
-		return iamv1connect.NewCredentialServiceHandler(h.Credential, opts...)
+	reg.MountRouter(router, iamv1.File_memoh_iam_v1_credential_proto.Services().ByName(serviceNameCredential), func(srv *connect.Server) {
+		iamv1connect.RegisterCredentialServiceHandler(srv, h.Credential)
 	})
 }
 
@@ -292,17 +291,17 @@ func (h *Handlers) RegisterAdmin(reg *rpckit.ServiceRegistrar, router *httpkit.R
 		return
 	}
 	h.AdminStaff.registerStaffOIDC(router)
-	reg.MountRouter(router, iamadminv1.File_memoh_iam_admin_v1_account_proto.Services().ByName(serviceNameAccount), func(opts ...connect.HandlerOption) (string, http.Handler) {
-		return iamadminv1connect.NewAccountServiceHandler(h.AdminAccount, opts...)
+	reg.MountRouter(router, iamadminv1.File_memoh_iam_admin_v1_account_proto.Services().ByName(serviceNameAccount), func(srv *connect.Server) {
+		iamadminv1connect.RegisterAccountServiceHandler(srv, h.AdminAccount)
 	})
-	reg.MountRouter(router, iamadminv1.File_memoh_iam_admin_v1_auth_proto.Services().ByName(serviceNameAuth), func(opts ...connect.HandlerOption) (string, http.Handler) {
-		return iamadminv1connect.NewAuthServiceHandler(h.AdminAuth, opts...)
+	reg.MountRouter(router, iamadminv1.File_memoh_iam_admin_v1_auth_proto.Services().ByName(serviceNameAuth), func(srv *connect.Server) {
+		iamadminv1connect.RegisterAuthServiceHandler(srv, h.AdminAuth)
 	})
-	reg.MountRouter(router, iamadminv1.File_memoh_iam_admin_v1_staff_proto.Services().ByName(serviceNameStaff), func(opts ...connect.HandlerOption) (string, http.Handler) {
-		return iamadminv1connect.NewStaffServiceHandler(h.AdminStaff, opts...)
+	reg.MountRouter(router, iamadminv1.File_memoh_iam_admin_v1_staff_proto.Services().ByName(serviceNameStaff), func(srv *connect.Server) {
+		iamadminv1connect.RegisterStaffServiceHandler(srv, h.AdminStaff)
 	})
-	reg.MountRouter(router, iamadminv1.File_memoh_iam_admin_v1_team_proto.Services().ByName(serviceNameTeam), func(opts ...connect.HandlerOption) (string, http.Handler) {
-		return iamadminv1connect.NewTeamServiceHandler(h.AdminTeam, opts...)
+	reg.MountRouter(router, iamadminv1.File_memoh_iam_admin_v1_team_proto.Services().ByName(serviceNameTeam), func(srv *connect.Server) {
+		iamadminv1connect.RegisterTeamServiceHandler(srv, h.AdminTeam)
 	})
 }
 
@@ -311,8 +310,8 @@ func (h *Handlers) RegisterInternal(reg *rpckit.ServiceRegistrar, router *httpki
 	if reg == nil {
 		return
 	}
-	reg.MountRouter(router, iamauthzv1.File_memoh_iam_authz_v1_authz_proto.Services().ByName(serviceNameAuthz), func(opts ...connect.HandlerOption) (string, http.Handler) {
-		return iamauthzv1connect.NewAuthzServiceHandler(h.Authz, opts...)
+	reg.MountRouter(router, iamauthzv1.File_memoh_iam_authz_v1_authz_proto.Services().ByName(serviceNameAuthz), func(srv *connect.Server) {
+		iamauthzv1connect.RegisterAuthzServiceHandler(srv, h.Authz)
 	})
 }
 

@@ -7,7 +7,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
@@ -294,14 +294,19 @@ func toProtoAuthSecurityEvent(item ports.AuthSecurityEvent) *iamadminv1.AuthSecu
 	}
 }
 
-func noStore[T any](msg *T) *connect.Response[T] {
-	resp := connect.NewResponse(msg)
-	resp.Header().Set(httpkit.HeaderCacheControl, httpkit.CacheControlNoStore)
-	return resp
+func setNoStoreHeader(ctx context.Context) {
+	if info, ok := connect.CallInfoForServerContext(ctx); ok {
+		info.ResponseHeader().Set(httpkit.HeaderCacheControl, httpkit.CacheControlNoStore)
+	}
 }
 
-func sensitiveResponse[T any](msg *T) *connect.Response[T] {
-	return noStore(msg)
+func noStore[T any](ctx context.Context, msg *T) *T {
+	setNoStoreHeader(ctx)
+	return msg
+}
+
+func sensitiveResponse[T any](ctx context.Context, msg *T) *T {
+	return noStore(ctx, msg)
 }
 
 func backfillWideEventAuth(ctx context.Context, plane authctx.Plane, actorID, teamID uuid.UUID) {
@@ -319,17 +324,21 @@ func backfillWideEventAuth(ctx context.Context, plane authctx.Plane, actorID, te
 	we.SetAuth(string(plane), actorStr, teamStr)
 }
 
-func setCustomerSessionCookie(ctx context.Context, opts Options, headers http.Header, token string, expires time.Time) {
-	writeSessionCookies(ctx, headers, public.SessionCookieName(opts.SessionCookieName, false), public.SessionCookieName(opts.SessionCookieName, true), token, expires)
+func setCustomerSessionCookie(ctx context.Context, opts Options, token string, expires time.Time) {
+	writeSessionCookies(ctx, public.SessionCookieName(opts.SessionCookieName, false), public.SessionCookieName(opts.SessionCookieName, true), token, expires)
 }
 
 func customerSessionCookies(ctx context.Context, opts Options, token string, expires time.Time) []*http.Cookie {
 	return sessionCookies(ctx, public.SessionCookieName(opts.SessionCookieName, false), public.SessionCookieName(opts.SessionCookieName, true), token, expires)
 }
 
-func writeSessionCookies(ctx context.Context, headers http.Header, secureName, localName, token string, expires time.Time) {
+func writeSessionCookies(ctx context.Context, secureName, localName, token string, expires time.Time) {
+	info, ok := connect.CallInfoForServerContext(ctx)
+	if !ok {
+		return
+	}
 	for _, cookie := range sessionCookies(ctx, secureName, localName, token, expires) {
-		headers.Add(httpkit.HeaderSetCookie, cookie.String())
+		info.ResponseHeader().Add(httpkit.HeaderSetCookie, cookie.String())
 	}
 }
 
@@ -372,9 +381,13 @@ func mfaTicketCookies(ctx context.Context, opts Options, ticket string) []*http.
 	return cookies
 }
 
-func clearMFATicketCookie(ctx context.Context, opts Options, headers http.Header) {
+func clearMFATicketCookie(ctx context.Context, opts Options) {
+	info, ok := connect.CallInfoForServerContext(ctx)
+	if !ok {
+		return
+	}
 	for _, cookie := range mfaTicketCookies(ctx, opts, "") {
-		headers.Add(httpkit.HeaderSetCookie, cookie.String())
+		info.ResponseHeader().Add(httpkit.HeaderSetCookie, cookie.String())
 	}
 }
 

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
@@ -45,10 +45,7 @@ type AdminAuthenticator struct {
 	resolver iampub.StaffSessionResolver
 }
 
-type (
-	explicitBearerKey         struct{}
-	explicitBearerInterceptor struct{}
-)
+type explicitBearerKey struct{}
 
 // WithDefaultTeamResolver injects the single-tenant default workspace ID lookup used when
 // authenticated callers omit X-Memoh-Team-ID in single_tenant mode.
@@ -208,28 +205,6 @@ func (a *AdminAuthenticator) Authenticate(r *http.Request) (authctx.AuthContext,
 	return ac, nil
 }
 
-func (explicitBearerInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
-	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-		if err := verifyExplicitBearerResolved(ctx); err != nil {
-			return nil, err
-		}
-		return next(ctx, req)
-	}
-}
-
-func (explicitBearerInterceptor) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
-	return next
-}
-
-func (explicitBearerInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
-	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
-		if err := verifyExplicitBearerResolved(ctx); err != nil {
-			return err
-		}
-		return next(ctx, conn)
-	}
-}
-
 func resolveCredentialKind(token string, bearer bool) authctx.CredentialKind {
 	if bearer {
 		return iampub.MachineCredentialKind(token)
@@ -328,8 +303,15 @@ func withMFATicketCookies(next http.Handler) http.Handler {
 
 // requireValidExplicitBearer prevents explicitly rejected Bearers from becoming anonymous on public Unary and Streaming RPCs.
 // Requests with only a stale browser cookie may still use public login and admission routes.
-func requireValidExplicitBearer() connect.Interceptor {
-	return explicitBearerInterceptor{}
+func requireValidExplicitBearer() connect.ServerInterceptor {
+	return func(next connect.ServerFunc) connect.ServerFunc {
+		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+			if err := verifyExplicitBearerResolved(ctx); err != nil {
+				return err
+			}
+			return next(ctx, spec, stream)
+		}
+	}
 }
 
 func verifyExplicitBearerResolved(ctx context.Context) error {

@@ -7,7 +7,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
 	templateadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/template/admin/v1"
@@ -112,66 +112,66 @@ func TestModuleContractPlanesAuthPaginationAndLifecycle(t *testing.T) {
 		t.Fatalf("unexpected RolePermissions: %+v", rolePerms)
 	}
 
-	client := templatev1connect.NewTemplateServiceClient(pubSrv.Client(), pubSrv.URL())
+	client := templatev1connect.NewTemplateServiceClient(pubSrv.ConnectClient())
 
 	// Unauthenticated call fails closed with CodeUnauthenticated.
-	_, err := client.GetStatus(t.Context(), connect.NewRequest(&templatev1.GetStatusRequest{}))
+	_, err := client.GetStatus(t.Context(), &templatev1.GetStatusRequest{})
 	rpckittest.RequireCode(t, err, connect.CodeUnauthenticated, "")
 
 	// Staff principal is rejected on customer plane with CodePermissionDenied.
-	staffOnPubReq := connect.NewRequest(&templatev1.GetStatusRequest{})
-	staffOnPubReq.Header().Set(httpkit.HeaderAuthorization, "Bearer valid-staff")
-	_, err = client.GetStatus(t.Context(), staffOnPubReq)
+	staffOnPubCtx, staffOnPubInfo := connect.NewClientContext(t.Context())
+	staffOnPubInfo.RequestHeader().Set(httpkit.HeaderAuthorization, "Bearer valid-staff")
+	_, err = client.GetStatus(staffOnPubCtx, &templatev1.GetStatusRequest{})
 	rpckittest.RequireCode(t, err, connect.CodePermissionDenied, "")
 
 	// Authorized customer call succeeds and returns active team scope.
-	req := connect.NewRequest(&templatev1.GetStatusRequest{})
-	req.Header().Set(httpkit.HeaderAuthorization, "Bearer valid-owner")
-	rawResp, err := client.GetStatus(t.Context(), req)
+	ownerCtx, ownerInfo := connect.NewClientContext(t.Context())
+	ownerInfo.RequestHeader().Set(httpkit.HeaderAuthorization, "Bearer valid-owner")
+	rawResp, err := client.GetStatus(ownerCtx, &templatev1.GetStatusRequest{})
 	resp := rpckittest.Must(t, rawResp, err)
 	if resp.GetStatus() != "ok" || resp.GetTeamId() != teamID.String() {
 		t.Fatalf("unexpected GetStatus response: %+v", resp)
 	}
 
-	adminClient := templateadminv1connect.NewTemplateServiceClient(adminSrv.Client(), adminSrv.URL())
+	adminClient := templateadminv1connect.NewTemplateServiceClient(adminSrv.ConnectClient())
 
 	// Unauthenticated admin call fails closed with CodeUnauthenticated.
-	_, err = adminClient.ListItems(t.Context(), connect.NewRequest(&templateadminv1.ListItemsRequest{
+	_, err = adminClient.ListItems(t.Context(), &templateadminv1.ListItemsRequest{
 		Limit: 10,
-	}))
+	})
 	rpckittest.RequireCode(t, err, connect.CodeUnauthenticated, "")
 
 	// Customer principal is rejected across planes with CodePermissionDenied.
-	customerAdminReq := connect.NewRequest(&templateadminv1.ListItemsRequest{
+	custAdminCtx, custAdminInfo := connect.NewClientContext(t.Context())
+	custAdminInfo.RequestHeader().Set(httpkit.HeaderAuthorization, "Bearer valid-owner")
+	_, err = adminClient.ListItems(custAdminCtx, &templateadminv1.ListItemsRequest{
 		Limit: 10,
 	})
-	customerAdminReq.Header().Set(httpkit.HeaderAuthorization, "Bearer valid-owner")
-	_, err = adminClient.ListItems(t.Context(), customerAdminReq)
 	rpckittest.RequireCode(t, err, connect.CodePermissionDenied, "")
 
 	// Malformed pagination cursor and negative limit fail closed with CodeInvalidArgument.
-	badTokenReq := connect.NewRequest(&templateadminv1.ListItemsRequest{
+	badTokenCtx, badTokenInfo := connect.NewClientContext(t.Context())
+	badTokenInfo.RequestHeader().Set(httpkit.HeaderAuthorization, "Bearer valid-staff")
+	_, err = adminClient.ListItems(badTokenCtx, &templateadminv1.ListItemsRequest{
 		PageToken: "not-valid-base64-cursor",
 	})
-	badTokenReq.Header().Set(httpkit.HeaderAuthorization, "Bearer valid-staff")
-	_, err = adminClient.ListItems(t.Context(), badTokenReq)
 	rpckittest.RequireCode(t, err, connect.CodeInvalidArgument, pagination.CodeInvalidPageToken)
 
-	negLimitReq := connect.NewRequest(&templateadminv1.ListItemsRequest{
+	negLimitCtx, negLimitInfo := connect.NewClientContext(t.Context())
+	negLimitInfo.RequestHeader().Set(httpkit.HeaderAuthorization, "Bearer valid-staff")
+	_, err = adminClient.ListItems(negLimitCtx, &templateadminv1.ListItemsRequest{
 		Limit: -1,
 	})
-	negLimitReq.Header().Set(httpkit.HeaderAuthorization, "Bearer valid-staff")
-	_, err = adminClient.ListItems(t.Context(), negLimitReq)
 	rpckittest.RequireCode(t, err, connect.CodeInvalidArgument, pagination.CodeInvalidLimit)
 
 	// Staff principal succeeds on memoh.template.admin.v1.TemplateService.ListItems with filter & pagination fields.
-	staffReq := connect.NewRequest(&templateadminv1.ListItemsRequest{
+	staffCtx, staffInfo := connect.NewClientContext(t.Context())
+	staffInfo.RequestHeader().Set(httpkit.HeaderAuthorization, "Bearer valid-staff")
+	rawAdminResp, err := adminClient.ListItems(staffCtx, &templateadminv1.ListItemsRequest{
 		TeamId: teamID.String(),
 		Query:  "starter",
 		Limit:  10,
 	})
-	staffReq.Header().Set(httpkit.HeaderAuthorization, "Bearer valid-staff")
-	rawAdminResp, err := adminClient.ListItems(t.Context(), staffReq)
 	adminResp := rpckittest.Must(t, rawAdminResp, err)
 	if len(adminResp.GetItems()) != 0 || adminResp.GetNextPageToken() != "" {
 		t.Fatalf("unexpected admin ListItems response: %+v", adminResp)

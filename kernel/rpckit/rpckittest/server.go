@@ -10,7 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
 	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
@@ -39,7 +40,7 @@ type edgeOptions struct {
 	edgeConfig          httpkit.EdgeConfig
 	logger              *slog.Logger
 	otelOpts            []otelhttp.Option
-	interceptors        []connect.Interceptor
+	interceptors        []connect.ServerInterceptor
 	useTLS              bool
 	skipAnnotationCheck bool
 }
@@ -93,10 +94,10 @@ func WithOTelOptions(opts ...otelhttp.Option) Option {
 	}
 }
 
-// WithInterceptors appends ConnectRPC interceptors passed to rpckit.NewRegistrar.
-// ServiceRegistrar.HandlerOptions automatically appends rpckit.NewAuthInterceptor,
+// WithInterceptors appends ConnectRPC server interceptors passed to rpckit.NewRegistrar.
+// ServiceRegistrar.ServerInterceptors automatically appends rpckit.NewAuthInterceptor,
 // so callers should not register a second auth interceptor.
-func WithInterceptors(interceptors ...connect.Interceptor) Option {
+func WithInterceptors(interceptors ...connect.ServerInterceptor) Option {
 	return func(o *edgeOptions) {
 		o.interceptors = append(o.interceptors, interceptors...)
 	}
@@ -199,6 +200,11 @@ func (s *EdgeServer) URL() string {
 // Client returns an HTTP client configured to talk to the running test server.
 func (s *EdgeServer) Client() *http.Client {
 	return s.Server.Client()
+}
+
+// ConnectClient returns a ConnectRPC v2 *connect.Client targeting the running test server.
+func (s *EdgeServer) ConnectClient(opts ...connecthttp.Option) *connect.Client {
+	return rpckit.NewClient(s.Client(), s.URL(), opts...)
 }
 
 func cloneAuthContext(ac authctx.AuthContext) authctx.AuthContext {

@@ -320,8 +320,8 @@ func TestScaffoldFromLiveTemplateInTempDir(t *testing.T) {
 		"botadminv1.File_memoh_bot_admin_v1_bot_proto",
 		"botv1connect.BotServiceHandler",
 		"botadminv1connect.BotServiceHandler",
-		"botv1connect.NewBotServiceHandler",
-		"botadminv1connect.NewBotServiceHandler",
+		"botv1connect.RegisterBotServiceHandler",
+		"botadminv1connect.RegisterBotServiceHandler",
 		"func (h *Handler) RegisterPublic(",
 		"func (h *Handler) RegisterAdmin(",
 	)

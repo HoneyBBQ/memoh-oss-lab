@@ -7,7 +7,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
@@ -60,35 +60,38 @@ func TestPasswordStepUpManualInviteAndDisabledEmailChangeCancelRoute(t *testing.
 		}),
 	)
 
-	authClient := iamv1connect.NewAuthServiceClient(srv.Client(), srv.URL())
-	acctClient := iamv1connect.NewAccountServiceClient(srv.Client(), srv.URL())
-	teamClient := iamv1connect.NewTeamServiceClient(srv.Client(), srv.URL())
+	cli := srv.ConnectClient()
+	authClient := iamv1connect.NewAuthServiceClient(cli)
+	acctClient := iamv1connect.NewAccountServiceClient(cli)
+	teamClient := iamv1connect.NewTeamServiceClient(cli)
 
 	// 1. RegisterWithPassword sets session cookie and Cache-Control: no-store on AUTHENTICATED.
-	regResp, err := authClient.RegisterWithPassword(t.Context(), connect.NewRequest(&iamv1.RegisterWithPasswordRequest{
+	regCtx, regInfo := connect.NewClientContext(t.Context())
+	regResp, err := authClient.RegisterWithPassword(regCtx, &iamv1.RegisterWithPasswordRequest{
 		Email:       "owner@example.com",
 		Password:    "correct horse battery staple",
 		DisplayName: "Owner",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("RegisterWithPassword RPC failed: %v", err)
 	}
-	if regResp.Msg.GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED ||
-		regResp.Msg.GetActiveTeamId() != teamID.String() ||
-		regResp.Header().Get(httpkit.HeaderCacheControl) != httpkit.CacheControlNoStore ||
-		!strings.Contains(strings.Join(regResp.Header().Values(httpkit.HeaderSetCookie), ";"), sessionToken) {
-		t.Fatalf("unexpected RegisterWithPassword response: msg=%+v headers=%+v", regResp.Msg, regResp.Header())
+	if regResp.GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED ||
+		regResp.GetActiveTeamId() != teamID.String() ||
+		regInfo.ResponseHeader().Get(httpkit.HeaderCacheControl) != httpkit.CacheControlNoStore ||
+		!strings.Contains(strings.Join(regInfo.ResponseHeader().Values(httpkit.HeaderSetCookie), ";"), sessionToken) {
+		t.Fatalf("unexpected RegisterWithPassword response: msg=%+v headers=%+v", regResp, regInfo.ResponseHeader())
 	}
 
 	// 2. RegisterWithPassword INVITE_REQUIRED emits no cookie.
 	stub.loginResult = public.LoginResult{Outcome: public.LoginInviteRequired}
-	invReqResp, err := authClient.RegisterWithPassword(t.Context(), connect.NewRequest(&iamv1.RegisterWithPasswordRequest{
+	invCtx, invInfo := connect.NewClientContext(t.Context())
+	invReqResp, err := authClient.RegisterWithPassword(invCtx, &iamv1.RegisterWithPasswordRequest{
 		Email:    "stranger@example.com",
 		Password: "correct horse battery staple",
-	}))
-	if err != nil || invReqResp.Msg.GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_INVITE_REQUIRED ||
-		len(invReqResp.Header().Values(httpkit.HeaderSetCookie)) != 0 {
-		t.Fatalf("unexpected INVITE_REQUIRED response: msg=%+v cookies=%v err=%v", invReqResp.Msg, invReqResp.Header().Values(httpkit.HeaderSetCookie), err)
+	})
+	if err != nil || invReqResp.GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_INVITE_REQUIRED ||
+		len(invInfo.ResponseHeader().Values(httpkit.HeaderSetCookie)) != 0 {
+		t.Fatalf("unexpected INVITE_REQUIRED response: msg=%+v cookies=%v err=%v", invReqResp, invInfo.ResponseHeader().Values(httpkit.HeaderSetCookie), err)
 	}
 
 	// 3. LoginWithPassword MFA_REQUIRED returns ticket and methods with no-store.
@@ -97,25 +100,25 @@ func TestPasswordStepUpManualInviteAndDisabledEmailChangeCancelRoute(t *testing.
 		MFATicket:  "mc_mfa_ticket_123",
 		MFAMethods: []string{"totp", "recovery_code"},
 	}
-	loginResp, err := authClient.LoginWithPassword(t.Context(), connect.NewRequest(&iamv1.LoginWithPasswordRequest{
+	loginResp, err := authClient.LoginWithPassword(t.Context(), &iamv1.LoginWithPasswordRequest{
 		Email:    "owner@example.com",
 		Password: "correct horse battery staple",
-	}))
-	if err != nil || loginResp.Msg.GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_MFA_REQUIRED || loginResp.Msg.GetMfaTicket() != "mc_mfa_ticket_123" {
-		t.Fatalf("unexpected LoginWithPassword MFA response: msg=%+v err=%v", loginResp.Msg, err)
+	})
+	if err != nil || loginResp.GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_MFA_REQUIRED || loginResp.GetMfaTicket() != "mc_mfa_ticket_123" {
+		t.Fatalf("unexpected LoginWithPassword MFA response: msg=%+v err=%v", loginResp, err)
 	}
 
 	// 4. GetMFAStatus exposes has_password=true; VerifyStepUp forwards Password; ChangePassword forwards fields.
-	mfaReq := connect.NewRequest(&iamv1.GetMFAStatusRequest{})
-	mfaReq.Header().Set("Authorization", "Bearer sess")
-	mfaStatusResp, err := acctClient.GetMFAStatus(t.Context(), mfaReq)
-	if err != nil || !mfaStatusResp.Msg.GetHasPassword() {
+	mfaCtx, mfaInfo := connect.NewClientContext(t.Context())
+	mfaInfo.RequestHeader().Set("Authorization", "Bearer sess")
+	mfaStatusResp, err := acctClient.GetMFAStatus(mfaCtx, &iamv1.GetMFAStatusRequest{})
+	if err != nil || !mfaStatusResp.GetHasPassword() {
 		t.Fatalf("GetMFAStatus = (%+v, %v), want has_password=true", mfaStatusResp, err)
 	}
 
-	stepReq := connect.NewRequest(&iamv1.VerifyStepUpRequest{Password: "step-up-password-value"})
-	stepReq.Header().Set("Authorization", "Bearer sess")
-	if _, stepErr := acctClient.VerifyStepUp(t.Context(), stepReq); stepErr != nil {
+	stepCtx, stepInfo := connect.NewClientContext(t.Context())
+	stepInfo.RequestHeader().Set("Authorization", "Bearer sess")
+	if _, stepErr := acctClient.VerifyStepUp(stepCtx, &iamv1.VerifyStepUpRequest{Password: "step-up-password-value"}); stepErr != nil {
 		t.Fatalf("VerifyStepUp(password) RPC failed: %v", stepErr)
 	}
 	if stub.lastStepUpProof.Password != "step-up-password-value" {
@@ -123,13 +126,13 @@ func TestPasswordStepUpManualInviteAndDisabledEmailChangeCancelRoute(t *testing.
 	}
 
 	curPW := "old-password-value"
-	cpReq := connect.NewRequest(&iamv1.ChangePasswordRequest{
+	cpCtx, cpInfo := connect.NewClientContext(t.Context())
+	cpInfo.RequestHeader().Set("Authorization", "Bearer sess")
+	if _, cpErr := acctClient.ChangePassword(cpCtx, &iamv1.ChangePasswordRequest{
 		CurrentPassword:     &curPW,
 		NewPassword:         "brand new passphrase value",
 		RevokeOtherSessions: true,
-	})
-	cpReq.Header().Set("Authorization", "Bearer sess")
-	if _, cpErr := acctClient.ChangePassword(t.Context(), cpReq); cpErr != nil {
+	}); cpErr != nil {
 		t.Fatalf("ChangePassword RPC failed: %v", cpErr)
 	}
 	if stub.lastChangePWIn.CurrentPassword != curPW || !stub.lastChangePWIn.RevokeOtherSessions {
@@ -137,22 +140,22 @@ func TestPasswordStepUpManualInviteAndDisabledEmailChangeCancelRoute(t *testing.
 	}
 
 	// 5. CreateTeamInvitation and ResendTeamInvitation forward MANUAL_LINK + ManualInvitePath with Cache-Control: no-store.
-	ciReq := connect.NewRequest(&iamv1.CreateTeamInvitationRequest{Email: "guest@example.com", Role: "MEMBER"})
-	ciReq.Header().Set("Authorization", "Bearer sess")
-	ciResp, err := teamClient.CreateTeamInvitation(t.Context(), ciReq)
-	if err != nil || ciResp.Msg.GetDeliveryMode() != iamv1.InvitationDeliveryMode_INVITATION_DELIVERY_MODE_MANUAL_LINK ||
-		ciResp.Msg.GetManualInvitePath() != stub.manualInvitePath ||
-		ciResp.Header().Get(httpkit.HeaderCacheControl) != httpkit.CacheControlNoStore {
-		t.Fatalf("unexpected CreateTeamInvitation response: msg=%+v headers=%+v err=%v", ciResp, ciResp.Header(), err)
+	ciCtx, ciInfo := connect.NewClientContext(t.Context())
+	ciInfo.RequestHeader().Set("Authorization", "Bearer sess")
+	ciResp, err := teamClient.CreateTeamInvitation(ciCtx, &iamv1.CreateTeamInvitationRequest{Email: "guest@example.com", Role: "MEMBER"})
+	if err != nil || ciResp.GetDeliveryMode() != iamv1.InvitationDeliveryMode_INVITATION_DELIVERY_MODE_MANUAL_LINK ||
+		ciResp.GetManualInvitePath() != stub.manualInvitePath ||
+		ciInfo.ResponseHeader().Get(httpkit.HeaderCacheControl) != httpkit.CacheControlNoStore {
+		t.Fatalf("unexpected CreateTeamInvitation response: msg=%+v headers=%+v err=%v", ciResp, ciInfo.ResponseHeader(), err)
 	}
 
-	riReq := connect.NewRequest(&iamv1.ResendTeamInvitationRequest{InvitationId: uuid.NewV7().String(), Locale: "en-US"})
-	riReq.Header().Set("Authorization", "Bearer sess")
-	riResp, err := teamClient.ResendTeamInvitation(t.Context(), riReq)
-	if err != nil || riResp.Msg.GetDeliveryMode() != iamv1.InvitationDeliveryMode_INVITATION_DELIVERY_MODE_MANUAL_LINK ||
-		riResp.Msg.GetManualInvitePath() != stub.manualInvitePath ||
-		riResp.Header().Get(httpkit.HeaderCacheControl) != httpkit.CacheControlNoStore {
-		t.Fatalf("unexpected ResendTeamInvitation response: msg=%+v headers=%+v err=%v", riResp, riResp.Header(), err)
+	riCtx, riInfo := connect.NewClientContext(t.Context())
+	riInfo.RequestHeader().Set("Authorization", "Bearer sess")
+	riResp, err := teamClient.ResendTeamInvitation(riCtx, &iamv1.ResendTeamInvitationRequest{InvitationId: uuid.NewV7().String(), Locale: "en-US"})
+	if err != nil || riResp.GetDeliveryMode() != iamv1.InvitationDeliveryMode_INVITATION_DELIVERY_MODE_MANUAL_LINK ||
+		riResp.GetManualInvitePath() != stub.manualInvitePath ||
+		riInfo.ResponseHeader().Get(httpkit.HeaderCacheControl) != httpkit.CacheControlNoStore {
+		t.Fatalf("unexpected ResendTeamInvitation response: msg=%+v headers=%+v err=%v", riResp, riInfo.ResponseHeader(), err)
 	}
 
 	// 6. When EmailChangeEnabled == false (no Mailer), /auth/email-change/cancel MUST NOT be mounted (404).

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"connectrpc.com/otelconnect"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
@@ -49,16 +49,10 @@ func TestInternalRPCDoubleInterceptor500ReportsExactlyOnce(t *testing.T) {
 	reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_INTERNAL, otelIC, rpckit.NewInternalServerInterceptor(secret))
 
 	router := httpkit.NewRouter()
-	reg.MountRouter(router, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
-		mux := http.NewServeMux()
-		mux.Handle(prefix+"Fail500", connect.NewUnaryHandler(
-			prefix+"Fail500",
-			func(context.Context, *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
-				return nil, apperr.Wrap(errors.New("pg primary down"), apperr.KindInternal, "iam.db_down", "database unavailable")
-			},
-			opts...,
-		))
-		return prefix, mux
+	reg.MountRouter(router, sd, func(srv *connect.Server) {
+		registerUnaryString(srv, prefix+"Fail500", func(context.Context, *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+			return nil, apperr.Wrap(errors.New("pg primary down"), apperr.KindInternal, "iam.db_down", "database unavailable")
+		})
 	})
 
 	var logBuf bytes.Buffer
@@ -66,13 +60,13 @@ func TestInternalRPCDoubleInterceptor500ReportsExactlyOnce(t *testing.T) {
 	srv := httptest.NewTestServer(t, httpkit.InternalEdgeMiddleware(router, logger))
 	srv.Start()
 
-	cli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](srv.Client(), srv.URL+prefix+"Fail500")
-	req := connect.NewRequest(wrapperspb.String("ping"))
-	req.Header().Set("X-Memoh-Internal-Token", secret.ExposeSecret())
+	cli := rpckit.NewClient(srv.Client(), srv.URL)
 	callCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
+	callCtx, info := connect.NewClientContext(callCtx)
+	info.RequestHeader().Set("X-Memoh-Internal-Token", secret.ExposeSecret())
 
-	_, callErr := cli.CallUnary(callCtx, req)
+	_, callErr := callUnaryString(callCtx, cli, prefix+"Fail500", "ping")
 	if connect.CodeOf(callErr) != connect.CodeInternal {
 		t.Fatalf("code = %v, want internal (%v)", connect.CodeOf(callErr), callErr)
 	}
@@ -126,41 +120,28 @@ func TestRecoveryInterceptorUnaryStreamingAndAbortPassthrough(t *testing.T) {
 
 	reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
 	router := httpkit.NewRouter()
-	reg.MountRouter(router, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
-		mux := http.NewServeMux()
-		mux.Handle(prefix+"UnaryPanic", connect.NewUnaryHandler(
-			prefix+"UnaryPanic",
-			func(context.Context, *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
-				panic("unary kaboom")
-			},
-			opts...,
-		))
-		mux.Handle(prefix+"StreamMidPanic", connect.NewServerStreamHandler(
-			prefix+"StreamMidPanic",
-			func(_ context.Context, _ *connect.Request[wrapperspb.StringValue], stream *connect.ServerStream[wrapperspb.StringValue]) error {
-				if sendErr := stream.Send(wrapperspb.String("first-frame")); sendErr != nil {
-					return sendErr
-				}
-				panic("stream mid kaboom")
-			},
-			opts...,
-		))
-		mux.Handle(prefix+"UnaryAbort", connect.NewUnaryHandler(
-			prefix+"UnaryAbort",
-			func(context.Context, *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
-				panic(http.ErrAbortHandler)
-			},
-			opts...,
-		))
-		return prefix, mux
+	reg.MountRouter(router, sd, func(srv *connect.Server) {
+		registerUnaryString(srv, prefix+"UnaryPanic", func(context.Context, *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+			panic("unary kaboom")
+		})
+		registerServerStreamString(srv, prefix+"StreamMidPanic", func(_ context.Context, _ *wrapperspb.StringValue, send func(*wrapperspb.StringValue) error) error {
+			if sendErr := send(wrapperspb.String("first-frame")); sendErr != nil {
+				return sendErr
+			}
+			panic("stream mid kaboom")
+		})
+		registerUnaryString(srv, prefix+"UnaryAbort", func(context.Context, *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+			panic(http.ErrAbortHandler)
+		})
 	})
 
 	srv := httptest.NewTestServer(t, httpkit.InternalEdgeMiddleware(router, nil))
 	srv.Start()
 
+	cli := rpckit.NewClient(srv.Client(), srv.URL)
+
 	// 1. Unary panic returns sanitized internal *connect.Error + 1 Sentry panic event.
-	unaryCli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](srv.Client(), srv.URL+prefix+"UnaryPanic")
-	_, uErr := unaryCli.CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("go")))
+	_, uErr := callUnaryString(t.Context(), cli, prefix+"UnaryPanic", "go")
 	if connect.CodeOf(uErr) != connect.CodeInternal {
 		t.Fatalf("UnaryPanic code = %v, want internal", connect.CodeOf(uErr))
 	}
@@ -173,21 +154,9 @@ func TestRecoveryInterceptorUnaryStreamingAndAbortPassthrough(t *testing.T) {
 	}
 
 	// 2. Streaming mid-stream panic receives first frame, then sanitized EndStreamResponse internal error + 1 Sentry panic event.
-	streamCli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](srv.Client(), srv.URL+prefix+"StreamMidPanic")
-	st, sErr := streamCli.CallServerStream(t.Context(), connect.NewRequest(wrapperspb.String("go")))
-	if sErr != nil {
-		t.Fatalf("CallServerStream failed early: %v", sErr)
-	}
-	var gotFirst string
-	if st.Receive() {
-		gotFirst = st.Msg().GetValue()
-	}
-	for st.Receive() {
-	}
-	streamEndErr := st.Err()
-	_ = st.Close()
-	if gotFirst != "first-frame" {
-		t.Fatalf("expected first-frame before panic, got %q", gotFirst)
+	gotItems, streamEndErr := callServerStreamString(t.Context(), cli, prefix+"StreamMidPanic", "go")
+	if len(gotItems) != 1 || gotItems[0] != "first-frame" {
+		t.Fatalf("expected [first-frame] before panic, got %v", gotItems)
 	}
 	if connect.CodeOf(streamEndErr) != connect.CodeInternal {
 		t.Fatalf("StreamMidPanic end error code = %v, want internal (%v)", connect.CodeOf(streamEndErr), streamEndErr)
@@ -198,10 +167,10 @@ func TestRecoveryInterceptorUnaryStreamingAndAbortPassthrough(t *testing.T) {
 	func() {
 		defer func() { abortRec = recover() }()
 		ic := rpckit.NewRecoveryInterceptor()
-		wrapped := ic.WrapUnary(func(context.Context, connect.AnyRequest) (connect.AnyResponse, error) {
+		wrapped := ic(func(context.Context, connect.Spec, connect.ServerStream) error {
 			panic(http.ErrAbortHandler)
 		})
-		_, _ = wrapped(t.Context(), connect.NewRequest(wrapperspb.String("abort")))
+		_ = wrapped(t.Context(), connect.Spec{StreamType: connect.StreamTypeUnary, Procedure: prefix + "UnaryAbort"}, nil)
 	}()
 	if !httpkit.IsAbortHandlerPanic(abortRec) {
 		t.Fatalf("expected http.ErrAbortHandler passthrough, got %v", abortRec)
@@ -219,7 +188,7 @@ func TestRecoveryInterceptorUnaryStreamingAndAbortPassthrough(t *testing.T) {
 
 	// 4. Verify enrichConnectError passes ce.Unwrap() to RecordErrorTelemetry.
 	wrappedCause := errors.New("raw connect inner cause")
-	_ = rpckit.ToConnectError(t.Context(), connect.NewError(connect.CodeInternal, wrappedCause))
+	_ = rpckit.ToConnectError(t.Context(), connect.NewError(connect.CodeInternal, "internal failure").WithCause(wrappedCause))
 	eventsAfter := sink.Events()
 	if len(eventsAfter) != 3 || !strings.Contains(eventsAfter[2].Message, "raw connect inner cause") {
 		t.Fatalf("expected enrichConnectError to preserve ce.Unwrap(), got %+v", eventsAfter)

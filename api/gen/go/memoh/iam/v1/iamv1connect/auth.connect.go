@@ -5,541 +5,646 @@
 package iamv1connect
 
 import (
-	connect "connectrpc.com/connect"
+	connect "connectrpc.com/connect/v2"
 	context "context"
-	errors "errors"
 	v1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
-	http "net/http"
-	strings "strings"
+	sync "sync"
 )
-
-// This is a compile-time assertion to ensure that this generated file and the connect package are
-// compatible. If you get a compiler error that this constant is not defined, this code was
-// generated with a version of connect newer than the one compiled into your binary. You can fix the
-// problem by either regenerating this code with an older version of connect or updating the connect
-// version compiled into your binary.
-const _ = connect.IsAtLeastVersion1_13_0
 
 const (
 	// AuthServiceName is the fully-qualified name of the AuthService service.
 	AuthServiceName = "memoh.iam.v1.AuthService"
 )
 
-// These constants are the fully-qualified names of the RPCs defined in this package. They're
-// exposed at runtime as Spec.Procedure and as the final two segments of the HTTP route.
+// These constants are the procedure names of the RPCs defined in this package. They're exposed at
+// runtime as Spec.Procedure and as the final two segments of the HTTP route.
 //
 // Note that these are different from the fully-qualified method names used by
 // google.golang.org/protobuf/reflect/protoreflect. To convert from these constants to
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
-	// AuthServiceSendEmailOTPProcedure is the fully-qualified name of the AuthService's SendEmailOTP
-	// RPC.
+	// AuthServiceSendEmailOTPProcedure is the procedure name of the AuthService's SendEmailOTP RPC.
 	AuthServiceSendEmailOTPProcedure = "/memoh.iam.v1.AuthService/SendEmailOTP"
-	// AuthServiceVerifyEmailOTPProcedure is the fully-qualified name of the AuthService's
-	// VerifyEmailOTP RPC.
+	// AuthServiceVerifyEmailOTPProcedure is the procedure name of the AuthService's VerifyEmailOTP RPC.
 	AuthServiceVerifyEmailOTPProcedure = "/memoh.iam.v1.AuthService/VerifyEmailOTP"
-	// AuthServiceRegisterWithPasswordProcedure is the fully-qualified name of the AuthService's
+	// AuthServiceRegisterWithPasswordProcedure is the procedure name of the AuthService's
 	// RegisterWithPassword RPC.
 	AuthServiceRegisterWithPasswordProcedure = "/memoh.iam.v1.AuthService/RegisterWithPassword"
-	// AuthServiceLoginWithPasswordProcedure is the fully-qualified name of the AuthService's
+	// AuthServiceLoginWithPasswordProcedure is the procedure name of the AuthService's
 	// LoginWithPassword RPC.
 	AuthServiceLoginWithPasswordProcedure = "/memoh.iam.v1.AuthService/LoginWithPassword"
-	// AuthServiceBeginPasskeyLoginProcedure is the fully-qualified name of the AuthService's
+	// AuthServiceBeginPasskeyLoginProcedure is the procedure name of the AuthService's
 	// BeginPasskeyLogin RPC.
 	AuthServiceBeginPasskeyLoginProcedure = "/memoh.iam.v1.AuthService/BeginPasskeyLogin"
-	// AuthServiceFinishPasskeyLoginProcedure is the fully-qualified name of the AuthService's
+	// AuthServiceFinishPasskeyLoginProcedure is the procedure name of the AuthService's
 	// FinishPasskeyLogin RPC.
 	AuthServiceFinishPasskeyLoginProcedure = "/memoh.iam.v1.AuthService/FinishPasskeyLogin"
-	// AuthServiceVerifyMFAChallengeProcedure is the fully-qualified name of the AuthService's
+	// AuthServiceVerifyMFAChallengeProcedure is the procedure name of the AuthService's
 	// VerifyMFAChallenge RPC.
 	AuthServiceVerifyMFAChallengeProcedure = "/memoh.iam.v1.AuthService/VerifyMFAChallenge"
-	// AuthServiceBeginPasskeyMFAChallengeProcedure is the fully-qualified name of the AuthService's
+	// AuthServiceBeginPasskeyMFAChallengeProcedure is the procedure name of the AuthService's
 	// BeginPasskeyMFAChallenge RPC.
 	AuthServiceBeginPasskeyMFAChallengeProcedure = "/memoh.iam.v1.AuthService/BeginPasskeyMFAChallenge"
-	// AuthServiceFinishPasskeyMFAChallengeProcedure is the fully-qualified name of the AuthService's
+	// AuthServiceFinishPasskeyMFAChallengeProcedure is the procedure name of the AuthService's
 	// FinishPasskeyMFAChallenge RPC.
 	AuthServiceFinishPasskeyMFAChallengeProcedure = "/memoh.iam.v1.AuthService/FinishPasskeyMFAChallenge"
-	// AuthServiceSubmitWaitlistProcedure is the fully-qualified name of the AuthService's
-	// SubmitWaitlist RPC.
+	// AuthServiceSubmitWaitlistProcedure is the procedure name of the AuthService's SubmitWaitlist RPC.
 	AuthServiceSubmitWaitlistProcedure = "/memoh.iam.v1.AuthService/SubmitWaitlist"
-	// AuthServiceLogoutProcedure is the fully-qualified name of the AuthService's Logout RPC.
+	// AuthServiceLogoutProcedure is the procedure name of the AuthService's Logout RPC.
 	AuthServiceLogoutProcedure = "/memoh.iam.v1.AuthService/Logout"
-	// AuthServiceStartDeviceAuthorizationProcedure is the fully-qualified name of the AuthService's
+	// AuthServiceStartDeviceAuthorizationProcedure is the procedure name of the AuthService's
 	// StartDeviceAuthorization RPC.
 	AuthServiceStartDeviceAuthorizationProcedure = "/memoh.iam.v1.AuthService/StartDeviceAuthorization"
-	// AuthServiceInspectDeviceAuthorizationProcedure is the fully-qualified name of the AuthService's
+	// AuthServiceInspectDeviceAuthorizationProcedure is the procedure name of the AuthService's
 	// InspectDeviceAuthorization RPC.
 	AuthServiceInspectDeviceAuthorizationProcedure = "/memoh.iam.v1.AuthService/InspectDeviceAuthorization"
-	// AuthServiceApproveDeviceAuthorizationProcedure is the fully-qualified name of the AuthService's
+	// AuthServiceApproveDeviceAuthorizationProcedure is the procedure name of the AuthService's
 	// ApproveDeviceAuthorization RPC.
 	AuthServiceApproveDeviceAuthorizationProcedure = "/memoh.iam.v1.AuthService/ApproveDeviceAuthorization"
-	// AuthServiceDenyDeviceAuthorizationProcedure is the fully-qualified name of the AuthService's
+	// AuthServiceDenyDeviceAuthorizationProcedure is the procedure name of the AuthService's
 	// DenyDeviceAuthorization RPC.
 	AuthServiceDenyDeviceAuthorizationProcedure = "/memoh.iam.v1.AuthService/DenyDeviceAuthorization"
-	// AuthServicePollDeviceTokenProcedure is the fully-qualified name of the AuthService's
-	// PollDeviceToken RPC.
+	// AuthServicePollDeviceTokenProcedure is the procedure name of the AuthService's PollDeviceToken
+	// RPC.
 	AuthServicePollDeviceTokenProcedure = "/memoh.iam.v1.AuthService/PollDeviceToken"
+)
+
+var (
+	authServiceSendEmailOTPSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("SendEmailOTP"),
+			Procedure:  AuthServiceSendEmailOTPProcedure,
+		}
+	})
+	authServiceVerifyEmailOTPSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("VerifyEmailOTP"),
+			Procedure:  AuthServiceVerifyEmailOTPProcedure,
+		}
+	})
+	authServiceRegisterWithPasswordSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("RegisterWithPassword"),
+			Procedure:  AuthServiceRegisterWithPasswordProcedure,
+		}
+	})
+	authServiceLoginWithPasswordSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("LoginWithPassword"),
+			Procedure:  AuthServiceLoginWithPasswordProcedure,
+		}
+	})
+	authServiceBeginPasskeyLoginSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("BeginPasskeyLogin"),
+			Procedure:  AuthServiceBeginPasskeyLoginProcedure,
+		}
+	})
+	authServiceFinishPasskeyLoginSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("FinishPasskeyLogin"),
+			Procedure:  AuthServiceFinishPasskeyLoginProcedure,
+		}
+	})
+	authServiceVerifyMFAChallengeSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("VerifyMFAChallenge"),
+			Procedure:  AuthServiceVerifyMFAChallengeProcedure,
+		}
+	})
+	authServiceBeginPasskeyMFAChallengeSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("BeginPasskeyMFAChallenge"),
+			Procedure:  AuthServiceBeginPasskeyMFAChallengeProcedure,
+		}
+	})
+	authServiceFinishPasskeyMFAChallengeSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("FinishPasskeyMFAChallenge"),
+			Procedure:  AuthServiceFinishPasskeyMFAChallengeProcedure,
+		}
+	})
+	authServiceSubmitWaitlistSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("SubmitWaitlist"),
+			Procedure:  AuthServiceSubmitWaitlistProcedure,
+		}
+	})
+	authServiceLogoutSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("Logout"),
+			Procedure:  AuthServiceLogoutProcedure,
+		}
+	})
+	authServiceStartDeviceAuthorizationSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("StartDeviceAuthorization"),
+			Procedure:  AuthServiceStartDeviceAuthorizationProcedure,
+		}
+	})
+	authServiceInspectDeviceAuthorizationSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("InspectDeviceAuthorization"),
+			Procedure:        AuthServiceInspectDeviceAuthorizationProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	authServiceApproveDeviceAuthorizationSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("ApproveDeviceAuthorization"),
+			Procedure:  AuthServiceApproveDeviceAuthorizationProcedure,
+		}
+	})
+	authServiceDenyDeviceAuthorizationSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("DenyDeviceAuthorization"),
+			Procedure:  AuthServiceDenyDeviceAuthorizationProcedure,
+		}
+	})
+	authServicePollDeviceTokenSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("PollDeviceToken"),
+			Procedure:  AuthServicePollDeviceTokenProcedure,
+		}
+	})
 )
 
 // AuthServiceClient is a client for the memoh.iam.v1.AuthService service.
 type AuthServiceClient interface {
-	SendEmailOTP(context.Context, *connect.Request[v1.SendEmailOTPRequest]) (*connect.Response[v1.SendEmailOTPResponse], error)
-	VerifyEmailOTP(context.Context, *connect.Request[v1.VerifyEmailOTPRequest]) (*connect.Response[v1.VerifyEmailOTPResponse], error)
-	RegisterWithPassword(context.Context, *connect.Request[v1.RegisterWithPasswordRequest]) (*connect.Response[v1.RegisterWithPasswordResponse], error)
-	LoginWithPassword(context.Context, *connect.Request[v1.LoginWithPasswordRequest]) (*connect.Response[v1.LoginWithPasswordResponse], error)
-	BeginPasskeyLogin(context.Context, *connect.Request[v1.BeginPasskeyLoginRequest]) (*connect.Response[v1.BeginPasskeyLoginResponse], error)
-	FinishPasskeyLogin(context.Context, *connect.Request[v1.FinishPasskeyLoginRequest]) (*connect.Response[v1.FinishPasskeyLoginResponse], error)
-	VerifyMFAChallenge(context.Context, *connect.Request[v1.VerifyMFAChallengeRequest]) (*connect.Response[v1.VerifyMFAChallengeResponse], error)
-	BeginPasskeyMFAChallenge(context.Context, *connect.Request[v1.BeginPasskeyMFAChallengeRequest]) (*connect.Response[v1.BeginPasskeyMFAChallengeResponse], error)
-	FinishPasskeyMFAChallenge(context.Context, *connect.Request[v1.FinishPasskeyMFAChallengeRequest]) (*connect.Response[v1.FinishPasskeyMFAChallengeResponse], error)
-	SubmitWaitlist(context.Context, *connect.Request[v1.SubmitWaitlistRequest]) (*connect.Response[v1.SubmitWaitlistResponse], error)
-	Logout(context.Context, *connect.Request[v1.LogoutRequest]) (*connect.Response[v1.LogoutResponse], error)
-	StartDeviceAuthorization(context.Context, *connect.Request[v1.StartDeviceAuthorizationRequest]) (*connect.Response[v1.StartDeviceAuthorizationResponse], error)
-	InspectDeviceAuthorization(context.Context, *connect.Request[v1.InspectDeviceAuthorizationRequest]) (*connect.Response[v1.InspectDeviceAuthorizationResponse], error)
-	ApproveDeviceAuthorization(context.Context, *connect.Request[v1.ApproveDeviceAuthorizationRequest]) (*connect.Response[v1.ApproveDeviceAuthorizationResponse], error)
-	DenyDeviceAuthorization(context.Context, *connect.Request[v1.DenyDeviceAuthorizationRequest]) (*connect.Response[v1.DenyDeviceAuthorizationResponse], error)
-	PollDeviceToken(context.Context, *connect.Request[v1.PollDeviceTokenRequest]) (*connect.Response[v1.PollDeviceTokenResponse], error)
+	SendEmailOTP(context.Context, *v1.SendEmailOTPRequest) (*v1.SendEmailOTPResponse, error)
+	VerifyEmailOTP(context.Context, *v1.VerifyEmailOTPRequest) (*v1.VerifyEmailOTPResponse, error)
+	RegisterWithPassword(context.Context, *v1.RegisterWithPasswordRequest) (*v1.RegisterWithPasswordResponse, error)
+	LoginWithPassword(context.Context, *v1.LoginWithPasswordRequest) (*v1.LoginWithPasswordResponse, error)
+	BeginPasskeyLogin(context.Context, *v1.BeginPasskeyLoginRequest) (*v1.BeginPasskeyLoginResponse, error)
+	FinishPasskeyLogin(context.Context, *v1.FinishPasskeyLoginRequest) (*v1.FinishPasskeyLoginResponse, error)
+	VerifyMFAChallenge(context.Context, *v1.VerifyMFAChallengeRequest) (*v1.VerifyMFAChallengeResponse, error)
+	BeginPasskeyMFAChallenge(context.Context, *v1.BeginPasskeyMFAChallengeRequest) (*v1.BeginPasskeyMFAChallengeResponse, error)
+	FinishPasskeyMFAChallenge(context.Context, *v1.FinishPasskeyMFAChallengeRequest) (*v1.FinishPasskeyMFAChallengeResponse, error)
+	SubmitWaitlist(context.Context, *v1.SubmitWaitlistRequest) (*v1.SubmitWaitlistResponse, error)
+	Logout(context.Context, *v1.LogoutRequest) (*v1.LogoutResponse, error)
+	StartDeviceAuthorization(context.Context, *v1.StartDeviceAuthorizationRequest) (*v1.StartDeviceAuthorizationResponse, error)
+	InspectDeviceAuthorization(context.Context, *v1.InspectDeviceAuthorizationRequest) (*v1.InspectDeviceAuthorizationResponse, error)
+	ApproveDeviceAuthorization(context.Context, *v1.ApproveDeviceAuthorizationRequest) (*v1.ApproveDeviceAuthorizationResponse, error)
+	DenyDeviceAuthorization(context.Context, *v1.DenyDeviceAuthorizationRequest) (*v1.DenyDeviceAuthorizationResponse, error)
+	PollDeviceToken(context.Context, *v1.PollDeviceTokenRequest) (*v1.PollDeviceTokenResponse, error)
 }
 
-// NewAuthServiceClient constructs a client for the memoh.iam.v1.AuthService service. By default, it
-// uses the Connect protocol with the binary Protobuf Codec, asks for gzipped responses, and sends
-// uncompressed requests. To use the gRPC or gRPC-Web protocols, supply the connect.WithGRPC() or
-// connect.WithGRPCWeb() options.
-//
-// The URL supplied here should be the base URL for the Connect or gRPC server (for example,
-// http://api.acme.com or https://acme.com/grpc).
-func NewAuthServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.ClientOption) AuthServiceClient {
-	baseURL = strings.TrimRight(baseURL, "/")
-	authServiceMethods := v1.File_memoh_iam_v1_auth_proto.Services().ByName("AuthService").Methods()
-	return &authServiceClient{
-		sendEmailOTP: connect.NewClient[v1.SendEmailOTPRequest, v1.SendEmailOTPResponse](
-			httpClient,
-			baseURL+AuthServiceSendEmailOTPProcedure,
-			connect.WithSchema(authServiceMethods.ByName("SendEmailOTP")),
-			connect.WithClientOptions(opts...),
-		),
-		verifyEmailOTP: connect.NewClient[v1.VerifyEmailOTPRequest, v1.VerifyEmailOTPResponse](
-			httpClient,
-			baseURL+AuthServiceVerifyEmailOTPProcedure,
-			connect.WithSchema(authServiceMethods.ByName("VerifyEmailOTP")),
-			connect.WithClientOptions(opts...),
-		),
-		registerWithPassword: connect.NewClient[v1.RegisterWithPasswordRequest, v1.RegisterWithPasswordResponse](
-			httpClient,
-			baseURL+AuthServiceRegisterWithPasswordProcedure,
-			connect.WithSchema(authServiceMethods.ByName("RegisterWithPassword")),
-			connect.WithClientOptions(opts...),
-		),
-		loginWithPassword: connect.NewClient[v1.LoginWithPasswordRequest, v1.LoginWithPasswordResponse](
-			httpClient,
-			baseURL+AuthServiceLoginWithPasswordProcedure,
-			connect.WithSchema(authServiceMethods.ByName("LoginWithPassword")),
-			connect.WithClientOptions(opts...),
-		),
-		beginPasskeyLogin: connect.NewClient[v1.BeginPasskeyLoginRequest, v1.BeginPasskeyLoginResponse](
-			httpClient,
-			baseURL+AuthServiceBeginPasskeyLoginProcedure,
-			connect.WithSchema(authServiceMethods.ByName("BeginPasskeyLogin")),
-			connect.WithClientOptions(opts...),
-		),
-		finishPasskeyLogin: connect.NewClient[v1.FinishPasskeyLoginRequest, v1.FinishPasskeyLoginResponse](
-			httpClient,
-			baseURL+AuthServiceFinishPasskeyLoginProcedure,
-			connect.WithSchema(authServiceMethods.ByName("FinishPasskeyLogin")),
-			connect.WithClientOptions(opts...),
-		),
-		verifyMFAChallenge: connect.NewClient[v1.VerifyMFAChallengeRequest, v1.VerifyMFAChallengeResponse](
-			httpClient,
-			baseURL+AuthServiceVerifyMFAChallengeProcedure,
-			connect.WithSchema(authServiceMethods.ByName("VerifyMFAChallenge")),
-			connect.WithClientOptions(opts...),
-		),
-		beginPasskeyMFAChallenge: connect.NewClient[v1.BeginPasskeyMFAChallengeRequest, v1.BeginPasskeyMFAChallengeResponse](
-			httpClient,
-			baseURL+AuthServiceBeginPasskeyMFAChallengeProcedure,
-			connect.WithSchema(authServiceMethods.ByName("BeginPasskeyMFAChallenge")),
-			connect.WithClientOptions(opts...),
-		),
-		finishPasskeyMFAChallenge: connect.NewClient[v1.FinishPasskeyMFAChallengeRequest, v1.FinishPasskeyMFAChallengeResponse](
-			httpClient,
-			baseURL+AuthServiceFinishPasskeyMFAChallengeProcedure,
-			connect.WithSchema(authServiceMethods.ByName("FinishPasskeyMFAChallenge")),
-			connect.WithClientOptions(opts...),
-		),
-		submitWaitlist: connect.NewClient[v1.SubmitWaitlistRequest, v1.SubmitWaitlistResponse](
-			httpClient,
-			baseURL+AuthServiceSubmitWaitlistProcedure,
-			connect.WithSchema(authServiceMethods.ByName("SubmitWaitlist")),
-			connect.WithClientOptions(opts...),
-		),
-		logout: connect.NewClient[v1.LogoutRequest, v1.LogoutResponse](
-			httpClient,
-			baseURL+AuthServiceLogoutProcedure,
-			connect.WithSchema(authServiceMethods.ByName("Logout")),
-			connect.WithClientOptions(opts...),
-		),
-		startDeviceAuthorization: connect.NewClient[v1.StartDeviceAuthorizationRequest, v1.StartDeviceAuthorizationResponse](
-			httpClient,
-			baseURL+AuthServiceStartDeviceAuthorizationProcedure,
-			connect.WithSchema(authServiceMethods.ByName("StartDeviceAuthorization")),
-			connect.WithClientOptions(opts...),
-		),
-		inspectDeviceAuthorization: connect.NewClient[v1.InspectDeviceAuthorizationRequest, v1.InspectDeviceAuthorizationResponse](
-			httpClient,
-			baseURL+AuthServiceInspectDeviceAuthorizationProcedure,
-			connect.WithSchema(authServiceMethods.ByName("InspectDeviceAuthorization")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		approveDeviceAuthorization: connect.NewClient[v1.ApproveDeviceAuthorizationRequest, v1.ApproveDeviceAuthorizationResponse](
-			httpClient,
-			baseURL+AuthServiceApproveDeviceAuthorizationProcedure,
-			connect.WithSchema(authServiceMethods.ByName("ApproveDeviceAuthorization")),
-			connect.WithClientOptions(opts...),
-		),
-		denyDeviceAuthorization: connect.NewClient[v1.DenyDeviceAuthorizationRequest, v1.DenyDeviceAuthorizationResponse](
-			httpClient,
-			baseURL+AuthServiceDenyDeviceAuthorizationProcedure,
-			connect.WithSchema(authServiceMethods.ByName("DenyDeviceAuthorization")),
-			connect.WithClientOptions(opts...),
-		),
-		pollDeviceToken: connect.NewClient[v1.PollDeviceTokenRequest, v1.PollDeviceTokenResponse](
-			httpClient,
-			baseURL+AuthServicePollDeviceTokenProcedure,
-			connect.WithSchema(authServiceMethods.ByName("PollDeviceToken")),
-			connect.WithClientOptions(opts...),
-		),
-	}
-}
-
-// authServiceClient implements AuthServiceClient.
-type authServiceClient struct {
-	sendEmailOTP               *connect.Client[v1.SendEmailOTPRequest, v1.SendEmailOTPResponse]
-	verifyEmailOTP             *connect.Client[v1.VerifyEmailOTPRequest, v1.VerifyEmailOTPResponse]
-	registerWithPassword       *connect.Client[v1.RegisterWithPasswordRequest, v1.RegisterWithPasswordResponse]
-	loginWithPassword          *connect.Client[v1.LoginWithPasswordRequest, v1.LoginWithPasswordResponse]
-	beginPasskeyLogin          *connect.Client[v1.BeginPasskeyLoginRequest, v1.BeginPasskeyLoginResponse]
-	finishPasskeyLogin         *connect.Client[v1.FinishPasskeyLoginRequest, v1.FinishPasskeyLoginResponse]
-	verifyMFAChallenge         *connect.Client[v1.VerifyMFAChallengeRequest, v1.VerifyMFAChallengeResponse]
-	beginPasskeyMFAChallenge   *connect.Client[v1.BeginPasskeyMFAChallengeRequest, v1.BeginPasskeyMFAChallengeResponse]
-	finishPasskeyMFAChallenge  *connect.Client[v1.FinishPasskeyMFAChallengeRequest, v1.FinishPasskeyMFAChallengeResponse]
-	submitWaitlist             *connect.Client[v1.SubmitWaitlistRequest, v1.SubmitWaitlistResponse]
-	logout                     *connect.Client[v1.LogoutRequest, v1.LogoutResponse]
-	startDeviceAuthorization   *connect.Client[v1.StartDeviceAuthorizationRequest, v1.StartDeviceAuthorizationResponse]
-	inspectDeviceAuthorization *connect.Client[v1.InspectDeviceAuthorizationRequest, v1.InspectDeviceAuthorizationResponse]
-	approveDeviceAuthorization *connect.Client[v1.ApproveDeviceAuthorizationRequest, v1.ApproveDeviceAuthorizationResponse]
-	denyDeviceAuthorization    *connect.Client[v1.DenyDeviceAuthorizationRequest, v1.DenyDeviceAuthorizationResponse]
-	pollDeviceToken            *connect.Client[v1.PollDeviceTokenRequest, v1.PollDeviceTokenResponse]
-}
-
-// SendEmailOTP calls memoh.iam.v1.AuthService.SendEmailOTP.
-func (c *authServiceClient) SendEmailOTP(ctx context.Context, req *connect.Request[v1.SendEmailOTPRequest]) (*connect.Response[v1.SendEmailOTPResponse], error) {
-	return c.sendEmailOTP.CallUnary(ctx, req)
-}
-
-// VerifyEmailOTP calls memoh.iam.v1.AuthService.VerifyEmailOTP.
-func (c *authServiceClient) VerifyEmailOTP(ctx context.Context, req *connect.Request[v1.VerifyEmailOTPRequest]) (*connect.Response[v1.VerifyEmailOTPResponse], error) {
-	return c.verifyEmailOTP.CallUnary(ctx, req)
-}
-
-// RegisterWithPassword calls memoh.iam.v1.AuthService.RegisterWithPassword.
-func (c *authServiceClient) RegisterWithPassword(ctx context.Context, req *connect.Request[v1.RegisterWithPasswordRequest]) (*connect.Response[v1.RegisterWithPasswordResponse], error) {
-	return c.registerWithPassword.CallUnary(ctx, req)
-}
-
-// LoginWithPassword calls memoh.iam.v1.AuthService.LoginWithPassword.
-func (c *authServiceClient) LoginWithPassword(ctx context.Context, req *connect.Request[v1.LoginWithPasswordRequest]) (*connect.Response[v1.LoginWithPasswordResponse], error) {
-	return c.loginWithPassword.CallUnary(ctx, req)
-}
-
-// BeginPasskeyLogin calls memoh.iam.v1.AuthService.BeginPasskeyLogin.
-func (c *authServiceClient) BeginPasskeyLogin(ctx context.Context, req *connect.Request[v1.BeginPasskeyLoginRequest]) (*connect.Response[v1.BeginPasskeyLoginResponse], error) {
-	return c.beginPasskeyLogin.CallUnary(ctx, req)
-}
-
-// FinishPasskeyLogin calls memoh.iam.v1.AuthService.FinishPasskeyLogin.
-func (c *authServiceClient) FinishPasskeyLogin(ctx context.Context, req *connect.Request[v1.FinishPasskeyLoginRequest]) (*connect.Response[v1.FinishPasskeyLoginResponse], error) {
-	return c.finishPasskeyLogin.CallUnary(ctx, req)
-}
-
-// VerifyMFAChallenge calls memoh.iam.v1.AuthService.VerifyMFAChallenge.
-func (c *authServiceClient) VerifyMFAChallenge(ctx context.Context, req *connect.Request[v1.VerifyMFAChallengeRequest]) (*connect.Response[v1.VerifyMFAChallengeResponse], error) {
-	return c.verifyMFAChallenge.CallUnary(ctx, req)
-}
-
-// BeginPasskeyMFAChallenge calls memoh.iam.v1.AuthService.BeginPasskeyMFAChallenge.
-func (c *authServiceClient) BeginPasskeyMFAChallenge(ctx context.Context, req *connect.Request[v1.BeginPasskeyMFAChallengeRequest]) (*connect.Response[v1.BeginPasskeyMFAChallengeResponse], error) {
-	return c.beginPasskeyMFAChallenge.CallUnary(ctx, req)
-}
-
-// FinishPasskeyMFAChallenge calls memoh.iam.v1.AuthService.FinishPasskeyMFAChallenge.
-func (c *authServiceClient) FinishPasskeyMFAChallenge(ctx context.Context, req *connect.Request[v1.FinishPasskeyMFAChallengeRequest]) (*connect.Response[v1.FinishPasskeyMFAChallengeResponse], error) {
-	return c.finishPasskeyMFAChallenge.CallUnary(ctx, req)
-}
-
-// SubmitWaitlist calls memoh.iam.v1.AuthService.SubmitWaitlist.
-func (c *authServiceClient) SubmitWaitlist(ctx context.Context, req *connect.Request[v1.SubmitWaitlistRequest]) (*connect.Response[v1.SubmitWaitlistResponse], error) {
-	return c.submitWaitlist.CallUnary(ctx, req)
-}
-
-// Logout calls memoh.iam.v1.AuthService.Logout.
-func (c *authServiceClient) Logout(ctx context.Context, req *connect.Request[v1.LogoutRequest]) (*connect.Response[v1.LogoutResponse], error) {
-	return c.logout.CallUnary(ctx, req)
-}
-
-// StartDeviceAuthorization calls memoh.iam.v1.AuthService.StartDeviceAuthorization.
-func (c *authServiceClient) StartDeviceAuthorization(ctx context.Context, req *connect.Request[v1.StartDeviceAuthorizationRequest]) (*connect.Response[v1.StartDeviceAuthorizationResponse], error) {
-	return c.startDeviceAuthorization.CallUnary(ctx, req)
-}
-
-// InspectDeviceAuthorization calls memoh.iam.v1.AuthService.InspectDeviceAuthorization.
-func (c *authServiceClient) InspectDeviceAuthorization(ctx context.Context, req *connect.Request[v1.InspectDeviceAuthorizationRequest]) (*connect.Response[v1.InspectDeviceAuthorizationResponse], error) {
-	return c.inspectDeviceAuthorization.CallUnary(ctx, req)
-}
-
-// ApproveDeviceAuthorization calls memoh.iam.v1.AuthService.ApproveDeviceAuthorization.
-func (c *authServiceClient) ApproveDeviceAuthorization(ctx context.Context, req *connect.Request[v1.ApproveDeviceAuthorizationRequest]) (*connect.Response[v1.ApproveDeviceAuthorizationResponse], error) {
-	return c.approveDeviceAuthorization.CallUnary(ctx, req)
-}
-
-// DenyDeviceAuthorization calls memoh.iam.v1.AuthService.DenyDeviceAuthorization.
-func (c *authServiceClient) DenyDeviceAuthorization(ctx context.Context, req *connect.Request[v1.DenyDeviceAuthorizationRequest]) (*connect.Response[v1.DenyDeviceAuthorizationResponse], error) {
-	return c.denyDeviceAuthorization.CallUnary(ctx, req)
-}
-
-// PollDeviceToken calls memoh.iam.v1.AuthService.PollDeviceToken.
-func (c *authServiceClient) PollDeviceToken(ctx context.Context, req *connect.Request[v1.PollDeviceTokenRequest]) (*connect.Response[v1.PollDeviceTokenResponse], error) {
-	return c.pollDeviceToken.CallUnary(ctx, req)
+// NewAuthServiceClient constructs a client for the memoh.iam.v1.AuthService service. Multiple
+// service clients may share a single connect.Client.
+func NewAuthServiceClient(client *connect.Client) AuthServiceClient {
+	return &authServiceClient{client: client}
 }
 
 // AuthServiceHandler is an implementation of the memoh.iam.v1.AuthService service.
 type AuthServiceHandler interface {
-	SendEmailOTP(context.Context, *connect.Request[v1.SendEmailOTPRequest]) (*connect.Response[v1.SendEmailOTPResponse], error)
-	VerifyEmailOTP(context.Context, *connect.Request[v1.VerifyEmailOTPRequest]) (*connect.Response[v1.VerifyEmailOTPResponse], error)
-	RegisterWithPassword(context.Context, *connect.Request[v1.RegisterWithPasswordRequest]) (*connect.Response[v1.RegisterWithPasswordResponse], error)
-	LoginWithPassword(context.Context, *connect.Request[v1.LoginWithPasswordRequest]) (*connect.Response[v1.LoginWithPasswordResponse], error)
-	BeginPasskeyLogin(context.Context, *connect.Request[v1.BeginPasskeyLoginRequest]) (*connect.Response[v1.BeginPasskeyLoginResponse], error)
-	FinishPasskeyLogin(context.Context, *connect.Request[v1.FinishPasskeyLoginRequest]) (*connect.Response[v1.FinishPasskeyLoginResponse], error)
-	VerifyMFAChallenge(context.Context, *connect.Request[v1.VerifyMFAChallengeRequest]) (*connect.Response[v1.VerifyMFAChallengeResponse], error)
-	BeginPasskeyMFAChallenge(context.Context, *connect.Request[v1.BeginPasskeyMFAChallengeRequest]) (*connect.Response[v1.BeginPasskeyMFAChallengeResponse], error)
-	FinishPasskeyMFAChallenge(context.Context, *connect.Request[v1.FinishPasskeyMFAChallengeRequest]) (*connect.Response[v1.FinishPasskeyMFAChallengeResponse], error)
-	SubmitWaitlist(context.Context, *connect.Request[v1.SubmitWaitlistRequest]) (*connect.Response[v1.SubmitWaitlistResponse], error)
-	Logout(context.Context, *connect.Request[v1.LogoutRequest]) (*connect.Response[v1.LogoutResponse], error)
-	StartDeviceAuthorization(context.Context, *connect.Request[v1.StartDeviceAuthorizationRequest]) (*connect.Response[v1.StartDeviceAuthorizationResponse], error)
-	InspectDeviceAuthorization(context.Context, *connect.Request[v1.InspectDeviceAuthorizationRequest]) (*connect.Response[v1.InspectDeviceAuthorizationResponse], error)
-	ApproveDeviceAuthorization(context.Context, *connect.Request[v1.ApproveDeviceAuthorizationRequest]) (*connect.Response[v1.ApproveDeviceAuthorizationResponse], error)
-	DenyDeviceAuthorization(context.Context, *connect.Request[v1.DenyDeviceAuthorizationRequest]) (*connect.Response[v1.DenyDeviceAuthorizationResponse], error)
-	PollDeviceToken(context.Context, *connect.Request[v1.PollDeviceTokenRequest]) (*connect.Response[v1.PollDeviceTokenResponse], error)
+	SendEmailOTP(context.Context, *v1.SendEmailOTPRequest) (*v1.SendEmailOTPResponse, error)
+	VerifyEmailOTP(context.Context, *v1.VerifyEmailOTPRequest) (*v1.VerifyEmailOTPResponse, error)
+	RegisterWithPassword(context.Context, *v1.RegisterWithPasswordRequest) (*v1.RegisterWithPasswordResponse, error)
+	LoginWithPassword(context.Context, *v1.LoginWithPasswordRequest) (*v1.LoginWithPasswordResponse, error)
+	BeginPasskeyLogin(context.Context, *v1.BeginPasskeyLoginRequest) (*v1.BeginPasskeyLoginResponse, error)
+	FinishPasskeyLogin(context.Context, *v1.FinishPasskeyLoginRequest) (*v1.FinishPasskeyLoginResponse, error)
+	VerifyMFAChallenge(context.Context, *v1.VerifyMFAChallengeRequest) (*v1.VerifyMFAChallengeResponse, error)
+	BeginPasskeyMFAChallenge(context.Context, *v1.BeginPasskeyMFAChallengeRequest) (*v1.BeginPasskeyMFAChallengeResponse, error)
+	FinishPasskeyMFAChallenge(context.Context, *v1.FinishPasskeyMFAChallengeRequest) (*v1.FinishPasskeyMFAChallengeResponse, error)
+	SubmitWaitlist(context.Context, *v1.SubmitWaitlistRequest) (*v1.SubmitWaitlistResponse, error)
+	Logout(context.Context, *v1.LogoutRequest) (*v1.LogoutResponse, error)
+	StartDeviceAuthorization(context.Context, *v1.StartDeviceAuthorizationRequest) (*v1.StartDeviceAuthorizationResponse, error)
+	InspectDeviceAuthorization(context.Context, *v1.InspectDeviceAuthorizationRequest) (*v1.InspectDeviceAuthorizationResponse, error)
+	ApproveDeviceAuthorization(context.Context, *v1.ApproveDeviceAuthorizationRequest) (*v1.ApproveDeviceAuthorizationResponse, error)
+	DenyDeviceAuthorization(context.Context, *v1.DenyDeviceAuthorizationRequest) (*v1.DenyDeviceAuthorizationResponse, error)
+	PollDeviceToken(context.Context, *v1.PollDeviceTokenRequest) (*v1.PollDeviceTokenResponse, error)
 }
 
-// NewAuthServiceHandler builds an HTTP handler from the service implementation. It returns the path
-// on which to mount the handler and the handler itself.
-//
-// By default, handlers support the Connect, gRPC, and gRPC-Web protocols with the binary Protobuf
-// and JSON codecs. They also support gzip compression.
-func NewAuthServiceHandler(svc AuthServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
-	authServiceMethods := v1.File_memoh_iam_v1_auth_proto.Services().ByName("AuthService").Methods()
-	authServiceSendEmailOTPHandler := connect.NewUnaryHandler(
-		AuthServiceSendEmailOTPProcedure,
-		svc.SendEmailOTP,
-		connect.WithSchema(authServiceMethods.ByName("SendEmailOTP")),
-		connect.WithHandlerOptions(opts...),
+// RegisterAuthServiceHandler registers svc as the memoh.iam.v1.AuthService implementation on
+// server.
+func RegisterAuthServiceHandler(server *connect.Server, svc AuthServiceHandler) {
+	adapter := authServiceHandler{svc: svc}
+	server.Register(
+		connect.Method{Spec: authServiceSendEmailOTPSpec(), Handler: adapter.sendEmailOTP},
+		connect.Method{Spec: authServiceVerifyEmailOTPSpec(), Handler: adapter.verifyEmailOTP},
+		connect.Method{Spec: authServiceRegisterWithPasswordSpec(), Handler: adapter.registerWithPassword},
+		connect.Method{Spec: authServiceLoginWithPasswordSpec(), Handler: adapter.loginWithPassword},
+		connect.Method{Spec: authServiceBeginPasskeyLoginSpec(), Handler: adapter.beginPasskeyLogin},
+		connect.Method{Spec: authServiceFinishPasskeyLoginSpec(), Handler: adapter.finishPasskeyLogin},
+		connect.Method{Spec: authServiceVerifyMFAChallengeSpec(), Handler: adapter.verifyMFAChallenge},
+		connect.Method{Spec: authServiceBeginPasskeyMFAChallengeSpec(), Handler: adapter.beginPasskeyMFAChallenge},
+		connect.Method{Spec: authServiceFinishPasskeyMFAChallengeSpec(), Handler: adapter.finishPasskeyMFAChallenge},
+		connect.Method{Spec: authServiceSubmitWaitlistSpec(), Handler: adapter.submitWaitlist},
+		connect.Method{Spec: authServiceLogoutSpec(), Handler: adapter.logout},
+		connect.Method{Spec: authServiceStartDeviceAuthorizationSpec(), Handler: adapter.startDeviceAuthorization},
+		connect.Method{Spec: authServiceInspectDeviceAuthorizationSpec(), Handler: adapter.inspectDeviceAuthorization},
+		connect.Method{Spec: authServiceApproveDeviceAuthorizationSpec(), Handler: adapter.approveDeviceAuthorization},
+		connect.Method{Spec: authServiceDenyDeviceAuthorizationSpec(), Handler: adapter.denyDeviceAuthorization},
+		connect.Method{Spec: authServicePollDeviceTokenSpec(), Handler: adapter.pollDeviceToken},
 	)
-	authServiceVerifyEmailOTPHandler := connect.NewUnaryHandler(
-		AuthServiceVerifyEmailOTPProcedure,
-		svc.VerifyEmailOTP,
-		connect.WithSchema(authServiceMethods.ByName("VerifyEmailOTP")),
-		connect.WithHandlerOptions(opts...),
-	)
-	authServiceRegisterWithPasswordHandler := connect.NewUnaryHandler(
-		AuthServiceRegisterWithPasswordProcedure,
-		svc.RegisterWithPassword,
-		connect.WithSchema(authServiceMethods.ByName("RegisterWithPassword")),
-		connect.WithHandlerOptions(opts...),
-	)
-	authServiceLoginWithPasswordHandler := connect.NewUnaryHandler(
-		AuthServiceLoginWithPasswordProcedure,
-		svc.LoginWithPassword,
-		connect.WithSchema(authServiceMethods.ByName("LoginWithPassword")),
-		connect.WithHandlerOptions(opts...),
-	)
-	authServiceBeginPasskeyLoginHandler := connect.NewUnaryHandler(
-		AuthServiceBeginPasskeyLoginProcedure,
-		svc.BeginPasskeyLogin,
-		connect.WithSchema(authServiceMethods.ByName("BeginPasskeyLogin")),
-		connect.WithHandlerOptions(opts...),
-	)
-	authServiceFinishPasskeyLoginHandler := connect.NewUnaryHandler(
-		AuthServiceFinishPasskeyLoginProcedure,
-		svc.FinishPasskeyLogin,
-		connect.WithSchema(authServiceMethods.ByName("FinishPasskeyLogin")),
-		connect.WithHandlerOptions(opts...),
-	)
-	authServiceVerifyMFAChallengeHandler := connect.NewUnaryHandler(
-		AuthServiceVerifyMFAChallengeProcedure,
-		svc.VerifyMFAChallenge,
-		connect.WithSchema(authServiceMethods.ByName("VerifyMFAChallenge")),
-		connect.WithHandlerOptions(opts...),
-	)
-	authServiceBeginPasskeyMFAChallengeHandler := connect.NewUnaryHandler(
-		AuthServiceBeginPasskeyMFAChallengeProcedure,
-		svc.BeginPasskeyMFAChallenge,
-		connect.WithSchema(authServiceMethods.ByName("BeginPasskeyMFAChallenge")),
-		connect.WithHandlerOptions(opts...),
-	)
-	authServiceFinishPasskeyMFAChallengeHandler := connect.NewUnaryHandler(
-		AuthServiceFinishPasskeyMFAChallengeProcedure,
-		svc.FinishPasskeyMFAChallenge,
-		connect.WithSchema(authServiceMethods.ByName("FinishPasskeyMFAChallenge")),
-		connect.WithHandlerOptions(opts...),
-	)
-	authServiceSubmitWaitlistHandler := connect.NewUnaryHandler(
-		AuthServiceSubmitWaitlistProcedure,
-		svc.SubmitWaitlist,
-		connect.WithSchema(authServiceMethods.ByName("SubmitWaitlist")),
-		connect.WithHandlerOptions(opts...),
-	)
-	authServiceLogoutHandler := connect.NewUnaryHandler(
-		AuthServiceLogoutProcedure,
-		svc.Logout,
-		connect.WithSchema(authServiceMethods.ByName("Logout")),
-		connect.WithHandlerOptions(opts...),
-	)
-	authServiceStartDeviceAuthorizationHandler := connect.NewUnaryHandler(
-		AuthServiceStartDeviceAuthorizationProcedure,
-		svc.StartDeviceAuthorization,
-		connect.WithSchema(authServiceMethods.ByName("StartDeviceAuthorization")),
-		connect.WithHandlerOptions(opts...),
-	)
-	authServiceInspectDeviceAuthorizationHandler := connect.NewUnaryHandler(
-		AuthServiceInspectDeviceAuthorizationProcedure,
-		svc.InspectDeviceAuthorization,
-		connect.WithSchema(authServiceMethods.ByName("InspectDeviceAuthorization")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
-	)
-	authServiceApproveDeviceAuthorizationHandler := connect.NewUnaryHandler(
-		AuthServiceApproveDeviceAuthorizationProcedure,
-		svc.ApproveDeviceAuthorization,
-		connect.WithSchema(authServiceMethods.ByName("ApproveDeviceAuthorization")),
-		connect.WithHandlerOptions(opts...),
-	)
-	authServiceDenyDeviceAuthorizationHandler := connect.NewUnaryHandler(
-		AuthServiceDenyDeviceAuthorizationProcedure,
-		svc.DenyDeviceAuthorization,
-		connect.WithSchema(authServiceMethods.ByName("DenyDeviceAuthorization")),
-		connect.WithHandlerOptions(opts...),
-	)
-	authServicePollDeviceTokenHandler := connect.NewUnaryHandler(
-		AuthServicePollDeviceTokenProcedure,
-		svc.PollDeviceToken,
-		connect.WithSchema(authServiceMethods.ByName("PollDeviceToken")),
-		connect.WithHandlerOptions(opts...),
-	)
-	return "/memoh.iam.v1.AuthService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case AuthServiceSendEmailOTPProcedure:
-			authServiceSendEmailOTPHandler.ServeHTTP(w, r)
-		case AuthServiceVerifyEmailOTPProcedure:
-			authServiceVerifyEmailOTPHandler.ServeHTTP(w, r)
-		case AuthServiceRegisterWithPasswordProcedure:
-			authServiceRegisterWithPasswordHandler.ServeHTTP(w, r)
-		case AuthServiceLoginWithPasswordProcedure:
-			authServiceLoginWithPasswordHandler.ServeHTTP(w, r)
-		case AuthServiceBeginPasskeyLoginProcedure:
-			authServiceBeginPasskeyLoginHandler.ServeHTTP(w, r)
-		case AuthServiceFinishPasskeyLoginProcedure:
-			authServiceFinishPasskeyLoginHandler.ServeHTTP(w, r)
-		case AuthServiceVerifyMFAChallengeProcedure:
-			authServiceVerifyMFAChallengeHandler.ServeHTTP(w, r)
-		case AuthServiceBeginPasskeyMFAChallengeProcedure:
-			authServiceBeginPasskeyMFAChallengeHandler.ServeHTTP(w, r)
-		case AuthServiceFinishPasskeyMFAChallengeProcedure:
-			authServiceFinishPasskeyMFAChallengeHandler.ServeHTTP(w, r)
-		case AuthServiceSubmitWaitlistProcedure:
-			authServiceSubmitWaitlistHandler.ServeHTTP(w, r)
-		case AuthServiceLogoutProcedure:
-			authServiceLogoutHandler.ServeHTTP(w, r)
-		case AuthServiceStartDeviceAuthorizationProcedure:
-			authServiceStartDeviceAuthorizationHandler.ServeHTTP(w, r)
-		case AuthServiceInspectDeviceAuthorizationProcedure:
-			authServiceInspectDeviceAuthorizationHandler.ServeHTTP(w, r)
-		case AuthServiceApproveDeviceAuthorizationProcedure:
-			authServiceApproveDeviceAuthorizationHandler.ServeHTTP(w, r)
-		case AuthServiceDenyDeviceAuthorizationProcedure:
-			authServiceDenyDeviceAuthorizationHandler.ServeHTTP(w, r)
-		case AuthServicePollDeviceTokenProcedure:
-			authServicePollDeviceTokenHandler.ServeHTTP(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	})
 }
 
 // UnimplementedAuthServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedAuthServiceHandler struct{}
 
-func (UnimplementedAuthServiceHandler) SendEmailOTP(context.Context, *connect.Request[v1.SendEmailOTPRequest]) (*connect.Response[v1.SendEmailOTPResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AuthService.SendEmailOTP is not implemented"))
+func (UnimplementedAuthServiceHandler) SendEmailOTP(context.Context, *v1.SendEmailOTPRequest) (*v1.SendEmailOTPResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AuthService.SendEmailOTP is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) VerifyEmailOTP(context.Context, *connect.Request[v1.VerifyEmailOTPRequest]) (*connect.Response[v1.VerifyEmailOTPResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AuthService.VerifyEmailOTP is not implemented"))
+func (UnimplementedAuthServiceHandler) VerifyEmailOTP(context.Context, *v1.VerifyEmailOTPRequest) (*v1.VerifyEmailOTPResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AuthService.VerifyEmailOTP is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) RegisterWithPassword(context.Context, *connect.Request[v1.RegisterWithPasswordRequest]) (*connect.Response[v1.RegisterWithPasswordResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AuthService.RegisterWithPassword is not implemented"))
+func (UnimplementedAuthServiceHandler) RegisterWithPassword(context.Context, *v1.RegisterWithPasswordRequest) (*v1.RegisterWithPasswordResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AuthService.RegisterWithPassword is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) LoginWithPassword(context.Context, *connect.Request[v1.LoginWithPasswordRequest]) (*connect.Response[v1.LoginWithPasswordResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AuthService.LoginWithPassword is not implemented"))
+func (UnimplementedAuthServiceHandler) LoginWithPassword(context.Context, *v1.LoginWithPasswordRequest) (*v1.LoginWithPasswordResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AuthService.LoginWithPassword is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) BeginPasskeyLogin(context.Context, *connect.Request[v1.BeginPasskeyLoginRequest]) (*connect.Response[v1.BeginPasskeyLoginResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AuthService.BeginPasskeyLogin is not implemented"))
+func (UnimplementedAuthServiceHandler) BeginPasskeyLogin(context.Context, *v1.BeginPasskeyLoginRequest) (*v1.BeginPasskeyLoginResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AuthService.BeginPasskeyLogin is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) FinishPasskeyLogin(context.Context, *connect.Request[v1.FinishPasskeyLoginRequest]) (*connect.Response[v1.FinishPasskeyLoginResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AuthService.FinishPasskeyLogin is not implemented"))
+func (UnimplementedAuthServiceHandler) FinishPasskeyLogin(context.Context, *v1.FinishPasskeyLoginRequest) (*v1.FinishPasskeyLoginResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AuthService.FinishPasskeyLogin is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) VerifyMFAChallenge(context.Context, *connect.Request[v1.VerifyMFAChallengeRequest]) (*connect.Response[v1.VerifyMFAChallengeResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AuthService.VerifyMFAChallenge is not implemented"))
+func (UnimplementedAuthServiceHandler) VerifyMFAChallenge(context.Context, *v1.VerifyMFAChallengeRequest) (*v1.VerifyMFAChallengeResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AuthService.VerifyMFAChallenge is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) BeginPasskeyMFAChallenge(context.Context, *connect.Request[v1.BeginPasskeyMFAChallengeRequest]) (*connect.Response[v1.BeginPasskeyMFAChallengeResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AuthService.BeginPasskeyMFAChallenge is not implemented"))
+func (UnimplementedAuthServiceHandler) BeginPasskeyMFAChallenge(context.Context, *v1.BeginPasskeyMFAChallengeRequest) (*v1.BeginPasskeyMFAChallengeResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AuthService.BeginPasskeyMFAChallenge is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) FinishPasskeyMFAChallenge(context.Context, *connect.Request[v1.FinishPasskeyMFAChallengeRequest]) (*connect.Response[v1.FinishPasskeyMFAChallengeResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AuthService.FinishPasskeyMFAChallenge is not implemented"))
+func (UnimplementedAuthServiceHandler) FinishPasskeyMFAChallenge(context.Context, *v1.FinishPasskeyMFAChallengeRequest) (*v1.FinishPasskeyMFAChallengeResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AuthService.FinishPasskeyMFAChallenge is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) SubmitWaitlist(context.Context, *connect.Request[v1.SubmitWaitlistRequest]) (*connect.Response[v1.SubmitWaitlistResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AuthService.SubmitWaitlist is not implemented"))
+func (UnimplementedAuthServiceHandler) SubmitWaitlist(context.Context, *v1.SubmitWaitlistRequest) (*v1.SubmitWaitlistResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AuthService.SubmitWaitlist is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) Logout(context.Context, *connect.Request[v1.LogoutRequest]) (*connect.Response[v1.LogoutResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AuthService.Logout is not implemented"))
+func (UnimplementedAuthServiceHandler) Logout(context.Context, *v1.LogoutRequest) (*v1.LogoutResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AuthService.Logout is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) StartDeviceAuthorization(context.Context, *connect.Request[v1.StartDeviceAuthorizationRequest]) (*connect.Response[v1.StartDeviceAuthorizationResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AuthService.StartDeviceAuthorization is not implemented"))
+func (UnimplementedAuthServiceHandler) StartDeviceAuthorization(context.Context, *v1.StartDeviceAuthorizationRequest) (*v1.StartDeviceAuthorizationResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AuthService.StartDeviceAuthorization is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) InspectDeviceAuthorization(context.Context, *connect.Request[v1.InspectDeviceAuthorizationRequest]) (*connect.Response[v1.InspectDeviceAuthorizationResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AuthService.InspectDeviceAuthorization is not implemented"))
+func (UnimplementedAuthServiceHandler) InspectDeviceAuthorization(context.Context, *v1.InspectDeviceAuthorizationRequest) (*v1.InspectDeviceAuthorizationResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AuthService.InspectDeviceAuthorization is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) ApproveDeviceAuthorization(context.Context, *connect.Request[v1.ApproveDeviceAuthorizationRequest]) (*connect.Response[v1.ApproveDeviceAuthorizationResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AuthService.ApproveDeviceAuthorization is not implemented"))
+func (UnimplementedAuthServiceHandler) ApproveDeviceAuthorization(context.Context, *v1.ApproveDeviceAuthorizationRequest) (*v1.ApproveDeviceAuthorizationResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AuthService.ApproveDeviceAuthorization is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) DenyDeviceAuthorization(context.Context, *connect.Request[v1.DenyDeviceAuthorizationRequest]) (*connect.Response[v1.DenyDeviceAuthorizationResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AuthService.DenyDeviceAuthorization is not implemented"))
+func (UnimplementedAuthServiceHandler) DenyDeviceAuthorization(context.Context, *v1.DenyDeviceAuthorizationRequest) (*v1.DenyDeviceAuthorizationResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AuthService.DenyDeviceAuthorization is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) PollDeviceToken(context.Context, *connect.Request[v1.PollDeviceTokenRequest]) (*connect.Response[v1.PollDeviceTokenResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AuthService.PollDeviceToken is not implemented"))
+func (UnimplementedAuthServiceHandler) PollDeviceToken(context.Context, *v1.PollDeviceTokenRequest) (*v1.PollDeviceTokenResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AuthService.PollDeviceToken is not implemented")
+}
+
+type authServiceClient struct {
+	client *connect.Client
+}
+
+func (c *authServiceClient) SendEmailOTP(ctx context.Context, req *v1.SendEmailOTPRequest) (*v1.SendEmailOTPResponse, error) {
+	var res v1.SendEmailOTPResponse
+	if err := c.client.CallUnary(ctx, authServiceSendEmailOTPSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) VerifyEmailOTP(ctx context.Context, req *v1.VerifyEmailOTPRequest) (*v1.VerifyEmailOTPResponse, error) {
+	var res v1.VerifyEmailOTPResponse
+	if err := c.client.CallUnary(ctx, authServiceVerifyEmailOTPSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) RegisterWithPassword(ctx context.Context, req *v1.RegisterWithPasswordRequest) (*v1.RegisterWithPasswordResponse, error) {
+	var res v1.RegisterWithPasswordResponse
+	if err := c.client.CallUnary(ctx, authServiceRegisterWithPasswordSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) LoginWithPassword(ctx context.Context, req *v1.LoginWithPasswordRequest) (*v1.LoginWithPasswordResponse, error) {
+	var res v1.LoginWithPasswordResponse
+	if err := c.client.CallUnary(ctx, authServiceLoginWithPasswordSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) BeginPasskeyLogin(ctx context.Context, req *v1.BeginPasskeyLoginRequest) (*v1.BeginPasskeyLoginResponse, error) {
+	var res v1.BeginPasskeyLoginResponse
+	if err := c.client.CallUnary(ctx, authServiceBeginPasskeyLoginSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) FinishPasskeyLogin(ctx context.Context, req *v1.FinishPasskeyLoginRequest) (*v1.FinishPasskeyLoginResponse, error) {
+	var res v1.FinishPasskeyLoginResponse
+	if err := c.client.CallUnary(ctx, authServiceFinishPasskeyLoginSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) VerifyMFAChallenge(ctx context.Context, req *v1.VerifyMFAChallengeRequest) (*v1.VerifyMFAChallengeResponse, error) {
+	var res v1.VerifyMFAChallengeResponse
+	if err := c.client.CallUnary(ctx, authServiceVerifyMFAChallengeSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) BeginPasskeyMFAChallenge(ctx context.Context, req *v1.BeginPasskeyMFAChallengeRequest) (*v1.BeginPasskeyMFAChallengeResponse, error) {
+	var res v1.BeginPasskeyMFAChallengeResponse
+	if err := c.client.CallUnary(ctx, authServiceBeginPasskeyMFAChallengeSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) FinishPasskeyMFAChallenge(ctx context.Context, req *v1.FinishPasskeyMFAChallengeRequest) (*v1.FinishPasskeyMFAChallengeResponse, error) {
+	var res v1.FinishPasskeyMFAChallengeResponse
+	if err := c.client.CallUnary(ctx, authServiceFinishPasskeyMFAChallengeSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) SubmitWaitlist(ctx context.Context, req *v1.SubmitWaitlistRequest) (*v1.SubmitWaitlistResponse, error) {
+	var res v1.SubmitWaitlistResponse
+	if err := c.client.CallUnary(ctx, authServiceSubmitWaitlistSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) Logout(ctx context.Context, req *v1.LogoutRequest) (*v1.LogoutResponse, error) {
+	var res v1.LogoutResponse
+	if err := c.client.CallUnary(ctx, authServiceLogoutSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) StartDeviceAuthorization(ctx context.Context, req *v1.StartDeviceAuthorizationRequest) (*v1.StartDeviceAuthorizationResponse, error) {
+	var res v1.StartDeviceAuthorizationResponse
+	if err := c.client.CallUnary(ctx, authServiceStartDeviceAuthorizationSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) InspectDeviceAuthorization(ctx context.Context, req *v1.InspectDeviceAuthorizationRequest) (*v1.InspectDeviceAuthorizationResponse, error) {
+	var res v1.InspectDeviceAuthorizationResponse
+	if err := c.client.CallUnary(ctx, authServiceInspectDeviceAuthorizationSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) ApproveDeviceAuthorization(ctx context.Context, req *v1.ApproveDeviceAuthorizationRequest) (*v1.ApproveDeviceAuthorizationResponse, error) {
+	var res v1.ApproveDeviceAuthorizationResponse
+	if err := c.client.CallUnary(ctx, authServiceApproveDeviceAuthorizationSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) DenyDeviceAuthorization(ctx context.Context, req *v1.DenyDeviceAuthorizationRequest) (*v1.DenyDeviceAuthorizationResponse, error) {
+	var res v1.DenyDeviceAuthorizationResponse
+	if err := c.client.CallUnary(ctx, authServiceDenyDeviceAuthorizationSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) PollDeviceToken(ctx context.Context, req *v1.PollDeviceTokenRequest) (*v1.PollDeviceTokenResponse, error) {
+	var res v1.PollDeviceTokenResponse
+	if err := c.client.CallUnary(ctx, authServicePollDeviceTokenSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+type authServiceHandler struct{ svc AuthServiceHandler }
+
+func (h authServiceHandler) sendEmailOTP(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SendEmailOTPRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.SendEmailOTP(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) verifyEmailOTP(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.VerifyEmailOTPRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.VerifyEmailOTP(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) registerWithPassword(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.RegisterWithPasswordRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RegisterWithPassword(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) loginWithPassword(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.LoginWithPasswordRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.LoginWithPassword(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) beginPasskeyLogin(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.BeginPasskeyLoginRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.BeginPasskeyLogin(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) finishPasskeyLogin(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.FinishPasskeyLoginRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.FinishPasskeyLogin(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) verifyMFAChallenge(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.VerifyMFAChallengeRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.VerifyMFAChallenge(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) beginPasskeyMFAChallenge(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.BeginPasskeyMFAChallengeRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.BeginPasskeyMFAChallenge(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) finishPasskeyMFAChallenge(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.FinishPasskeyMFAChallengeRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.FinishPasskeyMFAChallenge(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) submitWaitlist(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SubmitWaitlistRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.SubmitWaitlist(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) logout(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.LogoutRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.Logout(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) startDeviceAuthorization(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.StartDeviceAuthorizationRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.StartDeviceAuthorization(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) inspectDeviceAuthorization(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.InspectDeviceAuthorizationRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.InspectDeviceAuthorization(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) approveDeviceAuthorization(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ApproveDeviceAuthorizationRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ApproveDeviceAuthorization(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) denyDeviceAuthorization(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.DenyDeviceAuthorizationRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.DenyDeviceAuthorization(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) pollDeviceToken(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.PollDeviceTokenRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.PollDeviceToken(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
 }

@@ -5,108 +5,96 @@
 package sitev1connect
 
 import (
-	connect "connectrpc.com/connect"
+	connect "connectrpc.com/connect/v2"
 	context "context"
-	errors "errors"
 	v1 "github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1"
-	http "net/http"
-	strings "strings"
+	sync "sync"
 )
-
-// This is a compile-time assertion to ensure that this generated file and the connect package are
-// compatible. If you get a compiler error that this constant is not defined, this code was
-// generated with a version of connect newer than the one compiled into your binary. You can fix the
-// problem by either regenerating this code with an older version of connect or updating the connect
-// version compiled into your binary.
-const _ = connect.IsAtLeastVersion1_13_0
 
 const (
 	// SiteServiceName is the fully-qualified name of the SiteService service.
 	SiteServiceName = "memoh.site.v1.SiteService"
 )
 
-// These constants are the fully-qualified names of the RPCs defined in this package. They're
-// exposed at runtime as Spec.Procedure and as the final two segments of the HTTP route.
+// These constants are the procedure names of the RPCs defined in this package. They're exposed at
+// runtime as Spec.Procedure and as the final two segments of the HTTP route.
 //
 // Note that these are different from the fully-qualified method names used by
 // google.golang.org/protobuf/reflect/protoreflect. To convert from these constants to
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
-	// SiteServiceGetSiteMetaProcedure is the fully-qualified name of the SiteService's GetSiteMeta RPC.
+	// SiteServiceGetSiteMetaProcedure is the procedure name of the SiteService's GetSiteMeta RPC.
 	SiteServiceGetSiteMetaProcedure = "/memoh.site.v1.SiteService/GetSiteMeta"
+)
+
+var (
+	siteServiceGetSiteMetaSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_site_v1_site_proto.Services().ByName("SiteService").Methods().ByName("GetSiteMeta"),
+			Procedure:        SiteServiceGetSiteMetaProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
 )
 
 // SiteServiceClient is a client for the memoh.site.v1.SiteService service.
 type SiteServiceClient interface {
 	// GetSiteMeta returns the public deployment edition, cell ID, and enabled capabilities.
-	GetSiteMeta(context.Context, *connect.Request[v1.GetSiteMetaRequest]) (*connect.Response[v1.GetSiteMetaResponse], error)
+	GetSiteMeta(context.Context, *v1.GetSiteMetaRequest) (*v1.GetSiteMetaResponse, error)
 }
 
-// NewSiteServiceClient constructs a client for the memoh.site.v1.SiteService service. By default,
-// it uses the Connect protocol with the binary Protobuf Codec, asks for gzipped responses, and
-// sends uncompressed requests. To use the gRPC or gRPC-Web protocols, supply the connect.WithGRPC()
-// or connect.WithGRPCWeb() options.
-//
-// The URL supplied here should be the base URL for the Connect or gRPC server (for example,
-// http://api.acme.com or https://acme.com/grpc).
-func NewSiteServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.ClientOption) SiteServiceClient {
-	baseURL = strings.TrimRight(baseURL, "/")
-	siteServiceMethods := v1.File_memoh_site_v1_site_proto.Services().ByName("SiteService").Methods()
-	return &siteServiceClient{
-		getSiteMeta: connect.NewClient[v1.GetSiteMetaRequest, v1.GetSiteMetaResponse](
-			httpClient,
-			baseURL+SiteServiceGetSiteMetaProcedure,
-			connect.WithSchema(siteServiceMethods.ByName("GetSiteMeta")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-	}
-}
-
-// siteServiceClient implements SiteServiceClient.
-type siteServiceClient struct {
-	getSiteMeta *connect.Client[v1.GetSiteMetaRequest, v1.GetSiteMetaResponse]
-}
-
-// GetSiteMeta calls memoh.site.v1.SiteService.GetSiteMeta.
-func (c *siteServiceClient) GetSiteMeta(ctx context.Context, req *connect.Request[v1.GetSiteMetaRequest]) (*connect.Response[v1.GetSiteMetaResponse], error) {
-	return c.getSiteMeta.CallUnary(ctx, req)
+// NewSiteServiceClient constructs a client for the memoh.site.v1.SiteService service. Multiple
+// service clients may share a single connect.Client.
+func NewSiteServiceClient(client *connect.Client) SiteServiceClient {
+	return &siteServiceClient{client: client}
 }
 
 // SiteServiceHandler is an implementation of the memoh.site.v1.SiteService service.
 type SiteServiceHandler interface {
 	// GetSiteMeta returns the public deployment edition, cell ID, and enabled capabilities.
-	GetSiteMeta(context.Context, *connect.Request[v1.GetSiteMetaRequest]) (*connect.Response[v1.GetSiteMetaResponse], error)
+	GetSiteMeta(context.Context, *v1.GetSiteMetaRequest) (*v1.GetSiteMetaResponse, error)
 }
 
-// NewSiteServiceHandler builds an HTTP handler from the service implementation. It returns the path
-// on which to mount the handler and the handler itself.
-//
-// By default, handlers support the Connect, gRPC, and gRPC-Web protocols with the binary Protobuf
-// and JSON codecs. They also support gzip compression.
-func NewSiteServiceHandler(svc SiteServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
-	siteServiceMethods := v1.File_memoh_site_v1_site_proto.Services().ByName("SiteService").Methods()
-	siteServiceGetSiteMetaHandler := connect.NewUnaryHandler(
-		SiteServiceGetSiteMetaProcedure,
-		svc.GetSiteMeta,
-		connect.WithSchema(siteServiceMethods.ByName("GetSiteMeta")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
+// RegisterSiteServiceHandler registers svc as the memoh.site.v1.SiteService implementation on
+// server.
+func RegisterSiteServiceHandler(server *connect.Server, svc SiteServiceHandler) {
+	adapter := siteServiceHandler{svc: svc}
+	server.Register(
+		connect.Method{Spec: siteServiceGetSiteMetaSpec(), Handler: adapter.getSiteMeta},
 	)
-	return "/memoh.site.v1.SiteService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case SiteServiceGetSiteMetaProcedure:
-			siteServiceGetSiteMetaHandler.ServeHTTP(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	})
 }
 
 // UnimplementedSiteServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedSiteServiceHandler struct{}
 
-func (UnimplementedSiteServiceHandler) GetSiteMeta(context.Context, *connect.Request[v1.GetSiteMetaRequest]) (*connect.Response[v1.GetSiteMetaResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.site.v1.SiteService.GetSiteMeta is not implemented"))
+func (UnimplementedSiteServiceHandler) GetSiteMeta(context.Context, *v1.GetSiteMetaRequest) (*v1.GetSiteMetaResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.site.v1.SiteService.GetSiteMeta is not implemented")
+}
+
+type siteServiceClient struct {
+	client *connect.Client
+}
+
+func (c *siteServiceClient) GetSiteMeta(ctx context.Context, req *v1.GetSiteMetaRequest) (*v1.GetSiteMetaResponse, error) {
+	var res v1.GetSiteMetaResponse
+	if err := c.client.CallUnary(ctx, siteServiceGetSiteMetaSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+type siteServiceHandler struct{ svc SiteServiceHandler }
+
+func (h siteServiceHandler) getSiteMeta(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetSiteMetaRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetSiteMeta(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
 }

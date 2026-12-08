@@ -5,109 +5,96 @@
 package iamauthzv1connect
 
 import (
-	connect "connectrpc.com/connect"
+	connect "connectrpc.com/connect/v2"
 	context "context"
-	errors "errors"
 	v1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/authz/v1"
-	http "net/http"
-	strings "strings"
+	sync "sync"
 )
-
-// This is a compile-time assertion to ensure that this generated file and the connect package are
-// compatible. If you get a compiler error that this constant is not defined, this code was
-// generated with a version of connect newer than the one compiled into your binary. You can fix the
-// problem by either regenerating this code with an older version of connect or updating the connect
-// version compiled into your binary.
-const _ = connect.IsAtLeastVersion1_13_0
 
 const (
 	// AuthzServiceName is the fully-qualified name of the AuthzService service.
 	AuthzServiceName = "memoh.iam.authz.v1.AuthzService"
 )
 
-// These constants are the fully-qualified names of the RPCs defined in this package. They're
-// exposed at runtime as Spec.Procedure and as the final two segments of the HTTP route.
+// These constants are the procedure names of the RPCs defined in this package. They're exposed at
+// runtime as Spec.Procedure and as the final two segments of the HTTP route.
 //
 // Note that these are different from the fully-qualified method names used by
 // google.golang.org/protobuf/reflect/protoreflect. To convert from these constants to
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
-	// AuthzServiceResolveAccessProcedure is the fully-qualified name of the AuthzService's
-	// ResolveAccess RPC.
+	// AuthzServiceResolveAccessProcedure is the procedure name of the AuthzService's ResolveAccess RPC.
 	AuthzServiceResolveAccessProcedure = "/memoh.iam.authz.v1.AuthzService/ResolveAccess"
+)
+
+var (
+	authzServiceResolveAccessSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_authz_v1_authz_proto.Services().ByName("AuthzService").Methods().ByName("ResolveAccess"),
+			Procedure:        AuthzServiceResolveAccessProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
 )
 
 // AuthzServiceClient is a client for the memoh.iam.authz.v1.AuthzService service.
 type AuthzServiceClient interface {
 	// ResolveAccess verifies a bearer credential and optional team_id scope on the internal workload plane.
-	ResolveAccess(context.Context, *connect.Request[v1.ResolveAccessRequest]) (*connect.Response[v1.ResolveAccessResponse], error)
+	ResolveAccess(context.Context, *v1.ResolveAccessRequest) (*v1.ResolveAccessResponse, error)
 }
 
-// NewAuthzServiceClient constructs a client for the memoh.iam.authz.v1.AuthzService service. By
-// default, it uses the Connect protocol with the binary Protobuf Codec, asks for gzipped responses,
-// and sends uncompressed requests. To use the gRPC or gRPC-Web protocols, supply the
-// connect.WithGRPC() or connect.WithGRPCWeb() options.
-//
-// The URL supplied here should be the base URL for the Connect or gRPC server (for example,
-// http://api.acme.com or https://acme.com/grpc).
-func NewAuthzServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.ClientOption) AuthzServiceClient {
-	baseURL = strings.TrimRight(baseURL, "/")
-	authzServiceMethods := v1.File_memoh_iam_authz_v1_authz_proto.Services().ByName("AuthzService").Methods()
-	return &authzServiceClient{
-		resolveAccess: connect.NewClient[v1.ResolveAccessRequest, v1.ResolveAccessResponse](
-			httpClient,
-			baseURL+AuthzServiceResolveAccessProcedure,
-			connect.WithSchema(authzServiceMethods.ByName("ResolveAccess")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-	}
-}
-
-// authzServiceClient implements AuthzServiceClient.
-type authzServiceClient struct {
-	resolveAccess *connect.Client[v1.ResolveAccessRequest, v1.ResolveAccessResponse]
-}
-
-// ResolveAccess calls memoh.iam.authz.v1.AuthzService.ResolveAccess.
-func (c *authzServiceClient) ResolveAccess(ctx context.Context, req *connect.Request[v1.ResolveAccessRequest]) (*connect.Response[v1.ResolveAccessResponse], error) {
-	return c.resolveAccess.CallUnary(ctx, req)
+// NewAuthzServiceClient constructs a client for the memoh.iam.authz.v1.AuthzService service.
+// Multiple service clients may share a single connect.Client.
+func NewAuthzServiceClient(client *connect.Client) AuthzServiceClient {
+	return &authzServiceClient{client: client}
 }
 
 // AuthzServiceHandler is an implementation of the memoh.iam.authz.v1.AuthzService service.
 type AuthzServiceHandler interface {
 	// ResolveAccess verifies a bearer credential and optional team_id scope on the internal workload plane.
-	ResolveAccess(context.Context, *connect.Request[v1.ResolveAccessRequest]) (*connect.Response[v1.ResolveAccessResponse], error)
+	ResolveAccess(context.Context, *v1.ResolveAccessRequest) (*v1.ResolveAccessResponse, error)
 }
 
-// NewAuthzServiceHandler builds an HTTP handler from the service implementation. It returns the
-// path on which to mount the handler and the handler itself.
-//
-// By default, handlers support the Connect, gRPC, and gRPC-Web protocols with the binary Protobuf
-// and JSON codecs. They also support gzip compression.
-func NewAuthzServiceHandler(svc AuthzServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
-	authzServiceMethods := v1.File_memoh_iam_authz_v1_authz_proto.Services().ByName("AuthzService").Methods()
-	authzServiceResolveAccessHandler := connect.NewUnaryHandler(
-		AuthzServiceResolveAccessProcedure,
-		svc.ResolveAccess,
-		connect.WithSchema(authzServiceMethods.ByName("ResolveAccess")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
+// RegisterAuthzServiceHandler registers svc as the memoh.iam.authz.v1.AuthzService implementation
+// on server.
+func RegisterAuthzServiceHandler(server *connect.Server, svc AuthzServiceHandler) {
+	adapter := authzServiceHandler{svc: svc}
+	server.Register(
+		connect.Method{Spec: authzServiceResolveAccessSpec(), Handler: adapter.resolveAccess},
 	)
-	return "/memoh.iam.authz.v1.AuthzService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case AuthzServiceResolveAccessProcedure:
-			authzServiceResolveAccessHandler.ServeHTTP(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	})
 }
 
 // UnimplementedAuthzServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedAuthzServiceHandler struct{}
 
-func (UnimplementedAuthzServiceHandler) ResolveAccess(context.Context, *connect.Request[v1.ResolveAccessRequest]) (*connect.Response[v1.ResolveAccessResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.authz.v1.AuthzService.ResolveAccess is not implemented"))
+func (UnimplementedAuthzServiceHandler) ResolveAccess(context.Context, *v1.ResolveAccessRequest) (*v1.ResolveAccessResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.authz.v1.AuthzService.ResolveAccess is not implemented")
+}
+
+type authzServiceClient struct {
+	client *connect.Client
+}
+
+func (c *authzServiceClient) ResolveAccess(ctx context.Context, req *v1.ResolveAccessRequest) (*v1.ResolveAccessResponse, error) {
+	var res v1.ResolveAccessResponse
+	if err := c.client.CallUnary(ctx, authzServiceResolveAccessSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+type authzServiceHandler struct{ svc AuthzServiceHandler }
+
+func (h authzServiceHandler) resolveAccess(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ResolveAccessRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ResolveAccess(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
 }

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
@@ -22,6 +22,7 @@ import (
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1/sitev1connect"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
+	"github.com/felinics/memoh/v2/kernel/rpckit"
 )
 
 const (
@@ -87,12 +88,13 @@ func NewLoadClients(baseURL string) (LoadClients, error) {
 		return LoadClients{}, fmt.Errorf("create load cookie jar: %w", err)
 	}
 	httpClient := &http.Client{Jar: jar, Timeout: DefaultHTTPTimeout}
+	rpcClient := rpckit.NewClient(httpClient, baseURL)
 	return LoadClients{
 		HTTPClient: httpClient,
-		Auth:       iamv1connect.NewAuthServiceClient(httpClient, baseURL),
-		Team:       iamv1connect.NewTeamServiceClient(httpClient, baseURL),
-		Notif:      notificationsv1connect.NewNotificationServiceClient(httpClient, baseURL),
-		Site:       sitev1connect.NewSiteServiceClient(httpClient, baseURL),
+		Auth:       iamv1connect.NewAuthServiceClient(rpcClient),
+		Team:       iamv1connect.NewTeamServiceClient(rpcClient),
+		Notif:      notificationsv1connect.NewNotificationServiceClient(rpcClient),
+		Site:       sitev1connect.NewSiteServiceClient(rpcClient),
 	}, nil
 }
 
@@ -169,12 +171,12 @@ func bootstrapSeededLoadTenant(
 	clients LoadClients,
 	quotaOpts AuthOnboardingOptions,
 ) (string, error) {
-	listed, err := clients.Team.ListMyTeams(ctx, connect.NewRequest(&iamv1.ListMyTeamsRequest{}))
+	listed, err := clients.Team.ListMyTeams(ctx, &iamv1.ListMyTeamsRequest{})
 	if err != nil {
 		return "", fmt.Errorf("ListMyTeams: %w", err)
 	}
 	var fallbackTeamID string
-	for _, item := range listed.Msg.GetItems() {
+	for _, item := range listed.GetItems() {
 		team := item.GetTeam()
 		if team.GetSlug() == SimLoadTeamSlug {
 			return team.GetId(), nil
@@ -301,26 +303,26 @@ func DefaultOSSLoadOp(ctx context.Context, clients LoadClients, teamID string, s
 	slot := seq % 20
 	switch {
 	case slot == 19:
-		_, err := clients.Team.InspectInvitation(ctx, connect.NewRequest(&iamv1.InspectInvitationRequest{
+		_, err := clients.Team.InspectInvitation(ctx, &iamv1.InspectInvitationRequest{
 			Token: InvalidInviteProbeArg,
-		}))
+		})
 		return true, err
 	case slot >= 16:
-		_, err := clients.Notif.GetUnreadCount(ctx, connect.NewRequest(&notifv1.GetUnreadCountRequest{ScopeTeamId: &teamID}))
+		_, err := clients.Notif.GetUnreadCount(ctx, &notifv1.GetUnreadCountRequest{ScopeTeamId: &teamID})
 		return false, err
 	case slot%4 == 0:
-		_, err := clients.Site.GetSiteMeta(ctx, connect.NewRequest(&sitev1.GetSiteMetaRequest{}))
+		_, err := clients.Site.GetSiteMeta(ctx, &sitev1.GetSiteMetaRequest{})
 		return false, err
 	case slot%4 == 1:
-		_, err := clients.Notif.GetPreferences(ctx, connect.NewRequest(&notifv1.GetPreferencesRequest{}))
+		_, err := clients.Notif.GetPreferences(ctx, &notifv1.GetPreferencesRequest{})
 		return false, err
 	case slot%4 == 2:
-		_, err := clients.Notif.ListInboxItems(ctx, connect.NewRequest(&notifv1.ListInboxItemsRequest{Limit: 10}))
+		_, err := clients.Notif.ListInboxItems(ctx, &notifv1.ListInboxItemsRequest{Limit: 10})
 		return false, err
 	default:
-		req := connect.NewRequest(&iamv1.GetCurrentTeamRequest{})
-		req.Header().Set(httpkit.DefaultTeamHeader, teamID)
-		_, err := clients.Team.GetCurrentTeam(ctx, req)
+		callCtx, info := connect.NewClientContext(ctx)
+		info.RequestHeader().Set(httpkit.DefaultTeamHeader, teamID)
+		_, err := clients.Team.GetCurrentTeam(callCtx, &iamv1.GetCurrentTeamRequest{})
 		return false, err
 	}
 }

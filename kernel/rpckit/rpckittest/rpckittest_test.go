@@ -13,7 +13,8 @@ import (
 	"testing"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connectproto"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/wrapperspb"
@@ -60,19 +61,47 @@ func mountEchoHandlers(
 	reg *rpckit.ServiceRegistrar,
 	router *httpkit.Router,
 	sd protoreflect.ServiceDescriptor,
-	handler func(context.Context, *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error),
+	handler func(context.Context, *wrapperspb.StringValue) (*wrapperspb.StringValue, error),
 ) string {
 	prefix := "/" + string(sd.FullName()) + "/"
-	reg.MountRouter(router, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
-		subMux := http.NewServeMux()
+	reg.MountRouter(router, sd, func(srv *connect.Server) {
 		methods := sd.Methods()
 		for i := range methods.Len() {
 			proc := prefix + string(methods.Get(i).Name())
-			subMux.Handle(proc, connect.NewUnaryHandler(proc, handler, opts...))
+			srv.Register(connect.Method{
+				Spec: connect.Spec{
+					StreamType: connect.StreamTypeUnary,
+					Procedure:  proc,
+				},
+				Handler: func(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+					var req wrapperspb.StringValue
+					if err := stream.Receive(&req); err != nil {
+						return err
+					}
+					res, err := handler(ctx, &req)
+					if err != nil {
+						return err
+					}
+					return stream.Send(res)
+				},
+			})
 		}
-		return prefix, subMux
 	})
 	return prefix
+}
+
+func callEcho(ctx context.Context, cli *connect.Client, proc, val string) (*wrapperspb.StringValue, error) {
+	var res wrapperspb.StringValue
+	err := cli.CallUnary(
+		ctx,
+		connect.Spec{StreamType: connect.StreamTypeUnary, Procedure: proc},
+		wrapperspb.String(val),
+		&res,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
 }
 
 func TestNewEdgeServerHeaderAuthAndStaticAuth(t *testing.T) {
@@ -98,15 +127,15 @@ func TestNewEdgeServerHeaderAuthAndStaticAuth(t *testing.T) {
 		},
 	})
 
-	echoFn := func(ctx context.Context, req *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
-		if req.Msg.GetValue() == "conflict" {
+	echoFn := func(ctx context.Context, req *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+		if req.GetValue() == "conflict" {
 			return nil, apperr.New(apperr.KindConflict, "demo.conflict", "duplicate item")
 		}
 		actor := "anon"
 		if ac, ok := authctx.FromContext(ctx); ok {
 			actor = ac.ActorID.String()
 		}
-		return connect.NewResponse(wrapperspb.String(actor + ":" + req.Msg.GetValue())), nil
+		return wrapperspb.String(actor + ":" + req.GetValue()), nil
 	}
 
 	actorID := uuid.NewV7()
@@ -140,47 +169,46 @@ func TestNewEdgeServerHeaderAuthAndStaticAuth(t *testing.T) {
 	// Mutating caller's map after server construction must not affect registered principals.
 	delete(principals, "ok-token")
 
-	pubCli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](srv.Client(), srv.URL()+prefix+"PublicPing")
-	teamCli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](srv.Client(), srv.URL()+prefix+"TeamEcho")
+	cli := srv.ConnectClient()
 
 	// Public procedure works anonymously and with an unrecognized header value.
-	pubResp, err := pubCli.CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("hi")))
+	pubResp, err := callEcho(t.Context(), cli, prefix+"PublicPing", "hi")
 	if got := rpckittest.Must(t, pubResp, err).GetValue(); got != "anon:hi" {
 		t.Fatalf("PublicPing anonymous = %q, want anon:hi", got)
 	}
-	unknownPubReq := connect.NewRequest(wrapperspb.String("guest"))
-	unknownPubReq.Header().Set("X-Test-Auth", "unknown-token")
-	pubResp, err = pubCli.CallUnary(t.Context(), unknownPubReq)
+	unknownPubCtx, unknownPubInfo := connect.NewClientContext(t.Context())
+	unknownPubInfo.RequestHeader().Set("X-Test-Auth", "unknown-token")
+	pubResp, err = callEcho(unknownPubCtx, cli, prefix+"PublicPing", "guest")
 	if got := rpckittest.Must(t, pubResp, err).GetValue(); got != "anon:guest" {
 		t.Fatalf("PublicPing unknown header = %q, want anon:guest", got)
 	}
 
 	// Missing or unknown header fails closed on authenticated procedure.
-	_, err = teamCli.CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("denied")))
+	_, err = callEcho(t.Context(), cli, prefix+"TeamEcho", "denied")
 	rpckittest.RequireCode(t, err, connect.CodeUnauthenticated, authctx.CodeUnauthenticated)
 
-	unknownTeamReq := connect.NewRequest(wrapperspb.String("denied"))
-	unknownTeamReq.Header().Set("X-Test-Auth", "unknown-token")
-	_, err = teamCli.CallUnary(t.Context(), unknownTeamReq)
+	unknownTeamCtx, unknownTeamInfo := connect.NewClientContext(t.Context())
+	unknownTeamInfo.RequestHeader().Set("X-Test-Auth", "unknown-token")
+	_, err = callEcho(unknownTeamCtx, cli, prefix+"TeamEcho", "denied")
 	rpckittest.RequireCode(t, err, connect.CodeUnauthenticated, authctx.CodeUnauthenticated)
 
 	// Missing permission fails closed with CodePermissionDenied + auth.forbidden.
-	noPermReq := connect.NewRequest(wrapperspb.String("denied"))
-	noPermReq.Header().Set("X-Test-Auth", "noperm-token")
-	_, err = teamCli.CallUnary(t.Context(), noPermReq)
+	noPermCtx, noPermInfo := connect.NewClientContext(t.Context())
+	noPermInfo.RequestHeader().Set("X-Test-Auth", "noperm-token")
+	_, err = callEcho(noPermCtx, cli, prefix+"TeamEcho", "denied")
 	rpckittest.RequireCode(t, err, connect.CodePermissionDenied, authctx.CodeForbidden)
 
 	// Authorized call succeeds and structured apperr errors propagate ErrorDetail.
-	okReq := connect.NewRequest(wrapperspb.String("hello"))
-	okReq.Header().Set("X-Test-Auth", "ok-token")
-	teamResp, err := teamCli.CallUnary(t.Context(), okReq)
+	okCtx, okInfo := connect.NewClientContext(t.Context())
+	okInfo.RequestHeader().Set("X-Test-Auth", "ok-token")
+	teamResp, err := callEcho(okCtx, cli, prefix+"TeamEcho", "hello")
 	if got := rpckittest.Must(t, teamResp, err).GetValue(); got != actorID.String()+":hello" {
 		t.Fatalf("TeamEcho authorized = %q, want %s:hello", got, actorID)
 	}
 
-	conflictReq := connect.NewRequest(wrapperspb.String("conflict"))
-	conflictReq.Header().Set("X-Test-Auth", "ok-token")
-	_, err = teamCli.CallUnary(t.Context(), conflictReq)
+	conflictCtx, conflictInfo := connect.NewClientContext(t.Context())
+	conflictInfo.RequestHeader().Set("X-Test-Auth", "ok-token")
+	_, err = callEcho(conflictCtx, cli, prefix+"TeamEcho", "conflict")
 	rpckittest.RequireCode(t, err, connect.CodeAlreadyExists, "demo.conflict")
 
 	// Standalone HeaderAuth defaults empty header to Authorization.
@@ -218,8 +246,8 @@ func TestNewEdgeServerHeaderAuthAndStaticAuth(t *testing.T) {
 			Permissions:    []authctx.Permission{permRead},
 		}),
 	)
-	staticCli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](staticSrv.Client(), staticSrv.URL()+prefix+"TeamEcho")
-	staticResp, err := staticCli.CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("static")))
+	staticCli := staticSrv.ConnectClient()
+	staticResp, err := callEcho(t.Context(), staticCli, prefix+"TeamEcho", "static")
 	if got := rpckittest.Must(t, staticResp, err).GetValue(); got != actorID.String()+":static" {
 		t.Fatalf("WithStaticAuth TeamEcho = %q, want %s:static", got, actorID)
 	}
@@ -244,16 +272,15 @@ func TestNewEdgeServerPlaneTLSConfigLoggerAndInterceptors(t *testing.T) {
 	})
 
 	var interceptorHits atomic.Int32
-	markerInterceptor := connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
-		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+	markerInterceptor := func(next connect.ServerFunc) connect.ServerFunc {
+		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
 			interceptorHits.Add(1)
-			resp, err := next(ctx, req)
-			if resp != nil {
-				resp.Header().Set("X-Test-Interceptor", "hit")
+			if info, ok := connect.CallInfoForServerContext(ctx); ok {
+				info.ResponseHeader().Set("X-Test-Interceptor", "hit")
 			}
-			return resp, err
+			return next(ctx, spec, stream)
 		}
-	})
+	}
 
 	var logBuf bytes.Buffer
 	logger := telemetry.NewLogger(&logBuf, slog.LevelInfo)
@@ -264,8 +291,8 @@ func TestNewEdgeServerPlaneTLSConfigLoggerAndInterceptors(t *testing.T) {
 	srv := rpckittest.NewEdgeServer(
 		t,
 		func(reg *rpckit.ServiceRegistrar, router *httpkit.Router) {
-			prefix = mountEchoHandlers(reg, router, sd, func(_ context.Context, req *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
-				return connect.NewResponse(wrapperspb.String("staff:" + req.Msg.GetValue())), nil
+			prefix = mountEchoHandlers(reg, router, sd, func(_ context.Context, req *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+				return wrapperspb.String("staff:" + req.GetValue()), nil
 			})
 		},
 		rpckittest.WithPlane(commonv1.Plane_PLANE_STAFF),
@@ -288,19 +315,19 @@ func TestNewEdgeServerPlaneTLSConfigLoggerAndInterceptors(t *testing.T) {
 		t.Fatalf("Registrar.Plane() = %v, want PLANE_STAFF", srv.Registrar.Plane())
 	}
 
-	cli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](srv.Client(), srv.URL()+prefix+"Inspect")
-	req := connect.NewRequest(wrapperspb.String("check"))
-	req.Header().Set(httpkit.HeaderOrigin, "https://app.example.test")
-	resp, err := cli.CallUnary(t.Context(), req)
+	cli := srv.ConnectClient()
+	callCtx, callInfo := connect.NewClientContext(t.Context())
+	callInfo.RequestHeader().Set(httpkit.HeaderOrigin, "https://app.example.test")
+	resp, err := callEcho(callCtx, cli, prefix+"Inspect", "check")
 	got := rpckittest.Must(t, resp, err)
 	if got.GetValue() != "staff:check" {
 		t.Fatalf("Inspect = %q, want staff:check", got.GetValue())
 	}
-	if resp.Header().Get("X-Test-Interceptor") != "hit" || interceptorHits.Load() != 1 {
-		t.Fatalf("expected custom interceptor to run once, hits=%d header=%q", interceptorHits.Load(), resp.Header().Get("X-Test-Interceptor"))
+	if callInfo.ResponseHeader().Get("X-Test-Interceptor") != "hit" || interceptorHits.Load() != 1 {
+		t.Fatalf("expected custom interceptor to run once, hits=%d header=%q", interceptorHits.Load(), callInfo.ResponseHeader().Get("X-Test-Interceptor"))
 	}
-	if resp.Header().Get("Access-Control-Allow-Origin") != "https://app.example.test" {
-		t.Fatalf("expected CORS header from WithEdgeConfig, got %q", resp.Header().Get("Access-Control-Allow-Origin"))
+	if callInfo.ResponseHeader().Get("Access-Control-Allow-Origin") != "https://app.example.test" {
+		t.Fatalf("expected CORS header from WithEdgeConfig, got %q", callInfo.ResponseHeader().Get("Access-Control-Allow-Origin"))
 	}
 	if !strings.Contains(logBuf.String(), "AdminEchoService/Inspect") {
 		t.Fatalf("expected WideEvent log entry from WithLogger, got: %s", logBuf.String())
@@ -321,8 +348,8 @@ func TestNewEdgeServerWithoutAnnotationCheckFailsClosedAtRuntime(t *testing.T) {
 	if msg := runExpectFail(t, func(tb testing.TB) {
 		tb.Helper()
 		rpckittest.NewEdgeServer(tb, func(reg *rpckit.ServiceRegistrar, router *httpkit.Router) {
-			mountEchoHandlers(reg, router, sd, func(_ context.Context, _ *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
-				return connect.NewResponse(wrapperspb.String("never")), nil
+			mountEchoHandlers(reg, router, sd, func(_ context.Context, _ *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+				return wrapperspb.String("never"), nil
 			})
 		})
 	}); !strings.Contains(msg, "service annotations invalid") {
@@ -334,9 +361,9 @@ func TestNewEdgeServerWithoutAnnotationCheckFailsClosedAtRuntime(t *testing.T) {
 	srv := rpckittest.NewEdgeServer(
 		t,
 		func(reg *rpckit.ServiceRegistrar, router *httpkit.Router) {
-			prefix = mountEchoHandlers(reg, router, sd, func(_ context.Context, _ *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
+			prefix = mountEchoHandlers(reg, router, sd, func(_ context.Context, _ *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
 				executed.Store(true)
-				return connect.NewResponse(wrapperspb.String("never")), nil
+				return wrapperspb.String("never"), nil
 			})
 		},
 		rpckittest.WithoutAnnotationCheck(),
@@ -346,8 +373,8 @@ func TestNewEdgeServerWithoutAnnotationCheckFailsClosedAtRuntime(t *testing.T) {
 		t.Fatal("expected ValidateAllAnnotated to report missing method_auth")
 	}
 
-	cli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](srv.Client(), srv.URL()+prefix+"MissingAuth")
-	_, err := cli.CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("probe")))
+	cli := srv.ConnectClient()
+	_, err := callEcho(t.Context(), cli, prefix+"MissingAuth", "probe")
 	rpckittest.RequireCode(t, err, connect.CodePermissionDenied, "rpc.unannotated_procedure")
 	if executed.Load() {
 		t.Fatal("unannotated handler body must not execute")
@@ -357,18 +384,18 @@ func TestNewEdgeServerWithoutAnnotationCheckFailsClosedAtRuntime(t *testing.T) {
 func TestRequireCodeAndMustFailureCases(t *testing.T) {
 	t.Parallel()
 
-	ce := connect.NewError(connect.CodeNotFound, errors.New("missing"))
-	detail, err := connect.NewErrorDetail(&commonv1.ErrorDetail{Code: "demo.not_found"})
+	ce := connect.NewError(connect.CodeNotFound, "missing")
+	detail, err := connectproto.NewErrorDetail(&commonv1.ErrorDetail{Code: "demo.not_found"})
 	if err != nil {
-		t.Fatalf("connect.NewErrorDetail: %v", err)
+		t.Fatalf("connectproto.NewErrorDetail: %v", err)
 	}
-	ce.AddDetail(detail)
+	ce = ce.WithDetail(detail)
 	wrapped := fmt.Errorf("rpc call: %w", ce)
 
 	// Happy paths.
 	rpckittest.RequireCode(t, wrapped, connect.CodeNotFound, "")
 	rpckittest.RequireCode(t, wrapped, connect.CodeNotFound, "demo.not_found")
-	gotMsg := rpckittest.Must(t, connect.NewResponse(wrapperspb.String("ok")), nil)
+	gotMsg := rpckittest.Must(t, wrapperspb.String("ok"), nil)
 	if gotMsg.GetValue() != "ok" {
 		t.Fatalf("Must = %q, want ok", gotMsg.GetValue())
 	}
@@ -408,7 +435,7 @@ func TestRequireCodeAndMustFailureCases(t *testing.T) {
 		},
 		{
 			name:           "missing_detail",
-			err:            connect.NewError(connect.CodeInvalidArgument, errors.New("bad")),
+			err:            connect.NewError(connect.CodeInvalidArgument, "bad"),
 			wantCode:       connect.CodeInvalidArgument,
 			wantDetailCode: "demo.invalid",
 			wantSubstr:     "present=false",
@@ -427,7 +454,7 @@ func TestRequireCodeAndMustFailureCases(t *testing.T) {
 	// Failure paths for Must.
 	mustFailures := []struct {
 		name       string
-		resp       *connect.Response[wrapperspb.StringValue]
+		resp       *wrapperspb.StringValue
 		err        error
 		wantSubstr string
 	}{

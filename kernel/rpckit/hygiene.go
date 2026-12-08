@@ -1,11 +1,13 @@
 package rpckit
 
 import (
+	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -26,8 +28,10 @@ const (
 	violationMaxDepthDesc  = "nested message depth exceeds limit"
 )
 
-type hygieneStreamingHandlerConn struct {
-	connect.StreamingHandlerConn
+type hygieneServerStream struct {
+	connect.ServerStream
+	ctx  context.Context
+	spec connect.Spec
 }
 
 // ValidateProtoMessage recursively verifies that every populated protobuf string field
@@ -43,11 +47,29 @@ func ValidateProtoMessage(msg proto.Message) error {
 	return validateReflectMessage(rm, "", 0)
 }
 
-func (c *hygieneStreamingHandlerConn) Receive(msg any) error {
-	if err := c.StreamingHandlerConn.Receive(msg); err != nil {
-		return err
+func (s *hygieneServerStream) Receive(msg any) error {
+	if err := s.ServerStream.Receive(msg); err != nil {
+		return classifyReceiveTransportError(s.ctx, s.spec, err)
 	}
 	return validateInboundMessage(msg)
+}
+
+func classifyReceiveTransportError(ctx context.Context, spec connect.Spec, err error) error {
+	ce, ok := errors.AsType[*connect.Error](err)
+	if !ok {
+		return err
+	}
+	if shouldDeferReceiveErrorToPreInterceptor(ctx, spec, ce) {
+		return &preInterceptorReceiveError{err: ce}
+	}
+	if ce.Code() == connect.CodeUnknown {
+		cause := ce.Unwrap()
+		if cause == nil {
+			cause = ce
+		}
+		return apperr.Wrap(cause, apperr.KindInternal, apperr.CodeInternalError, sanitizedInternalMsg)
+	}
+	return err
 }
 
 func validateInboundMessage(anyMsg any) error {

@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
@@ -20,6 +20,7 @@ import (
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/events"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
+	"github.com/felinics/memoh/v2/kernel/rpckit"
 )
 
 const (
@@ -106,12 +107,13 @@ func NewS1Workload(baseURL string, httpClient *http.Client, seed OSSTenantSeed, 
 	if err != nil {
 		return nil, err
 	}
+	rpcClient := rpckit.NewClient(httpClient, baseURL)
 	return &S1Workload{
 		seed:        seed,
 		zipf:        z,
 		cookieName:  SessionCookieNameForURL(baseURL),
-		teamClient:  iamv1connect.NewTeamServiceClient(httpClient, baseURL),
-		notifClient: notificationsv1connect.NewNotificationServiceClient(httpClient, baseURL),
+		teamClient:  iamv1connect.NewTeamServiceClient(rpcClient),
+		notifClient: notificationsv1connect.NewNotificationServiceClient(rpcClient),
 	}, nil
 }
 
@@ -136,9 +138,9 @@ func (w *S1Workload) Execute(ctx context.Context, item WorkItem) OpResult {
 
 func (w *S1Workload) callInvalidToken(ctx context.Context, item WorkItem) OpResult {
 	tok := w.seed.InvalidTokens[item.RNG.IntN(len(w.seed.InvalidTokens))]
-	req := connect.NewRequest(&iamv1.GetCurrentTeamRequest{})
-	req.Header().Set(httpkit.HeaderAuthorization, "Bearer "+tok)
-	_, err := w.teamClient.GetCurrentTeam(ctx, req)
+	callCtx, info := connect.NewClientContext(ctx)
+	info.RequestHeader().Set(httpkit.HeaderAuthorization, "Bearer "+tok)
+	_, err := w.teamClient.GetCurrentTeam(callCtx, &iamv1.GetCurrentTeamRequest{})
 	if err == nil {
 		return OpResult{Class: OutcomeUnexpectedErr, ErrorSample: "invalid token unexpectedly succeeded"}
 	}
@@ -151,25 +153,25 @@ func (w *S1Workload) callInvalidToken(ctx context.Context, item WorkItem) OpResu
 func (w *S1Workload) callWithSession(ctx context.Context, tenant SeededTenant, unread bool) OpResult {
 	cookieVal := w.cookieName + "=" + tenant.SessionToken
 	if unread {
-		req := connect.NewRequest(&notifv1.GetUnreadCountRequest{ScopeTeamId: &tenant.TeamIDStr})
-		req.Header().Set(httpkit.HeaderCookie, cookieVal)
-		_, err := w.notifClient.GetUnreadCount(ctx, req)
+		callCtx, info := connect.NewClientContext(ctx)
+		info.RequestHeader().Set(httpkit.HeaderCookie, cookieVal)
+		_, err := w.notifClient.GetUnreadCount(callCtx, &notifv1.GetUnreadCountRequest{ScopeTeamId: &tenant.TeamIDStr})
 		return ClassifyConnectError(err)
 	}
-	req := connect.NewRequest(&iamv1.GetCurrentTeamRequest{})
-	req.Header().Set(httpkit.HeaderCookie, cookieVal)
-	req.Header().Set(httpkit.DefaultTeamHeader, tenant.TeamIDStr)
-	_, err := w.teamClient.GetCurrentTeam(ctx, req)
+	callCtx, info := connect.NewClientContext(ctx)
+	info.RequestHeader().Set(httpkit.HeaderCookie, cookieVal)
+	info.RequestHeader().Set(httpkit.DefaultTeamHeader, tenant.TeamIDStr)
+	_, err := w.teamClient.GetCurrentTeam(callCtx, &iamv1.GetCurrentTeamRequest{})
 	return ClassifyConnectError(err)
 }
 
 func (w *S1Workload) callWithBearer(ctx context.Context, token, teamID string) OpResult {
-	req := connect.NewRequest(&iamv1.GetCurrentTeamRequest{})
-	req.Header().Set(httpkit.HeaderAuthorization, "Bearer "+token)
+	callCtx, info := connect.NewClientContext(ctx)
+	info.RequestHeader().Set(httpkit.HeaderAuthorization, "Bearer "+token)
 	if teamID != "" {
-		req.Header().Set(httpkit.DefaultTeamHeader, teamID)
+		info.RequestHeader().Set(httpkit.DefaultTeamHeader, teamID)
 	}
-	_, err := w.teamClient.GetCurrentTeam(ctx, req)
+	_, err := w.teamClient.GetCurrentTeam(callCtx, &iamv1.GetCurrentTeamRequest{})
 	return ClassifyConnectError(err)
 }
 
@@ -182,7 +184,7 @@ func NewS4Workload(baseURL string, httpClient *http.Client, seed OSSTenantSeed, 
 	return &S4Workload{
 		seed:       seed,
 		zipf:       z,
-		teamClient: iamv1connect.NewTeamServiceClient(httpClient, baseURL),
+		teamClient: iamv1connect.NewTeamServiceClient(rpckit.NewClient(httpClient, baseURL)),
 	}, nil
 }
 
@@ -190,12 +192,12 @@ func NewS4Workload(baseURL string, httpClient *http.Client, seed OSSTenantSeed, 
 func (w *S4Workload) Execute(ctx context.Context, item WorkItem) OpResult {
 	tenant := w.seed.Tenants[w.zipf.Intn(item.RNG)]
 	displayName := fmt.Sprintf("Bench Team %s #%d", tenant.Slug, item.Seq)
-	req := connect.NewRequest(&iamv1.UpdateTeamRequest{
+	callCtx, info := connect.NewClientContext(ctx)
+	info.RequestHeader().Set(httpkit.HeaderAuthorization, "Bearer "+tenant.PATToken)
+	info.RequestHeader().Set(httpkit.DefaultTeamHeader, tenant.TeamIDStr)
+	_, err := w.teamClient.UpdateTeam(callCtx, &iamv1.UpdateTeamRequest{
 		DisplayName: &displayName,
 	})
-	req.Header().Set(httpkit.HeaderAuthorization, "Bearer "+tenant.PATToken)
-	req.Header().Set(httpkit.DefaultTeamHeader, tenant.TeamIDStr)
-	_, err := w.teamClient.UpdateTeam(ctx, req)
 	return ClassifyConnectError(err)
 }
 

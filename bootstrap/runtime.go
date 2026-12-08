@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"slices"
 
-	"connectrpc.com/grpcreflect"
+	"connectrpc.com/grpcreflect/v2"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
 	"github.com/felinics/memoh/v2/db/migrations"

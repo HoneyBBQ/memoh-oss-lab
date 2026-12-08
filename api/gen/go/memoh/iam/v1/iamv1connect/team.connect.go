@@ -5,605 +5,724 @@
 package iamv1connect
 
 import (
-	connect "connectrpc.com/connect"
+	connect "connectrpc.com/connect/v2"
 	context "context"
-	errors "errors"
 	v1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
-	http "net/http"
-	strings "strings"
+	sync "sync"
 )
-
-// This is a compile-time assertion to ensure that this generated file and the connect package are
-// compatible. If you get a compiler error that this constant is not defined, this code was
-// generated with a version of connect newer than the one compiled into your binary. You can fix the
-// problem by either regenerating this code with an older version of connect or updating the connect
-// version compiled into your binary.
-const _ = connect.IsAtLeastVersion1_13_0
 
 const (
 	// TeamServiceName is the fully-qualified name of the TeamService service.
 	TeamServiceName = "memoh.iam.v1.TeamService"
 )
 
-// These constants are the fully-qualified names of the RPCs defined in this package. They're
-// exposed at runtime as Spec.Procedure and as the final two segments of the HTTP route.
+// These constants are the procedure names of the RPCs defined in this package. They're exposed at
+// runtime as Spec.Procedure and as the final two segments of the HTTP route.
 //
 // Note that these are different from the fully-qualified method names used by
 // google.golang.org/protobuf/reflect/protoreflect. To convert from these constants to
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
-	// TeamServiceGetCurrentTeamProcedure is the fully-qualified name of the TeamService's
-	// GetCurrentTeam RPC.
+	// TeamServiceGetCurrentTeamProcedure is the procedure name of the TeamService's GetCurrentTeam RPC.
 	TeamServiceGetCurrentTeamProcedure = "/memoh.iam.v1.TeamService/GetCurrentTeam"
-	// TeamServiceListMyTeamsProcedure is the fully-qualified name of the TeamService's ListMyTeams RPC.
+	// TeamServiceListMyTeamsProcedure is the procedure name of the TeamService's ListMyTeams RPC.
 	TeamServiceListMyTeamsProcedure = "/memoh.iam.v1.TeamService/ListMyTeams"
-	// TeamServiceCreateTeamProcedure is the fully-qualified name of the TeamService's CreateTeam RPC.
+	// TeamServiceCreateTeamProcedure is the procedure name of the TeamService's CreateTeam RPC.
 	TeamServiceCreateTeamProcedure = "/memoh.iam.v1.TeamService/CreateTeam"
-	// TeamServiceUpdateTeamProcedure is the fully-qualified name of the TeamService's UpdateTeam RPC.
+	// TeamServiceUpdateTeamProcedure is the procedure name of the TeamService's UpdateTeam RPC.
 	TeamServiceUpdateTeamProcedure = "/memoh.iam.v1.TeamService/UpdateTeam"
-	// TeamServiceScheduleTeamDeletionProcedure is the fully-qualified name of the TeamService's
+	// TeamServiceScheduleTeamDeletionProcedure is the procedure name of the TeamService's
 	// ScheduleTeamDeletion RPC.
 	TeamServiceScheduleTeamDeletionProcedure = "/memoh.iam.v1.TeamService/ScheduleTeamDeletion"
-	// TeamServiceRestoreTeamProcedure is the fully-qualified name of the TeamService's RestoreTeam RPC.
+	// TeamServiceRestoreTeamProcedure is the procedure name of the TeamService's RestoreTeam RPC.
 	TeamServiceRestoreTeamProcedure = "/memoh.iam.v1.TeamService/RestoreTeam"
-	// TeamServiceLeaveTeamProcedure is the fully-qualified name of the TeamService's LeaveTeam RPC.
+	// TeamServiceLeaveTeamProcedure is the procedure name of the TeamService's LeaveTeam RPC.
 	TeamServiceLeaveTeamProcedure = "/memoh.iam.v1.TeamService/LeaveTeam"
-	// TeamServiceTransferTeamOwnershipProcedure is the fully-qualified name of the TeamService's
+	// TeamServiceTransferTeamOwnershipProcedure is the procedure name of the TeamService's
 	// TransferTeamOwnership RPC.
 	TeamServiceTransferTeamOwnershipProcedure = "/memoh.iam.v1.TeamService/TransferTeamOwnership"
-	// TeamServiceListTeamMembersProcedure is the fully-qualified name of the TeamService's
-	// ListTeamMembers RPC.
+	// TeamServiceListTeamMembersProcedure is the procedure name of the TeamService's ListTeamMembers
+	// RPC.
 	TeamServiceListTeamMembersProcedure = "/memoh.iam.v1.TeamService/ListTeamMembers"
-	// TeamServiceUpdateTeamMemberRoleProcedure is the fully-qualified name of the TeamService's
+	// TeamServiceUpdateTeamMemberRoleProcedure is the procedure name of the TeamService's
 	// UpdateTeamMemberRole RPC.
 	TeamServiceUpdateTeamMemberRoleProcedure = "/memoh.iam.v1.TeamService/UpdateTeamMemberRole"
-	// TeamServiceRemoveTeamMemberProcedure is the fully-qualified name of the TeamService's
-	// RemoveTeamMember RPC.
+	// TeamServiceRemoveTeamMemberProcedure is the procedure name of the TeamService's RemoveTeamMember
+	// RPC.
 	TeamServiceRemoveTeamMemberProcedure = "/memoh.iam.v1.TeamService/RemoveTeamMember"
-	// TeamServiceCreateTeamInvitationProcedure is the fully-qualified name of the TeamService's
+	// TeamServiceCreateTeamInvitationProcedure is the procedure name of the TeamService's
 	// CreateTeamInvitation RPC.
 	TeamServiceCreateTeamInvitationProcedure = "/memoh.iam.v1.TeamService/CreateTeamInvitation"
-	// TeamServiceListTeamInvitationsProcedure is the fully-qualified name of the TeamService's
+	// TeamServiceListTeamInvitationsProcedure is the procedure name of the TeamService's
 	// ListTeamInvitations RPC.
 	TeamServiceListTeamInvitationsProcedure = "/memoh.iam.v1.TeamService/ListTeamInvitations"
-	// TeamServiceRevokeTeamInvitationProcedure is the fully-qualified name of the TeamService's
+	// TeamServiceRevokeTeamInvitationProcedure is the procedure name of the TeamService's
 	// RevokeTeamInvitation RPC.
 	TeamServiceRevokeTeamInvitationProcedure = "/memoh.iam.v1.TeamService/RevokeTeamInvitation"
-	// TeamServiceResendTeamInvitationProcedure is the fully-qualified name of the TeamService's
+	// TeamServiceResendTeamInvitationProcedure is the procedure name of the TeamService's
 	// ResendTeamInvitation RPC.
 	TeamServiceResendTeamInvitationProcedure = "/memoh.iam.v1.TeamService/ResendTeamInvitation"
-	// TeamServiceInspectInvitationProcedure is the fully-qualified name of the TeamService's
+	// TeamServiceInspectInvitationProcedure is the procedure name of the TeamService's
 	// InspectInvitation RPC.
 	TeamServiceInspectInvitationProcedure = "/memoh.iam.v1.TeamService/InspectInvitation"
-	// TeamServiceAcceptInvitationProcedure is the fully-qualified name of the TeamService's
-	// AcceptInvitation RPC.
+	// TeamServiceAcceptInvitationProcedure is the procedure name of the TeamService's AcceptInvitation
+	// RPC.
 	TeamServiceAcceptInvitationProcedure = "/memoh.iam.v1.TeamService/AcceptInvitation"
-	// TeamServiceDeclineInvitationProcedure is the fully-qualified name of the TeamService's
+	// TeamServiceDeclineInvitationProcedure is the procedure name of the TeamService's
 	// DeclineInvitation RPC.
 	TeamServiceDeclineInvitationProcedure = "/memoh.iam.v1.TeamService/DeclineInvitation"
+)
+
+var (
+	teamServiceGetCurrentTeamSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_v1_team_proto.Services().ByName("TeamService").Methods().ByName("GetCurrentTeam"),
+			Procedure:        TeamServiceGetCurrentTeamProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	teamServiceListMyTeamsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_v1_team_proto.Services().ByName("TeamService").Methods().ByName("ListMyTeams"),
+			Procedure:        TeamServiceListMyTeamsProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	teamServiceCreateTeamSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_team_proto.Services().ByName("TeamService").Methods().ByName("CreateTeam"),
+			Procedure:  TeamServiceCreateTeamProcedure,
+		}
+	})
+	teamServiceUpdateTeamSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_team_proto.Services().ByName("TeamService").Methods().ByName("UpdateTeam"),
+			Procedure:  TeamServiceUpdateTeamProcedure,
+		}
+	})
+	teamServiceScheduleTeamDeletionSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_team_proto.Services().ByName("TeamService").Methods().ByName("ScheduleTeamDeletion"),
+			Procedure:  TeamServiceScheduleTeamDeletionProcedure,
+		}
+	})
+	teamServiceRestoreTeamSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_team_proto.Services().ByName("TeamService").Methods().ByName("RestoreTeam"),
+			Procedure:  TeamServiceRestoreTeamProcedure,
+		}
+	})
+	teamServiceLeaveTeamSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_team_proto.Services().ByName("TeamService").Methods().ByName("LeaveTeam"),
+			Procedure:  TeamServiceLeaveTeamProcedure,
+		}
+	})
+	teamServiceTransferTeamOwnershipSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_team_proto.Services().ByName("TeamService").Methods().ByName("TransferTeamOwnership"),
+			Procedure:  TeamServiceTransferTeamOwnershipProcedure,
+		}
+	})
+	teamServiceListTeamMembersSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_v1_team_proto.Services().ByName("TeamService").Methods().ByName("ListTeamMembers"),
+			Procedure:        TeamServiceListTeamMembersProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	teamServiceUpdateTeamMemberRoleSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_team_proto.Services().ByName("TeamService").Methods().ByName("UpdateTeamMemberRole"),
+			Procedure:  TeamServiceUpdateTeamMemberRoleProcedure,
+		}
+	})
+	teamServiceRemoveTeamMemberSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_team_proto.Services().ByName("TeamService").Methods().ByName("RemoveTeamMember"),
+			Procedure:  TeamServiceRemoveTeamMemberProcedure,
+		}
+	})
+	teamServiceCreateTeamInvitationSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_team_proto.Services().ByName("TeamService").Methods().ByName("CreateTeamInvitation"),
+			Procedure:  TeamServiceCreateTeamInvitationProcedure,
+		}
+	})
+	teamServiceListTeamInvitationsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_v1_team_proto.Services().ByName("TeamService").Methods().ByName("ListTeamInvitations"),
+			Procedure:        TeamServiceListTeamInvitationsProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	teamServiceRevokeTeamInvitationSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_team_proto.Services().ByName("TeamService").Methods().ByName("RevokeTeamInvitation"),
+			Procedure:  TeamServiceRevokeTeamInvitationProcedure,
+		}
+	})
+	teamServiceResendTeamInvitationSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_team_proto.Services().ByName("TeamService").Methods().ByName("ResendTeamInvitation"),
+			Procedure:  TeamServiceResendTeamInvitationProcedure,
+		}
+	})
+	teamServiceInspectInvitationSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_v1_team_proto.Services().ByName("TeamService").Methods().ByName("InspectInvitation"),
+			Procedure:        TeamServiceInspectInvitationProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	teamServiceAcceptInvitationSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_team_proto.Services().ByName("TeamService").Methods().ByName("AcceptInvitation"),
+			Procedure:  TeamServiceAcceptInvitationProcedure,
+		}
+	})
+	teamServiceDeclineInvitationSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_team_proto.Services().ByName("TeamService").Methods().ByName("DeclineInvitation"),
+			Procedure:  TeamServiceDeclineInvitationProcedure,
+		}
+	})
 )
 
 // TeamServiceClient is a client for the memoh.iam.v1.TeamService service.
 type TeamServiceClient interface {
 	// GetCurrentTeam returns the authenticated principal's active team.
-	GetCurrentTeam(context.Context, *connect.Request[v1.GetCurrentTeamRequest]) (*connect.Response[v1.GetCurrentTeamResponse], error)
-	ListMyTeams(context.Context, *connect.Request[v1.ListMyTeamsRequest]) (*connect.Response[v1.ListMyTeamsResponse], error)
-	CreateTeam(context.Context, *connect.Request[v1.CreateTeamRequest]) (*connect.Response[v1.CreateTeamResponse], error)
-	UpdateTeam(context.Context, *connect.Request[v1.UpdateTeamRequest]) (*connect.Response[v1.UpdateTeamResponse], error)
-	ScheduleTeamDeletion(context.Context, *connect.Request[v1.ScheduleTeamDeletionRequest]) (*connect.Response[v1.ScheduleTeamDeletionResponse], error)
-	RestoreTeam(context.Context, *connect.Request[v1.RestoreTeamRequest]) (*connect.Response[v1.RestoreTeamResponse], error)
-	LeaveTeam(context.Context, *connect.Request[v1.LeaveTeamRequest]) (*connect.Response[v1.LeaveTeamResponse], error)
-	TransferTeamOwnership(context.Context, *connect.Request[v1.TransferTeamOwnershipRequest]) (*connect.Response[v1.TransferTeamOwnershipResponse], error)
-	ListTeamMembers(context.Context, *connect.Request[v1.ListTeamMembersRequest]) (*connect.Response[v1.ListTeamMembersResponse], error)
-	UpdateTeamMemberRole(context.Context, *connect.Request[v1.UpdateTeamMemberRoleRequest]) (*connect.Response[v1.UpdateTeamMemberRoleResponse], error)
-	RemoveTeamMember(context.Context, *connect.Request[v1.RemoveTeamMemberRequest]) (*connect.Response[v1.RemoveTeamMemberResponse], error)
-	CreateTeamInvitation(context.Context, *connect.Request[v1.CreateTeamInvitationRequest]) (*connect.Response[v1.CreateTeamInvitationResponse], error)
-	ListTeamInvitations(context.Context, *connect.Request[v1.ListTeamInvitationsRequest]) (*connect.Response[v1.ListTeamInvitationsResponse], error)
-	RevokeTeamInvitation(context.Context, *connect.Request[v1.RevokeTeamInvitationRequest]) (*connect.Response[v1.RevokeTeamInvitationResponse], error)
-	ResendTeamInvitation(context.Context, *connect.Request[v1.ResendTeamInvitationRequest]) (*connect.Response[v1.ResendTeamInvitationResponse], error)
-	InspectInvitation(context.Context, *connect.Request[v1.InspectInvitationRequest]) (*connect.Response[v1.InspectInvitationResponse], error)
-	AcceptInvitation(context.Context, *connect.Request[v1.AcceptInvitationRequest]) (*connect.Response[v1.AcceptInvitationResponse], error)
-	DeclineInvitation(context.Context, *connect.Request[v1.DeclineInvitationRequest]) (*connect.Response[v1.DeclineInvitationResponse], error)
+	GetCurrentTeam(context.Context, *v1.GetCurrentTeamRequest) (*v1.GetCurrentTeamResponse, error)
+	ListMyTeams(context.Context, *v1.ListMyTeamsRequest) (*v1.ListMyTeamsResponse, error)
+	CreateTeam(context.Context, *v1.CreateTeamRequest) (*v1.CreateTeamResponse, error)
+	UpdateTeam(context.Context, *v1.UpdateTeamRequest) (*v1.UpdateTeamResponse, error)
+	ScheduleTeamDeletion(context.Context, *v1.ScheduleTeamDeletionRequest) (*v1.ScheduleTeamDeletionResponse, error)
+	RestoreTeam(context.Context, *v1.RestoreTeamRequest) (*v1.RestoreTeamResponse, error)
+	LeaveTeam(context.Context, *v1.LeaveTeamRequest) (*v1.LeaveTeamResponse, error)
+	TransferTeamOwnership(context.Context, *v1.TransferTeamOwnershipRequest) (*v1.TransferTeamOwnershipResponse, error)
+	ListTeamMembers(context.Context, *v1.ListTeamMembersRequest) (*v1.ListTeamMembersResponse, error)
+	UpdateTeamMemberRole(context.Context, *v1.UpdateTeamMemberRoleRequest) (*v1.UpdateTeamMemberRoleResponse, error)
+	RemoveTeamMember(context.Context, *v1.RemoveTeamMemberRequest) (*v1.RemoveTeamMemberResponse, error)
+	CreateTeamInvitation(context.Context, *v1.CreateTeamInvitationRequest) (*v1.CreateTeamInvitationResponse, error)
+	ListTeamInvitations(context.Context, *v1.ListTeamInvitationsRequest) (*v1.ListTeamInvitationsResponse, error)
+	RevokeTeamInvitation(context.Context, *v1.RevokeTeamInvitationRequest) (*v1.RevokeTeamInvitationResponse, error)
+	ResendTeamInvitation(context.Context, *v1.ResendTeamInvitationRequest) (*v1.ResendTeamInvitationResponse, error)
+	InspectInvitation(context.Context, *v1.InspectInvitationRequest) (*v1.InspectInvitationResponse, error)
+	AcceptInvitation(context.Context, *v1.AcceptInvitationRequest) (*v1.AcceptInvitationResponse, error)
+	DeclineInvitation(context.Context, *v1.DeclineInvitationRequest) (*v1.DeclineInvitationResponse, error)
 }
 
-// NewTeamServiceClient constructs a client for the memoh.iam.v1.TeamService service. By default, it
-// uses the Connect protocol with the binary Protobuf Codec, asks for gzipped responses, and sends
-// uncompressed requests. To use the gRPC or gRPC-Web protocols, supply the connect.WithGRPC() or
-// connect.WithGRPCWeb() options.
-//
-// The URL supplied here should be the base URL for the Connect or gRPC server (for example,
-// http://api.acme.com or https://acme.com/grpc).
-func NewTeamServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.ClientOption) TeamServiceClient {
-	baseURL = strings.TrimRight(baseURL, "/")
-	teamServiceMethods := v1.File_memoh_iam_v1_team_proto.Services().ByName("TeamService").Methods()
-	return &teamServiceClient{
-		getCurrentTeam: connect.NewClient[v1.GetCurrentTeamRequest, v1.GetCurrentTeamResponse](
-			httpClient,
-			baseURL+TeamServiceGetCurrentTeamProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("GetCurrentTeam")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		listMyTeams: connect.NewClient[v1.ListMyTeamsRequest, v1.ListMyTeamsResponse](
-			httpClient,
-			baseURL+TeamServiceListMyTeamsProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("ListMyTeams")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		createTeam: connect.NewClient[v1.CreateTeamRequest, v1.CreateTeamResponse](
-			httpClient,
-			baseURL+TeamServiceCreateTeamProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("CreateTeam")),
-			connect.WithClientOptions(opts...),
-		),
-		updateTeam: connect.NewClient[v1.UpdateTeamRequest, v1.UpdateTeamResponse](
-			httpClient,
-			baseURL+TeamServiceUpdateTeamProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("UpdateTeam")),
-			connect.WithClientOptions(opts...),
-		),
-		scheduleTeamDeletion: connect.NewClient[v1.ScheduleTeamDeletionRequest, v1.ScheduleTeamDeletionResponse](
-			httpClient,
-			baseURL+TeamServiceScheduleTeamDeletionProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("ScheduleTeamDeletion")),
-			connect.WithClientOptions(opts...),
-		),
-		restoreTeam: connect.NewClient[v1.RestoreTeamRequest, v1.RestoreTeamResponse](
-			httpClient,
-			baseURL+TeamServiceRestoreTeamProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("RestoreTeam")),
-			connect.WithClientOptions(opts...),
-		),
-		leaveTeam: connect.NewClient[v1.LeaveTeamRequest, v1.LeaveTeamResponse](
-			httpClient,
-			baseURL+TeamServiceLeaveTeamProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("LeaveTeam")),
-			connect.WithClientOptions(opts...),
-		),
-		transferTeamOwnership: connect.NewClient[v1.TransferTeamOwnershipRequest, v1.TransferTeamOwnershipResponse](
-			httpClient,
-			baseURL+TeamServiceTransferTeamOwnershipProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("TransferTeamOwnership")),
-			connect.WithClientOptions(opts...),
-		),
-		listTeamMembers: connect.NewClient[v1.ListTeamMembersRequest, v1.ListTeamMembersResponse](
-			httpClient,
-			baseURL+TeamServiceListTeamMembersProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("ListTeamMembers")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		updateTeamMemberRole: connect.NewClient[v1.UpdateTeamMemberRoleRequest, v1.UpdateTeamMemberRoleResponse](
-			httpClient,
-			baseURL+TeamServiceUpdateTeamMemberRoleProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("UpdateTeamMemberRole")),
-			connect.WithClientOptions(opts...),
-		),
-		removeTeamMember: connect.NewClient[v1.RemoveTeamMemberRequest, v1.RemoveTeamMemberResponse](
-			httpClient,
-			baseURL+TeamServiceRemoveTeamMemberProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("RemoveTeamMember")),
-			connect.WithClientOptions(opts...),
-		),
-		createTeamInvitation: connect.NewClient[v1.CreateTeamInvitationRequest, v1.CreateTeamInvitationResponse](
-			httpClient,
-			baseURL+TeamServiceCreateTeamInvitationProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("CreateTeamInvitation")),
-			connect.WithClientOptions(opts...),
-		),
-		listTeamInvitations: connect.NewClient[v1.ListTeamInvitationsRequest, v1.ListTeamInvitationsResponse](
-			httpClient,
-			baseURL+TeamServiceListTeamInvitationsProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("ListTeamInvitations")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		revokeTeamInvitation: connect.NewClient[v1.RevokeTeamInvitationRequest, v1.RevokeTeamInvitationResponse](
-			httpClient,
-			baseURL+TeamServiceRevokeTeamInvitationProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("RevokeTeamInvitation")),
-			connect.WithClientOptions(opts...),
-		),
-		resendTeamInvitation: connect.NewClient[v1.ResendTeamInvitationRequest, v1.ResendTeamInvitationResponse](
-			httpClient,
-			baseURL+TeamServiceResendTeamInvitationProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("ResendTeamInvitation")),
-			connect.WithClientOptions(opts...),
-		),
-		inspectInvitation: connect.NewClient[v1.InspectInvitationRequest, v1.InspectInvitationResponse](
-			httpClient,
-			baseURL+TeamServiceInspectInvitationProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("InspectInvitation")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		acceptInvitation: connect.NewClient[v1.AcceptInvitationRequest, v1.AcceptInvitationResponse](
-			httpClient,
-			baseURL+TeamServiceAcceptInvitationProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("AcceptInvitation")),
-			connect.WithClientOptions(opts...),
-		),
-		declineInvitation: connect.NewClient[v1.DeclineInvitationRequest, v1.DeclineInvitationResponse](
-			httpClient,
-			baseURL+TeamServiceDeclineInvitationProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("DeclineInvitation")),
-			connect.WithClientOptions(opts...),
-		),
-	}
-}
-
-// teamServiceClient implements TeamServiceClient.
-type teamServiceClient struct {
-	getCurrentTeam        *connect.Client[v1.GetCurrentTeamRequest, v1.GetCurrentTeamResponse]
-	listMyTeams           *connect.Client[v1.ListMyTeamsRequest, v1.ListMyTeamsResponse]
-	createTeam            *connect.Client[v1.CreateTeamRequest, v1.CreateTeamResponse]
-	updateTeam            *connect.Client[v1.UpdateTeamRequest, v1.UpdateTeamResponse]
-	scheduleTeamDeletion  *connect.Client[v1.ScheduleTeamDeletionRequest, v1.ScheduleTeamDeletionResponse]
-	restoreTeam           *connect.Client[v1.RestoreTeamRequest, v1.RestoreTeamResponse]
-	leaveTeam             *connect.Client[v1.LeaveTeamRequest, v1.LeaveTeamResponse]
-	transferTeamOwnership *connect.Client[v1.TransferTeamOwnershipRequest, v1.TransferTeamOwnershipResponse]
-	listTeamMembers       *connect.Client[v1.ListTeamMembersRequest, v1.ListTeamMembersResponse]
-	updateTeamMemberRole  *connect.Client[v1.UpdateTeamMemberRoleRequest, v1.UpdateTeamMemberRoleResponse]
-	removeTeamMember      *connect.Client[v1.RemoveTeamMemberRequest, v1.RemoveTeamMemberResponse]
-	createTeamInvitation  *connect.Client[v1.CreateTeamInvitationRequest, v1.CreateTeamInvitationResponse]
-	listTeamInvitations   *connect.Client[v1.ListTeamInvitationsRequest, v1.ListTeamInvitationsResponse]
-	revokeTeamInvitation  *connect.Client[v1.RevokeTeamInvitationRequest, v1.RevokeTeamInvitationResponse]
-	resendTeamInvitation  *connect.Client[v1.ResendTeamInvitationRequest, v1.ResendTeamInvitationResponse]
-	inspectInvitation     *connect.Client[v1.InspectInvitationRequest, v1.InspectInvitationResponse]
-	acceptInvitation      *connect.Client[v1.AcceptInvitationRequest, v1.AcceptInvitationResponse]
-	declineInvitation     *connect.Client[v1.DeclineInvitationRequest, v1.DeclineInvitationResponse]
-}
-
-// GetCurrentTeam calls memoh.iam.v1.TeamService.GetCurrentTeam.
-func (c *teamServiceClient) GetCurrentTeam(ctx context.Context, req *connect.Request[v1.GetCurrentTeamRequest]) (*connect.Response[v1.GetCurrentTeamResponse], error) {
-	return c.getCurrentTeam.CallUnary(ctx, req)
-}
-
-// ListMyTeams calls memoh.iam.v1.TeamService.ListMyTeams.
-func (c *teamServiceClient) ListMyTeams(ctx context.Context, req *connect.Request[v1.ListMyTeamsRequest]) (*connect.Response[v1.ListMyTeamsResponse], error) {
-	return c.listMyTeams.CallUnary(ctx, req)
-}
-
-// CreateTeam calls memoh.iam.v1.TeamService.CreateTeam.
-func (c *teamServiceClient) CreateTeam(ctx context.Context, req *connect.Request[v1.CreateTeamRequest]) (*connect.Response[v1.CreateTeamResponse], error) {
-	return c.createTeam.CallUnary(ctx, req)
-}
-
-// UpdateTeam calls memoh.iam.v1.TeamService.UpdateTeam.
-func (c *teamServiceClient) UpdateTeam(ctx context.Context, req *connect.Request[v1.UpdateTeamRequest]) (*connect.Response[v1.UpdateTeamResponse], error) {
-	return c.updateTeam.CallUnary(ctx, req)
-}
-
-// ScheduleTeamDeletion calls memoh.iam.v1.TeamService.ScheduleTeamDeletion.
-func (c *teamServiceClient) ScheduleTeamDeletion(ctx context.Context, req *connect.Request[v1.ScheduleTeamDeletionRequest]) (*connect.Response[v1.ScheduleTeamDeletionResponse], error) {
-	return c.scheduleTeamDeletion.CallUnary(ctx, req)
-}
-
-// RestoreTeam calls memoh.iam.v1.TeamService.RestoreTeam.
-func (c *teamServiceClient) RestoreTeam(ctx context.Context, req *connect.Request[v1.RestoreTeamRequest]) (*connect.Response[v1.RestoreTeamResponse], error) {
-	return c.restoreTeam.CallUnary(ctx, req)
-}
-
-// LeaveTeam calls memoh.iam.v1.TeamService.LeaveTeam.
-func (c *teamServiceClient) LeaveTeam(ctx context.Context, req *connect.Request[v1.LeaveTeamRequest]) (*connect.Response[v1.LeaveTeamResponse], error) {
-	return c.leaveTeam.CallUnary(ctx, req)
-}
-
-// TransferTeamOwnership calls memoh.iam.v1.TeamService.TransferTeamOwnership.
-func (c *teamServiceClient) TransferTeamOwnership(ctx context.Context, req *connect.Request[v1.TransferTeamOwnershipRequest]) (*connect.Response[v1.TransferTeamOwnershipResponse], error) {
-	return c.transferTeamOwnership.CallUnary(ctx, req)
-}
-
-// ListTeamMembers calls memoh.iam.v1.TeamService.ListTeamMembers.
-func (c *teamServiceClient) ListTeamMembers(ctx context.Context, req *connect.Request[v1.ListTeamMembersRequest]) (*connect.Response[v1.ListTeamMembersResponse], error) {
-	return c.listTeamMembers.CallUnary(ctx, req)
-}
-
-// UpdateTeamMemberRole calls memoh.iam.v1.TeamService.UpdateTeamMemberRole.
-func (c *teamServiceClient) UpdateTeamMemberRole(ctx context.Context, req *connect.Request[v1.UpdateTeamMemberRoleRequest]) (*connect.Response[v1.UpdateTeamMemberRoleResponse], error) {
-	return c.updateTeamMemberRole.CallUnary(ctx, req)
-}
-
-// RemoveTeamMember calls memoh.iam.v1.TeamService.RemoveTeamMember.
-func (c *teamServiceClient) RemoveTeamMember(ctx context.Context, req *connect.Request[v1.RemoveTeamMemberRequest]) (*connect.Response[v1.RemoveTeamMemberResponse], error) {
-	return c.removeTeamMember.CallUnary(ctx, req)
-}
-
-// CreateTeamInvitation calls memoh.iam.v1.TeamService.CreateTeamInvitation.
-func (c *teamServiceClient) CreateTeamInvitation(ctx context.Context, req *connect.Request[v1.CreateTeamInvitationRequest]) (*connect.Response[v1.CreateTeamInvitationResponse], error) {
-	return c.createTeamInvitation.CallUnary(ctx, req)
-}
-
-// ListTeamInvitations calls memoh.iam.v1.TeamService.ListTeamInvitations.
-func (c *teamServiceClient) ListTeamInvitations(ctx context.Context, req *connect.Request[v1.ListTeamInvitationsRequest]) (*connect.Response[v1.ListTeamInvitationsResponse], error) {
-	return c.listTeamInvitations.CallUnary(ctx, req)
-}
-
-// RevokeTeamInvitation calls memoh.iam.v1.TeamService.RevokeTeamInvitation.
-func (c *teamServiceClient) RevokeTeamInvitation(ctx context.Context, req *connect.Request[v1.RevokeTeamInvitationRequest]) (*connect.Response[v1.RevokeTeamInvitationResponse], error) {
-	return c.revokeTeamInvitation.CallUnary(ctx, req)
-}
-
-// ResendTeamInvitation calls memoh.iam.v1.TeamService.ResendTeamInvitation.
-func (c *teamServiceClient) ResendTeamInvitation(ctx context.Context, req *connect.Request[v1.ResendTeamInvitationRequest]) (*connect.Response[v1.ResendTeamInvitationResponse], error) {
-	return c.resendTeamInvitation.CallUnary(ctx, req)
-}
-
-// InspectInvitation calls memoh.iam.v1.TeamService.InspectInvitation.
-func (c *teamServiceClient) InspectInvitation(ctx context.Context, req *connect.Request[v1.InspectInvitationRequest]) (*connect.Response[v1.InspectInvitationResponse], error) {
-	return c.inspectInvitation.CallUnary(ctx, req)
-}
-
-// AcceptInvitation calls memoh.iam.v1.TeamService.AcceptInvitation.
-func (c *teamServiceClient) AcceptInvitation(ctx context.Context, req *connect.Request[v1.AcceptInvitationRequest]) (*connect.Response[v1.AcceptInvitationResponse], error) {
-	return c.acceptInvitation.CallUnary(ctx, req)
-}
-
-// DeclineInvitation calls memoh.iam.v1.TeamService.DeclineInvitation.
-func (c *teamServiceClient) DeclineInvitation(ctx context.Context, req *connect.Request[v1.DeclineInvitationRequest]) (*connect.Response[v1.DeclineInvitationResponse], error) {
-	return c.declineInvitation.CallUnary(ctx, req)
+// NewTeamServiceClient constructs a client for the memoh.iam.v1.TeamService service. Multiple
+// service clients may share a single connect.Client.
+func NewTeamServiceClient(client *connect.Client) TeamServiceClient {
+	return &teamServiceClient{client: client}
 }
 
 // TeamServiceHandler is an implementation of the memoh.iam.v1.TeamService service.
 type TeamServiceHandler interface {
 	// GetCurrentTeam returns the authenticated principal's active team.
-	GetCurrentTeam(context.Context, *connect.Request[v1.GetCurrentTeamRequest]) (*connect.Response[v1.GetCurrentTeamResponse], error)
-	ListMyTeams(context.Context, *connect.Request[v1.ListMyTeamsRequest]) (*connect.Response[v1.ListMyTeamsResponse], error)
-	CreateTeam(context.Context, *connect.Request[v1.CreateTeamRequest]) (*connect.Response[v1.CreateTeamResponse], error)
-	UpdateTeam(context.Context, *connect.Request[v1.UpdateTeamRequest]) (*connect.Response[v1.UpdateTeamResponse], error)
-	ScheduleTeamDeletion(context.Context, *connect.Request[v1.ScheduleTeamDeletionRequest]) (*connect.Response[v1.ScheduleTeamDeletionResponse], error)
-	RestoreTeam(context.Context, *connect.Request[v1.RestoreTeamRequest]) (*connect.Response[v1.RestoreTeamResponse], error)
-	LeaveTeam(context.Context, *connect.Request[v1.LeaveTeamRequest]) (*connect.Response[v1.LeaveTeamResponse], error)
-	TransferTeamOwnership(context.Context, *connect.Request[v1.TransferTeamOwnershipRequest]) (*connect.Response[v1.TransferTeamOwnershipResponse], error)
-	ListTeamMembers(context.Context, *connect.Request[v1.ListTeamMembersRequest]) (*connect.Response[v1.ListTeamMembersResponse], error)
-	UpdateTeamMemberRole(context.Context, *connect.Request[v1.UpdateTeamMemberRoleRequest]) (*connect.Response[v1.UpdateTeamMemberRoleResponse], error)
-	RemoveTeamMember(context.Context, *connect.Request[v1.RemoveTeamMemberRequest]) (*connect.Response[v1.RemoveTeamMemberResponse], error)
-	CreateTeamInvitation(context.Context, *connect.Request[v1.CreateTeamInvitationRequest]) (*connect.Response[v1.CreateTeamInvitationResponse], error)
-	ListTeamInvitations(context.Context, *connect.Request[v1.ListTeamInvitationsRequest]) (*connect.Response[v1.ListTeamInvitationsResponse], error)
-	RevokeTeamInvitation(context.Context, *connect.Request[v1.RevokeTeamInvitationRequest]) (*connect.Response[v1.RevokeTeamInvitationResponse], error)
-	ResendTeamInvitation(context.Context, *connect.Request[v1.ResendTeamInvitationRequest]) (*connect.Response[v1.ResendTeamInvitationResponse], error)
-	InspectInvitation(context.Context, *connect.Request[v1.InspectInvitationRequest]) (*connect.Response[v1.InspectInvitationResponse], error)
-	AcceptInvitation(context.Context, *connect.Request[v1.AcceptInvitationRequest]) (*connect.Response[v1.AcceptInvitationResponse], error)
-	DeclineInvitation(context.Context, *connect.Request[v1.DeclineInvitationRequest]) (*connect.Response[v1.DeclineInvitationResponse], error)
+	GetCurrentTeam(context.Context, *v1.GetCurrentTeamRequest) (*v1.GetCurrentTeamResponse, error)
+	ListMyTeams(context.Context, *v1.ListMyTeamsRequest) (*v1.ListMyTeamsResponse, error)
+	CreateTeam(context.Context, *v1.CreateTeamRequest) (*v1.CreateTeamResponse, error)
+	UpdateTeam(context.Context, *v1.UpdateTeamRequest) (*v1.UpdateTeamResponse, error)
+	ScheduleTeamDeletion(context.Context, *v1.ScheduleTeamDeletionRequest) (*v1.ScheduleTeamDeletionResponse, error)
+	RestoreTeam(context.Context, *v1.RestoreTeamRequest) (*v1.RestoreTeamResponse, error)
+	LeaveTeam(context.Context, *v1.LeaveTeamRequest) (*v1.LeaveTeamResponse, error)
+	TransferTeamOwnership(context.Context, *v1.TransferTeamOwnershipRequest) (*v1.TransferTeamOwnershipResponse, error)
+	ListTeamMembers(context.Context, *v1.ListTeamMembersRequest) (*v1.ListTeamMembersResponse, error)
+	UpdateTeamMemberRole(context.Context, *v1.UpdateTeamMemberRoleRequest) (*v1.UpdateTeamMemberRoleResponse, error)
+	RemoveTeamMember(context.Context, *v1.RemoveTeamMemberRequest) (*v1.RemoveTeamMemberResponse, error)
+	CreateTeamInvitation(context.Context, *v1.CreateTeamInvitationRequest) (*v1.CreateTeamInvitationResponse, error)
+	ListTeamInvitations(context.Context, *v1.ListTeamInvitationsRequest) (*v1.ListTeamInvitationsResponse, error)
+	RevokeTeamInvitation(context.Context, *v1.RevokeTeamInvitationRequest) (*v1.RevokeTeamInvitationResponse, error)
+	ResendTeamInvitation(context.Context, *v1.ResendTeamInvitationRequest) (*v1.ResendTeamInvitationResponse, error)
+	InspectInvitation(context.Context, *v1.InspectInvitationRequest) (*v1.InspectInvitationResponse, error)
+	AcceptInvitation(context.Context, *v1.AcceptInvitationRequest) (*v1.AcceptInvitationResponse, error)
+	DeclineInvitation(context.Context, *v1.DeclineInvitationRequest) (*v1.DeclineInvitationResponse, error)
 }
 
-// NewTeamServiceHandler builds an HTTP handler from the service implementation. It returns the path
-// on which to mount the handler and the handler itself.
-//
-// By default, handlers support the Connect, gRPC, and gRPC-Web protocols with the binary Protobuf
-// and JSON codecs. They also support gzip compression.
-func NewTeamServiceHandler(svc TeamServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
-	teamServiceMethods := v1.File_memoh_iam_v1_team_proto.Services().ByName("TeamService").Methods()
-	teamServiceGetCurrentTeamHandler := connect.NewUnaryHandler(
-		TeamServiceGetCurrentTeamProcedure,
-		svc.GetCurrentTeam,
-		connect.WithSchema(teamServiceMethods.ByName("GetCurrentTeam")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
+// RegisterTeamServiceHandler registers svc as the memoh.iam.v1.TeamService implementation on
+// server.
+func RegisterTeamServiceHandler(server *connect.Server, svc TeamServiceHandler) {
+	adapter := teamServiceHandler{svc: svc}
+	server.Register(
+		connect.Method{Spec: teamServiceGetCurrentTeamSpec(), Handler: adapter.getCurrentTeam},
+		connect.Method{Spec: teamServiceListMyTeamsSpec(), Handler: adapter.listMyTeams},
+		connect.Method{Spec: teamServiceCreateTeamSpec(), Handler: adapter.createTeam},
+		connect.Method{Spec: teamServiceUpdateTeamSpec(), Handler: adapter.updateTeam},
+		connect.Method{Spec: teamServiceScheduleTeamDeletionSpec(), Handler: adapter.scheduleTeamDeletion},
+		connect.Method{Spec: teamServiceRestoreTeamSpec(), Handler: adapter.restoreTeam},
+		connect.Method{Spec: teamServiceLeaveTeamSpec(), Handler: adapter.leaveTeam},
+		connect.Method{Spec: teamServiceTransferTeamOwnershipSpec(), Handler: adapter.transferTeamOwnership},
+		connect.Method{Spec: teamServiceListTeamMembersSpec(), Handler: adapter.listTeamMembers},
+		connect.Method{Spec: teamServiceUpdateTeamMemberRoleSpec(), Handler: adapter.updateTeamMemberRole},
+		connect.Method{Spec: teamServiceRemoveTeamMemberSpec(), Handler: adapter.removeTeamMember},
+		connect.Method{Spec: teamServiceCreateTeamInvitationSpec(), Handler: adapter.createTeamInvitation},
+		connect.Method{Spec: teamServiceListTeamInvitationsSpec(), Handler: adapter.listTeamInvitations},
+		connect.Method{Spec: teamServiceRevokeTeamInvitationSpec(), Handler: adapter.revokeTeamInvitation},
+		connect.Method{Spec: teamServiceResendTeamInvitationSpec(), Handler: adapter.resendTeamInvitation},
+		connect.Method{Spec: teamServiceInspectInvitationSpec(), Handler: adapter.inspectInvitation},
+		connect.Method{Spec: teamServiceAcceptInvitationSpec(), Handler: adapter.acceptInvitation},
+		connect.Method{Spec: teamServiceDeclineInvitationSpec(), Handler: adapter.declineInvitation},
 	)
-	teamServiceListMyTeamsHandler := connect.NewUnaryHandler(
-		TeamServiceListMyTeamsProcedure,
-		svc.ListMyTeams,
-		connect.WithSchema(teamServiceMethods.ByName("ListMyTeams")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
-	)
-	teamServiceCreateTeamHandler := connect.NewUnaryHandler(
-		TeamServiceCreateTeamProcedure,
-		svc.CreateTeam,
-		connect.WithSchema(teamServiceMethods.ByName("CreateTeam")),
-		connect.WithHandlerOptions(opts...),
-	)
-	teamServiceUpdateTeamHandler := connect.NewUnaryHandler(
-		TeamServiceUpdateTeamProcedure,
-		svc.UpdateTeam,
-		connect.WithSchema(teamServiceMethods.ByName("UpdateTeam")),
-		connect.WithHandlerOptions(opts...),
-	)
-	teamServiceScheduleTeamDeletionHandler := connect.NewUnaryHandler(
-		TeamServiceScheduleTeamDeletionProcedure,
-		svc.ScheduleTeamDeletion,
-		connect.WithSchema(teamServiceMethods.ByName("ScheduleTeamDeletion")),
-		connect.WithHandlerOptions(opts...),
-	)
-	teamServiceRestoreTeamHandler := connect.NewUnaryHandler(
-		TeamServiceRestoreTeamProcedure,
-		svc.RestoreTeam,
-		connect.WithSchema(teamServiceMethods.ByName("RestoreTeam")),
-		connect.WithHandlerOptions(opts...),
-	)
-	teamServiceLeaveTeamHandler := connect.NewUnaryHandler(
-		TeamServiceLeaveTeamProcedure,
-		svc.LeaveTeam,
-		connect.WithSchema(teamServiceMethods.ByName("LeaveTeam")),
-		connect.WithHandlerOptions(opts...),
-	)
-	teamServiceTransferTeamOwnershipHandler := connect.NewUnaryHandler(
-		TeamServiceTransferTeamOwnershipProcedure,
-		svc.TransferTeamOwnership,
-		connect.WithSchema(teamServiceMethods.ByName("TransferTeamOwnership")),
-		connect.WithHandlerOptions(opts...),
-	)
-	teamServiceListTeamMembersHandler := connect.NewUnaryHandler(
-		TeamServiceListTeamMembersProcedure,
-		svc.ListTeamMembers,
-		connect.WithSchema(teamServiceMethods.ByName("ListTeamMembers")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
-	)
-	teamServiceUpdateTeamMemberRoleHandler := connect.NewUnaryHandler(
-		TeamServiceUpdateTeamMemberRoleProcedure,
-		svc.UpdateTeamMemberRole,
-		connect.WithSchema(teamServiceMethods.ByName("UpdateTeamMemberRole")),
-		connect.WithHandlerOptions(opts...),
-	)
-	teamServiceRemoveTeamMemberHandler := connect.NewUnaryHandler(
-		TeamServiceRemoveTeamMemberProcedure,
-		svc.RemoveTeamMember,
-		connect.WithSchema(teamServiceMethods.ByName("RemoveTeamMember")),
-		connect.WithHandlerOptions(opts...),
-	)
-	teamServiceCreateTeamInvitationHandler := connect.NewUnaryHandler(
-		TeamServiceCreateTeamInvitationProcedure,
-		svc.CreateTeamInvitation,
-		connect.WithSchema(teamServiceMethods.ByName("CreateTeamInvitation")),
-		connect.WithHandlerOptions(opts...),
-	)
-	teamServiceListTeamInvitationsHandler := connect.NewUnaryHandler(
-		TeamServiceListTeamInvitationsProcedure,
-		svc.ListTeamInvitations,
-		connect.WithSchema(teamServiceMethods.ByName("ListTeamInvitations")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
-	)
-	teamServiceRevokeTeamInvitationHandler := connect.NewUnaryHandler(
-		TeamServiceRevokeTeamInvitationProcedure,
-		svc.RevokeTeamInvitation,
-		connect.WithSchema(teamServiceMethods.ByName("RevokeTeamInvitation")),
-		connect.WithHandlerOptions(opts...),
-	)
-	teamServiceResendTeamInvitationHandler := connect.NewUnaryHandler(
-		TeamServiceResendTeamInvitationProcedure,
-		svc.ResendTeamInvitation,
-		connect.WithSchema(teamServiceMethods.ByName("ResendTeamInvitation")),
-		connect.WithHandlerOptions(opts...),
-	)
-	teamServiceInspectInvitationHandler := connect.NewUnaryHandler(
-		TeamServiceInspectInvitationProcedure,
-		svc.InspectInvitation,
-		connect.WithSchema(teamServiceMethods.ByName("InspectInvitation")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
-	)
-	teamServiceAcceptInvitationHandler := connect.NewUnaryHandler(
-		TeamServiceAcceptInvitationProcedure,
-		svc.AcceptInvitation,
-		connect.WithSchema(teamServiceMethods.ByName("AcceptInvitation")),
-		connect.WithHandlerOptions(opts...),
-	)
-	teamServiceDeclineInvitationHandler := connect.NewUnaryHandler(
-		TeamServiceDeclineInvitationProcedure,
-		svc.DeclineInvitation,
-		connect.WithSchema(teamServiceMethods.ByName("DeclineInvitation")),
-		connect.WithHandlerOptions(opts...),
-	)
-	return "/memoh.iam.v1.TeamService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case TeamServiceGetCurrentTeamProcedure:
-			teamServiceGetCurrentTeamHandler.ServeHTTP(w, r)
-		case TeamServiceListMyTeamsProcedure:
-			teamServiceListMyTeamsHandler.ServeHTTP(w, r)
-		case TeamServiceCreateTeamProcedure:
-			teamServiceCreateTeamHandler.ServeHTTP(w, r)
-		case TeamServiceUpdateTeamProcedure:
-			teamServiceUpdateTeamHandler.ServeHTTP(w, r)
-		case TeamServiceScheduleTeamDeletionProcedure:
-			teamServiceScheduleTeamDeletionHandler.ServeHTTP(w, r)
-		case TeamServiceRestoreTeamProcedure:
-			teamServiceRestoreTeamHandler.ServeHTTP(w, r)
-		case TeamServiceLeaveTeamProcedure:
-			teamServiceLeaveTeamHandler.ServeHTTP(w, r)
-		case TeamServiceTransferTeamOwnershipProcedure:
-			teamServiceTransferTeamOwnershipHandler.ServeHTTP(w, r)
-		case TeamServiceListTeamMembersProcedure:
-			teamServiceListTeamMembersHandler.ServeHTTP(w, r)
-		case TeamServiceUpdateTeamMemberRoleProcedure:
-			teamServiceUpdateTeamMemberRoleHandler.ServeHTTP(w, r)
-		case TeamServiceRemoveTeamMemberProcedure:
-			teamServiceRemoveTeamMemberHandler.ServeHTTP(w, r)
-		case TeamServiceCreateTeamInvitationProcedure:
-			teamServiceCreateTeamInvitationHandler.ServeHTTP(w, r)
-		case TeamServiceListTeamInvitationsProcedure:
-			teamServiceListTeamInvitationsHandler.ServeHTTP(w, r)
-		case TeamServiceRevokeTeamInvitationProcedure:
-			teamServiceRevokeTeamInvitationHandler.ServeHTTP(w, r)
-		case TeamServiceResendTeamInvitationProcedure:
-			teamServiceResendTeamInvitationHandler.ServeHTTP(w, r)
-		case TeamServiceInspectInvitationProcedure:
-			teamServiceInspectInvitationHandler.ServeHTTP(w, r)
-		case TeamServiceAcceptInvitationProcedure:
-			teamServiceAcceptInvitationHandler.ServeHTTP(w, r)
-		case TeamServiceDeclineInvitationProcedure:
-			teamServiceDeclineInvitationHandler.ServeHTTP(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	})
 }
 
 // UnimplementedTeamServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedTeamServiceHandler struct{}
 
-func (UnimplementedTeamServiceHandler) GetCurrentTeam(context.Context, *connect.Request[v1.GetCurrentTeamRequest]) (*connect.Response[v1.GetCurrentTeamResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.TeamService.GetCurrentTeam is not implemented"))
+func (UnimplementedTeamServiceHandler) GetCurrentTeam(context.Context, *v1.GetCurrentTeamRequest) (*v1.GetCurrentTeamResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.TeamService.GetCurrentTeam is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) ListMyTeams(context.Context, *connect.Request[v1.ListMyTeamsRequest]) (*connect.Response[v1.ListMyTeamsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.TeamService.ListMyTeams is not implemented"))
+func (UnimplementedTeamServiceHandler) ListMyTeams(context.Context, *v1.ListMyTeamsRequest) (*v1.ListMyTeamsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.TeamService.ListMyTeams is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) CreateTeam(context.Context, *connect.Request[v1.CreateTeamRequest]) (*connect.Response[v1.CreateTeamResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.TeamService.CreateTeam is not implemented"))
+func (UnimplementedTeamServiceHandler) CreateTeam(context.Context, *v1.CreateTeamRequest) (*v1.CreateTeamResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.TeamService.CreateTeam is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) UpdateTeam(context.Context, *connect.Request[v1.UpdateTeamRequest]) (*connect.Response[v1.UpdateTeamResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.TeamService.UpdateTeam is not implemented"))
+func (UnimplementedTeamServiceHandler) UpdateTeam(context.Context, *v1.UpdateTeamRequest) (*v1.UpdateTeamResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.TeamService.UpdateTeam is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) ScheduleTeamDeletion(context.Context, *connect.Request[v1.ScheduleTeamDeletionRequest]) (*connect.Response[v1.ScheduleTeamDeletionResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.TeamService.ScheduleTeamDeletion is not implemented"))
+func (UnimplementedTeamServiceHandler) ScheduleTeamDeletion(context.Context, *v1.ScheduleTeamDeletionRequest) (*v1.ScheduleTeamDeletionResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.TeamService.ScheduleTeamDeletion is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) RestoreTeam(context.Context, *connect.Request[v1.RestoreTeamRequest]) (*connect.Response[v1.RestoreTeamResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.TeamService.RestoreTeam is not implemented"))
+func (UnimplementedTeamServiceHandler) RestoreTeam(context.Context, *v1.RestoreTeamRequest) (*v1.RestoreTeamResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.TeamService.RestoreTeam is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) LeaveTeam(context.Context, *connect.Request[v1.LeaveTeamRequest]) (*connect.Response[v1.LeaveTeamResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.TeamService.LeaveTeam is not implemented"))
+func (UnimplementedTeamServiceHandler) LeaveTeam(context.Context, *v1.LeaveTeamRequest) (*v1.LeaveTeamResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.TeamService.LeaveTeam is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) TransferTeamOwnership(context.Context, *connect.Request[v1.TransferTeamOwnershipRequest]) (*connect.Response[v1.TransferTeamOwnershipResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.TeamService.TransferTeamOwnership is not implemented"))
+func (UnimplementedTeamServiceHandler) TransferTeamOwnership(context.Context, *v1.TransferTeamOwnershipRequest) (*v1.TransferTeamOwnershipResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.TeamService.TransferTeamOwnership is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) ListTeamMembers(context.Context, *connect.Request[v1.ListTeamMembersRequest]) (*connect.Response[v1.ListTeamMembersResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.TeamService.ListTeamMembers is not implemented"))
+func (UnimplementedTeamServiceHandler) ListTeamMembers(context.Context, *v1.ListTeamMembersRequest) (*v1.ListTeamMembersResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.TeamService.ListTeamMembers is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) UpdateTeamMemberRole(context.Context, *connect.Request[v1.UpdateTeamMemberRoleRequest]) (*connect.Response[v1.UpdateTeamMemberRoleResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.TeamService.UpdateTeamMemberRole is not implemented"))
+func (UnimplementedTeamServiceHandler) UpdateTeamMemberRole(context.Context, *v1.UpdateTeamMemberRoleRequest) (*v1.UpdateTeamMemberRoleResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.TeamService.UpdateTeamMemberRole is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) RemoveTeamMember(context.Context, *connect.Request[v1.RemoveTeamMemberRequest]) (*connect.Response[v1.RemoveTeamMemberResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.TeamService.RemoveTeamMember is not implemented"))
+func (UnimplementedTeamServiceHandler) RemoveTeamMember(context.Context, *v1.RemoveTeamMemberRequest) (*v1.RemoveTeamMemberResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.TeamService.RemoveTeamMember is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) CreateTeamInvitation(context.Context, *connect.Request[v1.CreateTeamInvitationRequest]) (*connect.Response[v1.CreateTeamInvitationResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.TeamService.CreateTeamInvitation is not implemented"))
+func (UnimplementedTeamServiceHandler) CreateTeamInvitation(context.Context, *v1.CreateTeamInvitationRequest) (*v1.CreateTeamInvitationResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.TeamService.CreateTeamInvitation is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) ListTeamInvitations(context.Context, *connect.Request[v1.ListTeamInvitationsRequest]) (*connect.Response[v1.ListTeamInvitationsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.TeamService.ListTeamInvitations is not implemented"))
+func (UnimplementedTeamServiceHandler) ListTeamInvitations(context.Context, *v1.ListTeamInvitationsRequest) (*v1.ListTeamInvitationsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.TeamService.ListTeamInvitations is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) RevokeTeamInvitation(context.Context, *connect.Request[v1.RevokeTeamInvitationRequest]) (*connect.Response[v1.RevokeTeamInvitationResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.TeamService.RevokeTeamInvitation is not implemented"))
+func (UnimplementedTeamServiceHandler) RevokeTeamInvitation(context.Context, *v1.RevokeTeamInvitationRequest) (*v1.RevokeTeamInvitationResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.TeamService.RevokeTeamInvitation is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) ResendTeamInvitation(context.Context, *connect.Request[v1.ResendTeamInvitationRequest]) (*connect.Response[v1.ResendTeamInvitationResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.TeamService.ResendTeamInvitation is not implemented"))
+func (UnimplementedTeamServiceHandler) ResendTeamInvitation(context.Context, *v1.ResendTeamInvitationRequest) (*v1.ResendTeamInvitationResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.TeamService.ResendTeamInvitation is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) InspectInvitation(context.Context, *connect.Request[v1.InspectInvitationRequest]) (*connect.Response[v1.InspectInvitationResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.TeamService.InspectInvitation is not implemented"))
+func (UnimplementedTeamServiceHandler) InspectInvitation(context.Context, *v1.InspectInvitationRequest) (*v1.InspectInvitationResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.TeamService.InspectInvitation is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) AcceptInvitation(context.Context, *connect.Request[v1.AcceptInvitationRequest]) (*connect.Response[v1.AcceptInvitationResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.TeamService.AcceptInvitation is not implemented"))
+func (UnimplementedTeamServiceHandler) AcceptInvitation(context.Context, *v1.AcceptInvitationRequest) (*v1.AcceptInvitationResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.TeamService.AcceptInvitation is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) DeclineInvitation(context.Context, *connect.Request[v1.DeclineInvitationRequest]) (*connect.Response[v1.DeclineInvitationResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.TeamService.DeclineInvitation is not implemented"))
+func (UnimplementedTeamServiceHandler) DeclineInvitation(context.Context, *v1.DeclineInvitationRequest) (*v1.DeclineInvitationResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.TeamService.DeclineInvitation is not implemented")
+}
+
+type teamServiceClient struct {
+	client *connect.Client
+}
+
+func (c *teamServiceClient) GetCurrentTeam(ctx context.Context, req *v1.GetCurrentTeamRequest) (*v1.GetCurrentTeamResponse, error) {
+	var res v1.GetCurrentTeamResponse
+	if err := c.client.CallUnary(ctx, teamServiceGetCurrentTeamSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) ListMyTeams(ctx context.Context, req *v1.ListMyTeamsRequest) (*v1.ListMyTeamsResponse, error) {
+	var res v1.ListMyTeamsResponse
+	if err := c.client.CallUnary(ctx, teamServiceListMyTeamsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) CreateTeam(ctx context.Context, req *v1.CreateTeamRequest) (*v1.CreateTeamResponse, error) {
+	var res v1.CreateTeamResponse
+	if err := c.client.CallUnary(ctx, teamServiceCreateTeamSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) UpdateTeam(ctx context.Context, req *v1.UpdateTeamRequest) (*v1.UpdateTeamResponse, error) {
+	var res v1.UpdateTeamResponse
+	if err := c.client.CallUnary(ctx, teamServiceUpdateTeamSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) ScheduleTeamDeletion(ctx context.Context, req *v1.ScheduleTeamDeletionRequest) (*v1.ScheduleTeamDeletionResponse, error) {
+	var res v1.ScheduleTeamDeletionResponse
+	if err := c.client.CallUnary(ctx, teamServiceScheduleTeamDeletionSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) RestoreTeam(ctx context.Context, req *v1.RestoreTeamRequest) (*v1.RestoreTeamResponse, error) {
+	var res v1.RestoreTeamResponse
+	if err := c.client.CallUnary(ctx, teamServiceRestoreTeamSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) LeaveTeam(ctx context.Context, req *v1.LeaveTeamRequest) (*v1.LeaveTeamResponse, error) {
+	var res v1.LeaveTeamResponse
+	if err := c.client.CallUnary(ctx, teamServiceLeaveTeamSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) TransferTeamOwnership(ctx context.Context, req *v1.TransferTeamOwnershipRequest) (*v1.TransferTeamOwnershipResponse, error) {
+	var res v1.TransferTeamOwnershipResponse
+	if err := c.client.CallUnary(ctx, teamServiceTransferTeamOwnershipSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) ListTeamMembers(ctx context.Context, req *v1.ListTeamMembersRequest) (*v1.ListTeamMembersResponse, error) {
+	var res v1.ListTeamMembersResponse
+	if err := c.client.CallUnary(ctx, teamServiceListTeamMembersSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) UpdateTeamMemberRole(ctx context.Context, req *v1.UpdateTeamMemberRoleRequest) (*v1.UpdateTeamMemberRoleResponse, error) {
+	var res v1.UpdateTeamMemberRoleResponse
+	if err := c.client.CallUnary(ctx, teamServiceUpdateTeamMemberRoleSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) RemoveTeamMember(ctx context.Context, req *v1.RemoveTeamMemberRequest) (*v1.RemoveTeamMemberResponse, error) {
+	var res v1.RemoveTeamMemberResponse
+	if err := c.client.CallUnary(ctx, teamServiceRemoveTeamMemberSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) CreateTeamInvitation(ctx context.Context, req *v1.CreateTeamInvitationRequest) (*v1.CreateTeamInvitationResponse, error) {
+	var res v1.CreateTeamInvitationResponse
+	if err := c.client.CallUnary(ctx, teamServiceCreateTeamInvitationSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) ListTeamInvitations(ctx context.Context, req *v1.ListTeamInvitationsRequest) (*v1.ListTeamInvitationsResponse, error) {
+	var res v1.ListTeamInvitationsResponse
+	if err := c.client.CallUnary(ctx, teamServiceListTeamInvitationsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) RevokeTeamInvitation(ctx context.Context, req *v1.RevokeTeamInvitationRequest) (*v1.RevokeTeamInvitationResponse, error) {
+	var res v1.RevokeTeamInvitationResponse
+	if err := c.client.CallUnary(ctx, teamServiceRevokeTeamInvitationSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) ResendTeamInvitation(ctx context.Context, req *v1.ResendTeamInvitationRequest) (*v1.ResendTeamInvitationResponse, error) {
+	var res v1.ResendTeamInvitationResponse
+	if err := c.client.CallUnary(ctx, teamServiceResendTeamInvitationSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) InspectInvitation(ctx context.Context, req *v1.InspectInvitationRequest) (*v1.InspectInvitationResponse, error) {
+	var res v1.InspectInvitationResponse
+	if err := c.client.CallUnary(ctx, teamServiceInspectInvitationSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) AcceptInvitation(ctx context.Context, req *v1.AcceptInvitationRequest) (*v1.AcceptInvitationResponse, error) {
+	var res v1.AcceptInvitationResponse
+	if err := c.client.CallUnary(ctx, teamServiceAcceptInvitationSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) DeclineInvitation(ctx context.Context, req *v1.DeclineInvitationRequest) (*v1.DeclineInvitationResponse, error) {
+	var res v1.DeclineInvitationResponse
+	if err := c.client.CallUnary(ctx, teamServiceDeclineInvitationSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+type teamServiceHandler struct{ svc TeamServiceHandler }
+
+func (h teamServiceHandler) getCurrentTeam(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetCurrentTeamRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetCurrentTeam(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) listMyTeams(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListMyTeamsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListMyTeams(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) createTeam(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.CreateTeamRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.CreateTeam(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) updateTeam(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.UpdateTeamRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.UpdateTeam(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) scheduleTeamDeletion(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ScheduleTeamDeletionRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ScheduleTeamDeletion(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) restoreTeam(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.RestoreTeamRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RestoreTeam(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) leaveTeam(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.LeaveTeamRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.LeaveTeam(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) transferTeamOwnership(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.TransferTeamOwnershipRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.TransferTeamOwnership(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) listTeamMembers(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListTeamMembersRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListTeamMembers(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) updateTeamMemberRole(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.UpdateTeamMemberRoleRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.UpdateTeamMemberRole(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) removeTeamMember(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.RemoveTeamMemberRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RemoveTeamMember(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) createTeamInvitation(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.CreateTeamInvitationRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.CreateTeamInvitation(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) listTeamInvitations(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListTeamInvitationsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListTeamInvitations(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) revokeTeamInvitation(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.RevokeTeamInvitationRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RevokeTeamInvitation(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) resendTeamInvitation(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ResendTeamInvitationRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ResendTeamInvitation(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) inspectInvitation(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.InspectInvitationRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.InspectInvitation(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) acceptInvitation(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.AcceptInvitationRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.AcceptInvitation(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) declineInvitation(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.DeclineInvitationRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.DeclineInvitation(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
 }

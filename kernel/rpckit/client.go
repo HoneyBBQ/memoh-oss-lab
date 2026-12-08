@@ -9,7 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	"connectrpc.com/otelconnect"
 
 	"github.com/felinics/memoh/v2/kernel/config"
@@ -17,7 +18,15 @@ import (
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 )
 
-const defaultClientCallTimeout = 5 * time.Second
+const (
+	// DefaultClientReadMaxBytes bounds inbound RPC response payloads on ConnectRPC clients built via
+	// NewClient / NewClientWithInterceptors (32 MiB — large enough for bulk compliance exports while
+	// still guarding against unbounded response allocations and gzip bombs). Callers may override per
+	// client by passing connecthttp.WithReadMaxBytes(...).
+	DefaultClientReadMaxBytes = 32 << 20
+
+	defaultClientCallTimeout = 5 * time.Second
+)
 
 // ClientConfig configures outbound ConnectRPC clients dialing internal control-plane or gateway services.
 type ClientConfig struct {
@@ -31,14 +40,8 @@ type ClientConfig struct {
 	HTTP httpclient.Config `json:"http"`
 }
 
-type clientInterceptor struct {
-	token          string
-	defaultTimeout time.Duration
-	otel           connect.Interceptor
-}
-
-type clientStreamConn struct {
-	connect.StreamingClientConn
+type timeoutClientStream struct {
+	connect.ClientStream
 	cancel context.CancelFunc
 }
 
@@ -56,17 +59,65 @@ func NewHTTPClient(cfg ClientConfig) *http.Client {
 	return httpclient.NewTrusted(cfg.HTTP)
 }
 
-// NewClientInterceptor constructs an outbound ConnectRPC Interceptor that applies DefaultCallTimeout when absent,
+// NewClient constructs a ConnectRPC v2 *connect.Client backed by connecthttp.NewTransport targeting baseURL
+// with DefaultClientReadMaxBytes applied (overridable via connecthttp.WithReadMaxBytes in opts).
+// Multiple generated service clients may share the returned *connect.Client.
+func NewClient(httpClient connecthttp.HTTPClient, baseURL string, opts ...connecthttp.Option) *connect.Client {
+	return NewClientWithInterceptors(httpClient, baseURL, nil, opts...)
+}
+
+// NewClientWithInterceptors constructs a ConnectRPC v2 *connect.Client over HTTP with client interceptors
+// and DefaultClientReadMaxBytes applied (overridable via connecthttp.WithReadMaxBytes in opts).
+func NewClientWithInterceptors(
+	httpClient connecthttp.HTTPClient,
+	baseURL string,
+	interceptors []connect.ClientInterceptor,
+	opts ...connecthttp.Option,
+) *connect.Client {
+	transportOpts := make([]connecthttp.Option, 0, len(opts)+1)
+	transportOpts = append(transportOpts, connecthttp.WithReadMaxBytes(DefaultClientReadMaxBytes))
+	transportOpts = append(transportOpts, opts...)
+	return connect.NewClient(connecthttp.NewTransport(httpClient, baseURL, transportOpts...), interceptors...)
+}
+
+// NewClientInterceptor constructs an outbound ConnectRPC ClientInterceptor that applies DefaultCallTimeout when absent,
 // injects the internal workload token header, and instruments Unary & Streaming calls via otelconnect.
-func NewClientInterceptor(cfg ClientConfig, otelOpts ...otelconnect.Option) connect.Interceptor {
-	otelInt, err := otelconnect.NewInterceptor(otelOpts...)
+func NewClientInterceptor(cfg ClientConfig, otelOpts ...otelconnect.Option) connect.ClientInterceptor {
+	otelInt, err := otelconnect.NewClientInterceptor(otelOpts...)
 	if err != nil {
 		panic(fmt.Sprintf("rpckit: create client OTel interceptor: %v", err))
 	}
-	return &clientInterceptor{
-		token:          cfg.SharedSecret.ExposeSecret(),
-		defaultTimeout: cfg.DefaultCallTimeout,
-		otel:           otelInt,
+	token := cfg.SharedSecret.ExposeSecret()
+	defaultTimeout := cfg.DefaultCallTimeout
+	return func(next connect.ClientFunc) connect.ClientFunc {
+		next = otelInt(next)
+		return func(ctx context.Context, spec connect.Spec) (connect.ClientStream, error) {
+			var cancel context.CancelFunc
+			if _, hasDeadline := ctx.Deadline(); !hasDeadline && defaultTimeout > 0 {
+				ctx, cancel = context.WithTimeout(ctx, defaultTimeout)
+			}
+			if token != "" {
+				info, ok := connect.CallInfoForClientContext(ctx)
+				if !ok {
+					ctx, info = connect.NewClientContext(ctx)
+				}
+				info.RequestHeader().Set(internalTokenHeader, token)
+			}
+			stream, callErr := next(ctx, spec)
+			if callErr != nil {
+				if cancel != nil {
+					cancel()
+				}
+				return nil, callErr
+			}
+			if cancel == nil {
+				return stream, nil
+			}
+			return &timeoutClientStream{
+				ClientStream: stream,
+				cancel:       cancel,
+			}, nil
+		}
 	}
 }
 
@@ -89,75 +140,40 @@ func (c ClientConfig) Validate() error {
 	return errors.Join(errs...)
 }
 
-func (c *clientInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
-	if c.otel != nil {
-		next = c.otel.WrapUnary(next)
-	}
-	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-		if _, hasDeadline := ctx.Deadline(); !hasDeadline && c.defaultTimeout > 0 {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, c.defaultTimeout)
-			defer cancel()
-		}
-		if c.token != "" {
-			req.Header().Set(internalTokenHeader, c.token)
-		}
-		return next(ctx, req)
-	}
-}
-
-func (c *clientInterceptor) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
-	if c.otel != nil {
-		next = c.otel.WrapStreamingClient(next)
-	}
-	return func(ctx context.Context, spec connect.Spec) connect.StreamingClientConn {
-		var cancel context.CancelFunc
-		if _, hasDeadline := ctx.Deadline(); !hasDeadline && c.defaultTimeout > 0 {
-			ctx, cancel = context.WithTimeout(ctx, c.defaultTimeout)
-		}
-		conn := next(ctx, spec)
-		if c.token != "" {
-			conn.RequestHeader().Set(internalTokenHeader, c.token)
-		}
-		return &clientStreamConn{
-			StreamingClientConn: conn,
-			cancel:              cancel,
-		}
-	}
-}
-
-func (c *clientInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
-	return next
-}
-
-func (c *clientStreamConn) Send(msg any) error {
-	err := c.StreamingClientConn.Send(msg)
-	if err != nil && c.cancel != nil {
-		c.cancel()
+func (s *timeoutClientStream) SendHeaders() error {
+	err := s.ClientStream.SendHeaders()
+	if err != nil {
+		s.cancel()
 	}
 	return err
 }
 
-func (c *clientStreamConn) CloseRequest() error {
-	err := c.StreamingClientConn.CloseRequest()
-	if err != nil && c.cancel != nil {
-		c.cancel()
+func (s *timeoutClientStream) Send(msg any) error {
+	err := s.ClientStream.Send(msg)
+	if err != nil {
+		s.cancel()
 	}
 	return err
 }
 
-func (c *clientStreamConn) Receive(msg any) error {
-	err := c.StreamingClientConn.Receive(msg)
-	if err != nil && c.cancel != nil {
-		c.cancel()
+func (s *timeoutClientStream) CloseSend() error {
+	err := s.ClientStream.CloseSend()
+	if err != nil {
+		s.cancel()
 	}
 	return err
 }
 
-func (c *clientStreamConn) CloseResponse() error {
-	err := c.StreamingClientConn.CloseResponse()
-	if c.cancel != nil {
-		c.cancel()
+func (s *timeoutClientStream) Receive(msg any) error {
+	err := s.ClientStream.Receive(msg)
+	if err != nil {
+		s.cancel()
 	}
+	return err
+}
+
+func (s *timeoutClientStream) Close() error {
+	err := s.ClientStream.Close()
+	s.cancel()
 	return err
 }

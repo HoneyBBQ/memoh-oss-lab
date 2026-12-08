@@ -1,6 +1,7 @@
 package iam_test
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -8,7 +9,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
 	iamadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
@@ -227,31 +228,31 @@ func TestModuleRegistersConnectProceduresFlagsWorkersGUCsAndExtractsErrors(t *te
 		}
 	}
 
-	authClient := iamv1connect.NewAuthServiceClient(pubSrv.Client(), pubSrv.URL())
-	teamClient := iamv1connect.NewTeamServiceClient(pubSrv.Client(), pubSrv.URL())
-	adminAccountClient := iamadminv1connect.NewAccountServiceClient(adminSrv.Client(), adminSrv.URL())
+	authClient := iamv1connect.NewAuthServiceClient(pubSrv.ConnectClient())
+	teamClient := iamv1connect.NewTeamServiceClient(pubSrv.ConnectClient())
+	adminAccountClient := iamadminv1connect.NewAccountServiceClient(adminSrv.ConnectClient())
 
 	// Invalid email on public SubmitWaitlist -> CodeInvalidArgument + ErrorDetail iam.invalid_input.
-	_, err := authClient.SubmitWaitlist(t.Context(), connect.NewRequest(&iamv1.SubmitWaitlistRequest{
+	_, err := authClient.SubmitWaitlist(t.Context(), &iamv1.SubmitWaitlistRequest{
 		Email:       "not-an-email",
 		DisplayName: "Ada",
-	}))
+	})
 	rpckittest.RequireCode(t, err, connect.CodeInvalidArgument, public.CodeInvalidInput)
 
 	// Valid CreateTeam when kill-switch flag is active -> CodePermissionDenied + ErrorDetail iam.registration_disabled.
-	createReq := connect.NewRequest(&iamv1.CreateTeamRequest{Slug: "ada-team", DisplayName: "Ada Team"})
-	createReq.Header().Set("Authorization", "Bearer member-only")
-	_, err = teamClient.CreateTeam(t.Context(), createReq)
+	createCtx, createInfo := connect.NewClientContext(t.Context())
+	createInfo.RequestHeader().Set("Authorization", "Bearer member-only")
+	_, err = teamClient.CreateTeam(createCtx, &iamv1.CreateTeamRequest{Slug: "ada-team", DisplayName: "Ada Team"})
 	rpckittest.RequireCode(t, err, connect.CodePermissionDenied, public.CodeRegistrationDisabled)
 
 	// Unauthenticated GetCurrentTeam -> CodeUnauthenticated.
-	_, err = teamClient.GetCurrentTeam(t.Context(), connect.NewRequest(&iamv1.GetCurrentTeamRequest{}))
+	_, err = teamClient.GetCurrentTeam(t.Context(), &iamv1.GetCurrentTeamRequest{})
 	rpckittest.RequireCode(t, err, connect.CodeUnauthenticated, "")
 
 	// MEMBER role calling CreateTeamInvitation -> CodePermissionDenied + required_permission=iam:invitation:manage.
-	inviteReq := connect.NewRequest(&iamv1.CreateTeamInvitationRequest{Email: "colleague@example.com", Role: "MEMBER"})
-	inviteReq.Header().Set("Authorization", "Bearer member-only")
-	_, err = teamClient.CreateTeamInvitation(t.Context(), inviteReq)
+	inviteCtx, inviteInfo := connect.NewClientContext(t.Context())
+	inviteInfo.RequestHeader().Set("Authorization", "Bearer member-only")
+	_, err = teamClient.CreateTeamInvitation(inviteCtx, &iamv1.CreateTeamInvitationRequest{Email: "colleague@example.com", Role: "MEMBER"})
 	rpckittest.RequireCode(t, err, connect.CodePermissionDenied, "")
 	if ed, ok := rpckit.ExtractErrorDetail(err); !ok || ed.GetMetadata()["required_permission"] != string(public.PermInvitationManage) {
 		t.Fatalf("expected required_permission=%s in ErrorDetail, got %+v", public.PermInvitationManage, ed)
@@ -259,49 +260,46 @@ func TestModuleRegistersConnectProceduresFlagsWorkersGUCsAndExtractsErrors(t *te
 
 	// MEMBER role calling UpdateTeam -> CodePermissionDenied + required_permission=iam:team:write.
 	newName := "Renamed"
-	updateReq := connect.NewRequest(&iamv1.UpdateTeamRequest{DisplayName: &newName})
-	updateReq.Header().Set("Authorization", "Bearer member-only")
-	_, err = teamClient.UpdateTeam(t.Context(), updateReq)
+	updateCtx, updateInfo := connect.NewClientContext(t.Context())
+	updateInfo.RequestHeader().Set("Authorization", "Bearer member-only")
+	_, err = teamClient.UpdateTeam(updateCtx, &iamv1.UpdateTeamRequest{DisplayName: &newName})
 	rpckittest.RequireCode(t, err, connect.CodePermissionDenied, "")
 	if ed, ok := rpckit.ExtractErrorDetail(err); !ok || ed.GetMetadata()["required_permission"] != string(public.PermTeamWrite) {
 		t.Fatalf("expected required_permission=%s in ErrorDetail, got %+v", public.PermTeamWrite, ed)
 	}
 
 	// Customer principal rejected on memoh.iam.admin.v1.AccountService.ListUsers -> CodePermissionDenied (auth.staff_only).
-	adminReq := connect.NewRequest(&iamadminv1.ListUsersRequest{Limit: 10})
-	adminReq.Header().Set("Authorization", "Bearer customer-on-admin")
-	_, err = adminAccountClient.ListUsers(t.Context(), adminReq)
+	adminCtx, adminInfo := connect.NewClientContext(t.Context())
+	adminInfo.RequestHeader().Set("Authorization", "Bearer customer-on-admin")
+	_, err = adminAccountClient.ListUsers(adminCtx, &iamadminv1.ListUsersRequest{Limit: 10})
 	rpckittest.RequireCode(t, err, connect.CodePermissionDenied, "auth.staff_only")
 
 	// C2: OPS staff MUST be denied 403 (required_permission=staff:governance:write) on all staff governance RPCs.
-	adminStaffClient := iamadminv1connect.NewStaffServiceClient(adminSrv.Client(), adminSrv.URL())
+	adminStaffClient := iamadminv1connect.NewStaffServiceClient(adminSrv.ConnectClient())
 	targetStaffID := public.NewStaffID().String()
+	staffOpsCtx := func() context.Context {
+		ctx, info := connect.NewClientContext(t.Context())
+		info.RequestHeader().Set("Authorization", "Bearer staff-ops")
+		return ctx
+	}
 	opsGovCalls := []struct {
 		name string
 		call func() error
 	}{
 		{"UpdateStaffUserStatus", func() error {
-			req := connect.NewRequest(&iamadminv1.UpdateStaffUserStatusRequest{StaffUserId: targetStaffID, Status: "DISABLED", Reason: "escalate"})
-			req.Header().Set("Authorization", "Bearer staff-ops")
-			_, e := adminStaffClient.UpdateStaffUserStatus(t.Context(), req)
+			_, e := adminStaffClient.UpdateStaffUserStatus(staffOpsCtx(), &iamadminv1.UpdateStaffUserStatusRequest{StaffUserId: targetStaffID, Status: "DISABLED", Reason: "escalate"})
 			return e
 		}},
 		{"CreateStaffUser", func() error {
-			req := connect.NewRequest(&iamadminv1.CreateStaffUserRequest{Email: "rogue@memoh.ai", Role: "SUPERADMIN", Reason: "escalate"})
-			req.Header().Set("Authorization", "Bearer staff-ops")
-			_, e := adminStaffClient.CreateStaffUser(t.Context(), req)
+			_, e := adminStaffClient.CreateStaffUser(staffOpsCtx(), &iamadminv1.CreateStaffUserRequest{Email: "rogue@memoh.ai", Role: "SUPERADMIN", Reason: "escalate"})
 			return e
 		}},
 		{"UpdateStaffUserRole", func() error {
-			req := connect.NewRequest(&iamadminv1.UpdateStaffUserRoleRequest{StaffUserId: targetStaffID, Role: "SUPERADMIN", Reason: "escalate"})
-			req.Header().Set("Authorization", "Bearer staff-ops")
-			_, e := adminStaffClient.UpdateStaffUserRole(t.Context(), req)
+			_, e := adminStaffClient.UpdateStaffUserRole(staffOpsCtx(), &iamadminv1.UpdateStaffUserRoleRequest{StaffUserId: targetStaffID, Role: "SUPERADMIN", Reason: "escalate"})
 			return e
 		}},
 		{"RevokeStaffSessions", func() error {
-			req := connect.NewRequest(&iamadminv1.RevokeStaffSessionsRequest{StaffUserId: targetStaffID, Reason: "escalate"})
-			req.Header().Set("Authorization", "Bearer staff-ops")
-			_, e := adminStaffClient.RevokeStaffSessions(t.Context(), req)
+			_, e := adminStaffClient.RevokeStaffSessions(staffOpsCtx(), &iamadminv1.RevokeStaffSessionsRequest{StaffUserId: targetStaffID, Reason: "escalate"})
 			return e
 		}},
 	}

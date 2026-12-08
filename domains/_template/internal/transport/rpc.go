@@ -3,10 +3,9 @@ package transport
 
 import (
 	"context"
-	"net/http"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	templateadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/template/admin/v1"
@@ -46,8 +45,8 @@ func (h *Handler) RegisterPublic(publicReg *rpckit.ServiceRegistrar, router *htt
 		return
 	}
 	sd := templatev1.File_memoh_template_v1_template_proto.Services().ByName("TemplateService")
-	publicReg.MountRouter(router, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
-		return templatev1connect.NewTemplateServiceHandler(h, opts...)
+	publicReg.MountRouter(router, sd, func(srv *connect.Server) {
+		templatev1connect.RegisterTemplateServiceHandler(srv, h)
 	})
 }
 
@@ -57,8 +56,8 @@ func (h *Handler) RegisterAdmin(adminReg *rpckit.ServiceRegistrar, router *httpk
 		return
 	}
 	sd := templateadminv1.File_memoh_template_admin_v1_template_proto.Services().ByName("TemplateService")
-	adminReg.MountRouter(router, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
-		return templateadminv1connect.NewTemplateServiceHandler(h.AdminHandler(), opts...)
+	adminReg.MountRouter(router, sd, func(srv *connect.Server) {
+		templateadminv1connect.RegisterTemplateServiceHandler(srv, h.AdminHandler())
 	})
 }
 

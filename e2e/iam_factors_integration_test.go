@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json/v2"
-	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"slices"
@@ -12,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/jackc/pgx/v5"
 	"github.com/pquerna/otp/totp"
@@ -52,15 +51,15 @@ func testPasskeys(t *testing.T, server *httptest.Server, pg *pgx.Conn, adminRO *
 	staleEmailProof := beginEmailStepUp(t, other, mailer, email)
 
 	synced := newTestAuthenticator(t, true)
-	begin, err := owner.BeginPasskeyRegistration(ctx, harness.BrowserRequest(owner, &iamv1.BeginPasskeyRegistrationRequest{}))
+	begin, err := owner.BeginPasskeyRegistration(harness.BrowserContext(ctx, owner), &iamv1.BeginPasskeyRegistrationRequest{})
 	creation := harness.Must(t, begin, err)
 	register := &iamv1.FinishPasskeyRegistrationRequest{
 		ChallengeId: creation.GetChallengeId(), Nickname: "Synced",
 		CredentialCreationResponseJson: synced.registration(t, creation.GetOptionsJson(), testWebAuthnOrigin, 0),
 	}
-	_, err = other.FinishPasskeyRegistration(ctx, harness.BrowserRequest(other, register))
+	_, err = other.FinishPasskeyRegistration(harness.BrowserContext(ctx, other), register)
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodePasskeyInvalid)
-	registered, err := owner.FinishPasskeyRegistration(ctx, harness.BrowserRequest(owner, register))
+	registered, err := owner.FinishPasskeyRegistration(harness.BrowserContext(ctx, owner), register)
 	key := harness.Must(t, registered, err).GetPasskey()
 	if !key.GetBackupEligible() || !key.GetBackupState() || key.GetNickname() != "Synced" {
 		t.Fatal("registration did not persist passkey metadata")
@@ -70,11 +69,11 @@ func testPasskeys(t *testing.T, server *httptest.Server, pg *pgx.Conn, adminRO *
 	admin := adminRO.RawPool()
 	harness.AssertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM sys_domain_events WHERE event_type=$1 AND subject=$2 AND payload->>'alert_kind'=$3`, iampub.EventSecurityAlertV1, uid, string(iampub.SecurityAlertPasskeyAdded)), 1)
 	eventuallyCount(t, admin, `SELECT count(*) FROM notif_inbox_items WHERE recipient_user_id=$1 AND category='SECURITY'`, 1, uid)
-	_, err = owner.FinishPasskeyRegistration(ctx, harness.BrowserRequest(owner, register))
+	_, err = owner.FinishPasskeyRegistration(harness.BrowserContext(ctx, owner), register)
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodePasskeyInvalid)
-	_, err = other.VerifyStepUp(ctx, harness.BrowserRequest(other, staleEmailProof))
+	_, err = other.VerifyStepUp(harness.BrowserContext(ctx, other), staleEmailProof)
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStepUpRequired)
-	_, err = other.BeginPasskeyRegistration(ctx, harness.BrowserRequest(other, &iamv1.BeginPasskeyRegistrationRequest{}))
+	_, err = other.BeginPasskeyRegistration(harness.BrowserContext(ctx, other), &iamv1.BeginPasskeyRegistrationRequest{})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStepUpRequired)
 
 	device := newTestAuthenticator(t, false)
@@ -88,30 +87,30 @@ func testPasskeys(t *testing.T, server *httptest.Server, pg *pgx.Conn, adminRO *
 	unverified := *device
 	unverified.flags &^= protocol.FlagUserVerified
 	badProof := discoverableProof(t, loginBrowser, &unverified, testWebAuthnOrigin, 9)
-	_, err = loginBrowser.FinishPasskeyLogin(ctx, harness.BrowserRequest(loginBrowser, badProof))
+	_, err = loginBrowser.FinishPasskeyLogin(harness.BrowserContext(ctx, loginBrowser), badProof)
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodePasskeyInvalid)
 	badOrigin := discoverableProof(t, loginBrowser, device, "https://other.example.com", 9)
-	_, err = loginBrowser.FinishPasskeyLogin(ctx, harness.BrowserRequest(loginBrowser, badOrigin))
+	_, err = loginBrowser.FinishPasskeyLogin(harness.BrowserContext(ctx, loginBrowser), badOrigin)
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodePasskeyInvalid)
 	loginPasskey(t, pg, loginBrowser, device, 9)
 	cloned := discoverableProof(t, loginBrowser, device, testWebAuthnOrigin, 8)
-	_, err = loginBrowser.FinishPasskeyLogin(ctx, harness.BrowserRequest(loginBrowser, cloned))
+	_, err = loginBrowser.FinishPasskeyLogin(harness.BrowserContext(ctx, loginBrowser), cloned)
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodePasskeyCloned)
 	harness.AssertCount(t, pg.QueryRow(ctx, `SELECT count(*) FROM iam_passkey_credentials WHERE id=$1 AND sign_count=9`, deviceKey.GetId()), 1)
 
 	deleteKey := &iamv1.DeletePasskeyRequest{PasskeyId: deviceKey.GetId()}
-	_, err = other.DeletePasskey(ctx, harness.BrowserRequest(other, deleteKey))
+	_, err = other.DeletePasskey(harness.BrowserContext(ctx, other), deleteKey)
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStepUpRequired)
-	step, err := other.BeginPasskeyStepUp(ctx, harness.BrowserRequest(other, &iamv1.BeginPasskeyStepUpRequest{}))
+	step, err := other.BeginPasskeyStepUp(harness.BrowserContext(ctx, other), &iamv1.BeginPasskeyStepUpRequest{})
 	stepOptions := harness.Must(t, step, err)
 	proof := &iamv1.FinishPasskeyStepUpRequest{ChallengeId: stepOptions.GetChallengeId(), AssertionJson: synced.assertion(t, stepOptions.GetOptionsJson(), testWebAuthnOrigin, 0)}
-	_, err = owner.FinishPasskeyStepUp(ctx, harness.BrowserRequest(owner, proof))
+	_, err = owner.FinishPasskeyStepUp(harness.BrowserContext(ctx, owner), proof)
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodePasskeyInvalid)
-	verified, err := other.FinishPasskeyStepUp(ctx, harness.BrowserRequest(other, proof))
+	verified, err := other.FinishPasskeyStepUp(harness.BrowserContext(ctx, other), proof)
 	harness.Must(t, verified, err)
 	assertBrowserSession(t, pg, other, "AAL2", true)
 
-	deleted, err := other.DeletePasskey(ctx, harness.BrowserRequest(other, deleteKey))
+	deleted, err := other.DeletePasskey(harness.BrowserContext(ctx, other), deleteKey)
 	harness.Must(t, deleted, err)
 	harness.AssertCount(t, admin.QueryRow(ctx, `SELECT count(*) FROM sys_domain_events WHERE event_type=$1 AND subject=$2 AND payload->>'alert_kind'=$3`, iampub.EventSecurityAlertV1, uid, string(iampub.SecurityAlertPasskeyRemoved)), 1)
 	eventuallyCount(t, admin, `SELECT count(*) FROM notif_inbox_items WHERE recipient_user_id=$1 AND category='SECURITY'`, 3, uid)
@@ -122,16 +121,16 @@ func testPasskeys(t *testing.T, server *httptest.Server, pg *pgx.Conn, adminRO *
 		t.Fatal(execErr)
 	}
 	last := &iamv1.DeletePasskeyRequest{PasskeyId: key.GetId()}
-	_, err = other.DeletePasskey(ctx, harness.BrowserRequest(other, last))
+	_, err = other.DeletePasskey(harness.BrowserContext(ctx, other), last)
 	harness.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeAntiLockout)
 	harness.AssertCount(t, pg.QueryRow(ctx, `SELECT count(*) FROM iam_passkey_credentials WHERE id=$1`, key.GetId()), 1)
 	if _, execErr := pg.Exec(ctx, `UPDATE iam_users SET email=$2, email_normalized=$2 WHERE id=$1`, uid, email); execErr != nil {
 		t.Fatal(execErr)
 	}
 	// With Email OTP available, removing the last key is allowed.
-	deleted, err = other.DeletePasskey(ctx, harness.BrowserRequest(other, last))
+	deleted, err = other.DeletePasskey(harness.BrowserContext(ctx, other), last)
 	harness.Must(t, deleted, err)
-	listed, err := other.ListPasskeys(ctx, harness.BrowserRequest(other, &iamv1.ListPasskeysRequest{}))
+	listed, err := other.ListPasskeys(harness.BrowserContext(ctx, other), &iamv1.ListPasskeysRequest{})
 	if len(harness.Must(t, listed, err).GetItems()) != 0 {
 		t.Fatal("passkey deletion did not remove the credential")
 	}
@@ -145,9 +144,10 @@ func testTOTP(t *testing.T, server *httptest.Server, pg *pgx.Conn, mailer *harne
 	uid := customerUserUUID(t, harness.LoginWithMailer(t, owner, mailer, email, "").GetUser())
 	proofBeforeBinding := beginEmailStepUp(t, owner, mailer, email)
 	assertBrowserSession(t, pg, owner, "AAL1", false)
-	begin, err := owner.BeginTOTPEnrollment(ctx, harness.BrowserRequest(owner, &iamv1.BeginTOTPEnrollmentRequest{}))
+	beginCtx, beginInfo := connect.NewClientContext(ctx)
+	begin, err := owner.BeginTOTPEnrollment(harness.BrowserContext(beginCtx, owner), &iamv1.BeginTOTPEnrollmentRequest{})
 	enrollment := harness.Must(t, begin, err)
-	if begin.Header().Get("Cache-Control") != "no-store" || !strings.HasPrefix(enrollment.GetOtpauthUri(), "otpauth://totp/") {
+	if beginInfo.ResponseHeader().Get("Cache-Control") != "no-store" || !strings.HasPrefix(enrollment.GetOtpauthUri(), "otpauth://totp/") {
 		t.Fatal("TOTP enrollment did not return an uncached provisioning URI")
 	}
 	var ciphertext []byte
@@ -164,37 +164,38 @@ func testTOTP(t *testing.T, server *httptest.Server, pg *pgx.Conn, mailer *harne
 		t.Fatal("the sealed envelope ciphertext does not contain nonce and authentication tag")
 	}
 	code := generateTestTOTP(t, secret, time.Now())
-	confirmed, err := owner.ConfirmTOTPEnrollment(ctx, harness.BrowserRequest(owner, &iamv1.ConfirmTOTPEnrollmentRequest{Code: code}))
+	confirmed, err := owner.ConfirmTOTPEnrollment(harness.BrowserContext(ctx, owner), &iamv1.ConfirmTOTPEnrollmentRequest{Code: code})
 	codes := harness.Must(t, confirmed, err).GetRecoveryCodes()
 	assertStoredRecoveryCodes(t, pg, uid, pepper, codes)
 	assertBrowserSession(t, pg, owner, "AAL2", true)
-	_, err = owner.VerifyStepUp(ctx, harness.BrowserRequest(owner, proofBeforeBinding))
+	_, err = owner.VerifyStepUp(harness.BrowserContext(ctx, owner), proofBeforeBinding)
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStepUpRequired)
-	_, err = owner.ConfirmTOTPEnrollment(ctx, harness.BrowserRequest(owner, &iamv1.ConfirmTOTPEnrollmentRequest{Code: code}))
+	_, err = owner.ConfirmTOTPEnrollment(harness.BrowserContext(ctx, owner), &iamv1.ConfirmTOTPEnrollmentRequest{Code: code})
 	harness.AssertCode(t, err, connect.CodeAlreadyExists, iampub.CodeTOTPAlreadyEnabled)
 
 	recoveryBrowser := harness.NewBrowser(t, server)
 	ticket := beginMFALogin(t, recoveryBrowser, mailer, email, []string{"totp", "recovery_code"})
 	harness.AssertCount(t, pg.QueryRow(ctx, `SELECT count(*) FROM iam_sessions WHERE user_id=$1`, uid), 1)
-	_, err = recoveryBrowser.VerifyMFAChallenge(ctx, harness.BrowserRequest(recoveryBrowser, &iamv1.VerifyMFAChallengeRequest{MfaTicket: ticket, TotpCode: code}))
+	_, err = recoveryBrowser.VerifyMFAChallenge(harness.BrowserContext(ctx, recoveryBrowser), &iamv1.VerifyMFAChallengeRequest{MfaTicket: ticket, TotpCode: code})
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeMFAInvalid)
 	digest := crypto.SHA256Sum(ticket)
 	harness.AssertCount(t, pg.QueryRow(ctx, `SELECT count(*) FROM iam_mfa_challenges WHERE ticket_sha256=$1 AND attempts=1 AND consumed_at IS NULL`, digest[:]), 1)
 	formatted := strings.ToLower(strings.ReplaceAll(codes[0], "-", " "))
-	recoverResp, err := recoveryBrowser.VerifyMFAChallenge(ctx, harness.BrowserRequest(recoveryBrowser, &iamv1.VerifyMFAChallengeRequest{MfaTicket: ticket, RecoveryCode: formatted}))
+	recCtx, recInfo := connect.NewClientContext(ctx)
+	recoverResp, err := recoveryBrowser.VerifyMFAChallenge(harness.BrowserContext(recCtx, recoveryBrowser), &iamv1.VerifyMFAChallengeRequest{MfaTicket: ticket, RecoveryCode: formatted})
 	if harness.Must(t, recoverResp, err).GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED {
 		t.Fatal("valid recovery code did not complete login")
 	}
-	assertBrowserLoginCookie(t, recoverResp.Header())
+	assertBrowserLoginCookie(t, recInfo)
 	assertBrowserSession(t, pg, recoveryBrowser, "AAL2", true)
-	_, err = recoveryBrowser.VerifyMFAChallenge(ctx, harness.BrowserRequest(recoveryBrowser, &iamv1.VerifyMFAChallengeRequest{MfaTicket: ticket, RecoveryCode: codes[1]}))
+	_, err = recoveryBrowser.VerifyMFAChallenge(harness.BrowserContext(ctx, recoveryBrowser), &iamv1.VerifyMFAChallengeRequest{MfaTicket: ticket, RecoveryCode: codes[1]})
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeMFAInvalid)
 
 	totpBrowser := harness.NewBrowser(t, server)
 	totpTicket := beginMFALogin(t, totpBrowser, mailer, email, []string{"totp", "recovery_code"})
-	_, err = totpBrowser.VerifyMFAChallenge(ctx, harness.BrowserRequest(totpBrowser, &iamv1.VerifyMFAChallengeRequest{MfaTicket: totpTicket, RecoveryCode: codes[0]}))
+	_, err = totpBrowser.VerifyMFAChallenge(harness.BrowserContext(ctx, totpBrowser), &iamv1.VerifyMFAChallengeRequest{MfaTicket: totpTicket, RecoveryCode: codes[0]})
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeMFAInvalid)
-	status, err := owner.GetMFAStatus(ctx, harness.BrowserRequest(owner, &iamv1.GetMFAStatusRequest{}))
+	status, err := owner.GetMFAStatus(harness.BrowserContext(ctx, owner), &iamv1.GetMFAStatusRequest{})
 	if state := harness.Must(t, status, err); !state.GetTotpEnabled() || state.GetRecoveryCodesRemaining() != 9 {
 		t.Fatal("MFA status did not report the consumed recovery code")
 	}
@@ -204,9 +205,9 @@ func testTOTP(t *testing.T, server *httptest.Server, pg *pgx.Conn, mailer *harne
 	if _, execErr := pg.Exec(ctx, `UPDATE iam_sessions SET step_up_verified_at=now()-interval '6 minutes' WHERE token_sha256=$1`, digestOwner); execErr != nil {
 		t.Fatal(execErr)
 	}
-	_, err = owner.DisableTOTP(ctx, harness.BrowserRequest(owner, &iamv1.DisableTOTPRequest{}))
+	_, err = owner.DisableTOTP(harness.BrowserContext(ctx, owner), &iamv1.DisableTOTPRequest{})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStepUpRequired)
-	_, err = owner.RegenerateRecoveryCodes(ctx, harness.BrowserRequest(owner, &iamv1.RegenerateRecoveryCodesRequest{}))
+	_, err = owner.RegenerateRecoveryCodes(harness.BrowserContext(ctx, owner), &iamv1.RegenerateRecoveryCodesRequest{})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStepUpRequired)
 	proofTime := time.Now()
 	// Use the current step if it already advanced; otherwise use the accepted +1 skew.
@@ -218,19 +219,20 @@ func testTOTP(t *testing.T, server *httptest.Server, pg *pgx.Conn, mailer *harne
 		proofTime = proofTime.Add(30 * time.Second)
 	}
 	fresh := generateTestTOTP(t, secret, proofTime)
-	totpResp, err := totpBrowser.VerifyMFAChallenge(ctx, harness.BrowserRequest(totpBrowser, &iamv1.VerifyMFAChallengeRequest{MfaTicket: totpTicket, TotpCode: fresh}))
+	totpCtx, totpInfo := connect.NewClientContext(ctx)
+	totpResp, err := totpBrowser.VerifyMFAChallenge(harness.BrowserContext(totpCtx, totpBrowser), &iamv1.VerifyMFAChallengeRequest{MfaTicket: totpTicket, TotpCode: fresh})
 	if harness.Must(t, totpResp, err).GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED {
 		t.Fatal("valid TOTP did not complete login")
 	}
-	assertBrowserLoginCookie(t, totpResp.Header())
+	assertBrowserLoginCookie(t, totpInfo)
 	assertBrowserSession(t, pg, totpBrowser, "AAL2", true)
-	_, err = owner.VerifyStepUp(ctx, harness.BrowserRequest(owner, &iamv1.VerifyStepUpRequest{TotpCode: fresh}))
+	_, err = owner.VerifyStepUp(harness.BrowserContext(ctx, owner), &iamv1.VerifyStepUpRequest{TotpCode: fresh})
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeOTPInvalid)
 
 	testPasskeyMFA(t, server, pg, mailer, recoveryBrowser, email)
-	regenerated, err := recoveryBrowser.RegenerateRecoveryCodes(ctx, harness.BrowserRequest(recoveryBrowser, &iamv1.RegenerateRecoveryCodesRequest{}))
+	regenerated, err := recoveryBrowser.RegenerateRecoveryCodes(harness.BrowserContext(ctx, recoveryBrowser), &iamv1.RegenerateRecoveryCodesRequest{})
 	assertStoredRecoveryCodes(t, pg, uid, pepper, harness.Must(t, regenerated, err).GetRecoveryCodes())
-	disabled, err := recoveryBrowser.DisableTOTP(ctx, harness.BrowserRequest(recoveryBrowser, &iamv1.DisableTOTPRequest{}))
+	disabled, err := recoveryBrowser.DisableTOTP(harness.BrowserContext(ctx, recoveryBrowser), &iamv1.DisableTOTPRequest{})
 	harness.Must(t, disabled, err)
 	harness.AssertCount(t, pg.QueryRow(ctx, `SELECT count(*) FROM iam_totp_factors WHERE user_id=$1`, uid), 0)
 	// Passkey remains enrolled from testPasskeyMFA, so unused recovery codes are preserved until no strong factor remains.
@@ -246,20 +248,21 @@ func testPasskeyMFA(t *testing.T, server *httptest.Server, pg *pgx.Conn, mailer 
 	methods := []string{"totp", "passkey", "recovery_code"}
 	ticket := beginMFALogin(t, client, mailer, email, methods)
 	otherTicket := beginMFALogin(t, client, mailer, email, methods)
-	begin, err := client.BeginPasskeyMFAChallenge(ctx, harness.BrowserRequest(client, &iamv1.BeginPasskeyMFAChallengeRequest{MfaTicket: ticket}))
+	begin, err := client.BeginPasskeyMFAChallenge(harness.BrowserContext(ctx, client), &iamv1.BeginPasskeyMFAChallengeRequest{MfaTicket: ticket})
 	options := harness.Must(t, begin, err)
 	assertion := authenticator.assertion(t, options.GetOptionsJson(), testWebAuthnOrigin, 0)
 	proof := &iamv1.FinishPasskeyMFAChallengeRequest{MfaTicket: otherTicket, ChallengeId: options.GetChallengeId(), AssertionJson: assertion}
-	_, err = client.FinishPasskeyMFAChallenge(ctx, harness.BrowserRequest(client, proof))
+	_, err = client.FinishPasskeyMFAChallenge(harness.BrowserContext(ctx, client), proof)
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeMFAInvalid)
 	proof.MfaTicket = ticket
-	verified, err := client.FinishPasskeyMFAChallenge(ctx, harness.BrowserRequest(client, proof))
+	verCtx, verInfo := connect.NewClientContext(ctx)
+	verified, err := client.FinishPasskeyMFAChallenge(harness.BrowserContext(verCtx, client), proof)
 	if harness.Must(t, verified, err).GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED {
 		t.Fatal("valid passkey assertion did not complete MFA")
 	}
-	assertBrowserLoginCookie(t, verified.Header())
+	assertBrowserLoginCookie(t, verInfo)
 	assertBrowserSession(t, pg, client, "AAL2", true)
-	_, err = client.FinishPasskeyMFAChallenge(ctx, harness.BrowserRequest(client, proof))
+	_, err = client.FinishPasskeyMFAChallenge(harness.BrowserContext(ctx, client), proof)
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeMFAInvalid)
 	// With TOTP still enabled a discoverable passkey login satisfies MFA directly.
 	loginPasskey(t, pg, harness.NewBrowser(t, server), authenticator, 0)
@@ -276,27 +279,27 @@ func testEmailStepUp(t *testing.T, server *httptest.Server, pg *pgx.Conn, mailer
 	if _, err := pg.Exec(ctx, `UPDATE iam_sessions SET created_at=now()-interval '16 minutes' WHERE token_sha256=$1`, browserSessionDigest(t, owner)); err != nil {
 		t.Fatal(err)
 	}
-	_, err := owner.BeginPasskeyRegistration(ctx, harness.BrowserRequest(owner, &iamv1.BeginPasskeyRegistrationRequest{}))
+	_, err := owner.BeginPasskeyRegistration(harness.BrowserContext(ctx, owner), &iamv1.BeginPasskeyRegistrationRequest{})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStepUpRequired)
 	proof := beginEmailStepUp(t, owner, mailer, email)
-	_, err = other.VerifyStepUp(ctx, harness.BrowserRequest(other, proof))
+	_, err = other.VerifyStepUp(harness.BrowserContext(ctx, other), proof)
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeOTPInvalid)
-	_, err = owner.VerifyEmailOTP(ctx, harness.BrowserRequest(owner, &iamv1.VerifyEmailOTPRequest{ChallengeId: proof.GetChallengeId(), Code: proof.GetOtpCode()}))
+	_, err = owner.VerifyEmailOTP(harness.BrowserContext(ctx, owner), &iamv1.VerifyEmailOTPRequest{ChallengeId: proof.GetChallengeId(), Code: proof.GetOtpCode()})
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeOTPInvalid)
-	verified, err := owner.VerifyStepUp(ctx, harness.BrowserRequest(owner, proof))
+	verified, err := owner.VerifyStepUp(harness.BrowserContext(ctx, owner), proof)
 	harness.Must(t, verified, err)
 	assertBrowserSession(t, pg, owner, "AAL1", true)
 	assertBrowserSession(t, pg, other, "AAL1", false)
-	_, err = owner.VerifyStepUp(ctx, harness.BrowserRequest(owner, proof))
+	_, err = owner.VerifyStepUp(harness.BrowserContext(ctx, owner), proof)
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeOTPInvalid)
-	begin, err := owner.BeginPasskeyRegistration(ctx, harness.BrowserRequest(owner, &iamv1.BeginPasskeyRegistrationRequest{}))
+	begin, err := owner.BeginPasskeyRegistration(harness.BrowserContext(ctx, owner), &iamv1.BeginPasskeyRegistrationRequest{})
 	harness.Must(t, begin, err)
 }
 
 func beginEmailStepUp(t *testing.T, browser harness.Browser, mailer *harness.MemoryMailer, email string) *iamv1.VerifyStepUpRequest {
 	t.Helper()
 	before := mailer.Count()
-	resp, err := browser.BeginStepUp(t.Context(), harness.BrowserRequest(browser, &iamv1.BeginStepUpRequest{}))
+	resp, err := browser.BeginStepUp(harness.BrowserContext(t.Context(), browser), &iamv1.BeginStepUpRequest{})
 	options := harness.Must(t, resp, err)
 	if !slices.Equal(options.GetMethods(), []string{"email_otp"}) || options.GetChallengeId() == "" {
 		t.Fatal("email OTP should be available without a strong factor")
@@ -308,10 +311,11 @@ func beginEmailStepUp(t *testing.T, browser harness.Browser, mailer *harness.Mem
 func beginMFALogin(t *testing.T, browser harness.Browser, mailer *harness.MemoryMailer, email string, methods []string) string {
 	t.Helper()
 	challenge := harness.ChallengeWithMailer(t, browser, mailer, email, "")
-	resp, err := browser.VerifyEmailOTP(t.Context(), harness.BrowserRequest(browser, challenge))
+	callCtx, info := connect.NewClientContext(t.Context())
+	resp, err := browser.VerifyEmailOTP(harness.BrowserContext(callCtx, browser), challenge)
 	login := harness.Must(t, resp, err)
 	assertGatedOTP(t, browser, login, iamv1.OtpOutcome_OTP_OUTCOME_MFA_REQUIRED)
-	if len(resp.Header().Values("Set-Cookie")) != 0 || resp.Header().Get("Cache-Control") != "no-store" || !strings.HasPrefix(login.GetMfaTicket(), "mc_mfa_") || !slices.Equal(login.GetMfaMethods(), methods) {
+	if len(info.ResponseHeader().Values("Set-Cookie")) != 0 || info.ResponseHeader().Get("Cache-Control") != "no-store" || !strings.HasPrefix(login.GetMfaTicket(), "mc_mfa_") || !slices.Equal(login.GetMfaMethods(), methods) {
 		t.Fatal("OTP returned an invalid MFA gate or issued a premature session cookie")
 	}
 	return login.GetMfaTicket()
@@ -319,7 +323,7 @@ func beginMFALogin(t *testing.T, browser harness.Browser, mailer *harness.Memory
 
 func registerTestPasskey(t *testing.T, owner harness.Browser, a *testAuthenticator, count uint32, excluded []byte) *iamv1.Passkey {
 	t.Helper()
-	resp, err := owner.BeginPasskeyRegistration(t.Context(), harness.BrowserRequest(owner, &iamv1.BeginPasskeyRegistrationRequest{}))
+	resp, err := owner.BeginPasskeyRegistration(harness.BrowserContext(t.Context(), owner), &iamv1.BeginPasskeyRegistrationRequest{})
 	opt := harness.Must(t, resp, err)
 	if excluded != nil {
 		var creation protocol.CredentialCreation
@@ -330,15 +334,15 @@ func registerTestPasskey(t *testing.T, owner harness.Browser, a *testAuthenticat
 			t.Fatal("existing key was not excluded from registration")
 		}
 	}
-	reg, err := owner.FinishPasskeyRegistration(t.Context(), harness.BrowserRequest(owner, &iamv1.FinishPasskeyRegistrationRequest{
+	reg, err := owner.FinishPasskeyRegistration(harness.BrowserContext(t.Context(), owner), &iamv1.FinishPasskeyRegistrationRequest{
 		ChallengeId: opt.GetChallengeId(), CredentialCreationResponseJson: a.registration(t, opt.GetOptionsJson(), testWebAuthnOrigin, count),
-	}))
+	})
 	return harness.Must(t, reg, err).GetPasskey()
 }
 
 func discoverableProof(t *testing.T, browser harness.Browser, a *testAuthenticator, origin string, count uint32) *iamv1.FinishPasskeyLoginRequest {
 	t.Helper()
-	resp, err := browser.BeginPasskeyLogin(t.Context(), harness.BrowserRequest(browser, &iamv1.BeginPasskeyLoginRequest{}))
+	resp, err := browser.BeginPasskeyLogin(harness.BrowserContext(t.Context(), browser), &iamv1.BeginPasskeyLoginRequest{})
 	opt := harness.Must(t, resp, err)
 	return &iamv1.FinishPasskeyLoginRequest{ChallengeId: opt.GetChallengeId(), CredentialAssertionResponseJson: a.assertion(t, opt.GetOptionsJson(), origin, count)}
 }
@@ -346,13 +350,14 @@ func discoverableProof(t *testing.T, browser harness.Browser, a *testAuthenticat
 func loginPasskey(t *testing.T, pg *pgx.Conn, browser harness.Browser, a *testAuthenticator, count uint32) {
 	t.Helper()
 	proof := discoverableProof(t, browser, a, testWebAuthnOrigin, count)
-	resp, err := browser.FinishPasskeyLogin(t.Context(), harness.BrowserRequest(browser, proof))
+	callCtx, info := connect.NewClientContext(t.Context())
+	resp, err := browser.FinishPasskeyLogin(harness.BrowserContext(callCtx, browser), proof)
 	if login := harness.Must(t, resp, err); login.GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED || login.GetActiveTeamId() == "" {
 		t.Fatal("passkey did not directly authenticate the customer")
 	}
-	assertBrowserLoginCookie(t, resp.Header())
+	assertBrowserLoginCookie(t, info)
 	assertBrowserSession(t, pg, browser, "AAL2", true)
-	_, err = browser.FinishPasskeyLogin(t.Context(), harness.BrowserRequest(browser, proof))
+	_, err = browser.FinishPasskeyLogin(harness.BrowserContext(t.Context(), browser), proof)
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodePasskeyInvalid)
 }
 
@@ -374,10 +379,10 @@ func assertStoredRecoveryCodes(t *testing.T, pg *pgx.Conn, uid, pepper string, c
 	harness.AssertCount(t, pg.QueryRow(t.Context(), `SELECT count(*) FROM iam_recovery_codes WHERE user_id=$1`, uid), 10)
 }
 
-func assertBrowserLoginCookie(t *testing.T, header http.Header) {
+func assertBrowserLoginCookie(t *testing.T, info *connect.CallInfo) {
 	t.Helper()
-	cookies := (&http.Response{Header: header}).Cookies()
-	if len(cookies) != 1 || !cookies[0].Secure || !cookies[0].HttpOnly || !iampub.IsSessionTokenShape(cookies[0].Value) || header.Get("Cache-Control") != "no-store" {
+	cookies := harness.ResponseCookies(info)
+	if len(cookies) != 1 || !cookies[0].Secure || !cookies[0].HttpOnly || !iampub.IsSessionTokenShape(cookies[0].Value) || info.ResponseHeader().Get("Cache-Control") != "no-store" {
 		t.Fatal("strong login did not issue an uncached secure session cookie")
 	}
 }

@@ -13,7 +13,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 
@@ -74,25 +74,25 @@ func assertIAMAdmissions(t *testing.T, srv *httptest.Server, staff harness.Staff
 	t.Cleanup(func() { setMode(iampub.AdmissionOpen) })
 	setMode(iampub.AdmissionWaitlist)
 	first := harness.ChallengeWithMailer(t, owner, mailer, email, "")
-	resp, err := owner.VerifyEmailOTP(ctx, connect.NewRequest(first))
+	resp, err := owner.VerifyEmailOTP(ctx, first)
 	assertGatedOTP(t, owner, harness.Must(t, resp, err), iamv1.OtpOutcome_OTP_OUTCOME_WAITLIST_REQUIRED)
 	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_users`), 0)
 	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_teams`), 0)
 	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM sys_domain_events WHERE event_type = $1`, iampub.EventUserCreatedV1), 0)
-	_, err = owner.GetMe(ctx, connect.NewRequest(&iamv1.GetMeRequest{}))
+	_, err = owner.GetMe(ctx, &iamv1.GetMeRequest{})
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
 
 	auth := harness.IssueStaffSession(t, adminRW, "ops-admissions@memoh.test", "OPS")
-	listed, err := staff.ListWaitlistEntries(ctx, harness.StaffRequest(auth, &iamadminv1.ListWaitlistEntriesRequest{Statuses: []string{string(iampub.WaitlistWaiting)}}))
+	listed, err := staff.ListWaitlistEntries(harness.StaffContext(ctx, auth), &iamadminv1.ListWaitlistEntriesRequest{Statuses: []string{string(iampub.WaitlistWaiting)}})
 	entries := harness.Must(t, listed, err).GetItems()
 	if len(entries) != 1 || entries[0].GetEmail() != email {
 		t.Fatal("verified signup did not create the expected WAITING entry")
 	}
-	approved, err := staff.ApproveWaitlistEntry(ctx, harness.StaffRequest(auth, &iamadminv1.ApproveWaitlistEntryRequest{EntryId: entries[0].GetId(), Reason: "Integration test approval"}))
+	approved, err := staff.ApproveWaitlistEntry(harness.StaffContext(ctx, auth), &iamadminv1.ApproveWaitlistEntryRequest{EntryId: entries[0].GetId(), Reason: "Integration test approval"})
 	if harness.Must(t, approved, err).GetEntry().GetStatus() != string(iampub.WaitlistApproved) {
 		t.Fatal("waitlist entry was not approved")
 	}
-	_, err = owner.VerifyEmailOTP(ctx, connect.NewRequest(first))
+	_, err = owner.VerifyEmailOTP(ctx, first)
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeOTPInvalid)
 	enrolled := harness.LoginWithMailer(t, owner, mailer, email, "")
 	ownerTeam := enrolled.GetActiveTeamId()
@@ -104,21 +104,21 @@ func assertIAMAdmissions(t *testing.T, srv *httptest.Server, staff harness.Staff
 	setMode(iampub.AdmissionOpen)
 	pending := harness.ChallengeWithMailer(t, outsider, mailer, blocked, "")
 	setMode(iampub.AdmissionInviteOnly)
-	denied, err := outsider.VerifyEmailOTP(ctx, connect.NewRequest(pending))
+	denied, err := outsider.VerifyEmailOTP(ctx, pending)
 	assertGatedOTP(t, outsider, harness.Must(t, denied, err), iamv1.OtpOutcome_OTP_OUTCOME_INVITE_REQUIRED)
-	_, err = outsider.SubmitWaitlist(ctx, connect.NewRequest(&iamv1.SubmitWaitlistRequest{Email: blocked}))
+	_, err = outsider.SubmitWaitlist(ctx, &iamv1.SubmitWaitlistRequest{Email: blocked})
 	harness.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeWaitlistDisabled)
 	// New uninvited OTP commands in INVITE_ONLY are opaque and deliver no usable challenge.
-	sent, err := outsider.SendEmailOTP(ctx, connect.NewRequest(&iamv1.SendEmailOTPRequest{Email: blocked}))
+	sent, err := outsider.SendEmailOTP(ctx, &iamv1.SendEmailOTPRequest{Email: blocked})
 	suppressed := harness.Must(t, sent, err)
-	_, err = outsider.VerifyEmailOTP(ctx, connect.NewRequest(&iamv1.VerifyEmailOTPRequest{Email: blocked, ChallengeId: suppressed.GetChallengeId(), Code: pending.GetCode()}))
+	_, err = outsider.VerifyEmailOTP(ctx, &iamv1.VerifyEmailOTPRequest{Email: blocked, ChallengeId: suppressed.GetChallengeId(), Code: pending.GetCode()})
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeOTPInvalid)
 	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_users`), 1)
 	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM iam_waitlist_entries`), 1)
 
 	const invitedEmail = "invited@example.com"
 	before := mailer.Count()
-	invite, err := owner.CreateTeamInvitation(ctx, harness.TeamRequest(ownerTeam, &iamv1.CreateTeamInvitationRequest{Email: invitedEmail, Role: string(iampub.RoleMember)}))
+	invite, err := owner.CreateTeamInvitation(harness.TeamContext(ctx, ownerTeam), &iamv1.CreateTeamInvitationRequest{Email: invitedEmail, Role: string(iampub.RoleMember)})
 	invitationID := harness.Must(t, invite, err).GetInvitation().GetId()
 	token := extractInviteToken(t, mailer.WaitTeamInvitation(t, before, invitedEmail).ActionPath)
 	joined := harness.LoginWithMailer(t, harness.NewBrowser(t, srv), mailer, invitedEmail, token)
@@ -152,7 +152,7 @@ func assertOTPFailures(t *testing.T, srv *httptest.Server, mailer *harness.Memor
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("set the fixture challenge's expiry: %v (%d rows)", err, tag.RowsAffected())
 	}
-	_, err = browser.VerifyEmailOTP(ctx, connect.NewRequest(expired))
+	_, err = browser.VerifyEmailOTP(ctx, expired)
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeOTPInvalid)
 
 	locked := harness.ChallengeWithMailer(t, browser, mailer, "locked@example.com", "")
@@ -163,10 +163,10 @@ func assertOTPFailures(t *testing.T, srv *httptest.Server, mailer *harness.Memor
 		wrong.Code = "000000"
 	}
 	for range maxAttempts {
-		_, verifyErr := browser.VerifyEmailOTP(ctx, connect.NewRequest(wrong))
+		_, verifyErr := browser.VerifyEmailOTP(ctx, wrong)
 		harness.AssertCode(t, verifyErr, connect.CodeUnauthenticated, iampub.CodeOTPInvalid)
 	}
-	_, err = browser.VerifyEmailOTP(ctx, connect.NewRequest(locked))
+	_, err = browser.VerifyEmailOTP(ctx, locked)
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeOTPInvalid)
 	harness.AssertCount(t, owner.QueryRow(ctx, `SELECT attempts FROM iam_otp_challenges WHERE id = $1`, locked.GetChallengeId()), maxAttempts)
 	harness.AssertCount(t, owner.QueryRow(ctx, `SELECT count(*) FROM iam_users WHERE email IN ($1, $2)`, expired.GetEmail(), locked.GetEmail()), 0)
@@ -174,7 +174,7 @@ func assertOTPFailures(t *testing.T, srv *httptest.Server, mailer *harness.Memor
 	used := harness.ChallengeWithMailer(t, browser, mailer, "replay@example.com", "")
 	_ = harness.Complete(t, browser, used)
 	replay := harness.NewBrowser(t, srv)
-	_, err = replay.VerifyEmailOTP(ctx, connect.NewRequest(used))
+	_, err = replay.VerifyEmailOTP(ctx, used)
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeOTPInvalid)
 	if len(replay.Cookies.Cookies(replay.Origin)) != 0 {
 		t.Fatal("replayed OTP minted a session")
@@ -188,16 +188,16 @@ func assertIAMSessionAndRLS(t *testing.T, srv *httptest.Server, mailer *harness.
 	alice := harness.LoginWithMailer(t, browser, mailer, "alice@example.com", "")
 	bob := harness.LoginWithMailer(t, harness.NewBrowser(t, srv), mailer, "bob@example.com", "")
 	team := alice.GetActiveTeamId()
-	me, err := browser.GetMe(ctx, connect.NewRequest(&iamv1.GetMeRequest{}))
+	me, err := browser.GetMe(ctx, &iamv1.GetMeRequest{})
 	if got := harness.Must(t, me, err).GetUser(); got.GetId() != alice.GetUser().GetId() || got.GetEmail() != "alice@example.com" {
 		t.Fatal("GetMe returned a different customer")
 	}
-	list, err := browser.ListMyTeams(ctx, connect.NewRequest(&iamv1.ListMyTeamsRequest{}))
+	list, err := browser.ListMyTeams(ctx, &iamv1.ListMyTeamsRequest{})
 	items := harness.Must(t, list, err).GetItems()
 	if len(items) != 1 || items[0].GetTeam().GetId() != team || items[0].GetMember().GetRole() != string(iampub.RoleOwner) {
 		t.Fatal("ListMyTeams must return only Alice's initial OWNER membership")
 	}
-	current, err := browser.GetCurrentTeam(ctx, harness.TeamRequest(team, &iamv1.GetCurrentTeamRequest{}))
+	current, err := browser.GetCurrentTeam(harness.TeamContext(ctx, team), &iamv1.GetCurrentTeamRequest{})
 	if harness.Must(t, current, err).GetTeam().GetId() != team {
 		t.Fatal("GetCurrentTeam returned the wrong team")
 	}
@@ -254,19 +254,19 @@ func assertIAMSessionAndRLS(t *testing.T, srv *httptest.Server, mailer *harness.
 	}
 	expected := map[string]bool{team: true}
 	for _, slug := range []string{"alice-second", "alice-third", "alice-fourth"} {
-		got, createErr := browser.CreateTeam(ctx, connect.NewRequest(&iamv1.CreateTeamRequest{Slug: slug, DisplayName: slug}))
+		got, createErr := browser.CreateTeam(ctx, &iamv1.CreateTeamRequest{Slug: slug, DisplayName: slug})
 		fresh := harness.Must(t, got, createErr).GetMembership()
 		if fresh.GetTeam().GetSlug() != slug || fresh.GetMember().GetRole() != string(iampub.RoleOwner) || expected[fresh.GetTeam().GetId()] {
 			t.Fatal("OSS team creation did not return a new owned team")
 		}
 		expected[fresh.GetTeam().GetId()] = true
 	}
-	if _, limitErr := browser.CreateTeam(ctx, connect.NewRequest(&iamv1.CreateTeamRequest{Slug: "alice-fifth", DisplayName: "alice-fifth"})); limitErr == nil {
+	if _, limitErr := browser.CreateTeam(ctx, &iamv1.CreateTeamRequest{Slug: "alice-fifth", DisplayName: "alice-fifth"}); limitErr == nil {
 		t.Fatal("expected fifth team to be rejected by MaxTeamsPerUser")
 	} else {
 		harness.AssertCode(t, limitErr, connect.CodePermissionDenied, iampub.CodeTeamForbidden)
 	}
-	list, err = browser.ListMyTeams(ctx, connect.NewRequest(&iamv1.ListMyTeamsRequest{}))
+	list, err = browser.ListMyTeams(ctx, &iamv1.ListMyTeamsRequest{})
 	items = harness.Must(t, list, err).GetItems()
 	if len(items) != len(expected) {
 		t.Fatalf("OSS ListMyTeams count = %d, want %d", len(items), len(expected))
@@ -277,7 +277,7 @@ func assertIAMSessionAndRLS(t *testing.T, srv *httptest.Server, mailer *harness.
 		}
 		delete(expected, item.GetTeam().GetId())
 	}
-	logout, err := browser.Logout(ctx, connect.NewRequest(&iamv1.LogoutRequest{}))
+	logout, err := browser.Logout(ctx, &iamv1.LogoutRequest{})
 	_ = harness.Must(t, logout, err)
 	if len(browser.Cookies.Cookies(browser.Origin)) != 0 {
 		t.Fatal("Logout did not clear session cookie")
@@ -296,9 +296,9 @@ func assertConcurrentTeamCreationLimit(t *testing.T, srv *httptest.Server, maile
 	for i := range workers {
 		wg.Go(func() {
 			slug := fmt.Sprintf("race-team-%d", i)
-			_, err := browser.CreateTeam(ctx, connect.NewRequest(&iamv1.CreateTeamRequest{
+			_, err := browser.CreateTeam(ctx, &iamv1.CreateTeamRequest{
 				Slug: slug, DisplayName: slug,
-			}))
+			})
 			errs <- err
 		})
 	}
@@ -318,7 +318,7 @@ func assertConcurrentTeamCreationLimit(t *testing.T, srv *httptest.Server, maile
 	if succeeded != wantSucceeded || limited != workers-wantSucceeded {
 		t.Fatalf("concurrent CreateTeam: succeeded=%d (want %d), limited=%d (want %d)", succeeded, wantSucceeded, limited, workers-wantSucceeded)
 	}
-	list, err := browser.ListMyTeams(ctx, connect.NewRequest(&iamv1.ListMyTeamsRequest{}))
+	list, err := browser.ListMyTeams(ctx, &iamv1.ListMyTeamsRequest{})
 	items := harness.Must(t, list, err).GetItems()
 	if len(items) != maxTeams {
 		t.Fatalf("expected exactly %d owned teams after concurrent race, got %d", maxTeams, len(items))
@@ -335,14 +335,14 @@ func assertIAMMachineCredentials(t *testing.T, srv *httptest.Server, mailer *har
 	managerID := harness.LoginWithMailer(t, manager, mailer, managerEmail, "").GetUser().GetId()
 	inviteAndAccept(t, owner, manager, team, managerEmail, string(iampub.RoleAdmin), mailer)
 
-	rawKey, err := owner.CreateTeamAPIKey(ctx, harness.TeamRequest(team, &iamv1.CreateTeamAPIKeyRequest{Name: "test key", Scopes: []string{string(iampub.PermTeamRead), string(iampub.PermInvitationManage)}, Environment: "test"}))
+	rawKey, err := owner.CreateTeamAPIKey(harness.TeamContext(ctx, team), &iamv1.CreateTeamAPIKeyRequest{Name: "test key", Scopes: []string{string(iampub.PermTeamRead), string(iampub.PermInvitationManage)}, Environment: "test"})
 	key := harness.Must(t, rawKey, err)
-	rawPAT, err := manager.CreatePersonalAccessToken(ctx, connect.NewRequest(&iamv1.CreatePersonalAccessTokenRequest{Name: "test PAT", ScopedTeamId: team, Scopes: []string{string(iampub.PermTeamRead), string(iampub.PermInvitationManage)}, Environment: "test"}))
+	rawPAT, err := manager.CreatePersonalAccessToken(ctx, &iamv1.CreatePersonalAccessTokenRequest{Name: "test PAT", ScopedTeamId: team, Scopes: []string{string(iampub.PermTeamRead), string(iampub.PermInvitationManage)}, Environment: "test"})
 	pat := harness.Must(t, rawPAT, err)
 	machine := harness.NewPublicClients(srv.Client(), srv.URL)
 	read := func(token, team string) error {
-		got, callErr := machine.GetCurrentTeam(ctx, harness.MachineRequest(token, team, &iamv1.GetCurrentTeamRequest{}))
-		if callErr == nil && got.Msg.GetTeam().GetId() != team {
+		got, callErr := machine.GetCurrentTeam(harness.MachineContext(ctx, token, team), &iamv1.GetCurrentTeamRequest{})
+		if callErr == nil && got.GetTeam().GetId() != team {
 			t.Fatal("authenticated credential returned the wrong team")
 		}
 		return callErr
@@ -364,25 +364,25 @@ func assertIAMMachineCredentials(t *testing.T, srv *httptest.Server, mailer *har
 		}
 	}
 	// The manager can list members with a session, but the PAT was not given that scope.
-	memberList, err := manager.ListTeamMembers(ctx, harness.TeamRequest(team, &iamv1.ListTeamMembersRequest{}))
+	memberList, err := manager.ListTeamMembers(harness.TeamContext(ctx, team), &iamv1.ListTeamMembersRequest{})
 	_ = harness.Must(t, memberList, err)
-	_, err = machine.ListTeamMembers(ctx, harness.MachineRequest(pat.GetRawToken(), team, &iamv1.ListTeamMembersRequest{}))
+	_, err = machine.ListTeamMembers(harness.MachineContext(ctx, pat.GetRawToken(), team), &iamv1.ListTeamMembersRequest{})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, "")
 	inviteReq := &iamv1.CreateTeamInvitationRequest{Email: "pat-invited@example.com", Role: string(iampub.RoleMember)}
-	_, err = machine.CreateTeamInvitation(ctx, harness.MachineRequest(key.GetRawKey(), team, inviteReq))
+	_, err = machine.CreateTeamInvitation(harness.MachineContext(ctx, key.GetRawKey(), team), inviteReq)
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeTeamForbidden)
 	ownerInvite := &iamv1.CreateTeamInvitationRequest{Email: "pat-invited-owner@example.com", Role: string(iampub.RoleOwner)}
-	_, err = machine.CreateTeamInvitation(ctx, harness.MachineRequest(pat.GetRawToken(), team, ownerInvite))
+	_, err = machine.CreateTeamInvitation(harness.MachineContext(ctx, pat.GetRawToken(), team), ownerInvite)
 	harness.AssertCode(t, err, connect.CodeInvalidArgument, iampub.CodeInvalidInput)
-	invited, err := machine.CreateTeamInvitation(ctx, harness.MachineRequest(pat.GetRawToken(), team, inviteReq))
+	invited, err := machine.CreateTeamInvitation(harness.MachineContext(ctx, pat.GetRawToken(), team), inviteReq)
 	if harness.Must(t, invited, err).GetInvitation().GetEmail() != "pat-invited@example.com" {
 		t.Fatal("PAT with both invitation manage scope and ADMIN role did not create invitation")
 	}
 
 	const grace = 8 * time.Second
-	rotatedKey, err := owner.RotateTeamAPIKey(ctx, harness.TeamRequest(team, &iamv1.RotateTeamAPIKeyRequest{KeyId: key.GetKey().GetId(), GraceSeconds: new(int32(grace / time.Second))}))
+	rotatedKey, err := owner.RotateTeamAPIKey(harness.TeamContext(ctx, team), &iamv1.RotateTeamAPIKeyRequest{KeyId: key.GetKey().GetId(), GraceSeconds: new(int32(grace / time.Second))})
 	keyNext := harness.Must(t, rotatedKey, err)
-	rotatedPAT, err := manager.RotatePersonalAccessToken(ctx, connect.NewRequest(&iamv1.RotatePersonalAccessTokenRequest{TokenId: pat.GetToken().GetId(), GraceSeconds: new(int32(grace / time.Second))}))
+	rotatedPAT, err := manager.RotatePersonalAccessToken(ctx, &iamv1.RotatePersonalAccessTokenRequest{TokenId: pat.GetToken().GetId(), GraceSeconds: new(int32(grace / time.Second))})
 	patNext := harness.Must(t, rotatedPAT, err)
 	expires := time.Now().Add(grace)
 	for _, token := range []string{key.GetRawKey(), keyNext.GetRawKey(), pat.GetRawToken(), patNext.GetRawToken()} {
@@ -390,21 +390,21 @@ func assertIAMMachineCredentials(t *testing.T, srv *httptest.Server, mailer *har
 			t.Fatalf("credential failed within rotation overlap: %v", readErr)
 		}
 	}
-	demoted, err := owner.UpdateTeamMemberRole(ctx, harness.TeamRequest(team, &iamv1.UpdateTeamMemberRoleRequest{UserId: managerID, Role: string(iampub.RoleMember)}))
+	demoted, err := owner.UpdateTeamMemberRole(harness.TeamContext(ctx, team), &iamv1.UpdateTeamMemberRoleRequest{UserId: managerID, Role: string(iampub.RoleMember)})
 	if harness.Must(t, demoted, err).GetMember().GetRole() != string(iampub.RoleMember) {
 		t.Fatal("manager was not demoted to MEMBER")
 	}
 	for _, token := range []string{pat.GetRawToken(), patNext.GetRawToken()} {
-		_, err = machine.CreateTeamInvitation(ctx, harness.MachineRequest(token, team, &iamv1.CreateTeamInvitationRequest{Email: "demoted-invite@example.com", Role: string(iampub.RoleMember)}))
+		_, err = machine.CreateTeamInvitation(harness.MachineContext(ctx, token, team), &iamv1.CreateTeamInvitationRequest{Email: "demoted-invite@example.com", Role: string(iampub.RoleMember)})
 		harness.AssertCode(t, err, connect.CodePermissionDenied, "auth.forbidden")
 		if readErr := read(token, team); readErr != nil {
 			t.Fatalf("demotion should retain PAT team read: %v", readErr)
 		}
 	}
-	memberPAT, err := manager.CreatePersonalAccessToken(ctx, connect.NewRequest(&iamv1.CreatePersonalAccessTokenRequest{
+	memberPAT, err := manager.CreatePersonalAccessToken(ctx, &iamv1.CreatePersonalAccessTokenRequest{
 		Name: "member PAT", ScopedTeamId: team, Scopes: []string{string(iampub.PermTeamRead)}, Environment: "test",
-	}))
-	_, err = machine.CreateTeamInvitation(ctx, harness.MachineRequest(harness.Must(t, memberPAT, err).GetRawToken(), team, &iamv1.CreateTeamInvitationRequest{Email: "member-pat-invite@example.com", Role: string(iampub.RoleMember)}))
+	})
+	_, err = machine.CreateTeamInvitation(harness.MachineContext(ctx, harness.Must(t, memberPAT, err).GetRawToken(), team), &iamv1.CreateTeamInvitationRequest{Email: "member-pat-invite@example.com", Role: string(iampub.RoleMember)})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, "auth.forbidden")
 
 	harness.Eventually(t, "both credential rotation deadlines", func() bool { return !time.Now().Before(expires) })
@@ -415,10 +415,10 @@ func assertIAMMachineCredentials(t *testing.T, srv *httptest.Server, mailer *har
 			t.Fatalf("successor unexpectedly expired with predecessor: %v", readErr)
 		}
 	}
-	revokedKey, err := owner.RevokeTeamAPIKey(ctx, harness.TeamRequest(team, &iamv1.RevokeTeamAPIKeyRequest{KeyId: keyNext.GetKey().GetId()}))
+	revokedKey, err := owner.RevokeTeamAPIKey(harness.TeamContext(ctx, team), &iamv1.RevokeTeamAPIKeyRequest{KeyId: keyNext.GetKey().GetId()})
 	_ = harness.Must(t, revokedKey, err)
 	harness.AssertCode(t, read(keyNext.GetRawKey(), team), connect.CodeUnauthenticated, "auth.invalid_token")
-	revokedPAT, err := manager.RevokePersonalAccessToken(ctx, connect.NewRequest(&iamv1.RevokePersonalAccessTokenRequest{TokenId: patNext.GetToken().GetId()}))
+	revokedPAT, err := manager.RevokePersonalAccessToken(ctx, &iamv1.RevokePersonalAccessTokenRequest{TokenId: patNext.GetToken().GetId()})
 	_ = harness.Must(t, revokedPAT, err)
 	harness.AssertCode(t, read(patNext.GetRawToken(), team), connect.CodeUnauthenticated, "auth.invalid_token")
 }
@@ -427,10 +427,10 @@ func inviteAndAccept(t *testing.T, inviter, invitee harness.Browser, teamID, inv
 	t.Helper()
 	ctx := t.Context()
 	before := mailer.Count()
-	invResp, err := inviter.CreateTeamInvitation(ctx, harness.BrowserTeamRequest(inviter, teamID, &iamv1.CreateTeamInvitationRequest{Email: inviteeEmail, Role: role}))
+	invResp, err := inviter.CreateTeamInvitation(harness.BrowserTeamContext(ctx, inviter, teamID), &iamv1.CreateTeamInvitationRequest{Email: inviteeEmail, Role: role})
 	_ = harness.Must(t, invResp, err)
 	token := extractInviteToken(t, mailer.WaitTeamInvitation(t, before, inviteeEmail).ActionPath)
-	accResp, err := invitee.AcceptInvitation(ctx, harness.BrowserRequest(invitee, &iamv1.AcceptInvitationRequest{InviteToken: token}))
+	accResp, err := invitee.AcceptInvitation(harness.BrowserContext(ctx, invitee), &iamv1.AcceptInvitationRequest{InviteToken: token})
 	_ = harness.Must(t, accResp, err)
 }
 

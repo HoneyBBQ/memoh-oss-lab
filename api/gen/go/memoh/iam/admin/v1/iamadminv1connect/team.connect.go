@@ -5,234 +5,251 @@
 package iamadminv1connect
 
 import (
-	connect "connectrpc.com/connect"
+	connect "connectrpc.com/connect/v2"
 	context "context"
-	errors "errors"
 	v1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
-	http "net/http"
-	strings "strings"
+	sync "sync"
 )
-
-// This is a compile-time assertion to ensure that this generated file and the connect package are
-// compatible. If you get a compiler error that this constant is not defined, this code was
-// generated with a version of connect newer than the one compiled into your binary. You can fix the
-// problem by either regenerating this code with an older version of connect or updating the connect
-// version compiled into your binary.
-const _ = connect.IsAtLeastVersion1_13_0
 
 const (
 	// TeamServiceName is the fully-qualified name of the TeamService service.
 	TeamServiceName = "memoh.iam.admin.v1.TeamService"
 )
 
-// These constants are the fully-qualified names of the RPCs defined in this package. They're
-// exposed at runtime as Spec.Procedure and as the final two segments of the HTTP route.
+// These constants are the procedure names of the RPCs defined in this package. They're exposed at
+// runtime as Spec.Procedure and as the final two segments of the HTTP route.
 //
 // Note that these are different from the fully-qualified method names used by
 // google.golang.org/protobuf/reflect/protoreflect. To convert from these constants to
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
-	// TeamServiceListTeamsProcedure is the fully-qualified name of the TeamService's ListTeams RPC.
+	// TeamServiceListTeamsProcedure is the procedure name of the TeamService's ListTeams RPC.
 	TeamServiceListTeamsProcedure = "/memoh.iam.admin.v1.TeamService/ListTeams"
-	// TeamServiceGetTeamProcedure is the fully-qualified name of the TeamService's GetTeam RPC.
+	// TeamServiceGetTeamProcedure is the procedure name of the TeamService's GetTeam RPC.
 	TeamServiceGetTeamProcedure = "/memoh.iam.admin.v1.TeamService/GetTeam"
-	// TeamServiceListTeamMembersProcedure is the fully-qualified name of the TeamService's
-	// ListTeamMembers RPC.
-	TeamServiceListTeamMembersProcedure = "/memoh.iam.admin.v1.TeamService/ListTeamMembers"
-	// TeamServiceSuspendTeamProcedure is the fully-qualified name of the TeamService's SuspendTeam RPC.
-	TeamServiceSuspendTeamProcedure = "/memoh.iam.admin.v1.TeamService/SuspendTeam"
-	// TeamServiceUnsuspendTeamProcedure is the fully-qualified name of the TeamService's UnsuspendTeam
+	// TeamServiceListTeamMembersProcedure is the procedure name of the TeamService's ListTeamMembers
 	// RPC.
+	TeamServiceListTeamMembersProcedure = "/memoh.iam.admin.v1.TeamService/ListTeamMembers"
+	// TeamServiceSuspendTeamProcedure is the procedure name of the TeamService's SuspendTeam RPC.
+	TeamServiceSuspendTeamProcedure = "/memoh.iam.admin.v1.TeamService/SuspendTeam"
+	// TeamServiceUnsuspendTeamProcedure is the procedure name of the TeamService's UnsuspendTeam RPC.
 	TeamServiceUnsuspendTeamProcedure = "/memoh.iam.admin.v1.TeamService/UnsuspendTeam"
+)
+
+var (
+	teamServiceListTeamsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_admin_v1_team_proto.Services().ByName("TeamService").Methods().ByName("ListTeams"),
+			Procedure:        TeamServiceListTeamsProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	teamServiceGetTeamSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_admin_v1_team_proto.Services().ByName("TeamService").Methods().ByName("GetTeam"),
+			Procedure:        TeamServiceGetTeamProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	teamServiceListTeamMembersSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_admin_v1_team_proto.Services().ByName("TeamService").Methods().ByName("ListTeamMembers"),
+			Procedure:        TeamServiceListTeamMembersProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	teamServiceSuspendTeamSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_admin_v1_team_proto.Services().ByName("TeamService").Methods().ByName("SuspendTeam"),
+			Procedure:  TeamServiceSuspendTeamProcedure,
+		}
+	})
+	teamServiceUnsuspendTeamSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_admin_v1_team_proto.Services().ByName("TeamService").Methods().ByName("UnsuspendTeam"),
+			Procedure:  TeamServiceUnsuspendTeamProcedure,
+		}
+	})
 )
 
 // TeamServiceClient is a client for the memoh.iam.admin.v1.TeamService service.
 type TeamServiceClient interface {
 	// ListTeams searches active/suspended teams on the isolated staff plane.
-	ListTeams(context.Context, *connect.Request[v1.ListTeamsRequest]) (*connect.Response[v1.ListTeamsResponse], error)
+	ListTeams(context.Context, *v1.ListTeamsRequest) (*v1.ListTeamsResponse, error)
 	// GetTeam inspects a team on the isolated staff plane.
-	GetTeam(context.Context, *connect.Request[v1.GetTeamRequest]) (*connect.Response[v1.GetTeamResponse], error)
+	GetTeam(context.Context, *v1.GetTeamRequest) (*v1.GetTeamResponse, error)
 	// ListTeamMembers lists filtered, keyset-paginated members of a team on the isolated staff plane.
-	ListTeamMembers(context.Context, *connect.Request[v1.ListTeamMembersRequest]) (*connect.Response[v1.ListTeamMembersResponse], error)
+	ListTeamMembers(context.Context, *v1.ListTeamMembersRequest) (*v1.ListTeamMembersResponse, error)
 	// SuspendTeam suspends an active team and evicts active team API keys.
-	SuspendTeam(context.Context, *connect.Request[v1.SuspendTeamRequest]) (*connect.Response[v1.SuspendTeamResponse], error)
+	SuspendTeam(context.Context, *v1.SuspendTeamRequest) (*v1.SuspendTeamResponse, error)
 	// UnsuspendTeam restores a suspended team back to ACTIVE.
-	UnsuspendTeam(context.Context, *connect.Request[v1.UnsuspendTeamRequest]) (*connect.Response[v1.UnsuspendTeamResponse], error)
+	UnsuspendTeam(context.Context, *v1.UnsuspendTeamRequest) (*v1.UnsuspendTeamResponse, error)
 }
 
-// NewTeamServiceClient constructs a client for the memoh.iam.admin.v1.TeamService service. By
-// default, it uses the Connect protocol with the binary Protobuf Codec, asks for gzipped responses,
-// and sends uncompressed requests. To use the gRPC or gRPC-Web protocols, supply the
-// connect.WithGRPC() or connect.WithGRPCWeb() options.
-//
-// The URL supplied here should be the base URL for the Connect or gRPC server (for example,
-// http://api.acme.com or https://acme.com/grpc).
-func NewTeamServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.ClientOption) TeamServiceClient {
-	baseURL = strings.TrimRight(baseURL, "/")
-	teamServiceMethods := v1.File_memoh_iam_admin_v1_team_proto.Services().ByName("TeamService").Methods()
-	return &teamServiceClient{
-		listTeams: connect.NewClient[v1.ListTeamsRequest, v1.ListTeamsResponse](
-			httpClient,
-			baseURL+TeamServiceListTeamsProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("ListTeams")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		getTeam: connect.NewClient[v1.GetTeamRequest, v1.GetTeamResponse](
-			httpClient,
-			baseURL+TeamServiceGetTeamProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("GetTeam")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		listTeamMembers: connect.NewClient[v1.ListTeamMembersRequest, v1.ListTeamMembersResponse](
-			httpClient,
-			baseURL+TeamServiceListTeamMembersProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("ListTeamMembers")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		suspendTeam: connect.NewClient[v1.SuspendTeamRequest, v1.SuspendTeamResponse](
-			httpClient,
-			baseURL+TeamServiceSuspendTeamProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("SuspendTeam")),
-			connect.WithClientOptions(opts...),
-		),
-		unsuspendTeam: connect.NewClient[v1.UnsuspendTeamRequest, v1.UnsuspendTeamResponse](
-			httpClient,
-			baseURL+TeamServiceUnsuspendTeamProcedure,
-			connect.WithSchema(teamServiceMethods.ByName("UnsuspendTeam")),
-			connect.WithClientOptions(opts...),
-		),
-	}
-}
-
-// teamServiceClient implements TeamServiceClient.
-type teamServiceClient struct {
-	listTeams       *connect.Client[v1.ListTeamsRequest, v1.ListTeamsResponse]
-	getTeam         *connect.Client[v1.GetTeamRequest, v1.GetTeamResponse]
-	listTeamMembers *connect.Client[v1.ListTeamMembersRequest, v1.ListTeamMembersResponse]
-	suspendTeam     *connect.Client[v1.SuspendTeamRequest, v1.SuspendTeamResponse]
-	unsuspendTeam   *connect.Client[v1.UnsuspendTeamRequest, v1.UnsuspendTeamResponse]
-}
-
-// ListTeams calls memoh.iam.admin.v1.TeamService.ListTeams.
-func (c *teamServiceClient) ListTeams(ctx context.Context, req *connect.Request[v1.ListTeamsRequest]) (*connect.Response[v1.ListTeamsResponse], error) {
-	return c.listTeams.CallUnary(ctx, req)
-}
-
-// GetTeam calls memoh.iam.admin.v1.TeamService.GetTeam.
-func (c *teamServiceClient) GetTeam(ctx context.Context, req *connect.Request[v1.GetTeamRequest]) (*connect.Response[v1.GetTeamResponse], error) {
-	return c.getTeam.CallUnary(ctx, req)
-}
-
-// ListTeamMembers calls memoh.iam.admin.v1.TeamService.ListTeamMembers.
-func (c *teamServiceClient) ListTeamMembers(ctx context.Context, req *connect.Request[v1.ListTeamMembersRequest]) (*connect.Response[v1.ListTeamMembersResponse], error) {
-	return c.listTeamMembers.CallUnary(ctx, req)
-}
-
-// SuspendTeam calls memoh.iam.admin.v1.TeamService.SuspendTeam.
-func (c *teamServiceClient) SuspendTeam(ctx context.Context, req *connect.Request[v1.SuspendTeamRequest]) (*connect.Response[v1.SuspendTeamResponse], error) {
-	return c.suspendTeam.CallUnary(ctx, req)
-}
-
-// UnsuspendTeam calls memoh.iam.admin.v1.TeamService.UnsuspendTeam.
-func (c *teamServiceClient) UnsuspendTeam(ctx context.Context, req *connect.Request[v1.UnsuspendTeamRequest]) (*connect.Response[v1.UnsuspendTeamResponse], error) {
-	return c.unsuspendTeam.CallUnary(ctx, req)
+// NewTeamServiceClient constructs a client for the memoh.iam.admin.v1.TeamService service. Multiple
+// service clients may share a single connect.Client.
+func NewTeamServiceClient(client *connect.Client) TeamServiceClient {
+	return &teamServiceClient{client: client}
 }
 
 // TeamServiceHandler is an implementation of the memoh.iam.admin.v1.TeamService service.
 type TeamServiceHandler interface {
 	// ListTeams searches active/suspended teams on the isolated staff plane.
-	ListTeams(context.Context, *connect.Request[v1.ListTeamsRequest]) (*connect.Response[v1.ListTeamsResponse], error)
+	ListTeams(context.Context, *v1.ListTeamsRequest) (*v1.ListTeamsResponse, error)
 	// GetTeam inspects a team on the isolated staff plane.
-	GetTeam(context.Context, *connect.Request[v1.GetTeamRequest]) (*connect.Response[v1.GetTeamResponse], error)
+	GetTeam(context.Context, *v1.GetTeamRequest) (*v1.GetTeamResponse, error)
 	// ListTeamMembers lists filtered, keyset-paginated members of a team on the isolated staff plane.
-	ListTeamMembers(context.Context, *connect.Request[v1.ListTeamMembersRequest]) (*connect.Response[v1.ListTeamMembersResponse], error)
+	ListTeamMembers(context.Context, *v1.ListTeamMembersRequest) (*v1.ListTeamMembersResponse, error)
 	// SuspendTeam suspends an active team and evicts active team API keys.
-	SuspendTeam(context.Context, *connect.Request[v1.SuspendTeamRequest]) (*connect.Response[v1.SuspendTeamResponse], error)
+	SuspendTeam(context.Context, *v1.SuspendTeamRequest) (*v1.SuspendTeamResponse, error)
 	// UnsuspendTeam restores a suspended team back to ACTIVE.
-	UnsuspendTeam(context.Context, *connect.Request[v1.UnsuspendTeamRequest]) (*connect.Response[v1.UnsuspendTeamResponse], error)
+	UnsuspendTeam(context.Context, *v1.UnsuspendTeamRequest) (*v1.UnsuspendTeamResponse, error)
 }
 
-// NewTeamServiceHandler builds an HTTP handler from the service implementation. It returns the path
-// on which to mount the handler and the handler itself.
-//
-// By default, handlers support the Connect, gRPC, and gRPC-Web protocols with the binary Protobuf
-// and JSON codecs. They also support gzip compression.
-func NewTeamServiceHandler(svc TeamServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
-	teamServiceMethods := v1.File_memoh_iam_admin_v1_team_proto.Services().ByName("TeamService").Methods()
-	teamServiceListTeamsHandler := connect.NewUnaryHandler(
-		TeamServiceListTeamsProcedure,
-		svc.ListTeams,
-		connect.WithSchema(teamServiceMethods.ByName("ListTeams")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
+// RegisterTeamServiceHandler registers svc as the memoh.iam.admin.v1.TeamService implementation on
+// server.
+func RegisterTeamServiceHandler(server *connect.Server, svc TeamServiceHandler) {
+	adapter := teamServiceHandler{svc: svc}
+	server.Register(
+		connect.Method{Spec: teamServiceListTeamsSpec(), Handler: adapter.listTeams},
+		connect.Method{Spec: teamServiceGetTeamSpec(), Handler: adapter.getTeam},
+		connect.Method{Spec: teamServiceListTeamMembersSpec(), Handler: adapter.listTeamMembers},
+		connect.Method{Spec: teamServiceSuspendTeamSpec(), Handler: adapter.suspendTeam},
+		connect.Method{Spec: teamServiceUnsuspendTeamSpec(), Handler: adapter.unsuspendTeam},
 	)
-	teamServiceGetTeamHandler := connect.NewUnaryHandler(
-		TeamServiceGetTeamProcedure,
-		svc.GetTeam,
-		connect.WithSchema(teamServiceMethods.ByName("GetTeam")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
-	)
-	teamServiceListTeamMembersHandler := connect.NewUnaryHandler(
-		TeamServiceListTeamMembersProcedure,
-		svc.ListTeamMembers,
-		connect.WithSchema(teamServiceMethods.ByName("ListTeamMembers")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
-	)
-	teamServiceSuspendTeamHandler := connect.NewUnaryHandler(
-		TeamServiceSuspendTeamProcedure,
-		svc.SuspendTeam,
-		connect.WithSchema(teamServiceMethods.ByName("SuspendTeam")),
-		connect.WithHandlerOptions(opts...),
-	)
-	teamServiceUnsuspendTeamHandler := connect.NewUnaryHandler(
-		TeamServiceUnsuspendTeamProcedure,
-		svc.UnsuspendTeam,
-		connect.WithSchema(teamServiceMethods.ByName("UnsuspendTeam")),
-		connect.WithHandlerOptions(opts...),
-	)
-	return "/memoh.iam.admin.v1.TeamService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case TeamServiceListTeamsProcedure:
-			teamServiceListTeamsHandler.ServeHTTP(w, r)
-		case TeamServiceGetTeamProcedure:
-			teamServiceGetTeamHandler.ServeHTTP(w, r)
-		case TeamServiceListTeamMembersProcedure:
-			teamServiceListTeamMembersHandler.ServeHTTP(w, r)
-		case TeamServiceSuspendTeamProcedure:
-			teamServiceSuspendTeamHandler.ServeHTTP(w, r)
-		case TeamServiceUnsuspendTeamProcedure:
-			teamServiceUnsuspendTeamHandler.ServeHTTP(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	})
 }
 
 // UnimplementedTeamServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedTeamServiceHandler struct{}
 
-func (UnimplementedTeamServiceHandler) ListTeams(context.Context, *connect.Request[v1.ListTeamsRequest]) (*connect.Response[v1.ListTeamsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.admin.v1.TeamService.ListTeams is not implemented"))
+func (UnimplementedTeamServiceHandler) ListTeams(context.Context, *v1.ListTeamsRequest) (*v1.ListTeamsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.admin.v1.TeamService.ListTeams is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) GetTeam(context.Context, *connect.Request[v1.GetTeamRequest]) (*connect.Response[v1.GetTeamResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.admin.v1.TeamService.GetTeam is not implemented"))
+func (UnimplementedTeamServiceHandler) GetTeam(context.Context, *v1.GetTeamRequest) (*v1.GetTeamResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.admin.v1.TeamService.GetTeam is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) ListTeamMembers(context.Context, *connect.Request[v1.ListTeamMembersRequest]) (*connect.Response[v1.ListTeamMembersResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.admin.v1.TeamService.ListTeamMembers is not implemented"))
+func (UnimplementedTeamServiceHandler) ListTeamMembers(context.Context, *v1.ListTeamMembersRequest) (*v1.ListTeamMembersResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.admin.v1.TeamService.ListTeamMembers is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) SuspendTeam(context.Context, *connect.Request[v1.SuspendTeamRequest]) (*connect.Response[v1.SuspendTeamResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.admin.v1.TeamService.SuspendTeam is not implemented"))
+func (UnimplementedTeamServiceHandler) SuspendTeam(context.Context, *v1.SuspendTeamRequest) (*v1.SuspendTeamResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.admin.v1.TeamService.SuspendTeam is not implemented")
 }
 
-func (UnimplementedTeamServiceHandler) UnsuspendTeam(context.Context, *connect.Request[v1.UnsuspendTeamRequest]) (*connect.Response[v1.UnsuspendTeamResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.admin.v1.TeamService.UnsuspendTeam is not implemented"))
+func (UnimplementedTeamServiceHandler) UnsuspendTeam(context.Context, *v1.UnsuspendTeamRequest) (*v1.UnsuspendTeamResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.admin.v1.TeamService.UnsuspendTeam is not implemented")
+}
+
+type teamServiceClient struct {
+	client *connect.Client
+}
+
+func (c *teamServiceClient) ListTeams(ctx context.Context, req *v1.ListTeamsRequest) (*v1.ListTeamsResponse, error) {
+	var res v1.ListTeamsResponse
+	if err := c.client.CallUnary(ctx, teamServiceListTeamsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) GetTeam(ctx context.Context, req *v1.GetTeamRequest) (*v1.GetTeamResponse, error) {
+	var res v1.GetTeamResponse
+	if err := c.client.CallUnary(ctx, teamServiceGetTeamSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) ListTeamMembers(ctx context.Context, req *v1.ListTeamMembersRequest) (*v1.ListTeamMembersResponse, error) {
+	var res v1.ListTeamMembersResponse
+	if err := c.client.CallUnary(ctx, teamServiceListTeamMembersSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) SuspendTeam(ctx context.Context, req *v1.SuspendTeamRequest) (*v1.SuspendTeamResponse, error) {
+	var res v1.SuspendTeamResponse
+	if err := c.client.CallUnary(ctx, teamServiceSuspendTeamSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *teamServiceClient) UnsuspendTeam(ctx context.Context, req *v1.UnsuspendTeamRequest) (*v1.UnsuspendTeamResponse, error) {
+	var res v1.UnsuspendTeamResponse
+	if err := c.client.CallUnary(ctx, teamServiceUnsuspendTeamSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+type teamServiceHandler struct{ svc TeamServiceHandler }
+
+func (h teamServiceHandler) listTeams(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListTeamsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListTeams(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) getTeam(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetTeamRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetTeam(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) listTeamMembers(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListTeamMembersRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListTeamMembers(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) suspendTeam(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SuspendTeamRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.SuspendTeam(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h teamServiceHandler) unsuspendTeam(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.UnsuspendTeamRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.UnsuspendTeam(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
 }

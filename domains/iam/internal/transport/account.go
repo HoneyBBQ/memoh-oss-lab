@@ -13,7 +13,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
@@ -49,7 +49,7 @@ type AccountHandler struct {
 }
 
 // GetMe returns the authenticated user profile and active session step-up expiry (if any).
-func (h *AccountHandler) GetMe(ctx context.Context, _ *connect.Request[iamv1.GetMeRequest]) (*connect.Response[iamv1.GetMeResponse], error) {
+func (h *AccountHandler) GetMe(ctx context.Context, _ *iamv1.GetMeRequest) (*iamv1.GetMeResponse, error) {
 	ac, _ := authctx.FromContext(ctx)
 	var sessionID uuid.UUID
 	if ac.CredentialKind == authctx.CredentialSession {
@@ -59,31 +59,31 @@ func (h *AccountHandler) GetMe(ctx context.Context, _ *connect.Request[iamv1.Get
 	if err != nil {
 		return nil, err
 	}
-	return noStore(&iamv1.GetMeResponse{
+	return noStore(ctx, &iamv1.GetMeResponse{
 		User:            toProtoUser(out),
 		StepUpExpiresAt: timestamp(stepUpExpiresAt),
 	}), nil
 }
 
 // UpdateMyProfile updates the authenticated customer's display_name and/or locale.
-func (h *AccountHandler) UpdateMyProfile(ctx context.Context, req *connect.Request[iamv1.UpdateMyProfileRequest]) (*connect.Response[iamv1.UpdateMyProfileResponse], error) {
+func (h *AccountHandler) UpdateMyProfile(ctx context.Context, req *iamv1.UpdateMyProfileRequest) (*iamv1.UpdateMyProfileResponse, error) {
 	userID, err := customerUserPrincipal(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out, err := h.identity.UpdateMyProfile(ctx, public.UpdateMyProfileInput{
 		UserID:      userID,
-		DisplayName: req.Msg.DisplayName,
-		Locale:      req.Msg.Locale,
+		DisplayName: req.DisplayName,
+		Locale:      req.Locale,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&iamv1.UpdateMyProfileResponse{User: toProtoUser(out)}), nil
+	return &iamv1.UpdateMyProfileResponse{User: toProtoUser(out)}, nil
 }
 
 // DeleteMyAccount erases the signed-in customer's credentials and clears the browser cookie.
-func (h *AccountHandler) DeleteMyAccount(ctx context.Context, _ *connect.Request[iamv1.DeleteMyAccountRequest]) (*connect.Response[iamv1.DeleteMyAccountResponse], error) {
+func (h *AccountHandler) DeleteMyAccount(ctx context.Context, _ *iamv1.DeleteMyAccountRequest) (*iamv1.DeleteMyAccountResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
@@ -91,13 +91,13 @@ func (h *AccountHandler) DeleteMyAccount(ctx context.Context, _ *connect.Request
 	if err := h.identity.DeleteMyAccount(ctx, actor); err != nil {
 		return nil, err
 	}
-	resp := sensitiveResponse(&iamv1.DeleteMyAccountResponse{})
-	setCustomerSessionCookie(ctx, h.options, resp.Header(), "", time.Time{})
+	resp := sensitiveResponse(ctx, &iamv1.DeleteMyAccountResponse{})
+	setCustomerSessionCookie(ctx, h.options, "", time.Time{})
 	return resp, nil
 }
 
 // ListSessions returns active sessions for the current customer.
-func (h *AccountHandler) ListSessions(ctx context.Context, _ *connect.Request[iamv1.ListSessionsRequest]) (*connect.Response[iamv1.ListSessionsResponse], error) {
+func (h *AccountHandler) ListSessions(ctx context.Context, _ *iamv1.ListSessionsRequest) (*iamv1.ListSessionsResponse, error) {
 	user, id, err := sessionActor(ctx)
 	if err != nil {
 		return nil, err
@@ -106,31 +106,30 @@ func (h *AccountHandler) ListSessions(ctx context.Context, _ *connect.Request[ia
 	if err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&iamv1.ListSessionsResponse{Items: mapItems(out, toProtoSession)}), nil
+	return &iamv1.ListSessionsResponse{Items: mapItems(out, toProtoSession)}, nil
 }
 
 // RevokeSession revokes a session owned by the current customer.
-func (h *AccountHandler) RevokeSession(ctx context.Context, req *connect.Request[iamv1.RevokeSessionRequest]) (*connect.Response[iamv1.RevokeSessionResponse], error) {
+func (h *AccountHandler) RevokeSession(ctx context.Context, req *iamv1.RevokeSessionRequest) (*iamv1.RevokeSessionResponse, error) {
 	user, current, err := sessionActor(ctx)
 	if err != nil {
 		return nil, err
 	}
-	id, err := parseID(req.Msg.GetSessionId(), "session_id")
+	id, err := parseID(req.GetSessionId(), "session_id")
 	if err != nil {
 		return nil, err
 	}
 	if err := h.identity.RevokeSession(ctx, user, id); err != nil {
 		return nil, err
 	}
-	resp := connect.NewResponse(&iamv1.RevokeSessionResponse{})
 	if id == current {
-		setCustomerSessionCookie(ctx, h.options, resp.Header(), "", time.Time{})
+		setCustomerSessionCookie(ctx, h.options, "", time.Time{})
 	}
-	return resp, nil
+	return &iamv1.RevokeSessionResponse{}, nil
 }
 
 // RevokeOtherSessions revokes all other sessions owned by the current customer.
-func (h *AccountHandler) RevokeOtherSessions(ctx context.Context, _ *connect.Request[iamv1.RevokeOtherSessionsRequest]) (*connect.Response[iamv1.RevokeOtherSessionsResponse], error) {
+func (h *AccountHandler) RevokeOtherSessions(ctx context.Context, _ *iamv1.RevokeOtherSessionsRequest) (*iamv1.RevokeOtherSessionsResponse, error) {
 	user, current, err := sessionActor(ctx)
 	if err != nil {
 		return nil, err
@@ -138,11 +137,11 @@ func (h *AccountHandler) RevokeOtherSessions(ctx context.Context, _ *connect.Req
 	if err := h.identity.RevokeOtherSessions(ctx, user, current); err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&iamv1.RevokeOtherSessionsResponse{}), nil
+	return &iamv1.RevokeOtherSessionsResponse{}, nil
 }
 
 // BeginPasskeyRegistration returns creation options for the current browser session.
-func (h *AccountHandler) BeginPasskeyRegistration(ctx context.Context, _ *connect.Request[iamv1.BeginPasskeyRegistrationRequest]) (*connect.Response[iamv1.BeginPasskeyRegistrationResponse], error) {
+func (h *AccountHandler) BeginPasskeyRegistration(ctx context.Context, _ *iamv1.BeginPasskeyRegistrationRequest) (*iamv1.BeginPasskeyRegistrationResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
@@ -151,28 +150,28 @@ func (h *AccountHandler) BeginPasskeyRegistration(ctx context.Context, _ *connec
 	if err != nil {
 		return nil, err
 	}
-	return noStore(&iamv1.BeginPasskeyRegistrationResponse{ChallengeId: out.ChallengeID.String(), OptionsJson: out.OptionsJSON}), nil
+	return noStore(ctx, &iamv1.BeginPasskeyRegistrationResponse{ChallengeId: out.ChallengeID.String(), OptionsJson: out.OptionsJSON}), nil
 }
 
 // FinishPasskeyRegistration returns metadata for the newly bound passkey.
-func (h *AccountHandler) FinishPasskeyRegistration(ctx context.Context, req *connect.Request[iamv1.FinishPasskeyRegistrationRequest]) (*connect.Response[iamv1.FinishPasskeyRegistrationResponse], error) {
+func (h *AccountHandler) FinishPasskeyRegistration(ctx context.Context, req *iamv1.FinishPasskeyRegistrationRequest) (*iamv1.FinishPasskeyRegistrationResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
 	}
-	id, err := parseID(req.Msg.GetChallengeId(), "challenge_id")
+	id, err := parseID(req.GetChallengeId(), "challenge_id")
 	if err != nil {
 		return nil, err
 	}
-	out, err := h.factor.FinishPasskeyRegistration(ctx, actor, id, req.Msg.GetNickname(), req.Msg.GetCredentialCreationResponseJson())
+	out, err := h.factor.FinishPasskeyRegistration(ctx, actor, id, req.GetNickname(), req.GetCredentialCreationResponseJson())
 	if err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&iamv1.FinishPasskeyRegistrationResponse{Passkey: toProtoPasskey(out)}), nil
+	return &iamv1.FinishPasskeyRegistrationResponse{Passkey: toProtoPasskey(out)}, nil
 }
 
 // ListPasskeys lists the current customer's passkey metadata.
-func (h *AccountHandler) ListPasskeys(ctx context.Context, _ *connect.Request[iamv1.ListPasskeysRequest]) (*connect.Response[iamv1.ListPasskeysResponse], error) {
+func (h *AccountHandler) ListPasskeys(ctx context.Context, _ *iamv1.ListPasskeysRequest) (*iamv1.ListPasskeysResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
@@ -181,44 +180,44 @@ func (h *AccountHandler) ListPasskeys(ctx context.Context, _ *connect.Request[ia
 	if err != nil {
 		return nil, err
 	}
-	return noStore(&iamv1.ListPasskeysResponse{Items: mapItems(out, toProtoPasskey)}), nil
+	return noStore(ctx, &iamv1.ListPasskeysResponse{Items: mapItems(out, toProtoPasskey)}), nil
 }
 
 // RenamePasskey changes the label of a passkey belonging to the current customer.
-func (h *AccountHandler) RenamePasskey(ctx context.Context, req *connect.Request[iamv1.RenamePasskeyRequest]) (*connect.Response[iamv1.RenamePasskeyResponse], error) {
+func (h *AccountHandler) RenamePasskey(ctx context.Context, req *iamv1.RenamePasskeyRequest) (*iamv1.RenamePasskeyResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
 	}
-	id, err := parseID(req.Msg.GetPasskeyId(), "passkey_id")
+	id, err := parseID(req.GetPasskeyId(), "passkey_id")
 	if err != nil {
 		return nil, err
 	}
-	out, err := h.factor.RenamePasskey(ctx, actor, id, req.Msg.GetNickname())
+	out, err := h.factor.RenamePasskey(ctx, actor, id, req.GetNickname())
 	if err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&iamv1.RenamePasskeyResponse{Passkey: toProtoPasskey(out)}), nil
+	return &iamv1.RenamePasskeyResponse{Passkey: toProtoPasskey(out)}, nil
 }
 
 // DeletePasskey removes a passkey belonging to the current customer.
-func (h *AccountHandler) DeletePasskey(ctx context.Context, req *connect.Request[iamv1.DeletePasskeyRequest]) (*connect.Response[iamv1.DeletePasskeyResponse], error) {
+func (h *AccountHandler) DeletePasskey(ctx context.Context, req *iamv1.DeletePasskeyRequest) (*iamv1.DeletePasskeyResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
 	}
-	id, err := parseID(req.Msg.GetPasskeyId(), "passkey_id")
+	id, err := parseID(req.GetPasskeyId(), "passkey_id")
 	if err != nil {
 		return nil, err
 	}
 	if err := h.factor.DeletePasskey(ctx, actor, id); err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&iamv1.DeletePasskeyResponse{}), nil
+	return &iamv1.DeletePasskeyResponse{}, nil
 }
 
 // GetMFAStatus reports the current customer's factor metadata.
-func (h *AccountHandler) GetMFAStatus(ctx context.Context, _ *connect.Request[iamv1.GetMFAStatusRequest]) (*connect.Response[iamv1.GetMFAStatusResponse], error) {
+func (h *AccountHandler) GetMFAStatus(ctx context.Context, _ *iamv1.GetMFAStatusRequest) (*iamv1.GetMFAStatusResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
@@ -227,7 +226,7 @@ func (h *AccountHandler) GetMFAStatus(ctx context.Context, _ *connect.Request[ia
 	if err != nil {
 		return nil, err
 	}
-	return noStore(&iamv1.GetMFAStatusResponse{
+	return noStore(ctx, &iamv1.GetMFAStatusResponse{
 		TotpEnabled:            out.TOTPEnabled,
 		PasskeyCount:           out.PasskeyCount,
 		RecoveryCodesRemaining: out.RecoveryCodesRemaining,
@@ -236,7 +235,7 @@ func (h *AccountHandler) GetMFAStatus(ctx context.Context, _ *connect.Request[ia
 }
 
 // BeginTOTPEnrollment returns a one-time provisioning secret with caching disabled.
-func (h *AccountHandler) BeginTOTPEnrollment(ctx context.Context, _ *connect.Request[iamv1.BeginTOTPEnrollmentRequest]) (*connect.Response[iamv1.BeginTOTPEnrollmentResponse], error) {
+func (h *AccountHandler) BeginTOTPEnrollment(ctx context.Context, _ *iamv1.BeginTOTPEnrollmentRequest) (*iamv1.BeginTOTPEnrollmentResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
@@ -245,24 +244,24 @@ func (h *AccountHandler) BeginTOTPEnrollment(ctx context.Context, _ *connect.Req
 	if err != nil {
 		return nil, err
 	}
-	return noStore(&iamv1.BeginTOTPEnrollmentResponse{SecretBase32: out.SecretBase32, OtpauthUri: out.OTPAuthURI}), nil
+	return noStore(ctx, &iamv1.BeginTOTPEnrollmentResponse{SecretBase32: out.SecretBase32, OtpauthUri: out.OTPAuthURI}), nil
 }
 
 // ConfirmTOTPEnrollment returns the initial set of one-time recovery codes.
-func (h *AccountHandler) ConfirmTOTPEnrollment(ctx context.Context, req *connect.Request[iamv1.ConfirmTOTPEnrollmentRequest]) (*connect.Response[iamv1.ConfirmTOTPEnrollmentResponse], error) {
+func (h *AccountHandler) ConfirmTOTPEnrollment(ctx context.Context, req *iamv1.ConfirmTOTPEnrollmentRequest) (*iamv1.ConfirmTOTPEnrollmentResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
 	}
-	codes, err := h.factor.ConfirmTOTPEnrollment(ctx, actor, req.Msg.GetCode())
+	codes, err := h.factor.ConfirmTOTPEnrollment(ctx, actor, req.GetCode())
 	if err != nil {
 		return nil, err
 	}
-	return noStore(&iamv1.ConfirmTOTPEnrollmentResponse{RecoveryCodes: codes}), nil
+	return noStore(ctx, &iamv1.ConfirmTOTPEnrollmentResponse{RecoveryCodes: codes}), nil
 }
 
 // DisableTOTP removes the customer's TOTP factor.
-func (h *AccountHandler) DisableTOTP(ctx context.Context, _ *connect.Request[iamv1.DisableTOTPRequest]) (*connect.Response[iamv1.DisableTOTPResponse], error) {
+func (h *AccountHandler) DisableTOTP(ctx context.Context, _ *iamv1.DisableTOTPRequest) (*iamv1.DisableTOTPResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
@@ -270,11 +269,11 @@ func (h *AccountHandler) DisableTOTP(ctx context.Context, _ *connect.Request[iam
 	if err := h.factor.DisableTOTP(ctx, actor); err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&iamv1.DisableTOTPResponse{}), nil
+	return &iamv1.DisableTOTPResponse{}, nil
 }
 
 // RegenerateRecoveryCodes returns a replacement set of one-time codes.
-func (h *AccountHandler) RegenerateRecoveryCodes(ctx context.Context, _ *connect.Request[iamv1.RegenerateRecoveryCodesRequest]) (*connect.Response[iamv1.RegenerateRecoveryCodesResponse], error) {
+func (h *AccountHandler) RegenerateRecoveryCodes(ctx context.Context, _ *iamv1.RegenerateRecoveryCodesRequest) (*iamv1.RegenerateRecoveryCodesResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
@@ -283,11 +282,11 @@ func (h *AccountHandler) RegenerateRecoveryCodes(ctx context.Context, _ *connect
 	if err != nil {
 		return nil, err
 	}
-	return noStore(&iamv1.RegenerateRecoveryCodesResponse{RecoveryCodes: codes}), nil
+	return noStore(ctx, &iamv1.RegenerateRecoveryCodesResponse{RecoveryCodes: codes}), nil
 }
 
 // BeginStepUp returns the available reauthentication methods for this session.
-func (h *AccountHandler) BeginStepUp(ctx context.Context, _ *connect.Request[iamv1.BeginStepUpRequest]) (*connect.Response[iamv1.BeginStepUpResponse], error) {
+func (h *AccountHandler) BeginStepUp(ctx context.Context, _ *iamv1.BeginStepUpRequest) (*iamv1.BeginStepUpResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
@@ -301,55 +300,55 @@ func (h *AccountHandler) BeginStepUp(ctx context.Context, _ *connect.Request[iam
 		msg.ChallengeId = out.EmailChallenge.ChallengeID.String()
 		msg.ExpiresAt = timestamppb.New(out.EmailChallenge.ExpiresAt)
 	}
-	return noStore(msg), nil
+	return noStore(ctx, msg), nil
 }
 
 // VerifyStepUp submits an email OTP, TOTP, or local password proof for this session.
-func (h *AccountHandler) VerifyStepUp(ctx context.Context, req *connect.Request[iamv1.VerifyStepUpRequest]) (*connect.Response[iamv1.VerifyStepUpResponse], error) {
+func (h *AccountHandler) VerifyStepUp(ctx context.Context, req *iamv1.VerifyStepUpRequest) (*iamv1.VerifyStepUpResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var id uuid.UUID
-	if req.Msg.GetChallengeId() != "" {
-		id, err = parseID(req.Msg.GetChallengeId(), "challenge_id")
+	if req.GetChallengeId() != "" {
+		id, err = parseID(req.GetChallengeId(), "challenge_id")
 		if err != nil {
 			return nil, err
 		}
 	}
 	if err := h.factor.VerifyStepUp(ctx, actor, public.StepUpProof{
 		ChallengeID: id,
-		OTPCode:     req.Msg.GetOtpCode(),
-		TOTPCode:    req.Msg.GetTotpCode(),
-		Password:    req.Msg.GetPassword(),
+		OTPCode:     req.GetOtpCode(),
+		TOTPCode:    req.GetTotpCode(),
+		Password:    req.GetPassword(),
 	}); err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&iamv1.VerifyStepUpResponse{}), nil
+	return &iamv1.VerifyStepUpResponse{}, nil
 }
 
 // ChangePassword sets or rotates the authenticated customer's local password.
 func (h *AccountHandler) ChangePassword(
 	ctx context.Context,
-	req *connect.Request[iamv1.ChangePasswordRequest],
-) (*connect.Response[iamv1.ChangePasswordResponse], error) {
+	req *iamv1.ChangePasswordRequest,
+) (*iamv1.ChangePasswordResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if err := h.identity.ChangePassword(ctx, public.ChangePasswordInput{
 		Actor:               actor,
-		CurrentPassword:     req.Msg.GetCurrentPassword(),
-		NewPassword:         req.Msg.GetNewPassword(),
-		RevokeOtherSessions: req.Msg.GetRevokeOtherSessions(),
+		CurrentPassword:     req.GetCurrentPassword(),
+		NewPassword:         req.GetNewPassword(),
+		RevokeOtherSessions: req.GetRevokeOtherSessions(),
 	}); err != nil {
 		return nil, err
 	}
-	return sensitiveResponse(&iamv1.ChangePasswordResponse{}), nil
+	return sensitiveResponse(ctx, &iamv1.ChangePasswordResponse{}), nil
 }
 
 // BeginPasskeyStepUp starts a passkey assertion for this session.
-func (h *AccountHandler) BeginPasskeyStepUp(ctx context.Context, _ *connect.Request[iamv1.BeginPasskeyStepUpRequest]) (*connect.Response[iamv1.BeginPasskeyStepUpResponse], error) {
+func (h *AccountHandler) BeginPasskeyStepUp(ctx context.Context, _ *iamv1.BeginPasskeyStepUpRequest) (*iamv1.BeginPasskeyStepUpResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
@@ -358,42 +357,44 @@ func (h *AccountHandler) BeginPasskeyStepUp(ctx context.Context, _ *connect.Requ
 	if err != nil {
 		return nil, err
 	}
-	return noStore(&iamv1.BeginPasskeyStepUpResponse{ChallengeId: out.ChallengeID.String(), OptionsJson: out.OptionsJSON}), nil
+	return noStore(ctx, &iamv1.BeginPasskeyStepUpResponse{ChallengeId: out.ChallengeID.String(), OptionsJson: out.OptionsJSON}), nil
 }
 
 // FinishPasskeyStepUp submits the passkey assertion for this session.
-func (h *AccountHandler) FinishPasskeyStepUp(ctx context.Context, req *connect.Request[iamv1.FinishPasskeyStepUpRequest]) (*connect.Response[iamv1.FinishPasskeyStepUpResponse], error) {
+func (h *AccountHandler) FinishPasskeyStepUp(ctx context.Context, req *iamv1.FinishPasskeyStepUpRequest) (*iamv1.FinishPasskeyStepUpResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
 	}
-	id, err := parseID(req.Msg.GetChallengeId(), "challenge_id")
+	id, err := parseID(req.GetChallengeId(), "challenge_id")
 	if err != nil {
 		return nil, err
 	}
-	if err := h.factor.FinishPasskeyStepUp(ctx, actor, id, req.Msg.GetAssertionJson()); err != nil {
+	if err := h.factor.FinishPasskeyStepUp(ctx, actor, id, req.GetAssertionJson()); err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&iamv1.FinishPasskeyStepUpResponse{}), nil
+	return &iamv1.FinishPasskeyStepUpResponse{}, nil
 }
 
 // BeginOAuthLink starts the provider ceremony for an authenticated customer.
-func (h *AccountHandler) BeginOAuthLink(ctx context.Context, req *connect.Request[iamv1.BeginOAuthLinkRequest]) (*connect.Response[iamv1.BeginOAuthLinkResponse], error) {
+func (h *AccountHandler) BeginOAuthLink(ctx context.Context, req *iamv1.BeginOAuthLinkRequest) (*iamv1.BeginOAuthLinkResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out, err := h.federation.BeginOAuthLink(ctx, actor, req.Msg.GetProvider(), req.Msg.GetReturnTo())
+	out, err := h.federation.BeginOAuthLink(ctx, actor, req.GetProvider(), req.GetReturnTo())
 	if err != nil {
 		return nil, err
 	}
-	resp := noStore(&iamv1.BeginOAuthLinkResponse{AuthorizeUrl: out.AuthorizeURL})
-	resp.Header().Add(httpkit.HeaderSetCookie, customerCeremony.cookie(ctx, out.BrowserBinding).String())
+	resp := noStore(ctx, &iamv1.BeginOAuthLinkResponse{AuthorizeUrl: out.AuthorizeURL})
+	if info, ok := connect.CallInfoForServerContext(ctx); ok {
+		info.ResponseHeader().Add(httpkit.HeaderSetCookie, customerCeremony.cookie(ctx, out.BrowserBinding).String())
+	}
 	return resp, nil
 }
 
 // ListOAuthIdentities returns the caller's provider links without subject identifiers.
-func (h *AccountHandler) ListOAuthIdentities(ctx context.Context, _ *connect.Request[iamv1.ListOAuthIdentitiesRequest]) (*connect.Response[iamv1.ListOAuthIdentitiesResponse], error) {
+func (h *AccountHandler) ListOAuthIdentities(ctx context.Context, _ *iamv1.ListOAuthIdentitiesRequest) (*iamv1.ListOAuthIdentitiesResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
@@ -402,7 +403,7 @@ func (h *AccountHandler) ListOAuthIdentities(ctx context.Context, _ *connect.Req
 	if err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&iamv1.ListOAuthIdentitiesResponse{Items: mapItems(out, func(in public.OAuthIdentity) *iamv1.OAuthIdentity {
+	return &iamv1.ListOAuthIdentitiesResponse{Items: mapItems(out, func(in public.OAuthIdentity) *iamv1.OAuthIdentity {
 		return &iamv1.OAuthIdentity{
 			Id:            in.ID.String(),
 			Provider:      in.Provider,
@@ -410,32 +411,32 @@ func (h *AccountHandler) ListOAuthIdentities(ctx context.Context, _ *connect.Req
 			CreatedAt:     timestamppb.New(in.CreatedAt),
 			LastUsedAt:    timestamp(in.LastUsedAt),
 		}
-	})}), nil
+	})}, nil
 }
 
 // UnlinkOAuthIdentity removes the caller's links to a provider.
-func (h *AccountHandler) UnlinkOAuthIdentity(ctx context.Context, req *connect.Request[iamv1.UnlinkOAuthIdentityRequest]) (*connect.Response[iamv1.UnlinkOAuthIdentityResponse], error) {
+func (h *AccountHandler) UnlinkOAuthIdentity(ctx context.Context, req *iamv1.UnlinkOAuthIdentityRequest) (*iamv1.UnlinkOAuthIdentityResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := h.federation.UnlinkOAuthIdentity(ctx, actor, req.Msg.GetProvider()); err != nil {
+	if err := h.federation.UnlinkOAuthIdentity(ctx, actor, req.GetProvider()); err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&iamv1.UnlinkOAuthIdentityResponse{}), nil
+	return &iamv1.UnlinkOAuthIdentityResponse{}, nil
 }
 
 // BeginEmailChange starts a short-lived primary email change.
-func (h *AccountHandler) BeginEmailChange(ctx context.Context, req *connect.Request[iamv1.BeginEmailChangeRequest]) (*connect.Response[iamv1.BeginEmailChangeResponse], error) {
+func (h *AccountHandler) BeginEmailChange(ctx context.Context, req *iamv1.BeginEmailChangeRequest) (*iamv1.BeginEmailChangeResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out, err := h.identity.BeginEmailChange(ctx, actor, req.Msg.GetNewEmail(), httpkit.RequestMetaFromContext(ctx).ClientIP)
+	out, err := h.identity.BeginEmailChange(ctx, actor, req.GetNewEmail(), httpkit.RequestMetaFromContext(ctx).ClientIP)
 	if err != nil {
 		return nil, err
 	}
-	return sensitiveResponse(&iamv1.BeginEmailChangeResponse{
+	return sensitiveResponse(ctx, &iamv1.BeginEmailChangeResponse{
 		RequestId:                    out.RequestID.String(),
 		RequiresOldEmailConfirmation: out.RequiresOldEmailConfirmation,
 		ExpiresAt:                    timestamppb.New(out.ExpiresAt),
@@ -443,7 +444,7 @@ func (h *AccountHandler) BeginEmailChange(ctx context.Context, req *connect.Requ
 }
 
 // GetPendingEmailChange returns the authenticated customer's active, unexpired email change request, if any.
-func (h *AccountHandler) GetPendingEmailChange(ctx context.Context, _ *connect.Request[iamv1.GetPendingEmailChangeRequest]) (*connect.Response[iamv1.GetPendingEmailChangeResponse], error) {
+func (h *AccountHandler) GetPendingEmailChange(ctx context.Context, _ *iamv1.GetPendingEmailChangeRequest) (*iamv1.GetPendingEmailChangeResponse, error) {
 	userID, err := customerUserPrincipal(ctx)
 	if err != nil {
 		return nil, err
@@ -456,34 +457,34 @@ func (h *AccountHandler) GetPendingEmailChange(ctx context.Context, _ *connect.R
 	if found {
 		pending = toProtoPendingEmailChange(out)
 	}
-	return noStore(&iamv1.GetPendingEmailChangeResponse{Pending: pending}), nil
+	return noStore(ctx, &iamv1.GetPendingEmailChangeResponse{Pending: pending}), nil
 }
 
 // ConfirmEmailChange completes the cutover and sends the rotated cookie only to the current browser.
-func (h *AccountHandler) ConfirmEmailChange(ctx context.Context, req *connect.Request[iamv1.ConfirmEmailChangeRequest]) (*connect.Response[iamv1.ConfirmEmailChangeResponse], error) {
+func (h *AccountHandler) ConfirmEmailChange(ctx context.Context, req *iamv1.ConfirmEmailChangeRequest) (*iamv1.ConfirmEmailChangeResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
 	}
-	id, err := parseID(req.Msg.GetRequestId(), "request_id")
+	id, err := parseID(req.GetRequestId(), "request_id")
 	if err != nil {
 		return nil, err
 	}
 	out, err := h.identity.ConfirmEmailChange(ctx, actor, public.EmailChangeProof{
 		RequestID: id,
-		NewCode:   req.Msg.GetNewEmailCode(),
-		OldCode:   req.Msg.GetOldEmailCode(),
+		NewCode:   req.GetNewEmailCode(),
+		OldCode:   req.GetOldEmailCode(),
 	})
 	if err != nil {
 		return nil, err
 	}
-	resp := sensitiveResponse(&iamv1.ConfirmEmailChangeResponse{})
-	setCustomerSessionCookie(ctx, h.options, resp.Header(), out.Token, out.ExpiresAt)
+	resp := sensitiveResponse(ctx, &iamv1.ConfirmEmailChangeResponse{})
+	setCustomerSessionCookie(ctx, h.options, out.Token, out.ExpiresAt)
 	return resp, nil
 }
 
 // AbortPendingEmailChange cancels the caller's own pending email change without revoking active sessions.
-func (h *AccountHandler) AbortPendingEmailChange(ctx context.Context, _ *connect.Request[iamv1.AbortPendingEmailChangeRequest]) (*connect.Response[iamv1.AbortPendingEmailChangeResponse], error) {
+func (h *AccountHandler) AbortPendingEmailChange(ctx context.Context, _ *iamv1.AbortPendingEmailChangeRequest) (*iamv1.AbortPendingEmailChangeResponse, error) {
 	actor, err := factorActor(ctx)
 	if err != nil {
 		return nil, err
@@ -491,15 +492,15 @@ func (h *AccountHandler) AbortPendingEmailChange(ctx context.Context, _ *connect
 	if err := h.identity.AbortPendingEmailChange(ctx, actor); err != nil {
 		return nil, err
 	}
-	return sensitiveResponse(&iamv1.AbortPendingEmailChangeResponse{}), nil
+	return sensitiveResponse(ctx, &iamv1.AbortPendingEmailChangeResponse{}), nil
 }
 
 // CancelEmailChange redeems a private capability mailed to the previous primary address.
-func (h *AccountHandler) CancelEmailChange(ctx context.Context, req *connect.Request[iamv1.CancelEmailChangeRequest]) (*connect.Response[iamv1.CancelEmailChangeResponse], error) {
-	if err := h.identity.CancelEmailChange(ctx, req.Msg.GetCancelToken(), httpkit.RequestMetaFromContext(ctx).ClientIP); err != nil {
+func (h *AccountHandler) CancelEmailChange(ctx context.Context, req *iamv1.CancelEmailChangeRequest) (*iamv1.CancelEmailChangeResponse, error) {
+	if err := h.identity.CancelEmailChange(ctx, req.GetCancelToken(), httpkit.RequestMetaFromContext(ctx).ClientIP); err != nil {
 		return nil, err
 	}
-	return sensitiveResponse(&iamv1.CancelEmailChangeResponse{}), nil
+	return sensitiveResponse(ctx, &iamv1.CancelEmailChangeResponse{}), nil
 }
 
 func (h *AccountHandler) registerEmailChangeCancelPage(router *httpkit.Router) {

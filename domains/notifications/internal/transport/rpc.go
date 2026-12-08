@@ -4,11 +4,10 @@ package transport
 
 import (
 	"context"
-	"net/http"
 	"strings"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	notificationsv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1"
@@ -65,8 +64,8 @@ func (h *Handler) RegisterPublic(reg *rpckit.ServiceRegistrar, router *httpkit.R
 		return
 	}
 	sd := notificationsv1.File_memoh_notifications_v1_notification_proto.Services().ByName(serviceNotificationName)
-	reg.MountRouter(router, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
-		return notificationsv1connect.NewNotificationServiceHandler(h, opts...)
+	reg.MountRouter(router, sd, func(srv *connect.Server) {
+		notificationsv1connect.RegisterNotificationServiceHandler(srv, h)
 	})
 }
 

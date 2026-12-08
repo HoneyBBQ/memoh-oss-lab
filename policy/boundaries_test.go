@@ -385,6 +385,12 @@ import _ "github.com/felinics/memoh/v2/domains/iam/internal/transport"
 				"domains/iam/internal/service/bad_connect.go": `package service
 import _ "connectrpc.com/connect"
 `,
+				"domains/iam/internal/service/bad_connect_v2.go": `package service
+import _ "connectrpc.com/connect/v2"
+`,
+				"domains/iam/internal/service/bad_connecthttp_v2.go": `package service
+import _ "connectrpc.com/connect/v2/connecthttp"
+`,
 			},
 			wantRule: "rule4_domain_layer_import",
 		},

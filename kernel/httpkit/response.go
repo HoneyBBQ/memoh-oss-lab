@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"strings"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	"connectrpc.com/connect/v2/connectproto"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
@@ -253,14 +255,13 @@ func MapKindToConnectCode(kind apperr.Kind) connect.Code {
 	}
 }
 
-// BuildConnectErrorFromEnvelope constructs a *connect.Error carrying memoh.common.v1.ErrorDetail and Retry-After metadata.
+// BuildConnectErrorFromEnvelope constructs a *connect.Error carrying memoh.common.v1.ErrorDetail.
+// Callers serving ConnectRPC responses should write env.RetryAfterSecondsHeader to the HTTP
+// response header (via connect.CallInfo.ResponseHeader or http.ResponseWriter.Header) when non-empty.
 func BuildConnectErrorFromEnvelope(env apperr.Envelope) *connect.Error {
-	ce := connect.NewError(MapKindToConnectCode(env.Kind), errors.New(env.Message))
-	if env.RetryAfterSecondsHeader != "" {
-		ce.Meta().Set(HeaderRetryAfter, env.RetryAfterSecondsHeader)
-	}
-	if detail, err := connect.NewErrorDetail(ToCommonErrorDetail(env)); err == nil {
-		ce.AddDetail(detail)
+	ce := connect.NewError(MapKindToConnectCode(env.Kind), env.Message)
+	if detail, err := connectproto.NewErrorDetail(ToCommonErrorDetail(env)); err == nil {
+		ce = ce.WithDetail(detail)
 	}
 	return ce
 }
@@ -318,7 +319,7 @@ func WriteConnectError(ctx context.Context, w http.ResponseWriter, r *http.Reque
 
 	isStreaming := r != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get(HeaderContentType))), MediaTypeConnectPrefix)
 	if overrideHTTPStatus == 0 || isStreaming {
-		ew := connect.NewErrorWriter()
+		ew := connecthttp.NewErrorWriter()
 		if r != nil && ew.IsSupported(r) {
 			_ = ew.Write(w, r, ce)
 			return

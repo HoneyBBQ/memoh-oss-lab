@@ -2,11 +2,10 @@ package transport
 
 import (
 	"context"
-	"net/http"
 	"slices"
 	"strings"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	sitev1 "github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1/sitev1connect"
@@ -36,16 +35,16 @@ func (h *Handler) RegisterPublic(reg *rpckit.ServiceRegistrar, router *httpkit.R
 		return
 	}
 	sd := sitev1.File_memoh_site_v1_site_proto.Services().ByName(servicePublicName)
-	reg.MountRouter(router, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
-		return sitev1connect.NewSiteServiceHandler(h, opts...)
+	reg.MountRouter(router, sd, func(srv *connect.Server) {
+		sitev1connect.RegisterSiteServiceHandler(srv, h)
 	})
 }
 
 // GetSiteMeta returns public deployment edition, optional cell identifier, capabilities, locales, and error tracking config.
 func (h *Handler) GetSiteMeta(
 	ctx context.Context,
-	_ *connect.Request[sitev1.GetSiteMetaRequest],
-) (*connect.Response[sitev1.GetSiteMetaResponse], error) {
+	_ *sitev1.GetSiteMetaRequest,
+) (*sitev1.GetSiteMetaResponse, error) {
 	meta, err := h.svc.GetSiteMeta(ctx)
 	if err != nil {
 		return nil, err
@@ -72,7 +71,7 @@ func (h *Handler) GetSiteMeta(
 			SampleRate:  meta.ErrorTracking.SampleRate,
 		}
 	}
-	return connect.NewResponse(resp), nil
+	return resp, nil
 }
 
 func toProtoTenancyMode(mode sitepub.TenancyMode) sitev1.TenancyMode {

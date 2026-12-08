@@ -6,8 +6,6 @@ import (
 	"slices"
 	"testing"
 
-	"connectrpc.com/connect"
-
 	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
 	sitev1 "github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/site/v1/sitev1connect"
@@ -78,8 +76,8 @@ func TestSiteModuleAnnotationsCapabilitiesFeaturesAndNoBillingEnabledField(t *te
 	}
 
 	// Anonymous ConnectRPC call succeeds and returns normalized capabilities and features.
-	cli := sitev1connect.NewSiteServiceClient(srv.Client(), srv.URL())
-	resp, err := cli.GetSiteMeta(t.Context(), connect.NewRequest(&sitev1.GetSiteMetaRequest{}))
+	cli := sitev1connect.NewSiteServiceClient(srv.ConnectClient())
+	resp, err := cli.GetSiteMeta(t.Context(), &sitev1.GetSiteMetaRequest{})
 	msg := rpckittest.Must(t, resp, err)
 	if msg.GetEdition() != site.DefaultEdition {
 		t.Fatalf("Edition = %q, want %q", msg.GetEdition(), site.DefaultEdition)
@@ -140,9 +138,9 @@ func TestSiteModulePreservesEmptyAuthMethodsAndExposesTenancyAdmissionSetup(t *t
 	t.Cleanup(func() { _ = mod.Close() })
 
 	srv := rpckittest.NewEdgeServer(t, mod.RegisterPublic, rpckittest.WithPlane(commonv1.Plane_PLANE_CUSTOMER))
-	cli := sitev1connect.NewSiteServiceClient(srv.Client(), srv.URL())
+	cli := sitev1connect.NewSiteServiceClient(srv.ConnectClient())
 
-	resp, err := cli.GetSiteMeta(t.Context(), connect.NewRequest(&sitev1.GetSiteMetaRequest{}))
+	resp, err := cli.GetSiteMeta(t.Context(), &sitev1.GetSiteMetaRequest{})
 	msg := rpckittest.Must(t, resp, err)
 	caps := msg.GetCapabilities()
 	if len(caps.GetAuthMethods()) != 0 {
@@ -164,7 +162,7 @@ func TestSiteModulePreservesEmptyAuthMethodsAndExposesTenancyAdmissionSetup(t *t
 	// Flip dynamic resolvers to verify live updates.
 	needsSetup = false
 	dynamicAdmission = sitepub.AdmissionModeWaitlist
-	resp2, err := cli.GetSiteMeta(t.Context(), connect.NewRequest(&sitev1.GetSiteMetaRequest{}))
+	resp2, err := cli.GetSiteMeta(t.Context(), &sitev1.GetSiteMetaRequest{})
 	msg2 := rpckittest.Must(t, resp2, err)
 	caps2 := msg2.GetCapabilities()
 	if caps2.GetNeedsInitialSetup() {

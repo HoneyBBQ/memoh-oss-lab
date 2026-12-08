@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 
+	"connectrpc.com/connect/v2/connecthttp"
 	"connectrpc.com/otelconnect"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/trace"
@@ -20,7 +22,6 @@ import (
 	sitepub "github.com/felinics/memoh/v2/domains/site/public"
 	"github.com/felinics/memoh/v2/kernel/app"
 	"github.com/felinics/memoh/v2/kernel/authctx"
-	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/events"
 	"github.com/felinics/memoh/v2/kernel/flags"
@@ -75,9 +76,7 @@ func newAssemblyPlanes(cfg APIConfig, deps InfraDeps) (assemblyPlanes, error) {
 		deps.ReadyChecks,
 	)
 	pubReg, adminReg, intReg, err := newAssemblyRegistrars(
-		cfg.AdminHTTP.Enabled,
-		cfg.InternalRPC.Enabled,
-		cfg.InternalRPC.SharedSecret,
+		cfg,
 		deps.MeterProvider,
 		deps.TracerProvider,
 	)
@@ -138,9 +137,7 @@ func newAssemblyRouters(
 }
 
 func newAssemblyRegistrars(
-	adminEnabled bool,
-	internalEnabled bool,
-	internalSecret config.Secret,
+	cfg APIConfig,
 	mp metric.MeterProvider,
 	tp trace.TracerProvider,
 ) (*rpckit.ServiceRegistrar, *rpckit.ServiceRegistrar, *rpckit.ServiceRegistrar, error) {
@@ -150,25 +147,38 @@ func newAssemblyRegistrars(
 	}
 	publicReg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER, pubOTel, requireValidExplicitBearer())
 	publicReg.Use(rpckit.NewAuthInterceptor(publicReg))
+	applyRegistrarMaxBodyBytes(publicReg, cfg.PublicHTTP.MaxBodyBytes)
 
 	var adminReg, internalReg *rpckit.ServiceRegistrar
-	if adminEnabled {
+	if cfg.AdminHTTP.Enabled {
 		adminOTel, adminErr := rpckit.NewMetricsOnlyOTelInterceptor(metricsOTelOptions(mp)...)
 		if adminErr != nil {
 			return nil, nil, nil, fmt.Errorf("bootstrap: create admin OTel interceptor: %w", adminErr)
 		}
 		adminReg = rpckit.NewRegistrar(commonv1.Plane_PLANE_STAFF, adminOTel, requireValidExplicitBearer())
 		adminReg.Use(rpckit.NewAuthInterceptor(adminReg))
+		applyRegistrarMaxBodyBytes(adminReg, cfg.AdminHTTP.MaxBodyBytes)
 	}
-	if internalEnabled {
+	if cfg.InternalRPC.Enabled {
 		internalOTel, intErr := rpckit.NewOTelInterceptor(true, internalOTelOptions(mp, tp)...)
 		if intErr != nil {
 			return nil, nil, nil, fmt.Errorf("bootstrap: create internal OTel interceptor: %w", intErr)
 		}
-		internalReg = rpckit.NewRegistrar(commonv1.Plane_PLANE_INTERNAL, internalOTel, rpckit.NewInternalServerInterceptor(internalSecret))
+		internalReg = rpckit.NewRegistrar(commonv1.Plane_PLANE_INTERNAL, internalOTel, rpckit.NewInternalServerInterceptor(cfg.InternalRPC.SharedSecret))
 		internalReg.Use(rpckit.NewAuthInterceptor(internalReg))
+		applyRegistrarMaxBodyBytes(internalReg, cfg.InternalRPC.HTTP.MaxBodyBytes)
 	}
 	return publicReg, adminReg, internalReg, nil
+}
+
+func applyRegistrarMaxBodyBytes(reg *rpckit.ServiceRegistrar, maxBodyBytes int64) {
+	if reg == nil || maxBodyBytes <= 0 {
+		return
+	}
+	if maxBodyBytes > math.MaxInt {
+		maxBodyBytes = math.MaxInt
+	}
+	reg.UseHTTPOptions(connecthttp.WithReadMaxBytes(int(maxBodyBytes)))
 }
 
 func mountAssemblyPlanes(cfg APIConfig, container *app.Container, ext Extension, planes assemblyPlanes) {

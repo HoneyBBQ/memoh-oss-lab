@@ -9,7 +9,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
 
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
@@ -26,6 +26,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/flags"
 	"github.com/felinics/memoh/v2/kernel/jobs"
 	"github.com/felinics/memoh/v2/kernel/redis"
+	"github.com/felinics/memoh/v2/kernel/rpckit"
 	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
@@ -270,19 +271,20 @@ func TestOSSHotPathQueryAndWriteBudgets(t *testing.T) {
 	})
 
 	cookieHeader := iampub.SessionCookieName(cfg.IAM.SessionCookieName, true) + "=" + seed.sessionToken
-	teamClient := iamv1connect.NewTeamServiceClient(pubSrv.Client(), pubSrv.URL)
-	notifClient := notificationsv1connect.NewNotificationServiceClient(pubSrv.Client(), pubSrv.URL)
+	rpcClient := rpckit.NewClient(pubSrv.Client(), pubSrv.URL)
+	teamClient := iamv1connect.NewTeamServiceClient(rpcClient)
+	notifClient := notificationsv1connect.NewNotificationServiceClient(rpcClient)
 
 	t.Run("GetCurrentTeam", func(t *testing.T) {
-		warmReq := harness.TeamRequest(seed.teamIDStr, &iamv1.GetCurrentTeamRequest{})
-		warmReq.Header().Set("Cookie", cookieHeader)
-		warmResp, warmErr := teamClient.GetCurrentTeam(t.Context(), warmReq)
+		warmCtx, warmInfo := connect.NewClientContext(t.Context())
+		warmInfo.RequestHeader().Set("Cookie", cookieHeader)
+		warmResp, warmErr := teamClient.GetCurrentTeam(harness.TeamContext(warmCtx, seed.teamIDStr), &iamv1.GetCurrentTeamRequest{})
 		harness.Must(t, warmResp, warmErr)
 
 		snap := harness.MeasureBudget(t, providers, migratorConn, pools, func(callCtx context.Context) {
-			req := harness.TeamRequest(seed.teamIDStr, &iamv1.GetCurrentTeamRequest{})
-			req.Header().Set("Cookie", cookieHeader)
-			resp, rpcErr := teamClient.GetCurrentTeam(callCtx, req)
+			reqCtx, reqInfo := connect.NewClientContext(callCtx)
+			reqInfo.RequestHeader().Set("Cookie", cookieHeader)
+			resp, rpcErr := teamClient.GetCurrentTeam(harness.TeamContext(reqCtx, seed.teamIDStr), &iamv1.GetCurrentTeamRequest{})
 			got := harness.Must(t, resp, rpcErr)
 			if got.GetTeam().GetId() != seed.teamIDStr {
 				t.Fatalf("GetCurrentTeam team_id = %q, want %q", got.GetTeam().GetId(), seed.teamIDStr)
@@ -299,15 +301,15 @@ func TestOSSHotPathQueryAndWriteBudgets(t *testing.T) {
 	})
 
 	t.Run("GetUnreadCount", func(t *testing.T) {
-		warmReq := connect.NewRequest(&notificationsv1.GetUnreadCountRequest{})
-		warmReq.Header().Set("Cookie", cookieHeader)
-		warmResp, warmErr := notifClient.GetUnreadCount(t.Context(), warmReq)
+		warmCtx, warmInfo := connect.NewClientContext(t.Context())
+		warmInfo.RequestHeader().Set("Cookie", cookieHeader)
+		warmResp, warmErr := notifClient.GetUnreadCount(warmCtx, &notificationsv1.GetUnreadCountRequest{})
 		harness.Must(t, warmResp, warmErr)
 
 		snap := harness.MeasureBudget(t, providers, migratorConn, pools, func(callCtx context.Context) {
-			req := connect.NewRequest(&notificationsv1.GetUnreadCountRequest{})
-			req.Header().Set("Cookie", cookieHeader)
-			resp, rpcErr := notifClient.GetUnreadCount(callCtx, req)
+			reqCtx, reqInfo := connect.NewClientContext(callCtx)
+			reqInfo.RequestHeader().Set("Cookie", cookieHeader)
+			resp, rpcErr := notifClient.GetUnreadCount(reqCtx, &notificationsv1.GetUnreadCountRequest{})
 			got := harness.Must(t, resp, rpcErr)
 			if got.GetUnreadCount() != 10 {
 				t.Fatalf("GetUnreadCount = %d, want 10", got.GetUnreadCount())
@@ -324,15 +326,15 @@ func TestOSSHotPathQueryAndWriteBudgets(t *testing.T) {
 	})
 
 	t.Run("ListInboxItems", func(t *testing.T) {
-		warmReq := connect.NewRequest(&notificationsv1.ListInboxItemsRequest{Limit: 20})
-		warmReq.Header().Set("Cookie", cookieHeader)
-		warmResp, warmErr := notifClient.ListInboxItems(t.Context(), warmReq)
+		warmCtx, warmInfo := connect.NewClientContext(t.Context())
+		warmInfo.RequestHeader().Set("Cookie", cookieHeader)
+		warmResp, warmErr := notifClient.ListInboxItems(warmCtx, &notificationsv1.ListInboxItemsRequest{Limit: 20})
 		harness.Must(t, warmResp, warmErr)
 
 		snap := harness.MeasureBudget(t, providers, migratorConn, pools, func(callCtx context.Context) {
-			req := connect.NewRequest(&notificationsv1.ListInboxItemsRequest{Limit: 20})
-			req.Header().Set("Cookie", cookieHeader)
-			resp, rpcErr := notifClient.ListInboxItems(callCtx, req)
+			reqCtx, reqInfo := connect.NewClientContext(callCtx)
+			reqInfo.RequestHeader().Set("Cookie", cookieHeader)
+			resp, rpcErr := notifClient.ListInboxItems(reqCtx, &notificationsv1.ListInboxItemsRequest{Limit: 20})
 			got := harness.Must(t, resp, rpcErr)
 			if len(got.GetItems()) != 15 {
 				t.Fatalf("ListInboxItems count = %d, want 15", len(got.GetItems()))

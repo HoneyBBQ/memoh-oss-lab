@@ -5,267 +5,291 @@
 package iamadminv1connect
 
 import (
-	connect "connectrpc.com/connect"
+	connect "connectrpc.com/connect/v2"
 	context "context"
-	errors "errors"
 	v1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
-	http "net/http"
-	strings "strings"
+	sync "sync"
 )
-
-// This is a compile-time assertion to ensure that this generated file and the connect package are
-// compatible. If you get a compiler error that this constant is not defined, this code was
-// generated with a version of connect newer than the one compiled into your binary. You can fix the
-// problem by either regenerating this code with an older version of connect or updating the connect
-// version compiled into your binary.
-const _ = connect.IsAtLeastVersion1_13_0
 
 const (
 	// AccountServiceName is the fully-qualified name of the AccountService service.
 	AccountServiceName = "memoh.iam.admin.v1.AccountService"
 )
 
-// These constants are the fully-qualified names of the RPCs defined in this package. They're
-// exposed at runtime as Spec.Procedure and as the final two segments of the HTTP route.
+// These constants are the procedure names of the RPCs defined in this package. They're exposed at
+// runtime as Spec.Procedure and as the final two segments of the HTTP route.
 //
 // Note that these are different from the fully-qualified method names used by
 // google.golang.org/protobuf/reflect/protoreflect. To convert from these constants to
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
-	// AccountServiceListUsersProcedure is the fully-qualified name of the AccountService's ListUsers
-	// RPC.
+	// AccountServiceListUsersProcedure is the procedure name of the AccountService's ListUsers RPC.
 	AccountServiceListUsersProcedure = "/memoh.iam.admin.v1.AccountService/ListUsers"
-	// AccountServiceGetUserProcedure is the fully-qualified name of the AccountService's GetUser RPC.
+	// AccountServiceGetUserProcedure is the procedure name of the AccountService's GetUser RPC.
 	AccountServiceGetUserProcedure = "/memoh.iam.admin.v1.AccountService/GetUser"
-	// AccountServiceListUserTeamsProcedure is the fully-qualified name of the AccountService's
-	// ListUserTeams RPC.
+	// AccountServiceListUserTeamsProcedure is the procedure name of the AccountService's ListUserTeams
+	// RPC.
 	AccountServiceListUserTeamsProcedure = "/memoh.iam.admin.v1.AccountService/ListUserTeams"
-	// AccountServiceSuspendUserProcedure is the fully-qualified name of the AccountService's
-	// SuspendUser RPC.
+	// AccountServiceSuspendUserProcedure is the procedure name of the AccountService's SuspendUser RPC.
 	AccountServiceSuspendUserProcedure = "/memoh.iam.admin.v1.AccountService/SuspendUser"
-	// AccountServiceUnsuspendUserProcedure is the fully-qualified name of the AccountService's
-	// UnsuspendUser RPC.
+	// AccountServiceUnsuspendUserProcedure is the procedure name of the AccountService's UnsuspendUser
+	// RPC.
 	AccountServiceUnsuspendUserProcedure = "/memoh.iam.admin.v1.AccountService/UnsuspendUser"
-	// AccountServiceRevokeUserSessionsProcedure is the fully-qualified name of the AccountService's
+	// AccountServiceRevokeUserSessionsProcedure is the procedure name of the AccountService's
 	// RevokeUserSessions RPC.
 	AccountServiceRevokeUserSessionsProcedure = "/memoh.iam.admin.v1.AccountService/RevokeUserSessions"
+)
+
+var (
+	accountServiceListUsersSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_admin_v1_account_proto.Services().ByName("AccountService").Methods().ByName("ListUsers"),
+			Procedure:        AccountServiceListUsersProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	accountServiceGetUserSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_admin_v1_account_proto.Services().ByName("AccountService").Methods().ByName("GetUser"),
+			Procedure:        AccountServiceGetUserProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	accountServiceListUserTeamsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_admin_v1_account_proto.Services().ByName("AccountService").Methods().ByName("ListUserTeams"),
+			Procedure:        AccountServiceListUserTeamsProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	accountServiceSuspendUserSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_admin_v1_account_proto.Services().ByName("AccountService").Methods().ByName("SuspendUser"),
+			Procedure:  AccountServiceSuspendUserProcedure,
+		}
+	})
+	accountServiceUnsuspendUserSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_admin_v1_account_proto.Services().ByName("AccountService").Methods().ByName("UnsuspendUser"),
+			Procedure:  AccountServiceUnsuspendUserProcedure,
+		}
+	})
+	accountServiceRevokeUserSessionsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_admin_v1_account_proto.Services().ByName("AccountService").Methods().ByName("RevokeUserSessions"),
+			Procedure:  AccountServiceRevokeUserSessionsProcedure,
+		}
+	})
 )
 
 // AccountServiceClient is a client for the memoh.iam.admin.v1.AccountService service.
 type AccountServiceClient interface {
 	// ListUsers lists customer identities on the isolated staff plane.
-	ListUsers(context.Context, *connect.Request[v1.ListUsersRequest]) (*connect.Response[v1.ListUsersResponse], error)
+	ListUsers(context.Context, *v1.ListUsersRequest) (*v1.ListUsersResponse, error)
 	// GetUser looks up a single customer identity by user_id or email on the isolated staff plane.
-	GetUser(context.Context, *connect.Request[v1.GetUserRequest]) (*connect.Response[v1.GetUserResponse], error)
+	GetUser(context.Context, *v1.GetUserRequest) (*v1.GetUserResponse, error)
 	// ListUserTeams lists keyset-paginated team memberships for a customer user on the isolated staff plane.
-	ListUserTeams(context.Context, *connect.Request[v1.ListUserTeamsRequest]) (*connect.Response[v1.ListUserTeamsResponse], error)
+	ListUserTeams(context.Context, *v1.ListUserTeamsRequest) (*v1.ListUserTeamsResponse, error)
 	// SuspendUser suspends a customer account and revokes all active customer sessions.
-	SuspendUser(context.Context, *connect.Request[v1.SuspendUserRequest]) (*connect.Response[v1.SuspendUserResponse], error)
+	SuspendUser(context.Context, *v1.SuspendUserRequest) (*v1.SuspendUserResponse, error)
 	// UnsuspendUser restores a suspended customer account back to ACTIVE.
-	UnsuspendUser(context.Context, *connect.Request[v1.UnsuspendUserRequest]) (*connect.Response[v1.UnsuspendUserResponse], error)
+	UnsuspendUser(context.Context, *v1.UnsuspendUserRequest) (*v1.UnsuspendUserResponse, error)
 	// RevokeUserSessions revokes all active customer sessions for a user and evicts session caches.
-	RevokeUserSessions(context.Context, *connect.Request[v1.RevokeUserSessionsRequest]) (*connect.Response[v1.RevokeUserSessionsResponse], error)
+	RevokeUserSessions(context.Context, *v1.RevokeUserSessionsRequest) (*v1.RevokeUserSessionsResponse, error)
 }
 
-// NewAccountServiceClient constructs a client for the memoh.iam.admin.v1.AccountService service. By
-// default, it uses the Connect protocol with the binary Protobuf Codec, asks for gzipped responses,
-// and sends uncompressed requests. To use the gRPC or gRPC-Web protocols, supply the
-// connect.WithGRPC() or connect.WithGRPCWeb() options.
-//
-// The URL supplied here should be the base URL for the Connect or gRPC server (for example,
-// http://api.acme.com or https://acme.com/grpc).
-func NewAccountServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.ClientOption) AccountServiceClient {
-	baseURL = strings.TrimRight(baseURL, "/")
-	accountServiceMethods := v1.File_memoh_iam_admin_v1_account_proto.Services().ByName("AccountService").Methods()
-	return &accountServiceClient{
-		listUsers: connect.NewClient[v1.ListUsersRequest, v1.ListUsersResponse](
-			httpClient,
-			baseURL+AccountServiceListUsersProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("ListUsers")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		getUser: connect.NewClient[v1.GetUserRequest, v1.GetUserResponse](
-			httpClient,
-			baseURL+AccountServiceGetUserProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("GetUser")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		listUserTeams: connect.NewClient[v1.ListUserTeamsRequest, v1.ListUserTeamsResponse](
-			httpClient,
-			baseURL+AccountServiceListUserTeamsProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("ListUserTeams")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		suspendUser: connect.NewClient[v1.SuspendUserRequest, v1.SuspendUserResponse](
-			httpClient,
-			baseURL+AccountServiceSuspendUserProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("SuspendUser")),
-			connect.WithClientOptions(opts...),
-		),
-		unsuspendUser: connect.NewClient[v1.UnsuspendUserRequest, v1.UnsuspendUserResponse](
-			httpClient,
-			baseURL+AccountServiceUnsuspendUserProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("UnsuspendUser")),
-			connect.WithClientOptions(opts...),
-		),
-		revokeUserSessions: connect.NewClient[v1.RevokeUserSessionsRequest, v1.RevokeUserSessionsResponse](
-			httpClient,
-			baseURL+AccountServiceRevokeUserSessionsProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("RevokeUserSessions")),
-			connect.WithClientOptions(opts...),
-		),
-	}
-}
-
-// accountServiceClient implements AccountServiceClient.
-type accountServiceClient struct {
-	listUsers          *connect.Client[v1.ListUsersRequest, v1.ListUsersResponse]
-	getUser            *connect.Client[v1.GetUserRequest, v1.GetUserResponse]
-	listUserTeams      *connect.Client[v1.ListUserTeamsRequest, v1.ListUserTeamsResponse]
-	suspendUser        *connect.Client[v1.SuspendUserRequest, v1.SuspendUserResponse]
-	unsuspendUser      *connect.Client[v1.UnsuspendUserRequest, v1.UnsuspendUserResponse]
-	revokeUserSessions *connect.Client[v1.RevokeUserSessionsRequest, v1.RevokeUserSessionsResponse]
-}
-
-// ListUsers calls memoh.iam.admin.v1.AccountService.ListUsers.
-func (c *accountServiceClient) ListUsers(ctx context.Context, req *connect.Request[v1.ListUsersRequest]) (*connect.Response[v1.ListUsersResponse], error) {
-	return c.listUsers.CallUnary(ctx, req)
-}
-
-// GetUser calls memoh.iam.admin.v1.AccountService.GetUser.
-func (c *accountServiceClient) GetUser(ctx context.Context, req *connect.Request[v1.GetUserRequest]) (*connect.Response[v1.GetUserResponse], error) {
-	return c.getUser.CallUnary(ctx, req)
-}
-
-// ListUserTeams calls memoh.iam.admin.v1.AccountService.ListUserTeams.
-func (c *accountServiceClient) ListUserTeams(ctx context.Context, req *connect.Request[v1.ListUserTeamsRequest]) (*connect.Response[v1.ListUserTeamsResponse], error) {
-	return c.listUserTeams.CallUnary(ctx, req)
-}
-
-// SuspendUser calls memoh.iam.admin.v1.AccountService.SuspendUser.
-func (c *accountServiceClient) SuspendUser(ctx context.Context, req *connect.Request[v1.SuspendUserRequest]) (*connect.Response[v1.SuspendUserResponse], error) {
-	return c.suspendUser.CallUnary(ctx, req)
-}
-
-// UnsuspendUser calls memoh.iam.admin.v1.AccountService.UnsuspendUser.
-func (c *accountServiceClient) UnsuspendUser(ctx context.Context, req *connect.Request[v1.UnsuspendUserRequest]) (*connect.Response[v1.UnsuspendUserResponse], error) {
-	return c.unsuspendUser.CallUnary(ctx, req)
-}
-
-// RevokeUserSessions calls memoh.iam.admin.v1.AccountService.RevokeUserSessions.
-func (c *accountServiceClient) RevokeUserSessions(ctx context.Context, req *connect.Request[v1.RevokeUserSessionsRequest]) (*connect.Response[v1.RevokeUserSessionsResponse], error) {
-	return c.revokeUserSessions.CallUnary(ctx, req)
+// NewAccountServiceClient constructs a client for the memoh.iam.admin.v1.AccountService service.
+// Multiple service clients may share a single connect.Client.
+func NewAccountServiceClient(client *connect.Client) AccountServiceClient {
+	return &accountServiceClient{client: client}
 }
 
 // AccountServiceHandler is an implementation of the memoh.iam.admin.v1.AccountService service.
 type AccountServiceHandler interface {
 	// ListUsers lists customer identities on the isolated staff plane.
-	ListUsers(context.Context, *connect.Request[v1.ListUsersRequest]) (*connect.Response[v1.ListUsersResponse], error)
+	ListUsers(context.Context, *v1.ListUsersRequest) (*v1.ListUsersResponse, error)
 	// GetUser looks up a single customer identity by user_id or email on the isolated staff plane.
-	GetUser(context.Context, *connect.Request[v1.GetUserRequest]) (*connect.Response[v1.GetUserResponse], error)
+	GetUser(context.Context, *v1.GetUserRequest) (*v1.GetUserResponse, error)
 	// ListUserTeams lists keyset-paginated team memberships for a customer user on the isolated staff plane.
-	ListUserTeams(context.Context, *connect.Request[v1.ListUserTeamsRequest]) (*connect.Response[v1.ListUserTeamsResponse], error)
+	ListUserTeams(context.Context, *v1.ListUserTeamsRequest) (*v1.ListUserTeamsResponse, error)
 	// SuspendUser suspends a customer account and revokes all active customer sessions.
-	SuspendUser(context.Context, *connect.Request[v1.SuspendUserRequest]) (*connect.Response[v1.SuspendUserResponse], error)
+	SuspendUser(context.Context, *v1.SuspendUserRequest) (*v1.SuspendUserResponse, error)
 	// UnsuspendUser restores a suspended customer account back to ACTIVE.
-	UnsuspendUser(context.Context, *connect.Request[v1.UnsuspendUserRequest]) (*connect.Response[v1.UnsuspendUserResponse], error)
+	UnsuspendUser(context.Context, *v1.UnsuspendUserRequest) (*v1.UnsuspendUserResponse, error)
 	// RevokeUserSessions revokes all active customer sessions for a user and evicts session caches.
-	RevokeUserSessions(context.Context, *connect.Request[v1.RevokeUserSessionsRequest]) (*connect.Response[v1.RevokeUserSessionsResponse], error)
+	RevokeUserSessions(context.Context, *v1.RevokeUserSessionsRequest) (*v1.RevokeUserSessionsResponse, error)
 }
 
-// NewAccountServiceHandler builds an HTTP handler from the service implementation. It returns the
-// path on which to mount the handler and the handler itself.
-//
-// By default, handlers support the Connect, gRPC, and gRPC-Web protocols with the binary Protobuf
-// and JSON codecs. They also support gzip compression.
-func NewAccountServiceHandler(svc AccountServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
-	accountServiceMethods := v1.File_memoh_iam_admin_v1_account_proto.Services().ByName("AccountService").Methods()
-	accountServiceListUsersHandler := connect.NewUnaryHandler(
-		AccountServiceListUsersProcedure,
-		svc.ListUsers,
-		connect.WithSchema(accountServiceMethods.ByName("ListUsers")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
+// RegisterAccountServiceHandler registers svc as the memoh.iam.admin.v1.AccountService
+// implementation on server.
+func RegisterAccountServiceHandler(server *connect.Server, svc AccountServiceHandler) {
+	adapter := accountServiceHandler{svc: svc}
+	server.Register(
+		connect.Method{Spec: accountServiceListUsersSpec(), Handler: adapter.listUsers},
+		connect.Method{Spec: accountServiceGetUserSpec(), Handler: adapter.getUser},
+		connect.Method{Spec: accountServiceListUserTeamsSpec(), Handler: adapter.listUserTeams},
+		connect.Method{Spec: accountServiceSuspendUserSpec(), Handler: adapter.suspendUser},
+		connect.Method{Spec: accountServiceUnsuspendUserSpec(), Handler: adapter.unsuspendUser},
+		connect.Method{Spec: accountServiceRevokeUserSessionsSpec(), Handler: adapter.revokeUserSessions},
 	)
-	accountServiceGetUserHandler := connect.NewUnaryHandler(
-		AccountServiceGetUserProcedure,
-		svc.GetUser,
-		connect.WithSchema(accountServiceMethods.ByName("GetUser")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceListUserTeamsHandler := connect.NewUnaryHandler(
-		AccountServiceListUserTeamsProcedure,
-		svc.ListUserTeams,
-		connect.WithSchema(accountServiceMethods.ByName("ListUserTeams")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceSuspendUserHandler := connect.NewUnaryHandler(
-		AccountServiceSuspendUserProcedure,
-		svc.SuspendUser,
-		connect.WithSchema(accountServiceMethods.ByName("SuspendUser")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceUnsuspendUserHandler := connect.NewUnaryHandler(
-		AccountServiceUnsuspendUserProcedure,
-		svc.UnsuspendUser,
-		connect.WithSchema(accountServiceMethods.ByName("UnsuspendUser")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceRevokeUserSessionsHandler := connect.NewUnaryHandler(
-		AccountServiceRevokeUserSessionsProcedure,
-		svc.RevokeUserSessions,
-		connect.WithSchema(accountServiceMethods.ByName("RevokeUserSessions")),
-		connect.WithHandlerOptions(opts...),
-	)
-	return "/memoh.iam.admin.v1.AccountService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case AccountServiceListUsersProcedure:
-			accountServiceListUsersHandler.ServeHTTP(w, r)
-		case AccountServiceGetUserProcedure:
-			accountServiceGetUserHandler.ServeHTTP(w, r)
-		case AccountServiceListUserTeamsProcedure:
-			accountServiceListUserTeamsHandler.ServeHTTP(w, r)
-		case AccountServiceSuspendUserProcedure:
-			accountServiceSuspendUserHandler.ServeHTTP(w, r)
-		case AccountServiceUnsuspendUserProcedure:
-			accountServiceUnsuspendUserHandler.ServeHTTP(w, r)
-		case AccountServiceRevokeUserSessionsProcedure:
-			accountServiceRevokeUserSessionsHandler.ServeHTTP(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	})
 }
 
 // UnimplementedAccountServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedAccountServiceHandler struct{}
 
-func (UnimplementedAccountServiceHandler) ListUsers(context.Context, *connect.Request[v1.ListUsersRequest]) (*connect.Response[v1.ListUsersResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.admin.v1.AccountService.ListUsers is not implemented"))
+func (UnimplementedAccountServiceHandler) ListUsers(context.Context, *v1.ListUsersRequest) (*v1.ListUsersResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.admin.v1.AccountService.ListUsers is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) GetUser(context.Context, *connect.Request[v1.GetUserRequest]) (*connect.Response[v1.GetUserResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.admin.v1.AccountService.GetUser is not implemented"))
+func (UnimplementedAccountServiceHandler) GetUser(context.Context, *v1.GetUserRequest) (*v1.GetUserResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.admin.v1.AccountService.GetUser is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) ListUserTeams(context.Context, *connect.Request[v1.ListUserTeamsRequest]) (*connect.Response[v1.ListUserTeamsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.admin.v1.AccountService.ListUserTeams is not implemented"))
+func (UnimplementedAccountServiceHandler) ListUserTeams(context.Context, *v1.ListUserTeamsRequest) (*v1.ListUserTeamsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.admin.v1.AccountService.ListUserTeams is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) SuspendUser(context.Context, *connect.Request[v1.SuspendUserRequest]) (*connect.Response[v1.SuspendUserResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.admin.v1.AccountService.SuspendUser is not implemented"))
+func (UnimplementedAccountServiceHandler) SuspendUser(context.Context, *v1.SuspendUserRequest) (*v1.SuspendUserResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.admin.v1.AccountService.SuspendUser is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) UnsuspendUser(context.Context, *connect.Request[v1.UnsuspendUserRequest]) (*connect.Response[v1.UnsuspendUserResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.admin.v1.AccountService.UnsuspendUser is not implemented"))
+func (UnimplementedAccountServiceHandler) UnsuspendUser(context.Context, *v1.UnsuspendUserRequest) (*v1.UnsuspendUserResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.admin.v1.AccountService.UnsuspendUser is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) RevokeUserSessions(context.Context, *connect.Request[v1.RevokeUserSessionsRequest]) (*connect.Response[v1.RevokeUserSessionsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.admin.v1.AccountService.RevokeUserSessions is not implemented"))
+func (UnimplementedAccountServiceHandler) RevokeUserSessions(context.Context, *v1.RevokeUserSessionsRequest) (*v1.RevokeUserSessionsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.admin.v1.AccountService.RevokeUserSessions is not implemented")
+}
+
+type accountServiceClient struct {
+	client *connect.Client
+}
+
+func (c *accountServiceClient) ListUsers(ctx context.Context, req *v1.ListUsersRequest) (*v1.ListUsersResponse, error) {
+	var res v1.ListUsersResponse
+	if err := c.client.CallUnary(ctx, accountServiceListUsersSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) GetUser(ctx context.Context, req *v1.GetUserRequest) (*v1.GetUserResponse, error) {
+	var res v1.GetUserResponse
+	if err := c.client.CallUnary(ctx, accountServiceGetUserSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) ListUserTeams(ctx context.Context, req *v1.ListUserTeamsRequest) (*v1.ListUserTeamsResponse, error) {
+	var res v1.ListUserTeamsResponse
+	if err := c.client.CallUnary(ctx, accountServiceListUserTeamsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) SuspendUser(ctx context.Context, req *v1.SuspendUserRequest) (*v1.SuspendUserResponse, error) {
+	var res v1.SuspendUserResponse
+	if err := c.client.CallUnary(ctx, accountServiceSuspendUserSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) UnsuspendUser(ctx context.Context, req *v1.UnsuspendUserRequest) (*v1.UnsuspendUserResponse, error) {
+	var res v1.UnsuspendUserResponse
+	if err := c.client.CallUnary(ctx, accountServiceUnsuspendUserSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) RevokeUserSessions(ctx context.Context, req *v1.RevokeUserSessionsRequest) (*v1.RevokeUserSessionsResponse, error) {
+	var res v1.RevokeUserSessionsResponse
+	if err := c.client.CallUnary(ctx, accountServiceRevokeUserSessionsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+type accountServiceHandler struct{ svc AccountServiceHandler }
+
+func (h accountServiceHandler) listUsers(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListUsersRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListUsers(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) getUser(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetUserRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetUser(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) listUserTeams(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListUserTeamsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListUserTeams(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) suspendUser(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.SuspendUserRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.SuspendUser(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) unsuspendUser(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.UnsuspendUserRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.UnsuspendUser(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) revokeUserSessions(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.RevokeUserSessionsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RevokeUserSessions(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
 }

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,7 +17,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/httpclient"
@@ -147,13 +146,13 @@ func RequireConnectCode(err error, wantCode connect.Code, wantDetail, label stri
 }
 
 // SetIsolatedTeamHeaders attaches the active team header and local simulation Origin header to hdr.
-func SetIsolatedTeamHeaders(hdr http.Header, teamID string) {
+func SetIsolatedTeamHeaders(hdr *connect.Header, teamID string) {
 	hdr.Set(httpkit.DefaultTeamHeader, teamID)
 	hdr.Set(httpkit.HeaderOrigin, DefaultOrigin)
 }
 
 // SetStaffAuth attaches a staff Bearer Authorization header to hdr.
-func SetStaffAuth(hdr http.Header, bearerToken string) {
+func SetStaffAuth(hdr *connect.Header, bearerToken string) {
 	hdr.Set(httpkit.HeaderAuthorization, "Bearer "+bearerToken)
 }
 

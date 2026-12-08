@@ -5,198 +5,209 @@
 package iamadminv1connect
 
 import (
-	connect "connectrpc.com/connect"
+	connect "connectrpc.com/connect/v2"
 	context "context"
-	errors "errors"
 	v1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
-	http "net/http"
-	strings "strings"
+	sync "sync"
 )
-
-// This is a compile-time assertion to ensure that this generated file and the connect package are
-// compatible. If you get a compiler error that this constant is not defined, this code was
-// generated with a version of connect newer than the one compiled into your binary. You can fix the
-// problem by either regenerating this code with an older version of connect or updating the connect
-// version compiled into your binary.
-const _ = connect.IsAtLeastVersion1_13_0
 
 const (
 	// AuthServiceName is the fully-qualified name of the AuthService service.
 	AuthServiceName = "memoh.iam.admin.v1.AuthService"
 )
 
-// These constants are the fully-qualified names of the RPCs defined in this package. They're
-// exposed at runtime as Spec.Procedure and as the final two segments of the HTTP route.
+// These constants are the procedure names of the RPCs defined in this package. They're exposed at
+// runtime as Spec.Procedure and as the final two segments of the HTTP route.
 //
 // Note that these are different from the fully-qualified method names used by
 // google.golang.org/protobuf/reflect/protoreflect. To convert from these constants to
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
-	// AuthServiceListWaitlistEntriesProcedure is the fully-qualified name of the AuthService's
+	// AuthServiceListWaitlistEntriesProcedure is the procedure name of the AuthService's
 	// ListWaitlistEntries RPC.
 	AuthServiceListWaitlistEntriesProcedure = "/memoh.iam.admin.v1.AuthService/ListWaitlistEntries"
-	// AuthServiceApproveWaitlistEntryProcedure is the fully-qualified name of the AuthService's
+	// AuthServiceApproveWaitlistEntryProcedure is the procedure name of the AuthService's
 	// ApproveWaitlistEntry RPC.
 	AuthServiceApproveWaitlistEntryProcedure = "/memoh.iam.admin.v1.AuthService/ApproveWaitlistEntry"
-	// AuthServiceRejectWaitlistEntryProcedure is the fully-qualified name of the AuthService's
+	// AuthServiceRejectWaitlistEntryProcedure is the procedure name of the AuthService's
 	// RejectWaitlistEntry RPC.
 	AuthServiceRejectWaitlistEntryProcedure = "/memoh.iam.admin.v1.AuthService/RejectWaitlistEntry"
-	// AuthServiceListAuthSecurityEventsProcedure is the fully-qualified name of the AuthService's
+	// AuthServiceListAuthSecurityEventsProcedure is the procedure name of the AuthService's
 	// ListAuthSecurityEvents RPC.
 	AuthServiceListAuthSecurityEventsProcedure = "/memoh.iam.admin.v1.AuthService/ListAuthSecurityEvents"
 )
 
+var (
+	authServiceListWaitlistEntriesSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_admin_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("ListWaitlistEntries"),
+			Procedure:        AuthServiceListWaitlistEntriesProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	authServiceApproveWaitlistEntrySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_admin_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("ApproveWaitlistEntry"),
+			Procedure:  AuthServiceApproveWaitlistEntryProcedure,
+		}
+	})
+	authServiceRejectWaitlistEntrySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_admin_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("RejectWaitlistEntry"),
+			Procedure:  AuthServiceRejectWaitlistEntryProcedure,
+		}
+	})
+	authServiceListAuthSecurityEventsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_admin_v1_auth_proto.Services().ByName("AuthService").Methods().ByName("ListAuthSecurityEvents"),
+			Procedure:        AuthServiceListAuthSecurityEventsProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+)
+
 // AuthServiceClient is a client for the memoh.iam.admin.v1.AuthService service.
 type AuthServiceClient interface {
-	ListWaitlistEntries(context.Context, *connect.Request[v1.ListWaitlistEntriesRequest]) (*connect.Response[v1.ListWaitlistEntriesResponse], error)
-	ApproveWaitlistEntry(context.Context, *connect.Request[v1.ApproveWaitlistEntryRequest]) (*connect.Response[v1.ApproveWaitlistEntryResponse], error)
-	RejectWaitlistEntry(context.Context, *connect.Request[v1.RejectWaitlistEntryRequest]) (*connect.Response[v1.RejectWaitlistEntryResponse], error)
+	ListWaitlistEntries(context.Context, *v1.ListWaitlistEntriesRequest) (*v1.ListWaitlistEntriesResponse, error)
+	ApproveWaitlistEntry(context.Context, *v1.ApproveWaitlistEntryRequest) (*v1.ApproveWaitlistEntryResponse, error)
+	RejectWaitlistEntry(context.Context, *v1.RejectWaitlistEntryRequest) (*v1.RejectWaitlistEntryResponse, error)
 	// ListAuthSecurityEvents lists immutable authentication security events on the isolated staff plane.
-	ListAuthSecurityEvents(context.Context, *connect.Request[v1.ListAuthSecurityEventsRequest]) (*connect.Response[v1.ListAuthSecurityEventsResponse], error)
+	ListAuthSecurityEvents(context.Context, *v1.ListAuthSecurityEventsRequest) (*v1.ListAuthSecurityEventsResponse, error)
 }
 
-// NewAuthServiceClient constructs a client for the memoh.iam.admin.v1.AuthService service. By
-// default, it uses the Connect protocol with the binary Protobuf Codec, asks for gzipped responses,
-// and sends uncompressed requests. To use the gRPC or gRPC-Web protocols, supply the
-// connect.WithGRPC() or connect.WithGRPCWeb() options.
-//
-// The URL supplied here should be the base URL for the Connect or gRPC server (for example,
-// http://api.acme.com or https://acme.com/grpc).
-func NewAuthServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.ClientOption) AuthServiceClient {
-	baseURL = strings.TrimRight(baseURL, "/")
-	authServiceMethods := v1.File_memoh_iam_admin_v1_auth_proto.Services().ByName("AuthService").Methods()
-	return &authServiceClient{
-		listWaitlistEntries: connect.NewClient[v1.ListWaitlistEntriesRequest, v1.ListWaitlistEntriesResponse](
-			httpClient,
-			baseURL+AuthServiceListWaitlistEntriesProcedure,
-			connect.WithSchema(authServiceMethods.ByName("ListWaitlistEntries")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		approveWaitlistEntry: connect.NewClient[v1.ApproveWaitlistEntryRequest, v1.ApproveWaitlistEntryResponse](
-			httpClient,
-			baseURL+AuthServiceApproveWaitlistEntryProcedure,
-			connect.WithSchema(authServiceMethods.ByName("ApproveWaitlistEntry")),
-			connect.WithClientOptions(opts...),
-		),
-		rejectWaitlistEntry: connect.NewClient[v1.RejectWaitlistEntryRequest, v1.RejectWaitlistEntryResponse](
-			httpClient,
-			baseURL+AuthServiceRejectWaitlistEntryProcedure,
-			connect.WithSchema(authServiceMethods.ByName("RejectWaitlistEntry")),
-			connect.WithClientOptions(opts...),
-		),
-		listAuthSecurityEvents: connect.NewClient[v1.ListAuthSecurityEventsRequest, v1.ListAuthSecurityEventsResponse](
-			httpClient,
-			baseURL+AuthServiceListAuthSecurityEventsProcedure,
-			connect.WithSchema(authServiceMethods.ByName("ListAuthSecurityEvents")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-	}
-}
-
-// authServiceClient implements AuthServiceClient.
-type authServiceClient struct {
-	listWaitlistEntries    *connect.Client[v1.ListWaitlistEntriesRequest, v1.ListWaitlistEntriesResponse]
-	approveWaitlistEntry   *connect.Client[v1.ApproveWaitlistEntryRequest, v1.ApproveWaitlistEntryResponse]
-	rejectWaitlistEntry    *connect.Client[v1.RejectWaitlistEntryRequest, v1.RejectWaitlistEntryResponse]
-	listAuthSecurityEvents *connect.Client[v1.ListAuthSecurityEventsRequest, v1.ListAuthSecurityEventsResponse]
-}
-
-// ListWaitlistEntries calls memoh.iam.admin.v1.AuthService.ListWaitlistEntries.
-func (c *authServiceClient) ListWaitlistEntries(ctx context.Context, req *connect.Request[v1.ListWaitlistEntriesRequest]) (*connect.Response[v1.ListWaitlistEntriesResponse], error) {
-	return c.listWaitlistEntries.CallUnary(ctx, req)
-}
-
-// ApproveWaitlistEntry calls memoh.iam.admin.v1.AuthService.ApproveWaitlistEntry.
-func (c *authServiceClient) ApproveWaitlistEntry(ctx context.Context, req *connect.Request[v1.ApproveWaitlistEntryRequest]) (*connect.Response[v1.ApproveWaitlistEntryResponse], error) {
-	return c.approveWaitlistEntry.CallUnary(ctx, req)
-}
-
-// RejectWaitlistEntry calls memoh.iam.admin.v1.AuthService.RejectWaitlistEntry.
-func (c *authServiceClient) RejectWaitlistEntry(ctx context.Context, req *connect.Request[v1.RejectWaitlistEntryRequest]) (*connect.Response[v1.RejectWaitlistEntryResponse], error) {
-	return c.rejectWaitlistEntry.CallUnary(ctx, req)
-}
-
-// ListAuthSecurityEvents calls memoh.iam.admin.v1.AuthService.ListAuthSecurityEvents.
-func (c *authServiceClient) ListAuthSecurityEvents(ctx context.Context, req *connect.Request[v1.ListAuthSecurityEventsRequest]) (*connect.Response[v1.ListAuthSecurityEventsResponse], error) {
-	return c.listAuthSecurityEvents.CallUnary(ctx, req)
+// NewAuthServiceClient constructs a client for the memoh.iam.admin.v1.AuthService service. Multiple
+// service clients may share a single connect.Client.
+func NewAuthServiceClient(client *connect.Client) AuthServiceClient {
+	return &authServiceClient{client: client}
 }
 
 // AuthServiceHandler is an implementation of the memoh.iam.admin.v1.AuthService service.
 type AuthServiceHandler interface {
-	ListWaitlistEntries(context.Context, *connect.Request[v1.ListWaitlistEntriesRequest]) (*connect.Response[v1.ListWaitlistEntriesResponse], error)
-	ApproveWaitlistEntry(context.Context, *connect.Request[v1.ApproveWaitlistEntryRequest]) (*connect.Response[v1.ApproveWaitlistEntryResponse], error)
-	RejectWaitlistEntry(context.Context, *connect.Request[v1.RejectWaitlistEntryRequest]) (*connect.Response[v1.RejectWaitlistEntryResponse], error)
+	ListWaitlistEntries(context.Context, *v1.ListWaitlistEntriesRequest) (*v1.ListWaitlistEntriesResponse, error)
+	ApproveWaitlistEntry(context.Context, *v1.ApproveWaitlistEntryRequest) (*v1.ApproveWaitlistEntryResponse, error)
+	RejectWaitlistEntry(context.Context, *v1.RejectWaitlistEntryRequest) (*v1.RejectWaitlistEntryResponse, error)
 	// ListAuthSecurityEvents lists immutable authentication security events on the isolated staff plane.
-	ListAuthSecurityEvents(context.Context, *connect.Request[v1.ListAuthSecurityEventsRequest]) (*connect.Response[v1.ListAuthSecurityEventsResponse], error)
+	ListAuthSecurityEvents(context.Context, *v1.ListAuthSecurityEventsRequest) (*v1.ListAuthSecurityEventsResponse, error)
 }
 
-// NewAuthServiceHandler builds an HTTP handler from the service implementation. It returns the path
-// on which to mount the handler and the handler itself.
-//
-// By default, handlers support the Connect, gRPC, and gRPC-Web protocols with the binary Protobuf
-// and JSON codecs. They also support gzip compression.
-func NewAuthServiceHandler(svc AuthServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
-	authServiceMethods := v1.File_memoh_iam_admin_v1_auth_proto.Services().ByName("AuthService").Methods()
-	authServiceListWaitlistEntriesHandler := connect.NewUnaryHandler(
-		AuthServiceListWaitlistEntriesProcedure,
-		svc.ListWaitlistEntries,
-		connect.WithSchema(authServiceMethods.ByName("ListWaitlistEntries")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
+// RegisterAuthServiceHandler registers svc as the memoh.iam.admin.v1.AuthService implementation on
+// server.
+func RegisterAuthServiceHandler(server *connect.Server, svc AuthServiceHandler) {
+	adapter := authServiceHandler{svc: svc}
+	server.Register(
+		connect.Method{Spec: authServiceListWaitlistEntriesSpec(), Handler: adapter.listWaitlistEntries},
+		connect.Method{Spec: authServiceApproveWaitlistEntrySpec(), Handler: adapter.approveWaitlistEntry},
+		connect.Method{Spec: authServiceRejectWaitlistEntrySpec(), Handler: adapter.rejectWaitlistEntry},
+		connect.Method{Spec: authServiceListAuthSecurityEventsSpec(), Handler: adapter.listAuthSecurityEvents},
 	)
-	authServiceApproveWaitlistEntryHandler := connect.NewUnaryHandler(
-		AuthServiceApproveWaitlistEntryProcedure,
-		svc.ApproveWaitlistEntry,
-		connect.WithSchema(authServiceMethods.ByName("ApproveWaitlistEntry")),
-		connect.WithHandlerOptions(opts...),
-	)
-	authServiceRejectWaitlistEntryHandler := connect.NewUnaryHandler(
-		AuthServiceRejectWaitlistEntryProcedure,
-		svc.RejectWaitlistEntry,
-		connect.WithSchema(authServiceMethods.ByName("RejectWaitlistEntry")),
-		connect.WithHandlerOptions(opts...),
-	)
-	authServiceListAuthSecurityEventsHandler := connect.NewUnaryHandler(
-		AuthServiceListAuthSecurityEventsProcedure,
-		svc.ListAuthSecurityEvents,
-		connect.WithSchema(authServiceMethods.ByName("ListAuthSecurityEvents")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
-	)
-	return "/memoh.iam.admin.v1.AuthService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case AuthServiceListWaitlistEntriesProcedure:
-			authServiceListWaitlistEntriesHandler.ServeHTTP(w, r)
-		case AuthServiceApproveWaitlistEntryProcedure:
-			authServiceApproveWaitlistEntryHandler.ServeHTTP(w, r)
-		case AuthServiceRejectWaitlistEntryProcedure:
-			authServiceRejectWaitlistEntryHandler.ServeHTTP(w, r)
-		case AuthServiceListAuthSecurityEventsProcedure:
-			authServiceListAuthSecurityEventsHandler.ServeHTTP(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	})
 }
 
 // UnimplementedAuthServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedAuthServiceHandler struct{}
 
-func (UnimplementedAuthServiceHandler) ListWaitlistEntries(context.Context, *connect.Request[v1.ListWaitlistEntriesRequest]) (*connect.Response[v1.ListWaitlistEntriesResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.admin.v1.AuthService.ListWaitlistEntries is not implemented"))
+func (UnimplementedAuthServiceHandler) ListWaitlistEntries(context.Context, *v1.ListWaitlistEntriesRequest) (*v1.ListWaitlistEntriesResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.admin.v1.AuthService.ListWaitlistEntries is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) ApproveWaitlistEntry(context.Context, *connect.Request[v1.ApproveWaitlistEntryRequest]) (*connect.Response[v1.ApproveWaitlistEntryResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.admin.v1.AuthService.ApproveWaitlistEntry is not implemented"))
+func (UnimplementedAuthServiceHandler) ApproveWaitlistEntry(context.Context, *v1.ApproveWaitlistEntryRequest) (*v1.ApproveWaitlistEntryResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.admin.v1.AuthService.ApproveWaitlistEntry is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) RejectWaitlistEntry(context.Context, *connect.Request[v1.RejectWaitlistEntryRequest]) (*connect.Response[v1.RejectWaitlistEntryResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.admin.v1.AuthService.RejectWaitlistEntry is not implemented"))
+func (UnimplementedAuthServiceHandler) RejectWaitlistEntry(context.Context, *v1.RejectWaitlistEntryRequest) (*v1.RejectWaitlistEntryResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.admin.v1.AuthService.RejectWaitlistEntry is not implemented")
 }
 
-func (UnimplementedAuthServiceHandler) ListAuthSecurityEvents(context.Context, *connect.Request[v1.ListAuthSecurityEventsRequest]) (*connect.Response[v1.ListAuthSecurityEventsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.admin.v1.AuthService.ListAuthSecurityEvents is not implemented"))
+func (UnimplementedAuthServiceHandler) ListAuthSecurityEvents(context.Context, *v1.ListAuthSecurityEventsRequest) (*v1.ListAuthSecurityEventsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.admin.v1.AuthService.ListAuthSecurityEvents is not implemented")
+}
+
+type authServiceClient struct {
+	client *connect.Client
+}
+
+func (c *authServiceClient) ListWaitlistEntries(ctx context.Context, req *v1.ListWaitlistEntriesRequest) (*v1.ListWaitlistEntriesResponse, error) {
+	var res v1.ListWaitlistEntriesResponse
+	if err := c.client.CallUnary(ctx, authServiceListWaitlistEntriesSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) ApproveWaitlistEntry(ctx context.Context, req *v1.ApproveWaitlistEntryRequest) (*v1.ApproveWaitlistEntryResponse, error) {
+	var res v1.ApproveWaitlistEntryResponse
+	if err := c.client.CallUnary(ctx, authServiceApproveWaitlistEntrySpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) RejectWaitlistEntry(ctx context.Context, req *v1.RejectWaitlistEntryRequest) (*v1.RejectWaitlistEntryResponse, error) {
+	var res v1.RejectWaitlistEntryResponse
+	if err := c.client.CallUnary(ctx, authServiceRejectWaitlistEntrySpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *authServiceClient) ListAuthSecurityEvents(ctx context.Context, req *v1.ListAuthSecurityEventsRequest) (*v1.ListAuthSecurityEventsResponse, error) {
+	var res v1.ListAuthSecurityEventsResponse
+	if err := c.client.CallUnary(ctx, authServiceListAuthSecurityEventsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+type authServiceHandler struct{ svc AuthServiceHandler }
+
+func (h authServiceHandler) listWaitlistEntries(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListWaitlistEntriesRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListWaitlistEntries(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) approveWaitlistEntry(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ApproveWaitlistEntryRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ApproveWaitlistEntry(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) rejectWaitlistEntry(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.RejectWaitlistEntryRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RejectWaitlistEntry(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h authServiceHandler) listAuthSecurityEvents(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListAuthSecurityEventsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListAuthSecurityEvents(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
 }

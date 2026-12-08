@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	"github.com/felinics/memoh/v2/kernel/rpckit"
 )
@@ -32,8 +32,8 @@ func RequireCode(tb testing.TB, err error, wantCode connect.Code, wantDetailCode
 	}
 }
 
-// Must fails the test when err is non-nil or resp is nil, and otherwise returns resp.Msg.
-func Must[T any](tb testing.TB, resp *connect.Response[T], err error) *T {
+// Must fails the test when err is non-nil or resp is nil, and otherwise returns resp.
+func Must[T any](tb testing.TB, resp *T, err error) *T {
 	tb.Helper()
 	if err != nil {
 		tb.Fatalf("rpckittest: unexpected RPC error (%T): %v", resp, err)
@@ -41,5 +41,5 @@ func Must[T any](tb testing.TB, resp *connect.Response[T], err error) *T {
 	if resp == nil {
 		tb.Fatalf("rpckittest: unexpected nil Connect response (%T)", resp)
 	}
-	return resp.Msg
+	return resp
 }

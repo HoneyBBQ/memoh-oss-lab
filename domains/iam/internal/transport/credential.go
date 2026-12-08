@@ -4,8 +4,6 @@ import (
 	"context"
 	"time"
 
-	"connectrpc.com/connect"
-
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
 	"github.com/felinics/memoh/v2/domains/iam/public"
@@ -19,21 +17,21 @@ type CredentialHandler struct {
 }
 
 // CreateTeamAPIKey issues a scoped key for the selected team.
-func (h *CredentialHandler) CreateTeamAPIKey(ctx context.Context, req *connect.Request[iamv1.CreateTeamAPIKeyRequest]) (*connect.Response[iamv1.CreateTeamAPIKeyResponse], error) {
+func (h *CredentialHandler) CreateTeamAPIKey(ctx context.Context, req *iamv1.CreateTeamAPIKeyRequest) (*iamv1.CreateTeamAPIKeyResponse, error) {
 	actor, err := keyMutationActor(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var expiry *time.Time
-	if exp, ok, expErr := optionalExpiry(req.Msg.GetExpiresAt()); expErr != nil {
+	if exp, ok, expErr := optionalExpiry(req.GetExpiresAt()); expErr != nil {
 		return nil, expErr
 	} else if ok {
 		expiry = &exp
 	}
 	metadata := public.CreateCredentialInput{
-		Name:        req.Msg.GetName(),
-		Scopes:      req.Msg.GetScopes(),
-		Environment: req.Msg.GetEnvironment(),
+		Name:        req.GetName(),
+		Scopes:      req.GetScopes(),
+		Environment: req.GetEnvironment(),
 		ExpiresAt:   expiry,
 	}
 	out, err := h.svc.CreateTeamAPIKey(ctx, public.CreateTeamAPIKeyInput{
@@ -43,39 +41,39 @@ func (h *CredentialHandler) CreateTeamAPIKey(ctx context.Context, req *connect.R
 	if err != nil {
 		return nil, err
 	}
-	return sensitiveResponse(&iamv1.CreateTeamAPIKeyResponse{Key: toProtoTeamKey(out.Key), RawKey: out.Token}), nil
+	return sensitiveResponse(ctx, &iamv1.CreateTeamAPIKeyResponse{Key: toProtoTeamKey(out.Key), RawKey: out.Token}), nil
 }
 
 // ListTeamAPIKeys returns filtered, keyset-paginated team key metadata without raw credentials.
-func (h *CredentialHandler) ListTeamAPIKeys(ctx context.Context, req *connect.Request[iamv1.ListTeamAPIKeysRequest]) (*connect.Response[iamv1.ListTeamAPIKeysResponse], error) {
+func (h *CredentialHandler) ListTeamAPIKeys(ctx context.Context, req *iamv1.ListTeamAPIKeysRequest) (*iamv1.ListTeamAPIKeysResponse, error) {
 	actor, err := teamActor(ctx)
 	if err != nil {
 		return nil, err
 	}
 	out, err := h.svc.ListTeamAPIKeys(ctx, public.ListTeamAPIKeysInput{
 		TeamActor:   actor,
-		Statuses:    req.Msg.GetStatuses(),
-		Environment: req.Msg.GetEnvironment(),
-		Query:       req.Msg.GetQuery(),
-		Limit:       req.Msg.GetLimit(),
-		PageToken:   req.Msg.GetPageToken(),
+		Statuses:    req.GetStatuses(),
+		Environment: req.GetEnvironment(),
+		Query:       req.GetQuery(),
+		Limit:       req.GetLimit(),
+		PageToken:   req.GetPageToken(),
 	})
 	if err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&iamv1.ListTeamAPIKeysResponse{
+	return &iamv1.ListTeamAPIKeysResponse{
 		Items:         mapItems(out.Items, toProtoTeamKey),
 		NextPageToken: out.NextPageToken,
-	}), nil
+	}, nil
 }
 
 // RotateTeamAPIKey issues a successor credential for a key in the selected team.
-func (h *CredentialHandler) RotateTeamAPIKey(ctx context.Context, req *connect.Request[iamv1.RotateTeamAPIKeyRequest]) (*connect.Response[iamv1.RotateTeamAPIKeyResponse], error) {
+func (h *CredentialHandler) RotateTeamAPIKey(ctx context.Context, req *iamv1.RotateTeamAPIKeyRequest) (*iamv1.RotateTeamAPIKeyResponse, error) {
 	actor, err := keyMutationActor(ctx)
 	if err != nil {
 		return nil, err
 	}
-	rotation, err := rotationInput(req.Msg.GetKeyId(), "key_id", req.Msg.GraceSeconds != nil, req.Msg.GetGraceSeconds())
+	rotation, err := rotationInput(req.GetKeyId(), "key_id", req.GraceSeconds != nil, req.GetGraceSeconds())
 	if err != nil {
 		return nil, err
 	}
@@ -83,41 +81,41 @@ func (h *CredentialHandler) RotateTeamAPIKey(ctx context.Context, req *connect.R
 	if err != nil {
 		return nil, err
 	}
-	return sensitiveResponse(&iamv1.RotateTeamAPIKeyResponse{Key: toProtoTeamKey(out.Key), RawKey: out.Token}), nil
+	return sensitiveResponse(ctx, &iamv1.RotateTeamAPIKeyResponse{Key: toProtoTeamKey(out.Key), RawKey: out.Token}), nil
 }
 
 // RevokeTeamAPIKey disables a key in the selected team.
-func (h *CredentialHandler) RevokeTeamAPIKey(ctx context.Context, req *connect.Request[iamv1.RevokeTeamAPIKeyRequest]) (*connect.Response[iamv1.RevokeTeamAPIKeyResponse], error) {
+func (h *CredentialHandler) RevokeTeamAPIKey(ctx context.Context, req *iamv1.RevokeTeamAPIKeyRequest) (*iamv1.RevokeTeamAPIKeyResponse, error) {
 	actor, err := keyMutationActor(ctx)
 	if err != nil {
 		return nil, err
 	}
-	id, err := parseID(req.Msg.GetKeyId(), "key_id")
+	id, err := parseID(req.GetKeyId(), "key_id")
 	if err != nil {
 		return nil, err
 	}
 	if err := h.svc.RevokeTeamAPIKey(ctx, actor, id); err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&iamv1.RevokeTeamAPIKeyResponse{}), nil
+	return &iamv1.RevokeTeamAPIKeyResponse{}, nil
 }
 
 // CreatePersonalAccessToken issues an expiring token for the current user.
-func (h *CredentialHandler) CreatePersonalAccessToken(ctx context.Context, req *connect.Request[iamv1.CreatePersonalAccessTokenRequest]) (*connect.Response[iamv1.CreatePersonalAccessTokenResponse], error) {
+func (h *CredentialHandler) CreatePersonalAccessToken(ctx context.Context, req *iamv1.CreatePersonalAccessTokenRequest) (*iamv1.CreatePersonalAccessTokenResponse, error) {
 	var expiry *time.Time
-	if exp, ok, expErr := optionalExpiry(req.Msg.GetExpiresAt()); expErr != nil {
+	if exp, ok, expErr := optionalExpiry(req.GetExpiresAt()); expErr != nil {
 		return nil, expErr
 	} else if ok {
 		expiry = &exp
 	}
-	scopedTeam, err := optionalTeamPtr(req.Msg.GetScopedTeamId())
+	scopedTeam, err := optionalTeamPtr(req.GetScopedTeamId())
 	if err != nil {
 		return nil, err
 	}
 	metadata := public.CreateCredentialInput{
-		Name:        req.Msg.GetName(),
-		Scopes:      req.Msg.GetScopes(),
-		Environment: req.Msg.GetEnvironment(),
+		Name:        req.GetName(),
+		Scopes:      req.GetScopes(),
+		Environment: req.GetEnvironment(),
 		ExpiresAt:   expiry,
 	}
 	out, err := h.svc.CreatePersonalAccessToken(ctx, public.CreatePersonalAccessTokenInput{
@@ -128,36 +126,36 @@ func (h *CredentialHandler) CreatePersonalAccessToken(ctx context.Context, req *
 	if err != nil {
 		return nil, err
 	}
-	return sensitiveResponse(&iamv1.CreatePersonalAccessTokenResponse{Token: toProtoPAT(out.PAT), RawToken: out.Token}), nil
+	return sensitiveResponse(ctx, &iamv1.CreatePersonalAccessTokenResponse{Token: toProtoPAT(out.PAT), RawToken: out.Token}), nil
 }
 
 // ListPersonalAccessTokens returns filtered, keyset-paginated token metadata for the current user.
-func (h *CredentialHandler) ListPersonalAccessTokens(ctx context.Context, req *connect.Request[iamv1.ListPersonalAccessTokensRequest]) (*connect.Response[iamv1.ListPersonalAccessTokensResponse], error) {
-	scopedTeam, err := optionalTeamPtr(req.Msg.GetScopedTeamId())
+func (h *CredentialHandler) ListPersonalAccessTokens(ctx context.Context, req *iamv1.ListPersonalAccessTokensRequest) (*iamv1.ListPersonalAccessTokensResponse, error) {
+	scopedTeam, err := optionalTeamPtr(req.GetScopedTeamId())
 	if err != nil {
 		return nil, err
 	}
 	out, err := h.svc.ListPersonalAccessTokens(ctx, public.ListPersonalAccessTokensInput{
 		UserID:       userActor(ctx),
-		Statuses:     req.Msg.GetStatuses(),
-		Environment:  req.Msg.GetEnvironment(),
+		Statuses:     req.GetStatuses(),
+		Environment:  req.GetEnvironment(),
 		ScopedTeamID: scopedTeam,
-		Query:        req.Msg.GetQuery(),
-		Limit:        req.Msg.GetLimit(),
-		PageToken:    req.Msg.GetPageToken(),
+		Query:        req.GetQuery(),
+		Limit:        req.GetLimit(),
+		PageToken:    req.GetPageToken(),
 	})
 	if err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&iamv1.ListPersonalAccessTokensResponse{
+	return &iamv1.ListPersonalAccessTokensResponse{
 		Items:         mapItems(out.Items, toProtoPAT),
 		NextPageToken: out.NextPageToken,
-	}), nil
+	}, nil
 }
 
 // RotatePersonalAccessToken issues a successor for a token owned by the current user.
-func (h *CredentialHandler) RotatePersonalAccessToken(ctx context.Context, req *connect.Request[iamv1.RotatePersonalAccessTokenRequest]) (*connect.Response[iamv1.RotatePersonalAccessTokenResponse], error) {
-	rotation, err := rotationInput(req.Msg.GetTokenId(), "token_id", req.Msg.GraceSeconds != nil, req.Msg.GetGraceSeconds())
+func (h *CredentialHandler) RotatePersonalAccessToken(ctx context.Context, req *iamv1.RotatePersonalAccessTokenRequest) (*iamv1.RotatePersonalAccessTokenResponse, error) {
+	rotation, err := rotationInput(req.GetTokenId(), "token_id", req.GraceSeconds != nil, req.GetGraceSeconds())
 	if err != nil {
 		return nil, err
 	}
@@ -165,17 +163,17 @@ func (h *CredentialHandler) RotatePersonalAccessToken(ctx context.Context, req *
 	if err != nil {
 		return nil, err
 	}
-	return sensitiveResponse(&iamv1.RotatePersonalAccessTokenResponse{Token: toProtoPAT(out.PAT), RawToken: out.Token}), nil
+	return sensitiveResponse(ctx, &iamv1.RotatePersonalAccessTokenResponse{Token: toProtoPAT(out.PAT), RawToken: out.Token}), nil
 }
 
 // RevokePersonalAccessToken disables a token owned by the current user.
-func (h *CredentialHandler) RevokePersonalAccessToken(ctx context.Context, req *connect.Request[iamv1.RevokePersonalAccessTokenRequest]) (*connect.Response[iamv1.RevokePersonalAccessTokenResponse], error) {
-	id, err := parseID(req.Msg.GetTokenId(), "token_id")
+func (h *CredentialHandler) RevokePersonalAccessToken(ctx context.Context, req *iamv1.RevokePersonalAccessTokenRequest) (*iamv1.RevokePersonalAccessTokenResponse, error) {
+	id, err := parseID(req.GetTokenId(), "token_id")
 	if err != nil {
 		return nil, err
 	}
 	if err := h.svc.RevokePersonalAccessToken(ctx, userActor(ctx), id); err != nil {
 		return nil, err
 	}
-	return connect.NewResponse(&iamv1.RevokePersonalAccessTokenResponse{}), nil
+	return &iamv1.RevokePersonalAccessTokenResponse{}, nil
 }

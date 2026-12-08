@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,8 +19,9 @@ import (
 	"testing"
 	"uuid"
 
-	"connectrpc.com/connect"
-	"connectrpc.com/grpcreflect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	"connectrpc.com/grpcreflect/v2"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
@@ -194,21 +196,21 @@ func TestOfflineRouterRegistrarAndWorkerContracts(t *testing.T) {
 	))
 	pubSrv.Start()
 
-	siteClient := sitev1connect.NewSiteServiceClient(pubSrv.Client(), pubSrv.URL)
-	metaResp, err := siteClient.GetSiteMeta(t.Context(), connect.NewRequest(&sitev1.GetSiteMetaRequest{}))
+	siteClient := sitev1connect.NewSiteServiceClient(rpckit.NewClient(pubSrv.Client(), pubSrv.URL))
+	metaResp, err := siteClient.GetSiteMeta(t.Context(), &sitev1.GetSiteMetaRequest{})
 	if err != nil {
 		t.Fatalf("SiteService.GetSiteMeta failed on OSS public router: %v", err)
 	}
-	caps := metaResp.Msg.GetCapabilities()
-	if metaResp.Msg.GetEdition() != "oss" ||
+	caps := metaResp.GetCapabilities()
+	if metaResp.GetEdition() != "oss" ||
 		caps.GetWaitlistEnabled() ||
 		caps.GetTenancyMode() != sitev1.TenancyMode_TENANCY_MODE_SINGLE ||
 		caps.GetAdmissionMode() != sitev1.AdmissionMode_ADMISSION_MODE_INVITE_ONLY ||
 		!slices.Equal(caps.GetAuthMethods(), []string{"password"}) ||
 		!slices.Equal(caps.GetFeatures(), []string{"iam.invite_link", "iam.totp", "notifications.in_app"}) ||
-		metaResp.Msg.GetDefaultLocale() != "en-US" ||
-		!slices.Equal(metaResp.Msg.GetSupportedLocales(), []string{"en-US", "zh-CN", "zh-HK", "ja-JP"}) {
-		t.Fatalf("unexpected OSS SiteMeta: %+v", metaResp.Msg)
+		metaResp.GetDefaultLocale() != "en-US" ||
+		!slices.Equal(metaResp.GetSupportedLocales(), []string{"en-US", "zh-CN", "zh-HK", "ja-JP"}) {
+		t.Fatalf("unexpected OSS SiteMeta: %+v", metaResp)
 	}
 }
 
@@ -713,10 +715,10 @@ func TestPublicAuthProtectedConnectPrecheck(t *testing.T) {
 	}))
 	srv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(asm.PublicRouter, cfg.Edge, authn, nil))
 	srv.Start()
-	client := iamv1connect.NewTeamServiceClient(srv.Client(), srv.URL)
-	req := connect.NewRequest(&iamv1.GetCurrentTeamRequest{})
-	req.Header().Set("Authorization", "Bearer mc_tk_live_bad_checksum")
-	if _, err := client.GetCurrentTeam(t.Context(), req); connect.CodeOf(err) != connect.CodeUnauthenticated || calls.Load() != 0 {
+	client := iamv1connect.NewTeamServiceClient(rpckit.NewClient(srv.Client(), srv.URL))
+	ctx, info := connect.NewClientContext(t.Context())
+	info.RequestHeader().Set("Authorization", "Bearer mc_tk_live_bad_checksum")
+	if _, err := client.GetCurrentTeam(ctx, &iamv1.GetCurrentTeamRequest{}); connect.CodeOf(err) != connect.CodeUnauthenticated || calls.Load() != 0 {
 		t.Fatalf("invalid key: calls=%d err=%v", calls.Load(), err)
 	}
 }
@@ -973,17 +975,21 @@ func TestPublicAuthExplicitInvalidBearerDoesNotInvokePublicRPC(t *testing.T) {
 					},
 				},
 			})
-			reg.MountRouter(rt, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
-				sub := http.NewServeMux()
-				sub.Handle(streamProc, connect.NewServerStreamHandler(
-					streamProc,
-					func(_ context.Context, req *connect.Request[wrapperspb.StringValue], stream *connect.ServerStream[wrapperspb.StringValue]) error {
-						streamHandlerCalls.Add(1)
-						return stream.Send(wrapperspb.String("feed:" + req.Msg.GetValue()))
+			reg.MountRouter(rt, sd, func(srv *connect.Server) {
+				srv.Register(connect.Method{
+					Spec: connect.Spec{
+						StreamType: connect.StreamTypeServer,
+						Procedure:  streamProc,
 					},
-					opts...,
-				))
-				return streamPrefix, sub
+					Handler: func(_ context.Context, _ connect.Spec, stream connect.ServerStream) error {
+						var req wrapperspb.StringValue
+						if err := stream.Receive(&req); err != nil {
+							return err
+						}
+						streamHandlerCalls.Add(1)
+						return stream.Send(wrapperspb.String("feed:" + req.GetValue()))
+					},
+				})
 			})
 		},
 	})
@@ -994,45 +1000,49 @@ func TestPublicAuthExplicitInvalidBearerDoesNotInvokePublicRPC(t *testing.T) {
 	srv := httptest.NewTestServer(t, servers.Public.Handler)
 	srv.Start()
 
+	cli := rpckit.NewClient(srv.Client(), srv.URL)
+
 	// Unary AUTH_REQUIREMENT_PUBLIC RPC rejects explicit invalid Bearer while allowing stale cookies.
-	client := sitev1connect.NewSiteServiceClient(srv.Client(), srv.URL)
-	badBearer := connect.NewRequest(&sitev1.GetSiteMetaRequest{})
-	badBearer.Header().Set("Authorization", "Bearer mc_tk_live_bogus")
-	if _, callErr := client.GetSiteMeta(t.Context(), badBearer); connect.CodeOf(callErr) != connect.CodeUnauthenticated {
+	client := sitev1connect.NewSiteServiceClient(cli)
+	badCtx, badInfo := connect.NewClientContext(t.Context())
+	badInfo.RequestHeader().Set("Authorization", "Bearer mc_tk_live_bogus")
+	if _, callErr := client.GetSiteMeta(badCtx, &sitev1.GetSiteMetaRequest{}); connect.CodeOf(callErr) != connect.CodeUnauthenticated {
 		t.Fatalf("invalid bearer reached an anonymous unary RPC: %v", callErr)
 	}
-	staleCookie := connect.NewRequest(&sitev1.GetSiteMetaRequest{})
-	staleCookie.Header().Set("Cookie", "__Host-memoh_sid=stale")
-	if _, callErr := client.GetSiteMeta(t.Context(), staleCookie); callErr != nil {
+	staleCtx, staleInfo := connect.NewClientContext(t.Context())
+	staleInfo.RequestHeader().Set("Cookie", "__Host-memoh_sid=stale")
+	if _, callErr := client.GetSiteMeta(staleCtx, &sitev1.GetSiteMetaRequest{}); callErr != nil {
 		t.Fatalf("stale browser cookie blocked anonymous unary RPC: %v", callErr)
 	}
 
 	// Streaming AUTH_REQUIREMENT_PUBLIC RPC ALSO rejects explicit invalid Bearer without invoking the stream handler.
-	streamClient := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](srv.Client(), srv.URL+streamProc)
-	badStreamReq := connect.NewRequest(wrapperspb.String("hello"))
-	badStreamReq.Header().Set("Authorization", "Bearer mc_tk_live_bogus")
-	badStream, err := streamClient.CallServerStream(t.Context(), badStreamReq)
+	streamSpec := connect.Spec{StreamType: connect.StreamTypeServer, Procedure: streamProc}
+	badStreamCtx, badStreamInfo := connect.NewClientContext(t.Context())
+	badStreamInfo.RequestHeader().Set("Authorization", "Bearer mc_tk_live_bogus")
+	badStream, err := cli.CallServerStream(badStreamCtx, streamSpec, wrapperspb.String("hello"))
 	if err == nil {
-		_ = badStream.Receive()
-		err = badStream.Err()
+		var msg wrapperspb.StringValue
+		err = badStream.Receive(&msg)
 		_ = badStream.Close()
 	}
 	if connect.CodeOf(err) != connect.CodeUnauthenticated || streamHandlerCalls.Load() != 0 {
 		t.Fatalf("invalid bearer reached a public streaming RPC: calls=%d err=%v", streamHandlerCalls.Load(), err)
 	}
 
-	cookieStreamReq := connect.NewRequest(wrapperspb.String("hello"))
-	cookieStreamReq.Header().Set("Cookie", "__Host-memoh_sid=stale")
-	okStream, err := streamClient.CallServerStream(t.Context(), cookieStreamReq)
+	cookieStreamCtx, cookieStreamInfo := connect.NewClientContext(t.Context())
+	cookieStreamInfo.RequestHeader().Set("Cookie", "__Host-memoh_sid=stale")
+	okStream, err := cli.CallServerStream(cookieStreamCtx, streamSpec, wrapperspb.String("hello"))
 	if err != nil {
 		t.Fatalf("stale cookie blocked public streaming RPC open: %v", err)
 	}
 	defer func() { _ = okStream.Close() }()
-	if !okStream.Receive() || okStream.Msg().GetValue() != "feed:hello" {
-		t.Fatalf("unexpected public stream message: msg=%v err=%v", okStream.Msg(), okStream.Err())
+	var got wrapperspb.StringValue
+	if recvErr := okStream.Receive(&got); recvErr != nil || got.GetValue() != "feed:hello" {
+		t.Fatalf("unexpected public stream message: msg=%v err=%v", got.GetValue(), recvErr)
 	}
-	if okStream.Receive() || okStream.Err() != nil {
-		t.Fatalf("expected clean stream EOF, got err=%v", okStream.Err())
+	var eofMsg wrapperspb.StringValue
+	if eofErr := okStream.Receive(&eofMsg); !errors.Is(eofErr, io.EOF) {
+		t.Fatalf("expected clean stream EOF, got err=%v", eofErr)
 	}
 }
 
@@ -1404,13 +1414,13 @@ func TestNewHTTPServersReflectionAndPprofConfigDriven(t *testing.T) {
 	for _, tc := range checks {
 		srv := httptest.NewTestServer(t, tc.router)
 		srv.EnableHTTP2 = true
-		client := grpcreflect.NewClient(srv.Client(), "https://example.com", connect.WithGRPC())
+		client := grpcreflect.NewClient(rpckit.NewClient(srv.Client(), "https://example.com", connecthttp.WithGRPC()))
 		stream := client.NewStream(t.Context())
 		names, listErr := stream.ListServices()
 		if listErr != nil {
 			t.Fatalf("%s reflection ListServices failed: %v", tc.name, listErr)
 		}
-		if _, closeErr := stream.Close(); closeErr != nil {
+		if closeErr := stream.Close(); closeErr != nil {
 			t.Fatalf("%s reflection stream.Close failed: %v", tc.name, closeErr)
 		}
 		if !slices.Contains(names, tc.wantService) {

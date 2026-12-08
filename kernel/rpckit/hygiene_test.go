@@ -9,7 +9,8 @@ import (
 	"testing"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/descriptorpb"
@@ -299,20 +300,18 @@ func TestAuthInterceptorInputHygieneUnaryStreamingAndAuthOrdering(t *testing.T) 
 
 	reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
 	rt := httpkit.NewRouter()
-	reg.MountRouter(rt, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
-		sub := http.NewServeMux()
-		unary := func(_ context.Context, req *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
+	reg.MountRouter(rt, sd, func(srv *connect.Server) {
+		unary := func(_ context.Context, req *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
 			handlerCalls++
-			return connect.NewResponse(wrapperspb.String("ok:" + req.Msg.GetValue())), nil
+			return wrapperspb.String("ok:" + req.GetValue()), nil
 		}
-		stream := func(_ context.Context, req *connect.Request[wrapperspb.StringValue], s *connect.ServerStream[wrapperspb.StringValue]) error {
+		stream := func(_ context.Context, req *wrapperspb.StringValue, send func(*wrapperspb.StringValue) error) error {
 			handlerCalls++
-			return s.Send(wrapperspb.String("stream:" + req.Msg.GetValue()))
+			return send(wrapperspb.String("stream:" + req.GetValue()))
 		}
-		sub.Handle(prefix+"PublicEcho", connect.NewUnaryHandler(prefix+"PublicEcho", unary, opts...))
-		sub.Handle(prefix+"PrivateEcho", connect.NewUnaryHandler(prefix+"PrivateEcho", unary, opts...))
-		sub.Handle(prefix+"PrivateStream", connect.NewServerStreamHandler(prefix+"PrivateStream", stream, opts...))
-		return prefix, sub
+		registerUnaryString(srv, prefix+"PublicEcho", unary)
+		registerUnaryString(srv, prefix+"PrivateEcho", unary)
+		registerServerStreamString(srv, prefix+"PrivateStream", stream)
 	})
 
 	authn := httpkit.AuthenticatorFunc(func(r *http.Request) (authctx.AuthContext, error) {
@@ -331,35 +330,25 @@ func TestAuthInterceptorInputHygieneUnaryStreamingAndAuthOrdering(t *testing.T) 
 	srv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(rt, httpkit.DefaultEdgeConfig(), authn, nil))
 	srv.Start()
 
+	cli := rpckit.NewClient(srv.Client(), srv.URL, connecthttp.WithProtoJSON())
 	callUnary := func(proc, bearer, val string) (string, error) {
-		cli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](srv.Client(), srv.URL+proc, connect.WithProtoJSON())
-		req := connect.NewRequest(wrapperspb.String(val))
+		ctx, info := connect.NewClientContext(t.Context())
 		if bearer != "" {
-			req.Header().Set("Authorization", "Bearer "+bearer)
+			info.RequestHeader().Set("Authorization", "Bearer "+bearer)
 		}
-		resp, err := cli.CallUnary(t.Context(), req)
+		resp, err := callUnaryString(ctx, cli, proc, val)
 		if err != nil {
 			return "", err
 		}
-		return resp.Msg.GetValue(), nil
+		return resp.GetValue(), nil
 	}
 
 	callStream := func(proc, bearer, val string) ([]string, error) {
-		cli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](srv.Client(), srv.URL+proc, connect.WithProtoJSON())
-		req := connect.NewRequest(wrapperspb.String(val))
+		ctx, info := connect.NewClientContext(t.Context())
 		if bearer != "" {
-			req.Header().Set("Authorization", "Bearer "+bearer)
+			info.RequestHeader().Set("Authorization", "Bearer "+bearer)
 		}
-		st, err := cli.CallServerStream(t.Context(), req)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = st.Close() }()
-		var out []string
-		for st.Receive() {
-			out = append(out, st.Msg().GetValue())
-		}
-		return out, st.Err()
+		return callServerStreamString(ctx, cli, proc, val)
 	}
 
 	// 1. Unauthenticated caller sending NUL byte to private unary & streaming RPCs still gets 401 Unauthenticated.

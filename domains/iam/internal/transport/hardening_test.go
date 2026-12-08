@@ -4,13 +4,14 @@ import (
 	"encoding/json/v2"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
 	iamadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
@@ -26,6 +27,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/authctx/authctxtest"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
+	"github.com/felinics/memoh/v2/kernel/rpckit"
 	"github.com/felinics/memoh/v2/kernel/rpckit/rpckittest"
 )
 
@@ -41,15 +43,15 @@ func TestListAuthSecurityEventsTypeIDAndUUIDParsingAndWaitlistFilters(t *testing
 		rpckittest.WithStaticAuth(authctxtest.Staff(uuid.NewV7(), "", authctx.StaffReadOnly)),
 	)
 
-	client := iamadminv1connect.NewAuthServiceClient(srv.Client(), srv.URL())
+	client := iamadminv1connect.NewAuthServiceClient(srv.ConnectClient())
 	userID := public.NewUserID()
 	teamID := public.NewTeamID()
 
 	// Prefixed TypeIDs succeed.
-	if _, err := client.ListAuthSecurityEvents(t.Context(), connect.NewRequest(&iamadminv1.ListAuthSecurityEventsRequest{
+	if _, err := client.ListAuthSecurityEvents(t.Context(), &iamadminv1.ListAuthSecurityEventsRequest{
 		ActorId: userID.String(), ContextTeamId: teamID.String(), Actions: []string{"iam.session.authenticated"}, Outcomes: []string{"success"},
 		Limit: 10, PageToken: "sec-1",
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("TypeID ListAuthSecurityEvents failed: %v", err)
 	}
 	if stub.lastSecIn.ActorID == nil || *stub.lastSecIn.ActorID != userID.UUID() ||
@@ -60,9 +62,9 @@ func TestListAuthSecurityEventsTypeIDAndUUIDParsingAndWaitlistFilters(t *testing
 
 	// Raw UUIDs also succeed (e.g. staff actor ID or raw team UUID).
 	staffUUID := uuid.NewV7()
-	if _, err := client.ListAuthSecurityEvents(t.Context(), connect.NewRequest(&iamadminv1.ListAuthSecurityEventsRequest{
+	if _, err := client.ListAuthSecurityEvents(t.Context(), &iamadminv1.ListAuthSecurityEventsRequest{
 		ActorId: staffUUID.String(), ContextTeamId: teamID.UUID().String(), Limit: 5,
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("raw UUID ListAuthSecurityEvents failed: %v", err)
 	}
 	if stub.lastSecIn.ActorID == nil || *stub.lastSecIn.ActorID != staffUUID || stub.lastSecIn.ContextTeamID == nil || *stub.lastSecIn.ContextTeamID != teamID.UUID() {
@@ -81,24 +83,24 @@ func TestListAuthSecurityEventsTypeIDAndUUIDParsingAndWaitlistFilters(t *testing
 		{"garbage team", "", "not-an-id"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := client.ListAuthSecurityEvents(t.Context(), connect.NewRequest(&iamadminv1.ListAuthSecurityEventsRequest{
+			_, err := client.ListAuthSecurityEvents(t.Context(), &iamadminv1.ListAuthSecurityEventsRequest{
 				ActorId: tc.actorID, ContextTeamId: tc.teamID,
-			}))
+			})
 			rpckittest.RequireCode(t, err, connect.CodeInvalidArgument, "")
 		})
 	}
 
 	// ListWaitlistEntries forwards statuses, query, page_token, and limit verbatim.
-	wlResp, err := client.ListWaitlistEntries(t.Context(), connect.NewRequest(&iamadminv1.ListWaitlistEntriesRequest{
+	wlResp, err := client.ListWaitlistEntries(t.Context(), &iamadminv1.ListWaitlistEntriesRequest{
 		Statuses: []string{"WAITING"}, Query: "ada", Limit: 20, PageToken: "wl-0",
-	}))
+	})
 	if err != nil {
 		t.Fatalf("ListWaitlistEntries failed: %v", err)
 	}
-	if wlResp.Msg.GetNextPageToken() != "wl-next" ||
+	if wlResp.GetNextPageToken() != "wl-next" ||
 		len(stub.lastWaitlistIn.Statuses) != 1 || stub.lastWaitlistIn.Statuses[0] != public.WaitlistWaiting ||
 		stub.lastWaitlistIn.Query != "ada" || stub.lastWaitlistIn.Limit != 20 || stub.lastWaitlistIn.PageToken != "wl-0" {
-		t.Fatalf("unexpected ListWaitlistInput/Response: in=%+v resp=%+v", stub.lastWaitlistIn, wlResp.Msg)
+		t.Fatalf("unexpected ListWaitlistInput/Response: in=%+v resp=%+v", stub.lastWaitlistIn, wlResp)
 	}
 }
 
@@ -123,20 +125,20 @@ func TestTransferTeamOwnershipForbidsPATAndAllowsBrowserSession(t *testing.T) {
 		}),
 	)
 
-	client := iamv1connect.NewTeamServiceClient(srv.Client(), srv.URL())
+	client := iamv1connect.NewTeamServiceClient(srv.ConnectClient())
 
-	patReq := connect.NewRequest(&iamv1.TransferTeamOwnershipRequest{UserId: targetID.String()})
-	patReq.Header().Set("Authorization", "Bearer pat")
-	_, err := client.TransferTeamOwnership(t.Context(), patReq)
+	patCtx, patInfo := connect.NewClientContext(t.Context())
+	patInfo.RequestHeader().Set("Authorization", "Bearer pat")
+	_, err := client.TransferTeamOwnership(patCtx, &iamv1.TransferTeamOwnershipRequest{UserId: targetID.String()})
 	rpckittest.RequireCode(t, err, connect.CodePermissionDenied, "")
 	if stub.transferCalls != 0 {
 		t.Fatalf("expected 0 service calls for PAT, got %d", stub.transferCalls)
 	}
 
-	browserReq := connect.NewRequest(&iamv1.TransferTeamOwnershipRequest{UserId: targetID.String()})
-	browserReq.Header().Set("Authorization", "Bearer browser")
-	resp, err := client.TransferTeamOwnership(t.Context(), browserReq)
-	if err != nil || resp.Msg.GetMember().GetUserId() != targetID.String() || stub.transferCalls != 1 {
+	browserCtx, browserInfo := connect.NewClientContext(t.Context())
+	browserInfo.RequestHeader().Set("Authorization", "Bearer browser")
+	resp, err := client.TransferTeamOwnership(browserCtx, &iamv1.TransferTeamOwnershipRequest{UserId: targetID.String()})
+	if err != nil || resp.GetMember().GetUserId() != targetID.String() || stub.transferCalls != 1 {
 		t.Fatalf("browser TransferTeamOwnership failed: resp=%+v calls=%d err=%v", resp, stub.transferCalls, err)
 	}
 }
@@ -383,14 +385,32 @@ func TestDynamicSPIOAuthRoutesAndMFATicketCookieFallback(t *testing.T) {
 				t.Fatalf("form_post SPI callback failed: status=%d input=%+v", postRes.StatusCode, stub.lastOAuthIn)
 			}
 
-			// 3. VerifyMFAChallenge reads ticket from CeremonyCookie context fallback and clears cookie on consume.
+			// Mount raw ConnectRPC router (without EdgeMiddleware Cookie scrubbing) to test raw Cookie header fallback + Set-Cookie clearing.
+			rawReg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
+			rawRouter := httpkit.NewRouter()
+			h.RegisterPublic(rawReg, rawRouter)
+			rawSrv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r = r.WithContext(httpkit.WithRequestMeta(r.Context(), httpkit.RequestMeta{LocalPlainHTTP: !tc.tls}))
+				rawRouter.ServeHTTP(w, r)
+			}))
+			rawSrv.Start()
+			authClient := iamv1connect.NewAuthServiceClient(rpckit.NewClient(rawSrv.Client(), rawSrv.URL))
+
+			// 3. VerifyMFAChallenge reads ticket from CeremonyCookie context fallback without panicking outside connect.Server.
 			ctx := httpkit.WithRequestMeta(t.Context(), httpkit.RequestMeta{LocalPlainHTTP: !tc.tls})
 			ctx = httpkit.WithCeremonyCookies(ctx, map[string]string{tc.wantCookieName: mfaTicket})
-			verifyResp, verifyErr := h.Auth.VerifyMFAChallenge(ctx, connect.NewRequest(&iamv1.VerifyMFAChallengeRequest{TotpCode: "123456"}))
-			if verifyErr != nil || stub.lastMFATicket != mfaTicket {
+			if _, verifyErr := h.Auth.VerifyMFAChallenge(ctx, &iamv1.VerifyMFAChallengeRequest{TotpCode: "123456"}); verifyErr != nil || stub.lastMFATicket != mfaTicket {
 				t.Fatalf("VerifyMFAChallenge cookie fallback failed: ticket=%q err=%v", stub.lastMFATicket, verifyErr)
 			}
-			cleared := (&http.Response{Header: verifyResp.Header()}).Cookies()
+
+			// 4. VerifyMFAChallenge also reads ticket from raw Cookie header via connect.Server and clears cookie on consume.
+			stub.lastMFATicket = ""
+			hdrCtx, hdrInfo := connect.NewClientContext(t.Context())
+			hdrInfo.RequestHeader().Set(httpkit.HeaderCookie, tc.wantCookieName+"="+mfaTicket)
+			if _, hdrErr := authClient.VerifyMFAChallenge(hdrCtx, &iamv1.VerifyMFAChallengeRequest{TotpCode: "123456"}); hdrErr != nil || stub.lastMFATicket != mfaTicket {
+				t.Fatalf("VerifyMFAChallenge raw Cookie header fallback failed: ticket=%q err=%v", stub.lastMFATicket, hdrErr)
+			}
+			cleared := (&http.Response{Header: http.Header{httpkit.HeaderSetCookie: hdrInfo.ResponseHeader().Values(httpkit.HeaderSetCookie)}}).Cookies()
 			var clearedMFA bool
 			for _, c := range cleared {
 				if c.Name == tc.wantCookieName && c.Value == "" && c.MaxAge == -1 {
@@ -401,42 +421,34 @@ func TestDynamicSPIOAuthRoutesAndMFATicketCookieFallback(t *testing.T) {
 				t.Fatalf("VerifyMFAChallenge did not clear MFA ticket cookie on consume: %+v", cleared)
 			}
 
-			// 4. VerifyMFAChallenge also reads ticket from raw Cookie header when present.
+			// 5. Explicit request body mfa_ticket continues to work for API callers without emitting MFA cookie.
 			stub.lastMFATicket = ""
-			hdrReq := connect.NewRequest(&iamv1.VerifyMFAChallengeRequest{TotpCode: "123456"})
-			hdrReq.Header().Set(httpkit.HeaderCookie, tc.wantCookieName+"="+mfaTicket)
-			hdrCtx := httpkit.WithRequestMeta(t.Context(), httpkit.RequestMeta{LocalPlainHTTP: !tc.tls})
-			if _, hdrErr := h.Auth.VerifyMFAChallenge(hdrCtx, hdrReq); hdrErr != nil || stub.lastMFATicket != mfaTicket {
-				t.Fatalf("VerifyMFAChallenge raw Cookie header fallback failed: ticket=%q err=%v", stub.lastMFATicket, hdrErr)
-			}
-
-			// 5. Explicit request body mfa_ticket continues to work for API callers.
-			stub.lastMFATicket = ""
-			bodyResp, bodyErr := h.Auth.VerifyMFAChallenge(hdrCtx, connect.NewRequest(&iamv1.VerifyMFAChallengeRequest{
+			bodyCtx, bodyInfo := connect.NewClientContext(t.Context())
+			if _, bodyErr := authClient.VerifyMFAChallenge(bodyCtx, &iamv1.VerifyMFAChallengeRequest{
 				MfaTicket: mfaTicket, TotpCode: "123456",
-			}))
-			if bodyErr != nil || stub.lastMFATicket != mfaTicket {
+			}); bodyErr != nil || stub.lastMFATicket != mfaTicket {
 				t.Fatalf("VerifyMFAChallenge explicit body failed: ticket=%q err=%v", stub.lastMFATicket, bodyErr)
 			}
-			for _, c := range (&http.Response{Header: bodyResp.Header()}).Cookies() {
+			for _, c := range (&http.Response{Header: http.Header{httpkit.HeaderSetCookie: bodyInfo.ResponseHeader().Values(httpkit.HeaderSetCookie)}}).Cookies() {
 				if c.Name == tc.wantCookieName {
 					t.Fatalf("explicit body VerifyMFAChallenge unexpectedly emitted MFA cookie header: %+v", c)
 				}
 			}
 
-			// 6. BeginPasskeyMFAChallenge & FinishPasskeyMFAChallenge also honor the cookie fallback.
-			if _, bpErr := h.Auth.BeginPasskeyMFAChallenge(ctx, connect.NewRequest(&iamv1.BeginPasskeyMFAChallengeRequest{})); bpErr != nil || stub.lastPasskeyMFATk != mfaTicket {
+			// 6. BeginPasskeyMFAChallenge & FinishPasskeyMFAChallenge honor both CeremonyCookie fallback and raw Cookie header clearing.
+			if _, bpErr := h.Auth.BeginPasskeyMFAChallenge(ctx, &iamv1.BeginPasskeyMFAChallengeRequest{}); bpErr != nil || stub.lastPasskeyMFATk != mfaTicket {
 				t.Fatalf("BeginPasskeyMFAChallenge cookie fallback failed: ticket=%q err=%v", stub.lastPasskeyMFATk, bpErr)
 			}
 			stub.lastPasskeyMFATk = ""
-			fpResp, fpErr := h.Auth.FinishPasskeyMFAChallenge(ctx, connect.NewRequest(&iamv1.FinishPasskeyMFAChallengeRequest{
+			fpCtx, fpInfo := connect.NewClientContext(t.Context())
+			fpInfo.RequestHeader().Set(httpkit.HeaderCookie, tc.wantCookieName+"="+mfaTicket)
+			if _, fpErr := authClient.FinishPasskeyMFAChallenge(fpCtx, &iamv1.FinishPasskeyMFAChallengeRequest{
 				ChallengeId: uuid.NewV4().String(), AssertionJson: `{}`,
-			}))
-			if fpErr != nil || stub.lastPasskeyMFATk != mfaTicket {
+			}); fpErr != nil || stub.lastPasskeyMFATk != mfaTicket {
 				t.Fatalf("FinishPasskeyMFAChallenge cookie fallback failed: ticket=%q err=%v", stub.lastPasskeyMFATk, fpErr)
 			}
 			var clearedPasskeyMFA bool
-			for _, c := range (&http.Response{Header: fpResp.Header()}).Cookies() {
+			for _, c := range (&http.Response{Header: http.Header{httpkit.HeaderSetCookie: fpInfo.ResponseHeader().Values(httpkit.HeaderSetCookie)}}).Cookies() {
 				if c.Name == tc.wantCookieName && c.Value == "" && c.MaxAge == -1 {
 					clearedPasskeyMFA = true
 				}

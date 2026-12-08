@@ -5,331 +5,374 @@
 package notificationsv1connect
 
 import (
-	connect "connectrpc.com/connect"
+	connect "connectrpc.com/connect/v2"
 	context "context"
-	errors "errors"
 	v1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1"
-	http "net/http"
-	strings "strings"
+	sync "sync"
 )
-
-// This is a compile-time assertion to ensure that this generated file and the connect package are
-// compatible. If you get a compiler error that this constant is not defined, this code was
-// generated with a version of connect newer than the one compiled into your binary. You can fix the
-// problem by either regenerating this code with an older version of connect or updating the connect
-// version compiled into your binary.
-const _ = connect.IsAtLeastVersion1_13_0
 
 const (
 	// NotificationServiceName is the fully-qualified name of the NotificationService service.
 	NotificationServiceName = "memoh.notifications.v1.NotificationService"
 )
 
-// These constants are the fully-qualified names of the RPCs defined in this package. They're
-// exposed at runtime as Spec.Procedure and as the final two segments of the HTTP route.
+// These constants are the procedure names of the RPCs defined in this package. They're exposed at
+// runtime as Spec.Procedure and as the final two segments of the HTTP route.
 //
 // Note that these are different from the fully-qualified method names used by
 // google.golang.org/protobuf/reflect/protoreflect. To convert from these constants to
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
-	// NotificationServiceGetUnreadCountProcedure is the fully-qualified name of the
-	// NotificationService's GetUnreadCount RPC.
+	// NotificationServiceGetUnreadCountProcedure is the procedure name of the NotificationService's
+	// GetUnreadCount RPC.
 	NotificationServiceGetUnreadCountProcedure = "/memoh.notifications.v1.NotificationService/GetUnreadCount"
-	// NotificationServiceListInboxItemsProcedure is the fully-qualified name of the
-	// NotificationService's ListInboxItems RPC.
+	// NotificationServiceListInboxItemsProcedure is the procedure name of the NotificationService's
+	// ListInboxItems RPC.
 	NotificationServiceListInboxItemsProcedure = "/memoh.notifications.v1.NotificationService/ListInboxItems"
-	// NotificationServiceMarkInboxItemReadProcedure is the fully-qualified name of the
-	// NotificationService's MarkInboxItemRead RPC.
+	// NotificationServiceMarkInboxItemReadProcedure is the procedure name of the NotificationService's
+	// MarkInboxItemRead RPC.
 	NotificationServiceMarkInboxItemReadProcedure = "/memoh.notifications.v1.NotificationService/MarkInboxItemRead"
-	// NotificationServiceMarkAllInboxReadProcedure is the fully-qualified name of the
-	// NotificationService's MarkAllInboxRead RPC.
+	// NotificationServiceMarkAllInboxReadProcedure is the procedure name of the NotificationService's
+	// MarkAllInboxRead RPC.
 	NotificationServiceMarkAllInboxReadProcedure = "/memoh.notifications.v1.NotificationService/MarkAllInboxRead"
-	// NotificationServiceDeleteInboxItemProcedure is the fully-qualified name of the
-	// NotificationService's DeleteInboxItem RPC.
+	// NotificationServiceDeleteInboxItemProcedure is the procedure name of the NotificationService's
+	// DeleteInboxItem RPC.
 	NotificationServiceDeleteInboxItemProcedure = "/memoh.notifications.v1.NotificationService/DeleteInboxItem"
-	// NotificationServiceGetPreferencesProcedure is the fully-qualified name of the
-	// NotificationService's GetPreferences RPC.
+	// NotificationServiceGetPreferencesProcedure is the procedure name of the NotificationService's
+	// GetPreferences RPC.
 	NotificationServiceGetPreferencesProcedure = "/memoh.notifications.v1.NotificationService/GetPreferences"
-	// NotificationServiceUpdatePreferencesProcedure is the fully-qualified name of the
-	// NotificationService's UpdatePreferences RPC.
+	// NotificationServiceUpdatePreferencesProcedure is the procedure name of the NotificationService's
+	// UpdatePreferences RPC.
 	NotificationServiceUpdatePreferencesProcedure = "/memoh.notifications.v1.NotificationService/UpdatePreferences"
-	// NotificationServiceResetPreferencesProcedure is the fully-qualified name of the
-	// NotificationService's ResetPreferences RPC.
+	// NotificationServiceResetPreferencesProcedure is the procedure name of the NotificationService's
+	// ResetPreferences RPC.
 	NotificationServiceResetPreferencesProcedure = "/memoh.notifications.v1.NotificationService/ResetPreferences"
+)
+
+var (
+	notificationServiceGetUnreadCountSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_notifications_v1_notification_proto.Services().ByName("NotificationService").Methods().ByName("GetUnreadCount"),
+			Procedure:        NotificationServiceGetUnreadCountProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	notificationServiceListInboxItemsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_notifications_v1_notification_proto.Services().ByName("NotificationService").Methods().ByName("ListInboxItems"),
+			Procedure:        NotificationServiceListInboxItemsProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	notificationServiceMarkInboxItemReadSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_notifications_v1_notification_proto.Services().ByName("NotificationService").Methods().ByName("MarkInboxItemRead"),
+			Procedure:  NotificationServiceMarkInboxItemReadProcedure,
+		}
+	})
+	notificationServiceMarkAllInboxReadSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_notifications_v1_notification_proto.Services().ByName("NotificationService").Methods().ByName("MarkAllInboxRead"),
+			Procedure:  NotificationServiceMarkAllInboxReadProcedure,
+		}
+	})
+	notificationServiceDeleteInboxItemSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_notifications_v1_notification_proto.Services().ByName("NotificationService").Methods().ByName("DeleteInboxItem"),
+			Procedure:  NotificationServiceDeleteInboxItemProcedure,
+		}
+	})
+	notificationServiceGetPreferencesSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_notifications_v1_notification_proto.Services().ByName("NotificationService").Methods().ByName("GetPreferences"),
+			Procedure:        NotificationServiceGetPreferencesProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	notificationServiceUpdatePreferencesSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_notifications_v1_notification_proto.Services().ByName("NotificationService").Methods().ByName("UpdatePreferences"),
+			Procedure:  NotificationServiceUpdatePreferencesProcedure,
+		}
+	})
+	notificationServiceResetPreferencesSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_notifications_v1_notification_proto.Services().ByName("NotificationService").Methods().ByName("ResetPreferences"),
+			Procedure:  NotificationServiceResetPreferencesProcedure,
+		}
+	})
 )
 
 // NotificationServiceClient is a client for the memoh.notifications.v1.NotificationService service.
 type NotificationServiceClient interface {
 	// GetUnreadCount returns the unread personal inbox badge count for the authenticated user.
-	GetUnreadCount(context.Context, *connect.Request[v1.GetUnreadCountRequest]) (*connect.Response[v1.GetUnreadCountResponse], error)
+	GetUnreadCount(context.Context, *v1.GetUnreadCountRequest) (*v1.GetUnreadCountResponse, error)
 	// ListInboxItems lists personal inbox items for the authenticated user.
-	ListInboxItems(context.Context, *connect.Request[v1.ListInboxItemsRequest]) (*connect.Response[v1.ListInboxItemsResponse], error)
+	ListInboxItems(context.Context, *v1.ListInboxItemsRequest) (*v1.ListInboxItemsResponse, error)
 	// MarkInboxItemRead marks one personal inbox item as read.
-	MarkInboxItemRead(context.Context, *connect.Request[v1.MarkInboxItemReadRequest]) (*connect.Response[v1.MarkInboxItemReadResponse], error)
+	MarkInboxItemRead(context.Context, *v1.MarkInboxItemReadRequest) (*v1.MarkInboxItemReadResponse, error)
 	// MarkAllInboxRead marks all unread personal inbox items for the authenticated user as read.
-	MarkAllInboxRead(context.Context, *connect.Request[v1.MarkAllInboxReadRequest]) (*connect.Response[v1.MarkAllInboxReadResponse], error)
+	MarkAllInboxRead(context.Context, *v1.MarkAllInboxReadRequest) (*v1.MarkAllInboxReadResponse, error)
 	// DeleteInboxItem deletes one personal inbox item owned by the authenticated user.
-	DeleteInboxItem(context.Context, *connect.Request[v1.DeleteInboxItemRequest]) (*connect.Response[v1.DeleteInboxItemResponse], error)
+	DeleteInboxItem(context.Context, *v1.DeleteInboxItemRequest) (*v1.DeleteInboxItemResponse, error)
 	// GetPreferences returns effective per-channel notification preferences across all registered categories.
-	GetPreferences(context.Context, *connect.Request[v1.GetPreferencesRequest]) (*connect.Response[v1.GetPreferencesResponse], error)
+	GetPreferences(context.Context, *v1.GetPreferencesRequest) (*v1.GetPreferencesResponse, error)
 	// UpdatePreferences applies atomic per-channel preference updates or resets for configurable categories.
-	UpdatePreferences(context.Context, *connect.Request[v1.UpdatePreferencesRequest]) (*connect.Response[v1.UpdatePreferencesResponse], error)
+	UpdatePreferences(context.Context, *v1.UpdatePreferencesRequest) (*v1.UpdatePreferencesResponse, error)
 	// ResetPreferences removes persisted preference overrides at the requested scope.
-	ResetPreferences(context.Context, *connect.Request[v1.ResetPreferencesRequest]) (*connect.Response[v1.ResetPreferencesResponse], error)
+	ResetPreferences(context.Context, *v1.ResetPreferencesRequest) (*v1.ResetPreferencesResponse, error)
 }
 
 // NewNotificationServiceClient constructs a client for the
-// memoh.notifications.v1.NotificationService service. By default, it uses the Connect protocol with
-// the binary Protobuf Codec, asks for gzipped responses, and sends uncompressed requests. To use
-// the gRPC or gRPC-Web protocols, supply the connect.WithGRPC() or connect.WithGRPCWeb() options.
-//
-// The URL supplied here should be the base URL for the Connect or gRPC server (for example,
-// http://api.acme.com or https://acme.com/grpc).
-func NewNotificationServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.ClientOption) NotificationServiceClient {
-	baseURL = strings.TrimRight(baseURL, "/")
-	notificationServiceMethods := v1.File_memoh_notifications_v1_notification_proto.Services().ByName("NotificationService").Methods()
-	return &notificationServiceClient{
-		getUnreadCount: connect.NewClient[v1.GetUnreadCountRequest, v1.GetUnreadCountResponse](
-			httpClient,
-			baseURL+NotificationServiceGetUnreadCountProcedure,
-			connect.WithSchema(notificationServiceMethods.ByName("GetUnreadCount")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		listInboxItems: connect.NewClient[v1.ListInboxItemsRequest, v1.ListInboxItemsResponse](
-			httpClient,
-			baseURL+NotificationServiceListInboxItemsProcedure,
-			connect.WithSchema(notificationServiceMethods.ByName("ListInboxItems")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		markInboxItemRead: connect.NewClient[v1.MarkInboxItemReadRequest, v1.MarkInboxItemReadResponse](
-			httpClient,
-			baseURL+NotificationServiceMarkInboxItemReadProcedure,
-			connect.WithSchema(notificationServiceMethods.ByName("MarkInboxItemRead")),
-			connect.WithClientOptions(opts...),
-		),
-		markAllInboxRead: connect.NewClient[v1.MarkAllInboxReadRequest, v1.MarkAllInboxReadResponse](
-			httpClient,
-			baseURL+NotificationServiceMarkAllInboxReadProcedure,
-			connect.WithSchema(notificationServiceMethods.ByName("MarkAllInboxRead")),
-			connect.WithClientOptions(opts...),
-		),
-		deleteInboxItem: connect.NewClient[v1.DeleteInboxItemRequest, v1.DeleteInboxItemResponse](
-			httpClient,
-			baseURL+NotificationServiceDeleteInboxItemProcedure,
-			connect.WithSchema(notificationServiceMethods.ByName("DeleteInboxItem")),
-			connect.WithClientOptions(opts...),
-		),
-		getPreferences: connect.NewClient[v1.GetPreferencesRequest, v1.GetPreferencesResponse](
-			httpClient,
-			baseURL+NotificationServiceGetPreferencesProcedure,
-			connect.WithSchema(notificationServiceMethods.ByName("GetPreferences")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		updatePreferences: connect.NewClient[v1.UpdatePreferencesRequest, v1.UpdatePreferencesResponse](
-			httpClient,
-			baseURL+NotificationServiceUpdatePreferencesProcedure,
-			connect.WithSchema(notificationServiceMethods.ByName("UpdatePreferences")),
-			connect.WithClientOptions(opts...),
-		),
-		resetPreferences: connect.NewClient[v1.ResetPreferencesRequest, v1.ResetPreferencesResponse](
-			httpClient,
-			baseURL+NotificationServiceResetPreferencesProcedure,
-			connect.WithSchema(notificationServiceMethods.ByName("ResetPreferences")),
-			connect.WithClientOptions(opts...),
-		),
-	}
-}
-
-// notificationServiceClient implements NotificationServiceClient.
-type notificationServiceClient struct {
-	getUnreadCount    *connect.Client[v1.GetUnreadCountRequest, v1.GetUnreadCountResponse]
-	listInboxItems    *connect.Client[v1.ListInboxItemsRequest, v1.ListInboxItemsResponse]
-	markInboxItemRead *connect.Client[v1.MarkInboxItemReadRequest, v1.MarkInboxItemReadResponse]
-	markAllInboxRead  *connect.Client[v1.MarkAllInboxReadRequest, v1.MarkAllInboxReadResponse]
-	deleteInboxItem   *connect.Client[v1.DeleteInboxItemRequest, v1.DeleteInboxItemResponse]
-	getPreferences    *connect.Client[v1.GetPreferencesRequest, v1.GetPreferencesResponse]
-	updatePreferences *connect.Client[v1.UpdatePreferencesRequest, v1.UpdatePreferencesResponse]
-	resetPreferences  *connect.Client[v1.ResetPreferencesRequest, v1.ResetPreferencesResponse]
-}
-
-// GetUnreadCount calls memoh.notifications.v1.NotificationService.GetUnreadCount.
-func (c *notificationServiceClient) GetUnreadCount(ctx context.Context, req *connect.Request[v1.GetUnreadCountRequest]) (*connect.Response[v1.GetUnreadCountResponse], error) {
-	return c.getUnreadCount.CallUnary(ctx, req)
-}
-
-// ListInboxItems calls memoh.notifications.v1.NotificationService.ListInboxItems.
-func (c *notificationServiceClient) ListInboxItems(ctx context.Context, req *connect.Request[v1.ListInboxItemsRequest]) (*connect.Response[v1.ListInboxItemsResponse], error) {
-	return c.listInboxItems.CallUnary(ctx, req)
-}
-
-// MarkInboxItemRead calls memoh.notifications.v1.NotificationService.MarkInboxItemRead.
-func (c *notificationServiceClient) MarkInboxItemRead(ctx context.Context, req *connect.Request[v1.MarkInboxItemReadRequest]) (*connect.Response[v1.MarkInboxItemReadResponse], error) {
-	return c.markInboxItemRead.CallUnary(ctx, req)
-}
-
-// MarkAllInboxRead calls memoh.notifications.v1.NotificationService.MarkAllInboxRead.
-func (c *notificationServiceClient) MarkAllInboxRead(ctx context.Context, req *connect.Request[v1.MarkAllInboxReadRequest]) (*connect.Response[v1.MarkAllInboxReadResponse], error) {
-	return c.markAllInboxRead.CallUnary(ctx, req)
-}
-
-// DeleteInboxItem calls memoh.notifications.v1.NotificationService.DeleteInboxItem.
-func (c *notificationServiceClient) DeleteInboxItem(ctx context.Context, req *connect.Request[v1.DeleteInboxItemRequest]) (*connect.Response[v1.DeleteInboxItemResponse], error) {
-	return c.deleteInboxItem.CallUnary(ctx, req)
-}
-
-// GetPreferences calls memoh.notifications.v1.NotificationService.GetPreferences.
-func (c *notificationServiceClient) GetPreferences(ctx context.Context, req *connect.Request[v1.GetPreferencesRequest]) (*connect.Response[v1.GetPreferencesResponse], error) {
-	return c.getPreferences.CallUnary(ctx, req)
-}
-
-// UpdatePreferences calls memoh.notifications.v1.NotificationService.UpdatePreferences.
-func (c *notificationServiceClient) UpdatePreferences(ctx context.Context, req *connect.Request[v1.UpdatePreferencesRequest]) (*connect.Response[v1.UpdatePreferencesResponse], error) {
-	return c.updatePreferences.CallUnary(ctx, req)
-}
-
-// ResetPreferences calls memoh.notifications.v1.NotificationService.ResetPreferences.
-func (c *notificationServiceClient) ResetPreferences(ctx context.Context, req *connect.Request[v1.ResetPreferencesRequest]) (*connect.Response[v1.ResetPreferencesResponse], error) {
-	return c.resetPreferences.CallUnary(ctx, req)
+// memoh.notifications.v1.NotificationService service. Multiple service clients may share a single
+// connect.Client.
+func NewNotificationServiceClient(client *connect.Client) NotificationServiceClient {
+	return &notificationServiceClient{client: client}
 }
 
 // NotificationServiceHandler is an implementation of the memoh.notifications.v1.NotificationService
 // service.
 type NotificationServiceHandler interface {
 	// GetUnreadCount returns the unread personal inbox badge count for the authenticated user.
-	GetUnreadCount(context.Context, *connect.Request[v1.GetUnreadCountRequest]) (*connect.Response[v1.GetUnreadCountResponse], error)
+	GetUnreadCount(context.Context, *v1.GetUnreadCountRequest) (*v1.GetUnreadCountResponse, error)
 	// ListInboxItems lists personal inbox items for the authenticated user.
-	ListInboxItems(context.Context, *connect.Request[v1.ListInboxItemsRequest]) (*connect.Response[v1.ListInboxItemsResponse], error)
+	ListInboxItems(context.Context, *v1.ListInboxItemsRequest) (*v1.ListInboxItemsResponse, error)
 	// MarkInboxItemRead marks one personal inbox item as read.
-	MarkInboxItemRead(context.Context, *connect.Request[v1.MarkInboxItemReadRequest]) (*connect.Response[v1.MarkInboxItemReadResponse], error)
+	MarkInboxItemRead(context.Context, *v1.MarkInboxItemReadRequest) (*v1.MarkInboxItemReadResponse, error)
 	// MarkAllInboxRead marks all unread personal inbox items for the authenticated user as read.
-	MarkAllInboxRead(context.Context, *connect.Request[v1.MarkAllInboxReadRequest]) (*connect.Response[v1.MarkAllInboxReadResponse], error)
+	MarkAllInboxRead(context.Context, *v1.MarkAllInboxReadRequest) (*v1.MarkAllInboxReadResponse, error)
 	// DeleteInboxItem deletes one personal inbox item owned by the authenticated user.
-	DeleteInboxItem(context.Context, *connect.Request[v1.DeleteInboxItemRequest]) (*connect.Response[v1.DeleteInboxItemResponse], error)
+	DeleteInboxItem(context.Context, *v1.DeleteInboxItemRequest) (*v1.DeleteInboxItemResponse, error)
 	// GetPreferences returns effective per-channel notification preferences across all registered categories.
-	GetPreferences(context.Context, *connect.Request[v1.GetPreferencesRequest]) (*connect.Response[v1.GetPreferencesResponse], error)
+	GetPreferences(context.Context, *v1.GetPreferencesRequest) (*v1.GetPreferencesResponse, error)
 	// UpdatePreferences applies atomic per-channel preference updates or resets for configurable categories.
-	UpdatePreferences(context.Context, *connect.Request[v1.UpdatePreferencesRequest]) (*connect.Response[v1.UpdatePreferencesResponse], error)
+	UpdatePreferences(context.Context, *v1.UpdatePreferencesRequest) (*v1.UpdatePreferencesResponse, error)
 	// ResetPreferences removes persisted preference overrides at the requested scope.
-	ResetPreferences(context.Context, *connect.Request[v1.ResetPreferencesRequest]) (*connect.Response[v1.ResetPreferencesResponse], error)
+	ResetPreferences(context.Context, *v1.ResetPreferencesRequest) (*v1.ResetPreferencesResponse, error)
 }
 
-// NewNotificationServiceHandler builds an HTTP handler from the service implementation. It returns
-// the path on which to mount the handler and the handler itself.
-//
-// By default, handlers support the Connect, gRPC, and gRPC-Web protocols with the binary Protobuf
-// and JSON codecs. They also support gzip compression.
-func NewNotificationServiceHandler(svc NotificationServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
-	notificationServiceMethods := v1.File_memoh_notifications_v1_notification_proto.Services().ByName("NotificationService").Methods()
-	notificationServiceGetUnreadCountHandler := connect.NewUnaryHandler(
-		NotificationServiceGetUnreadCountProcedure,
-		svc.GetUnreadCount,
-		connect.WithSchema(notificationServiceMethods.ByName("GetUnreadCount")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
+// RegisterNotificationServiceHandler registers svc as the
+// memoh.notifications.v1.NotificationService implementation on server.
+func RegisterNotificationServiceHandler(server *connect.Server, svc NotificationServiceHandler) {
+	adapter := notificationServiceHandler{svc: svc}
+	server.Register(
+		connect.Method{Spec: notificationServiceGetUnreadCountSpec(), Handler: adapter.getUnreadCount},
+		connect.Method{Spec: notificationServiceListInboxItemsSpec(), Handler: adapter.listInboxItems},
+		connect.Method{Spec: notificationServiceMarkInboxItemReadSpec(), Handler: adapter.markInboxItemRead},
+		connect.Method{Spec: notificationServiceMarkAllInboxReadSpec(), Handler: adapter.markAllInboxRead},
+		connect.Method{Spec: notificationServiceDeleteInboxItemSpec(), Handler: adapter.deleteInboxItem},
+		connect.Method{Spec: notificationServiceGetPreferencesSpec(), Handler: adapter.getPreferences},
+		connect.Method{Spec: notificationServiceUpdatePreferencesSpec(), Handler: adapter.updatePreferences},
+		connect.Method{Spec: notificationServiceResetPreferencesSpec(), Handler: adapter.resetPreferences},
 	)
-	notificationServiceListInboxItemsHandler := connect.NewUnaryHandler(
-		NotificationServiceListInboxItemsProcedure,
-		svc.ListInboxItems,
-		connect.WithSchema(notificationServiceMethods.ByName("ListInboxItems")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
-	)
-	notificationServiceMarkInboxItemReadHandler := connect.NewUnaryHandler(
-		NotificationServiceMarkInboxItemReadProcedure,
-		svc.MarkInboxItemRead,
-		connect.WithSchema(notificationServiceMethods.ByName("MarkInboxItemRead")),
-		connect.WithHandlerOptions(opts...),
-	)
-	notificationServiceMarkAllInboxReadHandler := connect.NewUnaryHandler(
-		NotificationServiceMarkAllInboxReadProcedure,
-		svc.MarkAllInboxRead,
-		connect.WithSchema(notificationServiceMethods.ByName("MarkAllInboxRead")),
-		connect.WithHandlerOptions(opts...),
-	)
-	notificationServiceDeleteInboxItemHandler := connect.NewUnaryHandler(
-		NotificationServiceDeleteInboxItemProcedure,
-		svc.DeleteInboxItem,
-		connect.WithSchema(notificationServiceMethods.ByName("DeleteInboxItem")),
-		connect.WithHandlerOptions(opts...),
-	)
-	notificationServiceGetPreferencesHandler := connect.NewUnaryHandler(
-		NotificationServiceGetPreferencesProcedure,
-		svc.GetPreferences,
-		connect.WithSchema(notificationServiceMethods.ByName("GetPreferences")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
-	)
-	notificationServiceUpdatePreferencesHandler := connect.NewUnaryHandler(
-		NotificationServiceUpdatePreferencesProcedure,
-		svc.UpdatePreferences,
-		connect.WithSchema(notificationServiceMethods.ByName("UpdatePreferences")),
-		connect.WithHandlerOptions(opts...),
-	)
-	notificationServiceResetPreferencesHandler := connect.NewUnaryHandler(
-		NotificationServiceResetPreferencesProcedure,
-		svc.ResetPreferences,
-		connect.WithSchema(notificationServiceMethods.ByName("ResetPreferences")),
-		connect.WithHandlerOptions(opts...),
-	)
-	return "/memoh.notifications.v1.NotificationService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case NotificationServiceGetUnreadCountProcedure:
-			notificationServiceGetUnreadCountHandler.ServeHTTP(w, r)
-		case NotificationServiceListInboxItemsProcedure:
-			notificationServiceListInboxItemsHandler.ServeHTTP(w, r)
-		case NotificationServiceMarkInboxItemReadProcedure:
-			notificationServiceMarkInboxItemReadHandler.ServeHTTP(w, r)
-		case NotificationServiceMarkAllInboxReadProcedure:
-			notificationServiceMarkAllInboxReadHandler.ServeHTTP(w, r)
-		case NotificationServiceDeleteInboxItemProcedure:
-			notificationServiceDeleteInboxItemHandler.ServeHTTP(w, r)
-		case NotificationServiceGetPreferencesProcedure:
-			notificationServiceGetPreferencesHandler.ServeHTTP(w, r)
-		case NotificationServiceUpdatePreferencesProcedure:
-			notificationServiceUpdatePreferencesHandler.ServeHTTP(w, r)
-		case NotificationServiceResetPreferencesProcedure:
-			notificationServiceResetPreferencesHandler.ServeHTTP(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	})
 }
 
 // UnimplementedNotificationServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedNotificationServiceHandler struct{}
 
-func (UnimplementedNotificationServiceHandler) GetUnreadCount(context.Context, *connect.Request[v1.GetUnreadCountRequest]) (*connect.Response[v1.GetUnreadCountResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.notifications.v1.NotificationService.GetUnreadCount is not implemented"))
+func (UnimplementedNotificationServiceHandler) GetUnreadCount(context.Context, *v1.GetUnreadCountRequest) (*v1.GetUnreadCountResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.notifications.v1.NotificationService.GetUnreadCount is not implemented")
 }
 
-func (UnimplementedNotificationServiceHandler) ListInboxItems(context.Context, *connect.Request[v1.ListInboxItemsRequest]) (*connect.Response[v1.ListInboxItemsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.notifications.v1.NotificationService.ListInboxItems is not implemented"))
+func (UnimplementedNotificationServiceHandler) ListInboxItems(context.Context, *v1.ListInboxItemsRequest) (*v1.ListInboxItemsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.notifications.v1.NotificationService.ListInboxItems is not implemented")
 }
 
-func (UnimplementedNotificationServiceHandler) MarkInboxItemRead(context.Context, *connect.Request[v1.MarkInboxItemReadRequest]) (*connect.Response[v1.MarkInboxItemReadResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.notifications.v1.NotificationService.MarkInboxItemRead is not implemented"))
+func (UnimplementedNotificationServiceHandler) MarkInboxItemRead(context.Context, *v1.MarkInboxItemReadRequest) (*v1.MarkInboxItemReadResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.notifications.v1.NotificationService.MarkInboxItemRead is not implemented")
 }
 
-func (UnimplementedNotificationServiceHandler) MarkAllInboxRead(context.Context, *connect.Request[v1.MarkAllInboxReadRequest]) (*connect.Response[v1.MarkAllInboxReadResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.notifications.v1.NotificationService.MarkAllInboxRead is not implemented"))
+func (UnimplementedNotificationServiceHandler) MarkAllInboxRead(context.Context, *v1.MarkAllInboxReadRequest) (*v1.MarkAllInboxReadResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.notifications.v1.NotificationService.MarkAllInboxRead is not implemented")
 }
 
-func (UnimplementedNotificationServiceHandler) DeleteInboxItem(context.Context, *connect.Request[v1.DeleteInboxItemRequest]) (*connect.Response[v1.DeleteInboxItemResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.notifications.v1.NotificationService.DeleteInboxItem is not implemented"))
+func (UnimplementedNotificationServiceHandler) DeleteInboxItem(context.Context, *v1.DeleteInboxItemRequest) (*v1.DeleteInboxItemResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.notifications.v1.NotificationService.DeleteInboxItem is not implemented")
 }
 
-func (UnimplementedNotificationServiceHandler) GetPreferences(context.Context, *connect.Request[v1.GetPreferencesRequest]) (*connect.Response[v1.GetPreferencesResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.notifications.v1.NotificationService.GetPreferences is not implemented"))
+func (UnimplementedNotificationServiceHandler) GetPreferences(context.Context, *v1.GetPreferencesRequest) (*v1.GetPreferencesResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.notifications.v1.NotificationService.GetPreferences is not implemented")
 }
 
-func (UnimplementedNotificationServiceHandler) UpdatePreferences(context.Context, *connect.Request[v1.UpdatePreferencesRequest]) (*connect.Response[v1.UpdatePreferencesResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.notifications.v1.NotificationService.UpdatePreferences is not implemented"))
+func (UnimplementedNotificationServiceHandler) UpdatePreferences(context.Context, *v1.UpdatePreferencesRequest) (*v1.UpdatePreferencesResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.notifications.v1.NotificationService.UpdatePreferences is not implemented")
 }
 
-func (UnimplementedNotificationServiceHandler) ResetPreferences(context.Context, *connect.Request[v1.ResetPreferencesRequest]) (*connect.Response[v1.ResetPreferencesResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.notifications.v1.NotificationService.ResetPreferences is not implemented"))
+func (UnimplementedNotificationServiceHandler) ResetPreferences(context.Context, *v1.ResetPreferencesRequest) (*v1.ResetPreferencesResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.notifications.v1.NotificationService.ResetPreferences is not implemented")
+}
+
+type notificationServiceClient struct {
+	client *connect.Client
+}
+
+func (c *notificationServiceClient) GetUnreadCount(ctx context.Context, req *v1.GetUnreadCountRequest) (*v1.GetUnreadCountResponse, error) {
+	var res v1.GetUnreadCountResponse
+	if err := c.client.CallUnary(ctx, notificationServiceGetUnreadCountSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *notificationServiceClient) ListInboxItems(ctx context.Context, req *v1.ListInboxItemsRequest) (*v1.ListInboxItemsResponse, error) {
+	var res v1.ListInboxItemsResponse
+	if err := c.client.CallUnary(ctx, notificationServiceListInboxItemsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *notificationServiceClient) MarkInboxItemRead(ctx context.Context, req *v1.MarkInboxItemReadRequest) (*v1.MarkInboxItemReadResponse, error) {
+	var res v1.MarkInboxItemReadResponse
+	if err := c.client.CallUnary(ctx, notificationServiceMarkInboxItemReadSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *notificationServiceClient) MarkAllInboxRead(ctx context.Context, req *v1.MarkAllInboxReadRequest) (*v1.MarkAllInboxReadResponse, error) {
+	var res v1.MarkAllInboxReadResponse
+	if err := c.client.CallUnary(ctx, notificationServiceMarkAllInboxReadSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *notificationServiceClient) DeleteInboxItem(ctx context.Context, req *v1.DeleteInboxItemRequest) (*v1.DeleteInboxItemResponse, error) {
+	var res v1.DeleteInboxItemResponse
+	if err := c.client.CallUnary(ctx, notificationServiceDeleteInboxItemSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *notificationServiceClient) GetPreferences(ctx context.Context, req *v1.GetPreferencesRequest) (*v1.GetPreferencesResponse, error) {
+	var res v1.GetPreferencesResponse
+	if err := c.client.CallUnary(ctx, notificationServiceGetPreferencesSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *notificationServiceClient) UpdatePreferences(ctx context.Context, req *v1.UpdatePreferencesRequest) (*v1.UpdatePreferencesResponse, error) {
+	var res v1.UpdatePreferencesResponse
+	if err := c.client.CallUnary(ctx, notificationServiceUpdatePreferencesSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *notificationServiceClient) ResetPreferences(ctx context.Context, req *v1.ResetPreferencesRequest) (*v1.ResetPreferencesResponse, error) {
+	var res v1.ResetPreferencesResponse
+	if err := c.client.CallUnary(ctx, notificationServiceResetPreferencesSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+type notificationServiceHandler struct{ svc NotificationServiceHandler }
+
+func (h notificationServiceHandler) getUnreadCount(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetUnreadCountRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetUnreadCount(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h notificationServiceHandler) listInboxItems(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListInboxItemsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListInboxItems(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h notificationServiceHandler) markInboxItemRead(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.MarkInboxItemReadRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.MarkInboxItemRead(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h notificationServiceHandler) markAllInboxRead(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.MarkAllInboxReadRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.MarkAllInboxRead(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h notificationServiceHandler) deleteInboxItem(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.DeleteInboxItemRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.DeleteInboxItem(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h notificationServiceHandler) getPreferences(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetPreferencesRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetPreferences(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h notificationServiceHandler) updatePreferences(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.UpdatePreferencesRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.UpdatePreferences(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h notificationServiceHandler) resetPreferences(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ResetPreferencesRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ResetPreferences(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
 }

@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"context"
 	"errors"
 	"io"
 	"mime"
@@ -16,7 +17,8 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1/iamadminv1connect"
@@ -26,7 +28,9 @@ import (
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/crypto"
 	"github.com/felinics/memoh/v2/kernel/db"
+	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
+	"github.com/felinics/memoh/v2/kernel/rpckit/rpckittest"
 )
 
 var otpPattern = regexp.MustCompile(`Your verification code is: ([0-9]{6})`)
@@ -70,23 +74,25 @@ type Browser struct {
 }
 
 // NewPublicClients constructs all customer-plane IAM and Site ConnectRPC clients bound to client and baseURL.
-func NewPublicClients(client connect.HTTPClient, baseURL string) PublicClients {
+func NewPublicClients(client connecthttp.HTTPClient, baseURL string, opts ...connecthttp.Option) PublicClients {
+	cli := rpckit.NewClient(client, baseURL, opts...)
 	return PublicClients{
-		AuthServiceClient:       iamv1connect.NewAuthServiceClient(client, baseURL),
-		AccountServiceClient:    iamv1connect.NewAccountServiceClient(client, baseURL),
-		TeamServiceClient:       iamv1connect.NewTeamServiceClient(client, baseURL),
-		CredentialServiceClient: iamv1connect.NewCredentialServiceClient(client, baseURL),
-		SiteServiceClient:       sitev1connect.NewSiteServiceClient(client, baseURL),
+		AuthServiceClient:       iamv1connect.NewAuthServiceClient(cli),
+		AccountServiceClient:    iamv1connect.NewAccountServiceClient(cli),
+		TeamServiceClient:       iamv1connect.NewTeamServiceClient(cli),
+		CredentialServiceClient: iamv1connect.NewCredentialServiceClient(cli),
+		SiteServiceClient:       sitev1connect.NewSiteServiceClient(cli),
 	}
 }
 
 // NewStaffClients constructs all staff-plane IAM admin ConnectRPC clients bound to client and baseURL.
-func NewStaffClients(client connect.HTTPClient, baseURL string) StaffClients {
+func NewStaffClients(client connecthttp.HTTPClient, baseURL string, opts ...connecthttp.Option) StaffClients {
+	cli := rpckit.NewClient(client, baseURL, opts...)
 	return StaffClients{
-		AccountServiceClient: iamadminv1connect.NewAccountServiceClient(client, baseURL),
-		AuthServiceClient:    iamadminv1connect.NewAuthServiceClient(client, baseURL),
-		StaffServiceClient:   iamadminv1connect.NewStaffServiceClient(client, baseURL),
-		TeamServiceClient:    iamadminv1connect.NewTeamServiceClient(client, baseURL),
+		AccountServiceClient: iamadminv1connect.NewAccountServiceClient(cli),
+		AuthServiceClient:    iamadminv1connect.NewAuthServiceClient(cli),
+		StaffServiceClient:   iamadminv1connect.NewStaffServiceClient(cli),
+		TeamServiceClient:    iamadminv1connect.NewTeamServiceClient(cli),
 	}
 }
 
@@ -177,7 +183,7 @@ func IssueCustomerSessionCookie(t *testing.T, appPool *db.Pool, userID iampub.Us
 func Challenge(t *testing.T, b Browser, snapshot func() []string, email, invite string) *iamv1.VerifyEmailOTPRequest {
 	t.Helper()
 	before := len(snapshot())
-	resp, err := b.SendEmailOTP(t.Context(), BrowserRequest(b, &iamv1.SendEmailOTPRequest{Email: email, InviteToken: invite, Locale: "en-US"}))
+	resp, err := b.SendEmailOTP(BrowserContext(t.Context(), b), &iamv1.SendEmailOTPRequest{Email: email, InviteToken: invite, Locale: "en-US"})
 	sent := Must(t, resp, err)
 	if sent.GetChallengeId() == "" || !sent.GetExpiresAt().AsTime().After(time.Now()) {
 		t.Fatal("SendEmailOTP did not return a live challenge")
@@ -195,7 +201,7 @@ func Login(t *testing.T, b Browser, snapshot func() []string, email, invite stri
 func ChallengeWithMailer(t *testing.T, b Browser, mailer *MemoryMailer, email, invite string) *iamv1.VerifyEmailOTPRequest {
 	t.Helper()
 	before := mailer.Count()
-	resp, err := b.SendEmailOTP(t.Context(), BrowserRequest(b, &iamv1.SendEmailOTPRequest{Email: email, InviteToken: invite, Locale: "en-US"}))
+	resp, err := b.SendEmailOTP(BrowserContext(t.Context(), b), &iamv1.SendEmailOTPRequest{Email: email, InviteToken: invite, Locale: "en-US"})
 	sent := Must(t, resp, err)
 	if sent.GetChallengeId() == "" || !sent.GetExpiresAt().AsTime().After(time.Now()) {
 		t.Fatal("SendEmailOTP did not return a live challenge")
@@ -218,12 +224,13 @@ func LoginWithMailer(t *testing.T, b Browser, mailer *MemoryMailer, email, invit
 // Complete verifies a challenge and checks the secure cookie was accepted by the browser.
 func Complete(t *testing.T, b Browser, challenge *iamv1.VerifyEmailOTPRequest) *iamv1.VerifyEmailOTPResponse {
 	t.Helper()
-	resp, err := b.VerifyEmailOTP(t.Context(), BrowserRequest(b, challenge))
+	ctx, info := connect.NewClientContext(t.Context())
+	resp, err := b.VerifyEmailOTP(BrowserContext(ctx, b), challenge)
 	login := Must(t, resp, err)
 	if login.GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED || login.GetUser().GetId() == "" || login.GetActiveTeamId() == "" {
 		t.Fatalf("unexpected authenticated OTP result: %v", login.GetOutcome())
 	}
-	cookies := (&http.Response{Header: resp.Header()}).Cookies()
+	cookies := ResponseCookies(info)
 	if len(cookies) != 1 || len(b.Cookies.Cookies(b.Origin)) != 1 {
 		t.Fatal("expected one TLS session cookie stored by the browser")
 	}
@@ -315,48 +322,67 @@ func Eventually(t *testing.T, description string, ready func() bool) {
 	}
 }
 
-// TeamRequest sets the same explicit team context used by a real browser or machine client.
-func TeamRequest[T any](team string, msg *T) *connect.Request[T] {
-	req := connect.NewRequest(msg)
-	if team != "" {
-		req.Header().Set("X-Memoh-Team-Id", team)
+func ensureClientContext(ctx context.Context) (context.Context, *connect.CallInfo) {
+	if info, ok := connect.CallInfoForClientContext(ctx); ok {
+		return ctx, info
 	}
-	return req
+	return connect.NewClientContext(ctx)
 }
 
-// BrowserRequest wraps msg with the browser's Origin header for CSRF-protected browser RPC calls.
-func BrowserRequest[T any](b Browser, msg *T) *connect.Request[T] {
-	req := connect.NewRequest(msg)
-	req.Header().Set("Origin", b.Origin.String())
-	return req
+// TeamContext sets the same explicit team context used by a real browser or machine client.
+func TeamContext(ctx context.Context, team string) context.Context {
+	ctx, info := ensureClientContext(ctx)
+	if team != "" {
+		info.RequestHeader().Set(httpkit.DefaultTeamHeader, team)
+	}
+	return ctx
 }
 
-// BrowserTeamRequest wraps msg with both X-Memoh-Team-Id (when non-empty) and the browser's Origin header.
-func BrowserTeamRequest[T any](b Browser, team string, msg *T) *connect.Request[T] {
-	req := TeamRequest(team, msg)
-	req.Header().Set("Origin", b.Origin.String())
-	return req
+// BrowserContext attaches the browser's Origin header for CSRF-protected browser RPC calls.
+func BrowserContext(ctx context.Context, b Browser) context.Context {
+	ctx, info := ensureClientContext(ctx)
+	info.RequestHeader().Set(httpkit.HeaderOrigin, b.Origin.String())
+	return ctx
 }
 
-// MachineRequest wraps msg with a Bearer machine credential and optional X-Memoh-Team-Id header.
-func MachineRequest[T any](token, team string, msg *T) *connect.Request[T] {
-	req := TeamRequest(team, msg)
-	req.Header().Set("Authorization", "Bearer "+token)
-	return req
+// BrowserTeamContext attaches both X-Memoh-Team-ID (when non-empty) and the browser's Origin header.
+func BrowserTeamContext(ctx context.Context, b Browser, team string) context.Context {
+	ctx = TeamContext(ctx, team)
+	return BrowserContext(ctx, b)
 }
 
-// StaffRequest wraps msg with the given Authorization header value for staff-plane RPC calls.
-func StaffRequest[T any](authHeader string, msg *T) *connect.Request[T] {
-	req := connect.NewRequest(msg)
-	req.Header().Set("Authorization", authHeader)
-	return req
+// MachineContext attaches a Bearer machine credential and optional X-Memoh-Team-ID header.
+func MachineContext(ctx context.Context, token, team string) context.Context {
+	ctx = TeamContext(ctx, team)
+	ctx, info := ensureClientContext(ctx)
+	info.RequestHeader().Set(httpkit.HeaderAuthorization, "Bearer "+token)
+	return ctx
 }
 
-// CookieRequest wraps msg with a single HTTP Cookie header derived from cookie.
-func CookieRequest[T any](cookie *http.Cookie, msg *T) *connect.Request[T] {
-	req := connect.NewRequest(msg)
-	req.Header().Set("Cookie", cookie.Name+"="+cookie.Value)
-	return req
+// StaffContext attaches the given Authorization header value for staff-plane RPC calls.
+func StaffContext(ctx context.Context, authHeader string) context.Context {
+	ctx, info := ensureClientContext(ctx)
+	info.RequestHeader().Set(httpkit.HeaderAuthorization, authHeader)
+	return ctx
+}
+
+// CookieContext attaches a single HTTP Cookie header derived from cookie.
+func CookieContext(ctx context.Context, cookie *http.Cookie) context.Context {
+	ctx, info := ensureClientContext(ctx)
+	info.RequestHeader().Set(httpkit.HeaderCookie, cookie.Name+"="+cookie.Value)
+	return ctx
+}
+
+// ResponseCookies parses Set-Cookie headers from a completed ConnectRPC v2 client CallInfo.
+func ResponseCookies(info *connect.CallInfo) []*http.Cookie {
+	if info == nil {
+		return nil
+	}
+	raw := info.ResponseHeader().Values(httpkit.HeaderSetCookie)
+	if len(raw) == 0 {
+		return nil
+	}
+	return (&http.Response{Header: http.Header{httpkit.HeaderSetCookie: raw}}).Cookies()
 }
 
 // AssertCount scans a single integer count or scalar value from row and fails t when it differs from want.
@@ -372,25 +398,13 @@ func AssertCount(t *testing.T, row pgx.Row, want int) {
 }
 
 // Must fails the test on a Connect error and otherwise unwraps the response.
-func Must[T any](t *testing.T, resp *connect.Response[T], err error) *T {
+func Must[T any](t *testing.T, resp *T, err error) *T {
 	t.Helper()
-	if err != nil {
-		t.Fatalf("RPC %T: %v", resp, err)
-	}
-	return resp.Msg
+	return rpckittest.Must(t, resp, err)
 }
 
 // AssertCode checks both the Connect and, when supplied, domain error codes.
 func AssertCode(t *testing.T, err error, code connect.Code, detail string) {
 	t.Helper()
-	if connect.CodeOf(err) != code {
-		t.Fatalf("Connect code = %v, want %v: %v", connect.CodeOf(err), code, err)
-	}
-	if detail == "" {
-		return
-	}
-	d, ok := rpckit.ExtractErrorDetail(err)
-	if !ok || d.GetCode() != detail {
-		t.Fatalf("RPC error detail = %q, want %q: %v", d.GetCode(), detail, err)
-	}
+	rpckittest.RequireCode(t, err, code, detail)
 }

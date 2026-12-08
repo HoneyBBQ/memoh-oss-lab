@@ -17,7 +17,8 @@ import (
 	"testing"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
@@ -98,25 +99,31 @@ func newMockOSSBackend(unauthStaff bool) *mockOSSBackend {
 	}
 }
 
-func (m *mockOSSBackend) requireCustomerSession(header http.Header) error {
+func (m *mockOSSBackend) requireCustomerSession(header *connect.Header) error {
 	if strings.Contains(header.Get("Cookie"), iampub.LocalSessionCookieName+"="+m.sessionCookieVal) {
 		return nil
 	}
 	return apperr.New(apperr.KindUnauthenticated, iampub.CodeSessionNotFound, "missing customer session cookie")
 }
 
+func (m *mockOSSBackend) requireCustomerSessionCtx(ctx context.Context) error {
+	info, ok := connect.CallInfoForServerContext(ctx)
+	if !ok {
+		return apperr.New(apperr.KindUnauthenticated, iampub.CodeSessionNotFound, "missing call info")
+	}
+	return m.requireCustomerSession(info.RequestHeader())
+}
+
 func (m *mockOSSBackend) publicHandler() http.Handler {
+	srv := connect.NewServer()
+	iamv1connect.RegisterAuthServiceHandler(srv, mockAuthHandler{m: m})
+	iamv1connect.RegisterAccountServiceHandler(srv, mockAccountHandler{m: m})
+	iamv1connect.RegisterTeamServiceHandler(srv, mockTeamHandler{m: m})
+	iamv1connect.RegisterCredentialServiceHandler(srv, mockCredHandler{m: m})
+	notificationsv1connect.RegisterNotificationServiceHandler(srv, mockNotifHandler{m: m})
+
 	mux := http.NewServeMux()
-	p, h := iamv1connect.NewAuthServiceHandler(mockAuthHandler{m: m})
-	mux.Handle(p, h)
-	p, h = iamv1connect.NewAccountServiceHandler(mockAccountHandler{m: m})
-	mux.Handle(p, h)
-	p, h = iamv1connect.NewTeamServiceHandler(mockTeamHandler{m: m})
-	mux.Handle(p, h)
-	p, h = iamv1connect.NewCredentialServiceHandler(mockCredHandler{m: m})
-	mux.Handle(p, h)
-	p, h = notificationsv1connect.NewNotificationServiceHandler(mockNotifHandler{m: m})
-	mux.Handle(p, h)
+	connecthttp.Mount(mux, srv)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == secUnregisteredPath {
@@ -136,84 +143,89 @@ func (m *mockOSSBackend) publicHandler() http.Handler {
 }
 
 func (m *mockOSSBackend) adminHandler() http.Handler {
+	srv := connect.NewServer()
+	iamadminv1connect.RegisterStaffServiceHandler(srv, mockStaffHandler{m: m})
 	mux := http.NewServeMux()
-	p, h := iamadminv1connect.NewStaffServiceHandler(mockStaffHandler{m: m})
-	mux.Handle(p, h)
+	connecthttp.Mount(mux, srv)
 	return mux
 }
 
-func (mockAuthHandler) SendEmailOTP(ctx context.Context, _ *connect.Request[iamv1.SendEmailOTPRequest]) (*connect.Response[iamv1.SendEmailOTPResponse], error) {
+func (mockAuthHandler) SendEmailOTP(ctx context.Context, _ *iamv1.SendEmailOTPRequest) (*iamv1.SendEmailOTPResponse, error) {
 	return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindPrecondition, iampub.CodeEmailDeliveryUnavailable, "outbound email delivery is not configured"))
 }
 
-func (h mockAccountHandler) GetMe(ctx context.Context, req *connect.Request[iamv1.GetMeRequest]) (*connect.Response[iamv1.GetMeResponse], error) {
-	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+func (h mockAccountHandler) GetMe(ctx context.Context, _ *iamv1.GetMeRequest) (*iamv1.GetMeResponse, error) {
+	if err := h.m.requireCustomerSessionCtx(ctx); err != nil {
 		return nil, rpckit.ToConnectError(ctx, err)
 	}
-	return connect.NewResponse(&iamv1.GetMeResponse{
+	return &iamv1.GetMeResponse{
 		User: &iamv1.User{Id: h.m.userID, Email: h.m.userEmail, DisplayName: seedlib.FounderName, Status: string(iampub.UserActive)},
-	}), nil
+	}, nil
 }
 
-func (h mockAccountHandler) UpdateMyProfile(ctx context.Context, req *connect.Request[iamv1.UpdateMyProfileRequest]) (*connect.Response[iamv1.UpdateMyProfileResponse], error) {
-	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+func (h mockAccountHandler) UpdateMyProfile(ctx context.Context, req *iamv1.UpdateMyProfileRequest) (*iamv1.UpdateMyProfileResponse, error) {
+	if err := h.m.requireCustomerSessionCtx(ctx); err != nil {
 		return nil, rpckit.ToConnectError(ctx, err)
 	}
-	if err := rpckit.ValidateProtoMessage(req.Msg); err != nil {
+	if err := rpckit.ValidateProtoMessage(req); err != nil {
 		return nil, rpckit.ToConnectError(ctx, err)
 	}
-	return connect.NewResponse(&iamv1.UpdateMyProfileResponse{}), nil
+	return &iamv1.UpdateMyProfileResponse{}, nil
 }
 
-func (h mockTeamHandler) ListMyTeams(ctx context.Context, req *connect.Request[iamv1.ListMyTeamsRequest]) (*connect.Response[iamv1.ListMyTeamsResponse], error) {
-	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+func (h mockTeamHandler) ListMyTeams(ctx context.Context, _ *iamv1.ListMyTeamsRequest) (*iamv1.ListMyTeamsResponse, error) {
+	if err := h.m.requireCustomerSessionCtx(ctx); err != nil {
 		return nil, rpckit.ToConnectError(ctx, err)
 	}
-	return connect.NewResponse(&iamv1.ListMyTeamsResponse{
+	return &iamv1.ListMyTeamsResponse{
 		Items: []*iamv1.TeamMembership{{
 			Team:   &iamv1.Team{Id: h.m.teamID, Slug: seedlib.DevTeamSlug, DisplayName: seedlib.DevTeamName, Status: string(iampub.TeamActive)},
 			Member: &iamv1.TeamMember{TeamId: h.m.teamID, UserId: h.m.userID, Role: string(iampub.RoleOwner)},
 		}},
-	}), nil
+	}, nil
 }
 
-func (h mockTeamHandler) CreateTeam(ctx context.Context, req *connect.Request[iamv1.CreateTeamRequest]) (*connect.Response[iamv1.CreateTeamResponse], error) {
-	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+func (h mockTeamHandler) CreateTeam(ctx context.Context, req *iamv1.CreateTeamRequest) (*iamv1.CreateTeamResponse, error) {
+	if err := h.m.requireCustomerSessionCtx(ctx); err != nil {
 		return nil, rpckit.ToConnectError(ctx, err)
 	}
 	if h.m.singleTenant {
 		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindPrecondition, iampub.CodeSingleTenantMode, "team creation is disabled in single_tenant mode"))
 	}
 	newID := iampub.TeamIDFromUUID(uuid.NewV7()).String()
-	return connect.NewResponse(&iamv1.CreateTeamResponse{
+	return &iamv1.CreateTeamResponse{
 		Membership: &iamv1.TeamMembership{
-			Team:   &iamv1.Team{Id: newID, Slug: req.Msg.GetSlug(), DisplayName: req.Msg.GetDisplayName(), Status: string(iampub.TeamActive)},
+			Team:   &iamv1.Team{Id: newID, Slug: req.GetSlug(), DisplayName: req.GetDisplayName(), Status: string(iampub.TeamActive)},
 			Member: &iamv1.TeamMember{TeamId: newID, UserId: h.m.userID, Role: string(iampub.RoleOwner)},
 		},
-	}), nil
+	}, nil
 }
 
-func (h mockTeamHandler) GetCurrentTeam(ctx context.Context, req *connect.Request[iamv1.GetCurrentTeamRequest]) (*connect.Response[iamv1.GetCurrentTeamResponse], error) {
-	if req.Header().Get(httpkit.HeaderAuthorization) != "Bearer "+h.m.narrowPAT {
-		if err := h.m.requireCustomerSession(req.Header()); err != nil {
+func (h mockTeamHandler) GetCurrentTeam(ctx context.Context, _ *iamv1.GetCurrentTeamRequest) (*iamv1.GetCurrentTeamResponse, error) {
+	info, ok := connect.CallInfoForServerContext(ctx)
+	if !ok {
+		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindUnauthenticated, iampub.CodeSessionNotFound, "missing call info"))
+	}
+	if info.RequestHeader().Get(httpkit.HeaderAuthorization) != "Bearer "+h.m.narrowPAT {
+		if err := h.m.requireCustomerSession(info.RequestHeader()); err != nil {
 			return nil, rpckit.ToConnectError(ctx, err)
 		}
 	}
-	return connect.NewResponse(&iamv1.GetCurrentTeamResponse{
+	return &iamv1.GetCurrentTeamResponse{
 		Team:        &iamv1.Team{Id: h.m.teamID, Slug: seedlib.DevTeamSlug, DisplayName: seedlib.DevTeamName, Status: string(iampub.TeamActive)},
 		MyRole:      string(iampub.RoleOwner),
 		Permissions: []string{string(iampub.PermTeamRead), string(iampub.PermInvitationManage)},
-	}), nil
+	}, nil
 }
 
-func (h mockTeamHandler) ListTeamMembers(ctx context.Context, req *connect.Request[iamv1.ListTeamMembersRequest]) (*connect.Response[iamv1.ListTeamMembersResponse], error) {
-	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+func (h mockTeamHandler) ListTeamMembers(ctx context.Context, req *iamv1.ListTeamMembersRequest) (*iamv1.ListTeamMembersResponse, error) {
+	if err := h.m.requireCustomerSessionCtx(ctx); err != nil {
 		return nil, rpckit.ToConnectError(ctx, err)
 	}
-	if req.Msg.GetLimit() < 0 {
+	if req.GetLimit() < 0 {
 		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindInvalidInput, pagination.CodeInvalidLimit, "limit must be non-negative"))
 	}
-	return connect.NewResponse(&iamv1.ListTeamMembersResponse{
+	return &iamv1.ListTeamMembersResponse{
 		Items: []*iamv1.TeamMember{{
 			TeamId:      h.m.teamID,
 			UserId:      h.m.userID,
@@ -222,45 +234,45 @@ func (h mockTeamHandler) ListTeamMembers(ctx context.Context, req *connect.Reque
 			DisplayName: seedlib.FounderName,
 			UserStatus:  string(iampub.UserActive),
 		}},
-	}), nil
+	}, nil
 }
 
-func (h mockTeamHandler) CreateTeamInvitation(ctx context.Context, req *connect.Request[iamv1.CreateTeamInvitationRequest]) (*connect.Response[iamv1.CreateTeamInvitationResponse], error) {
-	if req.Header().Get(httpkit.HeaderAuthorization) == "Bearer "+h.m.narrowPAT {
+func (h mockTeamHandler) CreateTeamInvitation(ctx context.Context, _ *iamv1.CreateTeamInvitationRequest) (*iamv1.CreateTeamInvitationResponse, error) {
+	if info, ok := connect.CallInfoForServerContext(ctx); ok && info.RequestHeader().Get(httpkit.HeaderAuthorization) == "Bearer "+h.m.narrowPAT {
 		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindPermissionDenied, "auth.forbidden", "narrow pat denied"))
 	}
 	return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindPrecondition, iampub.CodeEmailDeliveryUnavailable, "outbound email delivery is not configured"))
 }
 
-func (h mockCredHandler) CreatePersonalAccessToken(ctx context.Context, req *connect.Request[iamv1.CreatePersonalAccessTokenRequest]) (*connect.Response[iamv1.CreatePersonalAccessTokenResponse], error) {
-	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+func (h mockCredHandler) CreatePersonalAccessToken(ctx context.Context, req *iamv1.CreatePersonalAccessTokenRequest) (*iamv1.CreatePersonalAccessTokenResponse, error) {
+	if err := h.m.requireCustomerSessionCtx(ctx); err != nil {
 		return nil, rpckit.ToConnectError(ctx, err)
 	}
-	return connect.NewResponse(&iamv1.CreatePersonalAccessTokenResponse{
-		Token:    &iamv1.PersonalAccessToken{Id: uuid.NewV7().String(), Scopes: req.Msg.GetScopes(), ScopedTeamId: req.Msg.GetScopedTeamId()},
+	return &iamv1.CreatePersonalAccessTokenResponse{
+		Token:    &iamv1.PersonalAccessToken{Id: uuid.NewV7().String(), Scopes: req.GetScopes(), ScopedTeamId: req.GetScopedTeamId()},
 		RawToken: h.m.narrowPAT,
-	}), nil
+	}, nil
 }
 
-func (h mockCredHandler) RevokePersonalAccessToken(ctx context.Context, req *connect.Request[iamv1.RevokePersonalAccessTokenRequest]) (*connect.Response[iamv1.RevokePersonalAccessTokenResponse], error) {
-	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+func (h mockCredHandler) RevokePersonalAccessToken(ctx context.Context, _ *iamv1.RevokePersonalAccessTokenRequest) (*iamv1.RevokePersonalAccessTokenResponse, error) {
+	if err := h.m.requireCustomerSessionCtx(ctx); err != nil {
 		return nil, rpckit.ToConnectError(ctx, err)
 	}
-	return connect.NewResponse(&iamv1.RevokePersonalAccessTokenResponse{}), nil
+	return &iamv1.RevokePersonalAccessTokenResponse{}, nil
 }
 
-func (h mockNotifHandler) GetPreferences(ctx context.Context, req *connect.Request[notifv1.GetPreferencesRequest]) (*connect.Response[notifv1.GetPreferencesResponse], error) {
-	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+func (h mockNotifHandler) GetPreferences(ctx context.Context, _ *notifv1.GetPreferencesRequest) (*notifv1.GetPreferencesResponse, error) {
+	if err := h.m.requireCustomerSessionCtx(ctx); err != nil {
 		return nil, rpckit.ToConnectError(ctx, err)
 	}
-	return connect.NewResponse(&notifv1.GetPreferencesResponse{Preferences: h.preferencesSnapshot()}), nil
+	return &notifv1.GetPreferencesResponse{Preferences: h.preferencesSnapshot()}, nil
 }
 
-func (h mockNotifHandler) UpdatePreferences(ctx context.Context, req *connect.Request[notifv1.UpdatePreferencesRequest]) (*connect.Response[notifv1.UpdatePreferencesResponse], error) {
-	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+func (h mockNotifHandler) UpdatePreferences(ctx context.Context, req *notifv1.UpdatePreferencesRequest) (*notifv1.UpdatePreferencesResponse, error) {
+	if err := h.m.requireCustomerSessionCtx(ctx); err != nil {
 		return nil, rpckit.ToConnectError(ctx, err)
 	}
-	for _, p := range req.Msg.GetPatches() {
+	for _, p := range req.GetPatches() {
 		if p.GetCategory() == string(notifpub.CategorySecurity) {
 			return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindInvalidInput, notifpub.CodeMandatoryCategory, "required category"))
 		}
@@ -275,24 +287,24 @@ func (h mockNotifHandler) UpdatePreferences(ctx context.Context, req *connect.Re
 			}
 		}
 	}
-	return connect.NewResponse(&notifv1.UpdatePreferencesResponse{Preferences: h.preferencesSnapshot()}), nil
+	return &notifv1.UpdatePreferencesResponse{Preferences: h.preferencesSnapshot()}, nil
 }
 
-func (h mockNotifHandler) ResetPreferences(ctx context.Context, req *connect.Request[notifv1.ResetPreferencesRequest]) (*connect.Response[notifv1.ResetPreferencesResponse], error) {
-	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+func (h mockNotifHandler) ResetPreferences(ctx context.Context, _ *notifv1.ResetPreferencesRequest) (*notifv1.ResetPreferencesResponse, error) {
+	if err := h.m.requireCustomerSessionCtx(ctx); err != nil {
 		return nil, rpckit.ToConnectError(ctx, err)
 	}
 	h.m.mu.Lock()
 	h.m.opInAppEnabled = true
 	h.m.mu.Unlock()
-	return connect.NewResponse(&notifv1.ResetPreferencesResponse{Preferences: h.preferencesSnapshot()}), nil
+	return &notifv1.ResetPreferencesResponse{Preferences: h.preferencesSnapshot()}, nil
 }
 
-func (h mockNotifHandler) ListInboxItems(ctx context.Context, req *connect.Request[notifv1.ListInboxItemsRequest]) (*connect.Response[notifv1.ListInboxItemsResponse], error) {
-	if err := h.m.requireCustomerSession(req.Header()); err != nil {
+func (h mockNotifHandler) ListInboxItems(ctx context.Context, _ *notifv1.ListInboxItemsRequest) (*notifv1.ListInboxItemsResponse, error) {
+	if err := h.m.requireCustomerSessionCtx(ctx); err != nil {
 		return nil, rpckit.ToConnectError(ctx, err)
 	}
-	return connect.NewResponse(&notifv1.ListInboxItemsResponse{
+	return &notifv1.ListInboxItemsResponse{
 		Items: []*notifv1.InboxItem{{
 			Id:       notifpub.InboxItemIDFromUUID(uuid.NewV7()).String(),
 			Category: string(notifpub.CategorySystem),
@@ -300,7 +312,7 @@ func (h mockNotifHandler) ListInboxItems(ctx context.Context, req *connect.Reque
 			Title:    "Workspace Provisioned",
 			Body:     "Your self-hosted workspace is ready.",
 		}},
-	}), nil
+	}, nil
 }
 
 func (h mockNotifHandler) preferencesSnapshot() []*notifv1.CategoryPreference {
@@ -325,32 +337,36 @@ func (h mockNotifHandler) preferencesSnapshot() []*notifv1.CategoryPreference {
 	}
 }
 
-func (h mockStaffHandler) GetStaffMe(ctx context.Context, req *connect.Request[iamadminv1.GetStaffMeRequest]) (*connect.Response[iamadminv1.GetStaffMeResponse], error) {
+func (h mockStaffHandler) GetStaffMe(ctx context.Context, _ *iamadminv1.GetStaffMeRequest) (*iamadminv1.GetStaffMeResponse, error) {
 	if h.m.unauthStaff {
 		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindUnauthenticated, iampub.CodeInvalidStaffSession, "unauthenticated"))
 	}
+	info, ok := connect.CallInfoForServerContext(ctx)
+	if !ok {
+		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindUnauthenticated, iampub.CodeInvalidStaffSession, "unauthenticated"))
+	}
 	now := timestamppb.Now()
-	switch req.Header().Get(httpkit.HeaderAuthorization) {
+	switch info.RequestHeader().Get(httpkit.HeaderAuthorization) {
 	case "Bearer " + h.m.superadminToken:
-		return connect.NewResponse(&iamadminv1.GetStaffMeResponse{
+		return &iamadminv1.GetStaffMeResponse{
 			Staff:       &iamadminv1.StaffUser{Id: h.m.superadminID, Role: iampub.StaffSuperadmin, Status: iampub.StaffStatusActive, CreatedAt: now, UpdatedAt: now},
 			Permissions: []string{"staff:read", string(iampub.PermStaffGovernanceWrite)},
-		}), nil
+		}, nil
 	case "Bearer " + h.m.opsToken:
-		return connect.NewResponse(&iamadminv1.GetStaffMeResponse{
+		return &iamadminv1.GetStaffMeResponse{
 			Staff:       &iamadminv1.StaffUser{Id: h.m.opsID, Role: iampub.StaffOps, Status: iampub.StaffStatusActive, CreatedAt: now, UpdatedAt: now},
 			Permissions: []string{"staff:read", string(iampub.PermStaffWrite)},
-		}), nil
+		}, nil
 	default:
 		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindUnauthenticated, iampub.CodeInvalidStaffSession, "unauthenticated"))
 	}
 }
 
-func (h mockStaffHandler) UpdateStaffUserStatus(ctx context.Context, req *connect.Request[iamadminv1.UpdateStaffUserStatusRequest]) (*connect.Response[iamadminv1.UpdateStaffUserStatusResponse], error) {
-	if req.Header().Get(httpkit.HeaderAuthorization) == "Bearer "+h.m.opsToken {
+func (h mockStaffHandler) UpdateStaffUserStatus(ctx context.Context, _ *iamadminv1.UpdateStaffUserStatusRequest) (*iamadminv1.UpdateStaffUserStatusResponse, error) {
+	if info, ok := connect.CallInfoForServerContext(ctx); ok && info.RequestHeader().Get(httpkit.HeaderAuthorization) == "Bearer "+h.m.opsToken {
 		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindPermissionDenied, "auth.forbidden", "ops denied"))
 	}
-	return connect.NewResponse(&iamadminv1.UpdateStaffUserStatusResponse{}), nil
+	return &iamadminv1.UpdateStaffUserStatusResponse{}, nil
 }
 
 func TestMailpitAuditParsingAndThreshold(t *testing.T) {

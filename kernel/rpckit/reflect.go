@@ -1,10 +1,13 @@
 package rpckit
 
 import (
+	"net/http"
 	"slices"
 	"strings"
 
-	"connectrpc.com/grpcreflect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	"connectrpc.com/grpcreflect/v2"
 
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 )
@@ -17,13 +20,20 @@ func MountReflection(router *httpkit.Router, services ...string) {
 	if router == nil {
 		return
 	}
-	reflector := grpcreflect.NewStaticReflector(normalizeServiceNames(services)...)
+	names := normalizeServiceNames(services)
+	srv := connect.NewServer()
+	grpcreflect.Register(srv, grpcreflect.WithNamer(grpcreflect.NamerFunc(func() []string {
+		return slices.Clone(names)
+	})))
 
-	pathV1, handlerV1 := grpcreflect.NewHandlerV1(reflector)
-	router.MountConnectProcedures(pathV1, []string{pathV1 + reflectionMethodName}, handlerV1)
+	subMux := http.NewServeMux()
+	connecthttp.Mount(subMux, srv)
 
-	pathV1Alpha, handlerV1Alpha := grpcreflect.NewHandlerV1Alpha(reflector)
-	router.MountConnectProcedures(pathV1Alpha, []string{pathV1Alpha + reflectionMethodName}, handlerV1Alpha)
+	pathV1 := "/" + grpcreflect.ReflectV1ServiceName + "/"
+	router.MountConnectProcedures(pathV1, []string{pathV1 + reflectionMethodName}, subMux)
+
+	pathV1Alpha := "/" + grpcreflect.ReflectV1AlphaServiceName + "/"
+	router.MountConnectProcedures(pathV1Alpha, []string{pathV1Alpha + reflectionMethodName}, subMux)
 }
 
 // MountReflection explicitly mounts gRPC Server Reflection v1 and v1alpha handlers onto router

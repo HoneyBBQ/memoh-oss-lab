@@ -6,9 +6,11 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
+	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
 	notificationsv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1"
+	"github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1/notificationsv1connect"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/domain"
 	"github.com/felinics/memoh/v2/domains/notifications/internal/notiftest"
@@ -20,7 +22,9 @@ import (
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
+	"github.com/felinics/memoh/v2/kernel/authctx/authctxtest"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
+	"github.com/felinics/memoh/v2/kernel/rpckit/rpckittest"
 )
 
 func customerCtx(ctx context.Context, userID uuid.UUID) context.Context {
@@ -75,7 +79,7 @@ func TestNotificationServiceRPCsEndToEnd(t *testing.T) {
 	h, svc := newTestHandler(t, userID, teamID)
 
 	// Unauthenticated request rejected.
-	_, unauthErr := h.GetUnreadCount(baseCtx, connect.NewRequest(&notificationsv1.GetUnreadCountRequest{}))
+	_, unauthErr := h.GetUnreadCount(baseCtx, &notificationsv1.GetUnreadCountRequest{})
 	_ = apperrtest.RequireError(t, unauthErr, apperr.KindUnauthenticated, authctx.CodeUnauthenticated)
 
 	// Seed 2 inbox items (1 global CRITICAL, 1 team WARNING).
@@ -103,31 +107,31 @@ func TestNotificationServiceRPCsEndToEnd(t *testing.T) {
 	}
 
 	// GetUnreadCount (all vs team scoped).
-	cntResp, err := h.GetUnreadCount(ctx, connect.NewRequest(&notificationsv1.GetUnreadCountRequest{}))
-	if err != nil || cntResp.Msg.GetUnreadCount() != 2 {
-		t.Fatalf("GetUnreadCount(all) = (%d, %v), want (2, nil)", cntResp.Msg.GetUnreadCount(), err)
+	cntResp, err := h.GetUnreadCount(ctx, &notificationsv1.GetUnreadCountRequest{})
+	if err != nil || cntResp.GetUnreadCount() != 2 {
+		t.Fatalf("GetUnreadCount(all) = (%d, %v), want (2, nil)", cntResp.GetUnreadCount(), err)
 	}
-	teamCntResp, err := h.GetUnreadCount(ctx, connect.NewRequest(&notificationsv1.GetUnreadCountRequest{
+	teamCntResp, err := h.GetUnreadCount(ctx, &notificationsv1.GetUnreadCountRequest{
 		ScopeTeamId: &teamIDStr,
-	}))
-	if err != nil || teamCntResp.Msg.GetUnreadCount() != 1 {
-		t.Fatalf("GetUnreadCount(team) = (%d, %v), want (1, nil)", teamCntResp.Msg.GetUnreadCount(), err)
+	})
+	if err != nil || teamCntResp.GetUnreadCount() != 1 {
+		t.Fatalf("GetUnreadCount(team) = (%d, %v), want (1, nil)", teamCntResp.GetUnreadCount(), err)
 	}
 
 	// ListInboxItems with severity filter & unspecified rejection.
-	_, badSevErr := h.ListInboxItems(ctx, connect.NewRequest(&notificationsv1.ListInboxItemsRequest{
+	_, badSevErr := h.ListInboxItems(ctx, &notificationsv1.ListInboxItemsRequest{
 		Severities: []notificationsv1.Severity{notificationsv1.Severity_SEVERITY_UNSPECIFIED},
-	}))
+	})
 	_ = apperrtest.RequireError(t, badSevErr, apperr.KindInvalidInput, public.CodeInvalidInput)
 
-	listResp, err := h.ListInboxItems(ctx, connect.NewRequest(&notificationsv1.ListInboxItemsRequest{
+	listResp, err := h.ListInboxItems(ctx, &notificationsv1.ListInboxItemsRequest{
 		ReadState:  notificationsv1.ReadStateFilter_READ_STATE_FILTER_UNREAD,
 		Severities: []notificationsv1.Severity{notificationsv1.Severity_SEVERITY_CRITICAL},
-	}))
-	if err != nil || len(listResp.Msg.GetItems()) != 1 {
-		t.Fatalf("ListInboxItems(CRITICAL) = (%d, %v), want (1, nil)", len(listResp.Msg.GetItems()), err)
+	})
+	if err != nil || len(listResp.GetItems()) != 1 {
+		t.Fatalf("ListInboxItems(CRITICAL) = (%d, %v), want (1, nil)", len(listResp.GetItems()), err)
 	}
-	gotItem := listResp.Msg.GetItems()[0]
+	gotItem := listResp.GetItems()[0]
 	if gotItem.GetId() != r1.Item.ID.String() || gotItem.GetSeverity() != notificationsv1.Severity_SEVERITY_CRITICAL {
 		t.Fatalf("unexpected proto InboxItem: %+v", gotItem)
 	}
@@ -136,74 +140,74 @@ func TestNotificationServiceRPCsEndToEnd(t *testing.T) {
 	}
 
 	// MarkInboxItemRead, MarkAllInboxRead, DeleteInboxItem.
-	markResp, err := h.MarkInboxItemRead(ctx, connect.NewRequest(&notificationsv1.MarkInboxItemReadRequest{
+	markResp, err := h.MarkInboxItemRead(ctx, &notificationsv1.MarkInboxItemReadRequest{
 		ItemId: r1.Item.ID.String(),
-	}))
-	if err != nil || markResp.Msg.GetItem().GetReadAt() == nil {
+	})
+	if err != nil || markResp.GetItem().GetReadAt() == nil {
 		t.Fatalf("MarkInboxItemRead failed: resp=%+v err=%v", markResp, err)
 	}
-	markAllResp, err := h.MarkAllInboxRead(ctx, connect.NewRequest(&notificationsv1.MarkAllInboxReadRequest{
+	markAllResp, err := h.MarkAllInboxRead(ctx, &notificationsv1.MarkAllInboxReadRequest{
 		ScopeTeamId: &teamIDStr,
-	}))
-	if err != nil || markAllResp.Msg.GetMarkedCount() != 1 {
-		t.Fatalf("MarkAllInboxRead = (%d, %v), want (1, nil)", markAllResp.Msg.GetMarkedCount(), err)
+	})
+	if err != nil || markAllResp.GetMarkedCount() != 1 {
+		t.Fatalf("MarkAllInboxRead = (%d, %v), want (1, nil)", markAllResp.GetMarkedCount(), err)
 	}
-	if _, delErr := h.DeleteInboxItem(ctx, connect.NewRequest(&notificationsv1.DeleteInboxItemRequest{
+	if _, delErr := h.DeleteInboxItem(ctx, &notificationsv1.DeleteInboxItemRequest{
 		ItemId: r2.Item.ID.String(),
-	})); delErr != nil {
+	}); delErr != nil {
 		t.Fatalf("DeleteInboxItem failed: %v", delErr)
 	}
 
 	// GetPreferences / UpdatePreferences / ResetPreferences (4NF oneof action).
-	getPrefResp, err := h.GetPreferences(ctx, connect.NewRequest(&notificationsv1.GetPreferencesRequest{
+	getPrefResp, err := h.GetPreferences(ctx, &notificationsv1.GetPreferencesRequest{
 		ScopeTeamId: &teamIDStr,
-	}))
-	if err != nil || len(getPrefResp.Msg.GetPreferences()) == 0 {
+	})
+	if err != nil || len(getPrefResp.GetPreferences()) == 0 {
 		t.Fatalf("GetPreferences failed: resp=%+v err=%v", getPrefResp, err)
 	}
 
 	// Missing oneof action or reset_to_default=false rejected.
-	_, badPatchErr := h.UpdatePreferences(ctx, connect.NewRequest(&notificationsv1.UpdatePreferencesRequest{
+	_, badPatchErr := h.UpdatePreferences(ctx, &notificationsv1.UpdatePreferencesRequest{
 		Patches: []*notificationsv1.ChannelPreferencePatch{{
 			Category: string(public.CategoryAccount),
 			Channel:  string(public.ChannelInApp),
 		}},
-	}))
+	})
 	_ = apperrtest.RequireError(t, badPatchErr, apperr.KindInvalidInput, public.CodeInvalidInput)
 
-	_, badResetFlagErr := h.UpdatePreferences(ctx, connect.NewRequest(&notificationsv1.UpdatePreferencesRequest{
+	_, badResetFlagErr := h.UpdatePreferences(ctx, &notificationsv1.UpdatePreferencesRequest{
 		Patches: []*notificationsv1.ChannelPreferencePatch{{
 			Category: string(public.CategoryAccount),
 			Channel:  string(public.ChannelInApp),
 			Action:   &notificationsv1.ChannelPreferencePatch_ResetToDefault{ResetToDefault: false},
 		}},
-	}))
+	})
 	_ = apperrtest.RequireError(t, badResetFlagErr, apperr.KindInvalidInput, public.CodeInvalidInput)
 
 	// Valid single-channel update leaves sibling channel inherited.
-	updResp, err := h.UpdatePreferences(ctx, connect.NewRequest(&notificationsv1.UpdatePreferencesRequest{
+	updResp, err := h.UpdatePreferences(ctx, &notificationsv1.UpdatePreferencesRequest{
 		ScopeTeamId: &teamIDStr,
 		Patches: []*notificationsv1.ChannelPreferencePatch{{
 			Category: string(public.CategoryAccount),
 			Channel:  string(public.ChannelInApp),
 			Action:   &notificationsv1.ChannelPreferencePatch_Enabled{Enabled: false},
 		}},
-	}))
+	})
 	if err != nil {
 		t.Fatalf("UpdatePreferences failed: %v", err)
 	}
-	assertProtoChannelPref(t, updResp.Msg.GetPreferences(), string(public.CategoryAccount), string(public.ChannelInApp), false, false)
-	assertProtoChannelPref(t, updResp.Msg.GetPreferences(), string(public.CategoryAccount), "push", true, true)
+	assertProtoChannelPref(t, updResp.GetPreferences(), string(public.CategoryAccount), string(public.ChannelInApp), false, false)
+	assertProtoChannelPref(t, updResp.GetPreferences(), string(public.CategoryAccount), "push", true, true)
 
 	// ResetPreferences for single category ACCOUNT restores inheritance.
-	resetResp, err := h.ResetPreferences(ctx, connect.NewRequest(&notificationsv1.ResetPreferencesRequest{
+	resetResp, err := h.ResetPreferences(ctx, &notificationsv1.ResetPreferencesRequest{
 		ScopeTeamId: &teamIDStr,
 		Category:    new(string(public.CategoryAccount)),
-	}))
+	})
 	if err != nil {
 		t.Fatalf("ResetPreferences(ACCOUNT) failed: %v", err)
 	}
-	assertProtoChannelPref(t, resetResp.Msg.GetPreferences(), string(public.CategoryAccount), string(public.ChannelInApp), true, true)
+	assertProtoChannelPref(t, resetResp.GetPreferences(), string(public.CategoryAccount), string(public.ChannelInApp), true, true)
 }
 
 func TestNotificationServiceRenderAtReadAcceptLanguage(t *testing.T) {
@@ -228,24 +232,32 @@ func TestNotificationServiceRenderAtReadAcceptLanguage(t *testing.T) {
 		t.Fatalf("CreateTemplatedInboxItem: res=%+v err=%v", created, err)
 	}
 
-	reqZh := connect.NewRequest(&notificationsv1.ListInboxItemsRequest{Limit: 10})
-	reqZh.Header().Set(httpkit.HeaderAcceptLanguage, "zh-CN,zh;q=0.9")
-	respZh, err := h.ListInboxItems(ctx, reqZh)
-	if err != nil || len(respZh.Msg.GetItems()) != 1 {
+	srv := rpckittest.NewEdgeServer(
+		t,
+		h.RegisterPublic,
+		rpckittest.WithPlane(commonv1.Plane_PLANE_CUSTOMER),
+		rpckittest.WithStaticAuth(authctxtest.Customer(userID, teamID)),
+	)
+	cli := notificationsv1connect.NewNotificationServiceClient(srv.ConnectClient())
+
+	ctxZh, infoZh := connect.NewClientContext(t.Context())
+	infoZh.RequestHeader().Set(httpkit.HeaderAcceptLanguage, "zh-CN,zh;q=0.9")
+	respZh, err := cli.ListInboxItems(ctxZh, &notificationsv1.ListInboxItemsRequest{Limit: 10})
+	if err != nil || len(respZh.GetItems()) != 1 {
 		t.Fatalf("ListInboxItems(zh-CN): resp=%+v err=%v", respZh, err)
 	}
-	itemZh := respZh.Msg.GetItems()[0]
+	itemZh := respZh.GetItems()[0]
 	if itemZh.GetLocale() != public.LocaleZhCN || itemZh.GetTitle() == created.Item.Title {
 		t.Fatalf("expected zh-CN re-render distinct from en-US (%q), got %+v", created.Item.Title, itemZh)
 	}
 
-	markReqJa := connect.NewRequest(&notificationsv1.MarkInboxItemReadRequest{ItemId: created.Item.ID.String()})
-	markReqJa.Header().Set(httpkit.HeaderAcceptLanguage, "ja-JP,ja;q=0.9")
-	markRespJa, err := h.MarkInboxItemRead(ctx, markReqJa)
+	ctxJa, infoJa := connect.NewClientContext(t.Context())
+	infoJa.RequestHeader().Set(httpkit.HeaderAcceptLanguage, "ja-JP,ja;q=0.9")
+	markRespJa, err := cli.MarkInboxItemRead(ctxJa, &notificationsv1.MarkInboxItemReadRequest{ItemId: created.Item.ID.String()})
 	if err != nil {
 		t.Fatalf("MarkInboxItemRead(ja-JP): %v", err)
 	}
-	itemJa := markRespJa.Msg.GetItem()
+	itemJa := markRespJa.GetItem()
 	if itemJa.GetLocale() != public.LocaleJaJP || itemJa.GetTitle() == itemZh.GetTitle() || itemJa.GetTitle() == created.Item.Title {
 		t.Fatalf("expected ja-JP re-render distinct from en-US/zh-CN, got %+v", itemJa)
 	}

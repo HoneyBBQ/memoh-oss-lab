@@ -3,7 +3,7 @@ package e2e_test
 import (
 	"testing"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	iamadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
@@ -13,6 +13,7 @@ import (
 	notifpub "github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/e2e/harness"
 	"github.com/felinics/memoh/v2/kernel/flags"
+	"github.com/felinics/memoh/v2/kernel/rpckit"
 )
 
 func TestI18nPostgres18RedisRiverIntegration(t *testing.T) {
@@ -22,9 +23,9 @@ func TestI18nPostgres18RedisRiverIntegration(t *testing.T) {
 		browser := app.NewBrowser(t)
 		const email = "zh-user@example.com"
 		before := app.Mailer.Count()
-		otpReq := harness.BrowserRequest(browser, &iamv1.SendEmailOTPRequest{Email: email})
-		otpReq.Header().Set("Accept-Language", "zh-TW,zh;q=0.9,en;q=0.8")
-		sent, err := browser.SendEmailOTP(t.Context(), otpReq)
+		otpCtx, otpInfo := connect.NewClientContext(t.Context())
+		otpInfo.RequestHeader().Set("Accept-Language", "zh-TW,zh;q=0.9,en;q=0.8")
+		sent, err := browser.SendEmailOTP(harness.BrowserContext(otpCtx, browser), &iamv1.SendEmailOTPRequest{Email: email})
 		challengeID := harness.Must(t, sent, err).GetChallengeId()
 		otpMail := app.Mailer.WaitAuthOTP(t, before, email)
 		if otpMail.Locale != "zh-HK" {
@@ -40,18 +41,18 @@ func TestI18nPostgres18RedisRiverIntegration(t *testing.T) {
 			t.Fatalf("expected persisted user locale zh-HK, got %q", login.GetUser().GetLocale())
 		}
 
-		meResp, err := browser.GetMe(t.Context(), connect.NewRequest(&iamv1.GetMeRequest{}))
+		meResp, err := browser.GetMe(t.Context(), &iamv1.GetMeRequest{})
 		if harness.Must(t, meResp, err).GetUser().GetLocale() != "zh-HK" {
-			t.Fatalf("expected GetMe locale zh-HK, got %q", meResp.Msg.GetUser().GetLocale())
+			t.Fatalf("expected GetMe locale zh-HK, got %q", meResp.GetUser().GetLocale())
 		}
 
-		_, badErr := browser.UpdateMyProfile(t.Context(), harness.BrowserRequest(browser, &iamv1.UpdateMyProfileRequest{Locale: new("fr-FR")}))
+		_, badErr := browser.UpdateMyProfile(harness.BrowserContext(t.Context(), browser), &iamv1.UpdateMyProfileRequest{Locale: new("fr-FR")})
 		harness.AssertCode(t, badErr, connect.CodeInvalidArgument, "")
 
-		updResp, err := browser.UpdateMyProfile(t.Context(), harness.BrowserRequest(browser, &iamv1.UpdateMyProfileRequest{
+		updResp, err := browser.UpdateMyProfile(harness.BrowserContext(t.Context(), browser), &iamv1.UpdateMyProfileRequest{
 			DisplayName: new("Alice Updated"),
 			Locale:      new("en-US"),
-		}))
+		})
 		updatedUser := harness.Must(t, updResp, err).GetUser()
 		if updatedUser.GetDisplayName() != "Alice Updated" || updatedUser.GetLocale() != "en-US" {
 			t.Fatalf("unexpected UpdateMyProfile user: %+v", updatedUser)
@@ -59,9 +60,9 @@ func TestI18nPostgres18RedisRiverIntegration(t *testing.T) {
 
 		// Stored user locale (en-US) must win over Accept-Language (zh-CN) when req.locale is empty.
 		beforeEN := app.Mailer.Count()
-		nextOTP := harness.BrowserRequest(browser, &iamv1.SendEmailOTPRequest{Email: email})
-		nextOTP.Header().Set("Accept-Language", "zh-CN")
-		nextResp, err := browser.SendEmailOTP(t.Context(), nextOTP)
+		nextCtx, nextInfo := connect.NewClientContext(t.Context())
+		nextInfo.RequestHeader().Set("Accept-Language", "zh-CN")
+		nextResp, err := browser.SendEmailOTP(harness.BrowserContext(nextCtx, browser), &iamv1.SendEmailOTPRequest{Email: email})
 		harness.Must(t, nextResp, err)
 		enMail := app.Mailer.WaitAuthOTP(t, beforeEN, email)
 		if enMail.Locale != "en-US" {
@@ -75,15 +76,15 @@ func TestI18nPostgres18RedisRiverIntegration(t *testing.T) {
 
 		applicant := app.NewBrowser(t)
 		const email = "waitlist-applicant-zh@example.com"
-		subReq := harness.BrowserRequest(applicant, &iamv1.SubmitWaitlistRequest{Email: email})
-		subReq.Header().Set("Accept-Language", "zh-CN,zh;q=0.9")
-		subResp, err := applicant.SubmitWaitlist(t.Context(), subReq)
+		subCtx, subInfo := connect.NewClientContext(t.Context())
+		subInfo.RequestHeader().Set("Accept-Language", "zh-CN,zh;q=0.9")
+		subResp, err := applicant.SubmitWaitlist(harness.BrowserContext(subCtx, applicant), &iamv1.SubmitWaitlistRequest{Email: email})
 		harness.Must(t, subResp, err)
 
 		staffHeader := harness.IssueStaffSession(t, app.Deps.AdminRWPool, "ops-i18n-waitlist@memoh.test", "OPS")
-		listed, err := app.Staff.ListWaitlistEntries(t.Context(), harness.StaffRequest(staffHeader, &iamadminv1.ListWaitlistEntriesRequest{
+		listed, err := app.Staff.ListWaitlistEntries(harness.StaffContext(t.Context(), staffHeader), &iamadminv1.ListWaitlistEntriesRequest{
 			Statuses: []string{string(iampub.WaitlistWaiting)},
-		}))
+		})
 		var entry *iamadminv1.WaitlistEntry
 		for _, item := range harness.Must(t, listed, err).GetItems() {
 			if item.GetEmail() == email {
@@ -95,12 +96,12 @@ func TestI18nPostgres18RedisRiverIntegration(t *testing.T) {
 			t.Fatalf("expected waitlist entry locale zh-CN for %s, got %+v", email, entry)
 		}
 
-		approveReq := harness.StaffRequest(staffHeader, &iamadminv1.ApproveWaitlistEntryRequest{
+		approveCtx, approveInfo := connect.NewClientContext(t.Context())
+		approveInfo.RequestHeader().Set("Accept-Language", "en-US")
+		approvedResp, err := app.Staff.ApproveWaitlistEntry(harness.StaffContext(approveCtx, staffHeader), &iamadminv1.ApproveWaitlistEntryRequest{
 			EntryId: entry.GetId(),
 			Reason:  "Approve zh applicant from en-US staff browser",
 		})
-		approveReq.Header().Set("Accept-Language", "en-US")
-		approvedResp, err := app.Staff.ApproveWaitlistEntry(t.Context(), approveReq)
 		gotEntry := harness.Must(t, approvedResp, err).GetEntry()
 		if gotEntry.GetStatus() != string(iampub.WaitlistApproved) || gotEntry.GetLocale() != "zh-CN" {
 			t.Fatalf("expected APPROVED waitlist entry keeping zh-CN locale, got %+v", gotEntry)
@@ -113,10 +114,10 @@ func TestI18nPostgres18RedisRiverIntegration(t *testing.T) {
 		inviteeBrowser := app.NewBrowser(t)
 		const inviteeEmail = "registered-invitee-zh@example.com"
 		beforeZh := app.Mailer.Count()
-		sentZh, err := inviteeBrowser.SendEmailOTP(t.Context(), harness.BrowserRequest(inviteeBrowser, &iamv1.SendEmailOTPRequest{
+		sentZh, err := inviteeBrowser.SendEmailOTP(harness.BrowserContext(t.Context(), inviteeBrowser), &iamv1.SendEmailOTPRequest{
 			Email:  inviteeEmail,
 			Locale: "zh-CN",
-		}))
+		})
 		zhMail := app.Mailer.WaitAuthOTP(t, beforeZh, inviteeEmail)
 		if zhMail.Locale != "zh-CN" {
 			t.Fatalf("invitee OTP locale = %q, want zh-CN", zhMail.Locale)
@@ -132,12 +133,12 @@ func TestI18nPostgres18RedisRiverIntegration(t *testing.T) {
 		teamID := inviterLogin.GetActiveTeamId()
 
 		beforeInv1 := app.Mailer.Count()
-		inv1Req := harness.BrowserTeamRequest(inviterBrowser, teamID, &iamv1.CreateTeamInvitationRequest{
+		inv1Ctx, inv1Info := connect.NewClientContext(t.Context())
+		inv1Info.RequestHeader().Set("Accept-Language", "en-US")
+		inv1Resp, err := inviterBrowser.CreateTeamInvitation(harness.BrowserTeamContext(inv1Ctx, inviterBrowser, teamID), &iamv1.CreateTeamInvitationRequest{
 			Email: inviteeEmail,
 			Role:  string(iampub.RoleMember),
 		})
-		inv1Req.Header().Set("Accept-Language", "en-US")
-		inv1Resp, err := inviterBrowser.CreateTeamInvitation(t.Context(), inv1Req)
 		if harness.Must(t, inv1Resp, err).GetInvitation().GetId() == "" {
 			t.Fatal("expected invitation id")
 		}
@@ -146,17 +147,17 @@ func TestI18nPostgres18RedisRiverIntegration(t *testing.T) {
 			t.Fatalf("registered invitee invitation locale = %q, want zh-CN", invMail1.Locale)
 		}
 
-		_, err = inviterBrowser.UpdateMyProfile(t.Context(), harness.BrowserRequest(inviterBrowser, &iamv1.UpdateMyProfileRequest{Locale: new("zh-CN")}))
+		_, err = inviterBrowser.UpdateMyProfile(harness.BrowserContext(t.Context(), inviterBrowser), &iamv1.UpdateMyProfileRequest{Locale: new("zh-CN")})
 		if err != nil {
 			t.Fatalf("UpdateMyProfile inviter failed: %v", err)
 		}
 
 		const unknownEmail = "unregistered-invitee@example.com"
 		beforeInv2 := app.Mailer.Count()
-		inv2Resp, err := inviterBrowser.CreateTeamInvitation(t.Context(), harness.BrowserTeamRequest(inviterBrowser, teamID, &iamv1.CreateTeamInvitationRequest{
+		inv2Resp, err := inviterBrowser.CreateTeamInvitation(harness.BrowserTeamContext(t.Context(), inviterBrowser, teamID), &iamv1.CreateTeamInvitationRequest{
 			Email: unknownEmail,
 			Role:  string(iampub.RoleMember),
-		}))
+		})
 		if harness.Must(t, inv2Resp, err).GetInvitation().GetId() == "" {
 			t.Fatal("expected second invitation id")
 		}
@@ -200,7 +201,7 @@ func TestI18nPostgres18RedisRiverIntegration(t *testing.T) {
 			t.Fatalf("CreateInboxItem(free-text): res=%+v err=%v", freeRes, err)
 		}
 
-		notifClient := notificationsv1connect.NewNotificationServiceClient(browser.Client, app.Public.URL)
+		notifClient := notificationsv1connect.NewNotificationServiceClient(rpckit.NewClient(browser.Client, app.Public.URL))
 		findByID := func(items []*notificationsv1.InboxItem, id string) *notificationsv1.InboxItem {
 			for _, it := range items {
 				if it.GetId() == id {
@@ -212,9 +213,9 @@ func TestI18nPostgres18RedisRiverIntegration(t *testing.T) {
 		}
 
 		// 1. Read with Accept-Language: zh-CN -> historical templated item re-renders in zh-CN; free-text stays snapshot.
-		reqZh := connect.NewRequest(&notificationsv1.ListInboxItemsRequest{Limit: 10})
-		reqZh.Header().Set("Accept-Language", "zh-CN,zh;q=0.9")
-		respZh, err := notifClient.ListInboxItems(t.Context(), reqZh)
+		ctxZh, infoZh := connect.NewClientContext(t.Context())
+		infoZh.RequestHeader().Set("Accept-Language", "zh-CN,zh;q=0.9")
+		respZh, err := notifClient.ListInboxItems(ctxZh, &notificationsv1.ListInboxItemsRequest{Limit: 10})
 		itemsZh := harness.Must(t, respZh, err).GetItems()
 		tplZh := findByID(itemsZh, tplRes.Item.ID.String())
 		freeZh := findByID(itemsZh, freeRes.Item.ID.String())
@@ -226,9 +227,9 @@ func TestI18nPostgres18RedisRiverIntegration(t *testing.T) {
 		}
 
 		// 2. Switch to Accept-Language: ja-JP -> same historical item immediately re-renders in ja-JP.
-		reqJa := connect.NewRequest(&notificationsv1.ListInboxItemsRequest{Limit: 10})
-		reqJa.Header().Set("Accept-Language", "ja-JP,ja;q=0.9")
-		respJa, err := notifClient.ListInboxItems(t.Context(), reqJa)
+		ctxJa, infoJa := connect.NewClientContext(t.Context())
+		infoJa.RequestHeader().Set("Accept-Language", "ja-JP,ja;q=0.9")
+		respJa, err := notifClient.ListInboxItems(ctxJa, &notificationsv1.ListInboxItemsRequest{Limit: 10})
 		itemsJa := harness.Must(t, respJa, err).GetItems()
 		tplJa := findByID(itemsJa, tplRes.Item.ID.String())
 		if tplJa.GetLocale() != notifpub.LocaleJaJP || tplJa.GetTitle() == tplZh.GetTitle() || tplJa.GetTitle() == tplRes.Item.Title {
@@ -236,11 +237,11 @@ func TestI18nPostgres18RedisRiverIntegration(t *testing.T) {
 		}
 
 		// 3. Update persisted user profile locale to zh-CN and read without Accept-Language -> profile locale applies.
-		updResp, err := browser.UpdateMyProfile(t.Context(), harness.BrowserRequest(browser, &iamv1.UpdateMyProfileRequest{
+		updResp, err := browser.UpdateMyProfile(harness.BrowserContext(t.Context(), browser), &iamv1.UpdateMyProfileRequest{
 			Locale: new(notifpub.LocaleZhCN),
-		}))
+		})
 		harness.Must(t, updResp, err)
-		respProfile, err := notifClient.ListInboxItems(t.Context(), connect.NewRequest(&notificationsv1.ListInboxItemsRequest{Limit: 10}))
+		respProfile, err := notifClient.ListInboxItems(t.Context(), &notificationsv1.ListInboxItemsRequest{Limit: 10})
 		tplProfile := findByID(harness.Must(t, respProfile, err).GetItems(), tplRes.Item.ID.String())
 		if tplProfile.GetLocale() != notifpub.LocaleZhCN || tplProfile.GetTitle() != tplZh.GetTitle() {
 			t.Fatalf("expected profile locale zh-CN render matching %q, got %+v", tplZh.GetTitle(), tplProfile)

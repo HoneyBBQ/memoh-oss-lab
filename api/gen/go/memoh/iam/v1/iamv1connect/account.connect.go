@@ -5,928 +5,1133 @@
 package iamv1connect
 
 import (
-	connect "connectrpc.com/connect"
+	connect "connectrpc.com/connect/v2"
 	context "context"
-	errors "errors"
 	v1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
-	http "net/http"
-	strings "strings"
+	sync "sync"
 )
-
-// This is a compile-time assertion to ensure that this generated file and the connect package are
-// compatible. If you get a compiler error that this constant is not defined, this code was
-// generated with a version of connect newer than the one compiled into your binary. You can fix the
-// problem by either regenerating this code with an older version of connect or updating the connect
-// version compiled into your binary.
-const _ = connect.IsAtLeastVersion1_13_0
 
 const (
 	// AccountServiceName is the fully-qualified name of the AccountService service.
 	AccountServiceName = "memoh.iam.v1.AccountService"
 )
 
-// These constants are the fully-qualified names of the RPCs defined in this package. They're
-// exposed at runtime as Spec.Procedure and as the final two segments of the HTTP route.
+// These constants are the procedure names of the RPCs defined in this package. They're exposed at
+// runtime as Spec.Procedure and as the final two segments of the HTTP route.
 //
 // Note that these are different from the fully-qualified method names used by
 // google.golang.org/protobuf/reflect/protoreflect. To convert from these constants to
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
-	// AccountServiceGetMeProcedure is the fully-qualified name of the AccountService's GetMe RPC.
+	// AccountServiceGetMeProcedure is the procedure name of the AccountService's GetMe RPC.
 	AccountServiceGetMeProcedure = "/memoh.iam.v1.AccountService/GetMe"
-	// AccountServiceUpdateMyProfileProcedure is the fully-qualified name of the AccountService's
+	// AccountServiceUpdateMyProfileProcedure is the procedure name of the AccountService's
 	// UpdateMyProfile RPC.
 	AccountServiceUpdateMyProfileProcedure = "/memoh.iam.v1.AccountService/UpdateMyProfile"
-	// AccountServiceDeleteMyAccountProcedure is the fully-qualified name of the AccountService's
+	// AccountServiceDeleteMyAccountProcedure is the procedure name of the AccountService's
 	// DeleteMyAccount RPC.
 	AccountServiceDeleteMyAccountProcedure = "/memoh.iam.v1.AccountService/DeleteMyAccount"
-	// AccountServiceListSessionsProcedure is the fully-qualified name of the AccountService's
-	// ListSessions RPC.
+	// AccountServiceListSessionsProcedure is the procedure name of the AccountService's ListSessions
+	// RPC.
 	AccountServiceListSessionsProcedure = "/memoh.iam.v1.AccountService/ListSessions"
-	// AccountServiceRevokeSessionProcedure is the fully-qualified name of the AccountService's
-	// RevokeSession RPC.
+	// AccountServiceRevokeSessionProcedure is the procedure name of the AccountService's RevokeSession
+	// RPC.
 	AccountServiceRevokeSessionProcedure = "/memoh.iam.v1.AccountService/RevokeSession"
-	// AccountServiceRevokeOtherSessionsProcedure is the fully-qualified name of the AccountService's
+	// AccountServiceRevokeOtherSessionsProcedure is the procedure name of the AccountService's
 	// RevokeOtherSessions RPC.
 	AccountServiceRevokeOtherSessionsProcedure = "/memoh.iam.v1.AccountService/RevokeOtherSessions"
-	// AccountServiceBeginPasskeyRegistrationProcedure is the fully-qualified name of the
-	// AccountService's BeginPasskeyRegistration RPC.
+	// AccountServiceBeginPasskeyRegistrationProcedure is the procedure name of the AccountService's
+	// BeginPasskeyRegistration RPC.
 	AccountServiceBeginPasskeyRegistrationProcedure = "/memoh.iam.v1.AccountService/BeginPasskeyRegistration"
-	// AccountServiceFinishPasskeyRegistrationProcedure is the fully-qualified name of the
-	// AccountService's FinishPasskeyRegistration RPC.
+	// AccountServiceFinishPasskeyRegistrationProcedure is the procedure name of the AccountService's
+	// FinishPasskeyRegistration RPC.
 	AccountServiceFinishPasskeyRegistrationProcedure = "/memoh.iam.v1.AccountService/FinishPasskeyRegistration"
-	// AccountServiceListPasskeysProcedure is the fully-qualified name of the AccountService's
-	// ListPasskeys RPC.
+	// AccountServiceListPasskeysProcedure is the procedure name of the AccountService's ListPasskeys
+	// RPC.
 	AccountServiceListPasskeysProcedure = "/memoh.iam.v1.AccountService/ListPasskeys"
-	// AccountServiceRenamePasskeyProcedure is the fully-qualified name of the AccountService's
-	// RenamePasskey RPC.
+	// AccountServiceRenamePasskeyProcedure is the procedure name of the AccountService's RenamePasskey
+	// RPC.
 	AccountServiceRenamePasskeyProcedure = "/memoh.iam.v1.AccountService/RenamePasskey"
-	// AccountServiceDeletePasskeyProcedure is the fully-qualified name of the AccountService's
-	// DeletePasskey RPC.
+	// AccountServiceDeletePasskeyProcedure is the procedure name of the AccountService's DeletePasskey
+	// RPC.
 	AccountServiceDeletePasskeyProcedure = "/memoh.iam.v1.AccountService/DeletePasskey"
-	// AccountServiceGetMFAStatusProcedure is the fully-qualified name of the AccountService's
-	// GetMFAStatus RPC.
+	// AccountServiceGetMFAStatusProcedure is the procedure name of the AccountService's GetMFAStatus
+	// RPC.
 	AccountServiceGetMFAStatusProcedure = "/memoh.iam.v1.AccountService/GetMFAStatus"
-	// AccountServiceBeginTOTPEnrollmentProcedure is the fully-qualified name of the AccountService's
+	// AccountServiceBeginTOTPEnrollmentProcedure is the procedure name of the AccountService's
 	// BeginTOTPEnrollment RPC.
 	AccountServiceBeginTOTPEnrollmentProcedure = "/memoh.iam.v1.AccountService/BeginTOTPEnrollment"
-	// AccountServiceConfirmTOTPEnrollmentProcedure is the fully-qualified name of the AccountService's
+	// AccountServiceConfirmTOTPEnrollmentProcedure is the procedure name of the AccountService's
 	// ConfirmTOTPEnrollment RPC.
 	AccountServiceConfirmTOTPEnrollmentProcedure = "/memoh.iam.v1.AccountService/ConfirmTOTPEnrollment"
-	// AccountServiceDisableTOTPProcedure is the fully-qualified name of the AccountService's
-	// DisableTOTP RPC.
+	// AccountServiceDisableTOTPProcedure is the procedure name of the AccountService's DisableTOTP RPC.
 	AccountServiceDisableTOTPProcedure = "/memoh.iam.v1.AccountService/DisableTOTP"
-	// AccountServiceRegenerateRecoveryCodesProcedure is the fully-qualified name of the
-	// AccountService's RegenerateRecoveryCodes RPC.
+	// AccountServiceRegenerateRecoveryCodesProcedure is the procedure name of the AccountService's
+	// RegenerateRecoveryCodes RPC.
 	AccountServiceRegenerateRecoveryCodesProcedure = "/memoh.iam.v1.AccountService/RegenerateRecoveryCodes"
-	// AccountServiceBeginStepUpProcedure is the fully-qualified name of the AccountService's
-	// BeginStepUp RPC.
+	// AccountServiceBeginStepUpProcedure is the procedure name of the AccountService's BeginStepUp RPC.
 	AccountServiceBeginStepUpProcedure = "/memoh.iam.v1.AccountService/BeginStepUp"
-	// AccountServiceVerifyStepUpProcedure is the fully-qualified name of the AccountService's
-	// VerifyStepUp RPC.
+	// AccountServiceVerifyStepUpProcedure is the procedure name of the AccountService's VerifyStepUp
+	// RPC.
 	AccountServiceVerifyStepUpProcedure = "/memoh.iam.v1.AccountService/VerifyStepUp"
-	// AccountServiceChangePasswordProcedure is the fully-qualified name of the AccountService's
+	// AccountServiceChangePasswordProcedure is the procedure name of the AccountService's
 	// ChangePassword RPC.
 	AccountServiceChangePasswordProcedure = "/memoh.iam.v1.AccountService/ChangePassword"
-	// AccountServiceBeginPasskeyStepUpProcedure is the fully-qualified name of the AccountService's
+	// AccountServiceBeginPasskeyStepUpProcedure is the procedure name of the AccountService's
 	// BeginPasskeyStepUp RPC.
 	AccountServiceBeginPasskeyStepUpProcedure = "/memoh.iam.v1.AccountService/BeginPasskeyStepUp"
-	// AccountServiceFinishPasskeyStepUpProcedure is the fully-qualified name of the AccountService's
+	// AccountServiceFinishPasskeyStepUpProcedure is the procedure name of the AccountService's
 	// FinishPasskeyStepUp RPC.
 	AccountServiceFinishPasskeyStepUpProcedure = "/memoh.iam.v1.AccountService/FinishPasskeyStepUp"
-	// AccountServiceBeginOAuthLinkProcedure is the fully-qualified name of the AccountService's
+	// AccountServiceBeginOAuthLinkProcedure is the procedure name of the AccountService's
 	// BeginOAuthLink RPC.
 	AccountServiceBeginOAuthLinkProcedure = "/memoh.iam.v1.AccountService/BeginOAuthLink"
-	// AccountServiceListOAuthIdentitiesProcedure is the fully-qualified name of the AccountService's
+	// AccountServiceListOAuthIdentitiesProcedure is the procedure name of the AccountService's
 	// ListOAuthIdentities RPC.
 	AccountServiceListOAuthIdentitiesProcedure = "/memoh.iam.v1.AccountService/ListOAuthIdentities"
-	// AccountServiceUnlinkOAuthIdentityProcedure is the fully-qualified name of the AccountService's
+	// AccountServiceUnlinkOAuthIdentityProcedure is the procedure name of the AccountService's
 	// UnlinkOAuthIdentity RPC.
 	AccountServiceUnlinkOAuthIdentityProcedure = "/memoh.iam.v1.AccountService/UnlinkOAuthIdentity"
-	// AccountServiceBeginEmailChangeProcedure is the fully-qualified name of the AccountService's
+	// AccountServiceBeginEmailChangeProcedure is the procedure name of the AccountService's
 	// BeginEmailChange RPC.
 	AccountServiceBeginEmailChangeProcedure = "/memoh.iam.v1.AccountService/BeginEmailChange"
-	// AccountServiceGetPendingEmailChangeProcedure is the fully-qualified name of the AccountService's
+	// AccountServiceGetPendingEmailChangeProcedure is the procedure name of the AccountService's
 	// GetPendingEmailChange RPC.
 	AccountServiceGetPendingEmailChangeProcedure = "/memoh.iam.v1.AccountService/GetPendingEmailChange"
-	// AccountServiceConfirmEmailChangeProcedure is the fully-qualified name of the AccountService's
+	// AccountServiceConfirmEmailChangeProcedure is the procedure name of the AccountService's
 	// ConfirmEmailChange RPC.
 	AccountServiceConfirmEmailChangeProcedure = "/memoh.iam.v1.AccountService/ConfirmEmailChange"
-	// AccountServiceCancelEmailChangeProcedure is the fully-qualified name of the AccountService's
+	// AccountServiceCancelEmailChangeProcedure is the procedure name of the AccountService's
 	// CancelEmailChange RPC.
 	AccountServiceCancelEmailChangeProcedure = "/memoh.iam.v1.AccountService/CancelEmailChange"
-	// AccountServiceAbortPendingEmailChangeProcedure is the fully-qualified name of the
-	// AccountService's AbortPendingEmailChange RPC.
+	// AccountServiceAbortPendingEmailChangeProcedure is the procedure name of the AccountService's
+	// AbortPendingEmailChange RPC.
 	AccountServiceAbortPendingEmailChangeProcedure = "/memoh.iam.v1.AccountService/AbortPendingEmailChange"
+)
+
+var (
+	accountServiceGetMeSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("GetMe"),
+			Procedure:        AccountServiceGetMeProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	accountServiceUpdateMyProfileSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("UpdateMyProfile"),
+			Procedure:  AccountServiceUpdateMyProfileProcedure,
+		}
+	})
+	accountServiceDeleteMyAccountSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("DeleteMyAccount"),
+			Procedure:  AccountServiceDeleteMyAccountProcedure,
+		}
+	})
+	accountServiceListSessionsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("ListSessions"),
+			Procedure:        AccountServiceListSessionsProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	accountServiceRevokeSessionSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("RevokeSession"),
+			Procedure:  AccountServiceRevokeSessionProcedure,
+		}
+	})
+	accountServiceRevokeOtherSessionsSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("RevokeOtherSessions"),
+			Procedure:  AccountServiceRevokeOtherSessionsProcedure,
+		}
+	})
+	accountServiceBeginPasskeyRegistrationSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("BeginPasskeyRegistration"),
+			Procedure:  AccountServiceBeginPasskeyRegistrationProcedure,
+		}
+	})
+	accountServiceFinishPasskeyRegistrationSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("FinishPasskeyRegistration"),
+			Procedure:  AccountServiceFinishPasskeyRegistrationProcedure,
+		}
+	})
+	accountServiceListPasskeysSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("ListPasskeys"),
+			Procedure:        AccountServiceListPasskeysProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	accountServiceRenamePasskeySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("RenamePasskey"),
+			Procedure:  AccountServiceRenamePasskeyProcedure,
+		}
+	})
+	accountServiceDeletePasskeySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("DeletePasskey"),
+			Procedure:  AccountServiceDeletePasskeyProcedure,
+		}
+	})
+	accountServiceGetMFAStatusSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("GetMFAStatus"),
+			Procedure:        AccountServiceGetMFAStatusProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	accountServiceBeginTOTPEnrollmentSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("BeginTOTPEnrollment"),
+			Procedure:  AccountServiceBeginTOTPEnrollmentProcedure,
+		}
+	})
+	accountServiceConfirmTOTPEnrollmentSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("ConfirmTOTPEnrollment"),
+			Procedure:  AccountServiceConfirmTOTPEnrollmentProcedure,
+		}
+	})
+	accountServiceDisableTOTPSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("DisableTOTP"),
+			Procedure:  AccountServiceDisableTOTPProcedure,
+		}
+	})
+	accountServiceRegenerateRecoveryCodesSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("RegenerateRecoveryCodes"),
+			Procedure:  AccountServiceRegenerateRecoveryCodesProcedure,
+		}
+	})
+	accountServiceBeginStepUpSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("BeginStepUp"),
+			Procedure:  AccountServiceBeginStepUpProcedure,
+		}
+	})
+	accountServiceVerifyStepUpSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("VerifyStepUp"),
+			Procedure:  AccountServiceVerifyStepUpProcedure,
+		}
+	})
+	accountServiceChangePasswordSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("ChangePassword"),
+			Procedure:  AccountServiceChangePasswordProcedure,
+		}
+	})
+	accountServiceBeginPasskeyStepUpSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("BeginPasskeyStepUp"),
+			Procedure:  AccountServiceBeginPasskeyStepUpProcedure,
+		}
+	})
+	accountServiceFinishPasskeyStepUpSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("FinishPasskeyStepUp"),
+			Procedure:  AccountServiceFinishPasskeyStepUpProcedure,
+		}
+	})
+	accountServiceBeginOAuthLinkSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("BeginOAuthLink"),
+			Procedure:  AccountServiceBeginOAuthLinkProcedure,
+		}
+	})
+	accountServiceListOAuthIdentitiesSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("ListOAuthIdentities"),
+			Procedure:        AccountServiceListOAuthIdentitiesProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	accountServiceUnlinkOAuthIdentitySpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("UnlinkOAuthIdentity"),
+			Procedure:  AccountServiceUnlinkOAuthIdentityProcedure,
+		}
+	})
+	accountServiceBeginEmailChangeSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("BeginEmailChange"),
+			Procedure:  AccountServiceBeginEmailChangeProcedure,
+		}
+	})
+	accountServiceGetPendingEmailChangeSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType:       connect.StreamTypeUnary,
+			Schema:           v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("GetPendingEmailChange"),
+			Procedure:        AccountServiceGetPendingEmailChangeProcedure,
+			IdempotencyLevel: connect.IdempotencyNoSideEffects,
+		}
+	})
+	accountServiceConfirmEmailChangeSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("ConfirmEmailChange"),
+			Procedure:  AccountServiceConfirmEmailChangeProcedure,
+		}
+	})
+	accountServiceCancelEmailChangeSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("CancelEmailChange"),
+			Procedure:  AccountServiceCancelEmailChangeProcedure,
+		}
+	})
+	accountServiceAbortPendingEmailChangeSpec = sync.OnceValue(func() connect.Spec {
+		return connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Schema:     v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods().ByName("AbortPendingEmailChange"),
+			Procedure:  AccountServiceAbortPendingEmailChangeProcedure,
+		}
+	})
 )
 
 // AccountServiceClient is a client for the memoh.iam.v1.AccountService service.
 type AccountServiceClient interface {
-	GetMe(context.Context, *connect.Request[v1.GetMeRequest]) (*connect.Response[v1.GetMeResponse], error)
-	UpdateMyProfile(context.Context, *connect.Request[v1.UpdateMyProfileRequest]) (*connect.Response[v1.UpdateMyProfileResponse], error)
-	DeleteMyAccount(context.Context, *connect.Request[v1.DeleteMyAccountRequest]) (*connect.Response[v1.DeleteMyAccountResponse], error)
-	ListSessions(context.Context, *connect.Request[v1.ListSessionsRequest]) (*connect.Response[v1.ListSessionsResponse], error)
-	RevokeSession(context.Context, *connect.Request[v1.RevokeSessionRequest]) (*connect.Response[v1.RevokeSessionResponse], error)
-	RevokeOtherSessions(context.Context, *connect.Request[v1.RevokeOtherSessionsRequest]) (*connect.Response[v1.RevokeOtherSessionsResponse], error)
-	BeginPasskeyRegistration(context.Context, *connect.Request[v1.BeginPasskeyRegistrationRequest]) (*connect.Response[v1.BeginPasskeyRegistrationResponse], error)
-	FinishPasskeyRegistration(context.Context, *connect.Request[v1.FinishPasskeyRegistrationRequest]) (*connect.Response[v1.FinishPasskeyRegistrationResponse], error)
-	ListPasskeys(context.Context, *connect.Request[v1.ListPasskeysRequest]) (*connect.Response[v1.ListPasskeysResponse], error)
-	RenamePasskey(context.Context, *connect.Request[v1.RenamePasskeyRequest]) (*connect.Response[v1.RenamePasskeyResponse], error)
-	DeletePasskey(context.Context, *connect.Request[v1.DeletePasskeyRequest]) (*connect.Response[v1.DeletePasskeyResponse], error)
-	GetMFAStatus(context.Context, *connect.Request[v1.GetMFAStatusRequest]) (*connect.Response[v1.GetMFAStatusResponse], error)
-	BeginTOTPEnrollment(context.Context, *connect.Request[v1.BeginTOTPEnrollmentRequest]) (*connect.Response[v1.BeginTOTPEnrollmentResponse], error)
-	ConfirmTOTPEnrollment(context.Context, *connect.Request[v1.ConfirmTOTPEnrollmentRequest]) (*connect.Response[v1.ConfirmTOTPEnrollmentResponse], error)
-	DisableTOTP(context.Context, *connect.Request[v1.DisableTOTPRequest]) (*connect.Response[v1.DisableTOTPResponse], error)
-	RegenerateRecoveryCodes(context.Context, *connect.Request[v1.RegenerateRecoveryCodesRequest]) (*connect.Response[v1.RegenerateRecoveryCodesResponse], error)
-	BeginStepUp(context.Context, *connect.Request[v1.BeginStepUpRequest]) (*connect.Response[v1.BeginStepUpResponse], error)
-	VerifyStepUp(context.Context, *connect.Request[v1.VerifyStepUpRequest]) (*connect.Response[v1.VerifyStepUpResponse], error)
-	ChangePassword(context.Context, *connect.Request[v1.ChangePasswordRequest]) (*connect.Response[v1.ChangePasswordResponse], error)
-	BeginPasskeyStepUp(context.Context, *connect.Request[v1.BeginPasskeyStepUpRequest]) (*connect.Response[v1.BeginPasskeyStepUpResponse], error)
-	FinishPasskeyStepUp(context.Context, *connect.Request[v1.FinishPasskeyStepUpRequest]) (*connect.Response[v1.FinishPasskeyStepUpResponse], error)
-	BeginOAuthLink(context.Context, *connect.Request[v1.BeginOAuthLinkRequest]) (*connect.Response[v1.BeginOAuthLinkResponse], error)
-	ListOAuthIdentities(context.Context, *connect.Request[v1.ListOAuthIdentitiesRequest]) (*connect.Response[v1.ListOAuthIdentitiesResponse], error)
-	UnlinkOAuthIdentity(context.Context, *connect.Request[v1.UnlinkOAuthIdentityRequest]) (*connect.Response[v1.UnlinkOAuthIdentityResponse], error)
-	BeginEmailChange(context.Context, *connect.Request[v1.BeginEmailChangeRequest]) (*connect.Response[v1.BeginEmailChangeResponse], error)
-	GetPendingEmailChange(context.Context, *connect.Request[v1.GetPendingEmailChangeRequest]) (*connect.Response[v1.GetPendingEmailChangeResponse], error)
-	ConfirmEmailChange(context.Context, *connect.Request[v1.ConfirmEmailChangeRequest]) (*connect.Response[v1.ConfirmEmailChangeResponse], error)
-	CancelEmailChange(context.Context, *connect.Request[v1.CancelEmailChangeRequest]) (*connect.Response[v1.CancelEmailChangeResponse], error)
-	AbortPendingEmailChange(context.Context, *connect.Request[v1.AbortPendingEmailChangeRequest]) (*connect.Response[v1.AbortPendingEmailChangeResponse], error)
+	GetMe(context.Context, *v1.GetMeRequest) (*v1.GetMeResponse, error)
+	UpdateMyProfile(context.Context, *v1.UpdateMyProfileRequest) (*v1.UpdateMyProfileResponse, error)
+	DeleteMyAccount(context.Context, *v1.DeleteMyAccountRequest) (*v1.DeleteMyAccountResponse, error)
+	ListSessions(context.Context, *v1.ListSessionsRequest) (*v1.ListSessionsResponse, error)
+	RevokeSession(context.Context, *v1.RevokeSessionRequest) (*v1.RevokeSessionResponse, error)
+	RevokeOtherSessions(context.Context, *v1.RevokeOtherSessionsRequest) (*v1.RevokeOtherSessionsResponse, error)
+	BeginPasskeyRegistration(context.Context, *v1.BeginPasskeyRegistrationRequest) (*v1.BeginPasskeyRegistrationResponse, error)
+	FinishPasskeyRegistration(context.Context, *v1.FinishPasskeyRegistrationRequest) (*v1.FinishPasskeyRegistrationResponse, error)
+	ListPasskeys(context.Context, *v1.ListPasskeysRequest) (*v1.ListPasskeysResponse, error)
+	RenamePasskey(context.Context, *v1.RenamePasskeyRequest) (*v1.RenamePasskeyResponse, error)
+	DeletePasskey(context.Context, *v1.DeletePasskeyRequest) (*v1.DeletePasskeyResponse, error)
+	GetMFAStatus(context.Context, *v1.GetMFAStatusRequest) (*v1.GetMFAStatusResponse, error)
+	BeginTOTPEnrollment(context.Context, *v1.BeginTOTPEnrollmentRequest) (*v1.BeginTOTPEnrollmentResponse, error)
+	ConfirmTOTPEnrollment(context.Context, *v1.ConfirmTOTPEnrollmentRequest) (*v1.ConfirmTOTPEnrollmentResponse, error)
+	DisableTOTP(context.Context, *v1.DisableTOTPRequest) (*v1.DisableTOTPResponse, error)
+	RegenerateRecoveryCodes(context.Context, *v1.RegenerateRecoveryCodesRequest) (*v1.RegenerateRecoveryCodesResponse, error)
+	BeginStepUp(context.Context, *v1.BeginStepUpRequest) (*v1.BeginStepUpResponse, error)
+	VerifyStepUp(context.Context, *v1.VerifyStepUpRequest) (*v1.VerifyStepUpResponse, error)
+	ChangePassword(context.Context, *v1.ChangePasswordRequest) (*v1.ChangePasswordResponse, error)
+	BeginPasskeyStepUp(context.Context, *v1.BeginPasskeyStepUpRequest) (*v1.BeginPasskeyStepUpResponse, error)
+	FinishPasskeyStepUp(context.Context, *v1.FinishPasskeyStepUpRequest) (*v1.FinishPasskeyStepUpResponse, error)
+	BeginOAuthLink(context.Context, *v1.BeginOAuthLinkRequest) (*v1.BeginOAuthLinkResponse, error)
+	ListOAuthIdentities(context.Context, *v1.ListOAuthIdentitiesRequest) (*v1.ListOAuthIdentitiesResponse, error)
+	UnlinkOAuthIdentity(context.Context, *v1.UnlinkOAuthIdentityRequest) (*v1.UnlinkOAuthIdentityResponse, error)
+	BeginEmailChange(context.Context, *v1.BeginEmailChangeRequest) (*v1.BeginEmailChangeResponse, error)
+	GetPendingEmailChange(context.Context, *v1.GetPendingEmailChangeRequest) (*v1.GetPendingEmailChangeResponse, error)
+	ConfirmEmailChange(context.Context, *v1.ConfirmEmailChangeRequest) (*v1.ConfirmEmailChangeResponse, error)
+	CancelEmailChange(context.Context, *v1.CancelEmailChangeRequest) (*v1.CancelEmailChangeResponse, error)
+	AbortPendingEmailChange(context.Context, *v1.AbortPendingEmailChangeRequest) (*v1.AbortPendingEmailChangeResponse, error)
 }
 
-// NewAccountServiceClient constructs a client for the memoh.iam.v1.AccountService service. By
-// default, it uses the Connect protocol with the binary Protobuf Codec, asks for gzipped responses,
-// and sends uncompressed requests. To use the gRPC or gRPC-Web protocols, supply the
-// connect.WithGRPC() or connect.WithGRPCWeb() options.
-//
-// The URL supplied here should be the base URL for the Connect or gRPC server (for example,
-// http://api.acme.com or https://acme.com/grpc).
-func NewAccountServiceClient(httpClient connect.HTTPClient, baseURL string, opts ...connect.ClientOption) AccountServiceClient {
-	baseURL = strings.TrimRight(baseURL, "/")
-	accountServiceMethods := v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods()
-	return &accountServiceClient{
-		getMe: connect.NewClient[v1.GetMeRequest, v1.GetMeResponse](
-			httpClient,
-			baseURL+AccountServiceGetMeProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("GetMe")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		updateMyProfile: connect.NewClient[v1.UpdateMyProfileRequest, v1.UpdateMyProfileResponse](
-			httpClient,
-			baseURL+AccountServiceUpdateMyProfileProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("UpdateMyProfile")),
-			connect.WithClientOptions(opts...),
-		),
-		deleteMyAccount: connect.NewClient[v1.DeleteMyAccountRequest, v1.DeleteMyAccountResponse](
-			httpClient,
-			baseURL+AccountServiceDeleteMyAccountProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("DeleteMyAccount")),
-			connect.WithClientOptions(opts...),
-		),
-		listSessions: connect.NewClient[v1.ListSessionsRequest, v1.ListSessionsResponse](
-			httpClient,
-			baseURL+AccountServiceListSessionsProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("ListSessions")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		revokeSession: connect.NewClient[v1.RevokeSessionRequest, v1.RevokeSessionResponse](
-			httpClient,
-			baseURL+AccountServiceRevokeSessionProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("RevokeSession")),
-			connect.WithClientOptions(opts...),
-		),
-		revokeOtherSessions: connect.NewClient[v1.RevokeOtherSessionsRequest, v1.RevokeOtherSessionsResponse](
-			httpClient,
-			baseURL+AccountServiceRevokeOtherSessionsProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("RevokeOtherSessions")),
-			connect.WithClientOptions(opts...),
-		),
-		beginPasskeyRegistration: connect.NewClient[v1.BeginPasskeyRegistrationRequest, v1.BeginPasskeyRegistrationResponse](
-			httpClient,
-			baseURL+AccountServiceBeginPasskeyRegistrationProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("BeginPasskeyRegistration")),
-			connect.WithClientOptions(opts...),
-		),
-		finishPasskeyRegistration: connect.NewClient[v1.FinishPasskeyRegistrationRequest, v1.FinishPasskeyRegistrationResponse](
-			httpClient,
-			baseURL+AccountServiceFinishPasskeyRegistrationProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("FinishPasskeyRegistration")),
-			connect.WithClientOptions(opts...),
-		),
-		listPasskeys: connect.NewClient[v1.ListPasskeysRequest, v1.ListPasskeysResponse](
-			httpClient,
-			baseURL+AccountServiceListPasskeysProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("ListPasskeys")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		renamePasskey: connect.NewClient[v1.RenamePasskeyRequest, v1.RenamePasskeyResponse](
-			httpClient,
-			baseURL+AccountServiceRenamePasskeyProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("RenamePasskey")),
-			connect.WithClientOptions(opts...),
-		),
-		deletePasskey: connect.NewClient[v1.DeletePasskeyRequest, v1.DeletePasskeyResponse](
-			httpClient,
-			baseURL+AccountServiceDeletePasskeyProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("DeletePasskey")),
-			connect.WithClientOptions(opts...),
-		),
-		getMFAStatus: connect.NewClient[v1.GetMFAStatusRequest, v1.GetMFAStatusResponse](
-			httpClient,
-			baseURL+AccountServiceGetMFAStatusProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("GetMFAStatus")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		beginTOTPEnrollment: connect.NewClient[v1.BeginTOTPEnrollmentRequest, v1.BeginTOTPEnrollmentResponse](
-			httpClient,
-			baseURL+AccountServiceBeginTOTPEnrollmentProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("BeginTOTPEnrollment")),
-			connect.WithClientOptions(opts...),
-		),
-		confirmTOTPEnrollment: connect.NewClient[v1.ConfirmTOTPEnrollmentRequest, v1.ConfirmTOTPEnrollmentResponse](
-			httpClient,
-			baseURL+AccountServiceConfirmTOTPEnrollmentProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("ConfirmTOTPEnrollment")),
-			connect.WithClientOptions(opts...),
-		),
-		disableTOTP: connect.NewClient[v1.DisableTOTPRequest, v1.DisableTOTPResponse](
-			httpClient,
-			baseURL+AccountServiceDisableTOTPProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("DisableTOTP")),
-			connect.WithClientOptions(opts...),
-		),
-		regenerateRecoveryCodes: connect.NewClient[v1.RegenerateRecoveryCodesRequest, v1.RegenerateRecoveryCodesResponse](
-			httpClient,
-			baseURL+AccountServiceRegenerateRecoveryCodesProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("RegenerateRecoveryCodes")),
-			connect.WithClientOptions(opts...),
-		),
-		beginStepUp: connect.NewClient[v1.BeginStepUpRequest, v1.BeginStepUpResponse](
-			httpClient,
-			baseURL+AccountServiceBeginStepUpProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("BeginStepUp")),
-			connect.WithClientOptions(opts...),
-		),
-		verifyStepUp: connect.NewClient[v1.VerifyStepUpRequest, v1.VerifyStepUpResponse](
-			httpClient,
-			baseURL+AccountServiceVerifyStepUpProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("VerifyStepUp")),
-			connect.WithClientOptions(opts...),
-		),
-		changePassword: connect.NewClient[v1.ChangePasswordRequest, v1.ChangePasswordResponse](
-			httpClient,
-			baseURL+AccountServiceChangePasswordProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("ChangePassword")),
-			connect.WithClientOptions(opts...),
-		),
-		beginPasskeyStepUp: connect.NewClient[v1.BeginPasskeyStepUpRequest, v1.BeginPasskeyStepUpResponse](
-			httpClient,
-			baseURL+AccountServiceBeginPasskeyStepUpProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("BeginPasskeyStepUp")),
-			connect.WithClientOptions(opts...),
-		),
-		finishPasskeyStepUp: connect.NewClient[v1.FinishPasskeyStepUpRequest, v1.FinishPasskeyStepUpResponse](
-			httpClient,
-			baseURL+AccountServiceFinishPasskeyStepUpProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("FinishPasskeyStepUp")),
-			connect.WithClientOptions(opts...),
-		),
-		beginOAuthLink: connect.NewClient[v1.BeginOAuthLinkRequest, v1.BeginOAuthLinkResponse](
-			httpClient,
-			baseURL+AccountServiceBeginOAuthLinkProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("BeginOAuthLink")),
-			connect.WithClientOptions(opts...),
-		),
-		listOAuthIdentities: connect.NewClient[v1.ListOAuthIdentitiesRequest, v1.ListOAuthIdentitiesResponse](
-			httpClient,
-			baseURL+AccountServiceListOAuthIdentitiesProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("ListOAuthIdentities")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		unlinkOAuthIdentity: connect.NewClient[v1.UnlinkOAuthIdentityRequest, v1.UnlinkOAuthIdentityResponse](
-			httpClient,
-			baseURL+AccountServiceUnlinkOAuthIdentityProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("UnlinkOAuthIdentity")),
-			connect.WithClientOptions(opts...),
-		),
-		beginEmailChange: connect.NewClient[v1.BeginEmailChangeRequest, v1.BeginEmailChangeResponse](
-			httpClient,
-			baseURL+AccountServiceBeginEmailChangeProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("BeginEmailChange")),
-			connect.WithClientOptions(opts...),
-		),
-		getPendingEmailChange: connect.NewClient[v1.GetPendingEmailChangeRequest, v1.GetPendingEmailChangeResponse](
-			httpClient,
-			baseURL+AccountServiceGetPendingEmailChangeProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("GetPendingEmailChange")),
-			connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-			connect.WithClientOptions(opts...),
-		),
-		confirmEmailChange: connect.NewClient[v1.ConfirmEmailChangeRequest, v1.ConfirmEmailChangeResponse](
-			httpClient,
-			baseURL+AccountServiceConfirmEmailChangeProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("ConfirmEmailChange")),
-			connect.WithClientOptions(opts...),
-		),
-		cancelEmailChange: connect.NewClient[v1.CancelEmailChangeRequest, v1.CancelEmailChangeResponse](
-			httpClient,
-			baseURL+AccountServiceCancelEmailChangeProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("CancelEmailChange")),
-			connect.WithClientOptions(opts...),
-		),
-		abortPendingEmailChange: connect.NewClient[v1.AbortPendingEmailChangeRequest, v1.AbortPendingEmailChangeResponse](
-			httpClient,
-			baseURL+AccountServiceAbortPendingEmailChangeProcedure,
-			connect.WithSchema(accountServiceMethods.ByName("AbortPendingEmailChange")),
-			connect.WithClientOptions(opts...),
-		),
-	}
-}
-
-// accountServiceClient implements AccountServiceClient.
-type accountServiceClient struct {
-	getMe                     *connect.Client[v1.GetMeRequest, v1.GetMeResponse]
-	updateMyProfile           *connect.Client[v1.UpdateMyProfileRequest, v1.UpdateMyProfileResponse]
-	deleteMyAccount           *connect.Client[v1.DeleteMyAccountRequest, v1.DeleteMyAccountResponse]
-	listSessions              *connect.Client[v1.ListSessionsRequest, v1.ListSessionsResponse]
-	revokeSession             *connect.Client[v1.RevokeSessionRequest, v1.RevokeSessionResponse]
-	revokeOtherSessions       *connect.Client[v1.RevokeOtherSessionsRequest, v1.RevokeOtherSessionsResponse]
-	beginPasskeyRegistration  *connect.Client[v1.BeginPasskeyRegistrationRequest, v1.BeginPasskeyRegistrationResponse]
-	finishPasskeyRegistration *connect.Client[v1.FinishPasskeyRegistrationRequest, v1.FinishPasskeyRegistrationResponse]
-	listPasskeys              *connect.Client[v1.ListPasskeysRequest, v1.ListPasskeysResponse]
-	renamePasskey             *connect.Client[v1.RenamePasskeyRequest, v1.RenamePasskeyResponse]
-	deletePasskey             *connect.Client[v1.DeletePasskeyRequest, v1.DeletePasskeyResponse]
-	getMFAStatus              *connect.Client[v1.GetMFAStatusRequest, v1.GetMFAStatusResponse]
-	beginTOTPEnrollment       *connect.Client[v1.BeginTOTPEnrollmentRequest, v1.BeginTOTPEnrollmentResponse]
-	confirmTOTPEnrollment     *connect.Client[v1.ConfirmTOTPEnrollmentRequest, v1.ConfirmTOTPEnrollmentResponse]
-	disableTOTP               *connect.Client[v1.DisableTOTPRequest, v1.DisableTOTPResponse]
-	regenerateRecoveryCodes   *connect.Client[v1.RegenerateRecoveryCodesRequest, v1.RegenerateRecoveryCodesResponse]
-	beginStepUp               *connect.Client[v1.BeginStepUpRequest, v1.BeginStepUpResponse]
-	verifyStepUp              *connect.Client[v1.VerifyStepUpRequest, v1.VerifyStepUpResponse]
-	changePassword            *connect.Client[v1.ChangePasswordRequest, v1.ChangePasswordResponse]
-	beginPasskeyStepUp        *connect.Client[v1.BeginPasskeyStepUpRequest, v1.BeginPasskeyStepUpResponse]
-	finishPasskeyStepUp       *connect.Client[v1.FinishPasskeyStepUpRequest, v1.FinishPasskeyStepUpResponse]
-	beginOAuthLink            *connect.Client[v1.BeginOAuthLinkRequest, v1.BeginOAuthLinkResponse]
-	listOAuthIdentities       *connect.Client[v1.ListOAuthIdentitiesRequest, v1.ListOAuthIdentitiesResponse]
-	unlinkOAuthIdentity       *connect.Client[v1.UnlinkOAuthIdentityRequest, v1.UnlinkOAuthIdentityResponse]
-	beginEmailChange          *connect.Client[v1.BeginEmailChangeRequest, v1.BeginEmailChangeResponse]
-	getPendingEmailChange     *connect.Client[v1.GetPendingEmailChangeRequest, v1.GetPendingEmailChangeResponse]
-	confirmEmailChange        *connect.Client[v1.ConfirmEmailChangeRequest, v1.ConfirmEmailChangeResponse]
-	cancelEmailChange         *connect.Client[v1.CancelEmailChangeRequest, v1.CancelEmailChangeResponse]
-	abortPendingEmailChange   *connect.Client[v1.AbortPendingEmailChangeRequest, v1.AbortPendingEmailChangeResponse]
-}
-
-// GetMe calls memoh.iam.v1.AccountService.GetMe.
-func (c *accountServiceClient) GetMe(ctx context.Context, req *connect.Request[v1.GetMeRequest]) (*connect.Response[v1.GetMeResponse], error) {
-	return c.getMe.CallUnary(ctx, req)
-}
-
-// UpdateMyProfile calls memoh.iam.v1.AccountService.UpdateMyProfile.
-func (c *accountServiceClient) UpdateMyProfile(ctx context.Context, req *connect.Request[v1.UpdateMyProfileRequest]) (*connect.Response[v1.UpdateMyProfileResponse], error) {
-	return c.updateMyProfile.CallUnary(ctx, req)
-}
-
-// DeleteMyAccount calls memoh.iam.v1.AccountService.DeleteMyAccount.
-func (c *accountServiceClient) DeleteMyAccount(ctx context.Context, req *connect.Request[v1.DeleteMyAccountRequest]) (*connect.Response[v1.DeleteMyAccountResponse], error) {
-	return c.deleteMyAccount.CallUnary(ctx, req)
-}
-
-// ListSessions calls memoh.iam.v1.AccountService.ListSessions.
-func (c *accountServiceClient) ListSessions(ctx context.Context, req *connect.Request[v1.ListSessionsRequest]) (*connect.Response[v1.ListSessionsResponse], error) {
-	return c.listSessions.CallUnary(ctx, req)
-}
-
-// RevokeSession calls memoh.iam.v1.AccountService.RevokeSession.
-func (c *accountServiceClient) RevokeSession(ctx context.Context, req *connect.Request[v1.RevokeSessionRequest]) (*connect.Response[v1.RevokeSessionResponse], error) {
-	return c.revokeSession.CallUnary(ctx, req)
-}
-
-// RevokeOtherSessions calls memoh.iam.v1.AccountService.RevokeOtherSessions.
-func (c *accountServiceClient) RevokeOtherSessions(ctx context.Context, req *connect.Request[v1.RevokeOtherSessionsRequest]) (*connect.Response[v1.RevokeOtherSessionsResponse], error) {
-	return c.revokeOtherSessions.CallUnary(ctx, req)
-}
-
-// BeginPasskeyRegistration calls memoh.iam.v1.AccountService.BeginPasskeyRegistration.
-func (c *accountServiceClient) BeginPasskeyRegistration(ctx context.Context, req *connect.Request[v1.BeginPasskeyRegistrationRequest]) (*connect.Response[v1.BeginPasskeyRegistrationResponse], error) {
-	return c.beginPasskeyRegistration.CallUnary(ctx, req)
-}
-
-// FinishPasskeyRegistration calls memoh.iam.v1.AccountService.FinishPasskeyRegistration.
-func (c *accountServiceClient) FinishPasskeyRegistration(ctx context.Context, req *connect.Request[v1.FinishPasskeyRegistrationRequest]) (*connect.Response[v1.FinishPasskeyRegistrationResponse], error) {
-	return c.finishPasskeyRegistration.CallUnary(ctx, req)
-}
-
-// ListPasskeys calls memoh.iam.v1.AccountService.ListPasskeys.
-func (c *accountServiceClient) ListPasskeys(ctx context.Context, req *connect.Request[v1.ListPasskeysRequest]) (*connect.Response[v1.ListPasskeysResponse], error) {
-	return c.listPasskeys.CallUnary(ctx, req)
-}
-
-// RenamePasskey calls memoh.iam.v1.AccountService.RenamePasskey.
-func (c *accountServiceClient) RenamePasskey(ctx context.Context, req *connect.Request[v1.RenamePasskeyRequest]) (*connect.Response[v1.RenamePasskeyResponse], error) {
-	return c.renamePasskey.CallUnary(ctx, req)
-}
-
-// DeletePasskey calls memoh.iam.v1.AccountService.DeletePasskey.
-func (c *accountServiceClient) DeletePasskey(ctx context.Context, req *connect.Request[v1.DeletePasskeyRequest]) (*connect.Response[v1.DeletePasskeyResponse], error) {
-	return c.deletePasskey.CallUnary(ctx, req)
-}
-
-// GetMFAStatus calls memoh.iam.v1.AccountService.GetMFAStatus.
-func (c *accountServiceClient) GetMFAStatus(ctx context.Context, req *connect.Request[v1.GetMFAStatusRequest]) (*connect.Response[v1.GetMFAStatusResponse], error) {
-	return c.getMFAStatus.CallUnary(ctx, req)
-}
-
-// BeginTOTPEnrollment calls memoh.iam.v1.AccountService.BeginTOTPEnrollment.
-func (c *accountServiceClient) BeginTOTPEnrollment(ctx context.Context, req *connect.Request[v1.BeginTOTPEnrollmentRequest]) (*connect.Response[v1.BeginTOTPEnrollmentResponse], error) {
-	return c.beginTOTPEnrollment.CallUnary(ctx, req)
-}
-
-// ConfirmTOTPEnrollment calls memoh.iam.v1.AccountService.ConfirmTOTPEnrollment.
-func (c *accountServiceClient) ConfirmTOTPEnrollment(ctx context.Context, req *connect.Request[v1.ConfirmTOTPEnrollmentRequest]) (*connect.Response[v1.ConfirmTOTPEnrollmentResponse], error) {
-	return c.confirmTOTPEnrollment.CallUnary(ctx, req)
-}
-
-// DisableTOTP calls memoh.iam.v1.AccountService.DisableTOTP.
-func (c *accountServiceClient) DisableTOTP(ctx context.Context, req *connect.Request[v1.DisableTOTPRequest]) (*connect.Response[v1.DisableTOTPResponse], error) {
-	return c.disableTOTP.CallUnary(ctx, req)
-}
-
-// RegenerateRecoveryCodes calls memoh.iam.v1.AccountService.RegenerateRecoveryCodes.
-func (c *accountServiceClient) RegenerateRecoveryCodes(ctx context.Context, req *connect.Request[v1.RegenerateRecoveryCodesRequest]) (*connect.Response[v1.RegenerateRecoveryCodesResponse], error) {
-	return c.regenerateRecoveryCodes.CallUnary(ctx, req)
-}
-
-// BeginStepUp calls memoh.iam.v1.AccountService.BeginStepUp.
-func (c *accountServiceClient) BeginStepUp(ctx context.Context, req *connect.Request[v1.BeginStepUpRequest]) (*connect.Response[v1.BeginStepUpResponse], error) {
-	return c.beginStepUp.CallUnary(ctx, req)
-}
-
-// VerifyStepUp calls memoh.iam.v1.AccountService.VerifyStepUp.
-func (c *accountServiceClient) VerifyStepUp(ctx context.Context, req *connect.Request[v1.VerifyStepUpRequest]) (*connect.Response[v1.VerifyStepUpResponse], error) {
-	return c.verifyStepUp.CallUnary(ctx, req)
-}
-
-// ChangePassword calls memoh.iam.v1.AccountService.ChangePassword.
-func (c *accountServiceClient) ChangePassword(ctx context.Context, req *connect.Request[v1.ChangePasswordRequest]) (*connect.Response[v1.ChangePasswordResponse], error) {
-	return c.changePassword.CallUnary(ctx, req)
-}
-
-// BeginPasskeyStepUp calls memoh.iam.v1.AccountService.BeginPasskeyStepUp.
-func (c *accountServiceClient) BeginPasskeyStepUp(ctx context.Context, req *connect.Request[v1.BeginPasskeyStepUpRequest]) (*connect.Response[v1.BeginPasskeyStepUpResponse], error) {
-	return c.beginPasskeyStepUp.CallUnary(ctx, req)
-}
-
-// FinishPasskeyStepUp calls memoh.iam.v1.AccountService.FinishPasskeyStepUp.
-func (c *accountServiceClient) FinishPasskeyStepUp(ctx context.Context, req *connect.Request[v1.FinishPasskeyStepUpRequest]) (*connect.Response[v1.FinishPasskeyStepUpResponse], error) {
-	return c.finishPasskeyStepUp.CallUnary(ctx, req)
-}
-
-// BeginOAuthLink calls memoh.iam.v1.AccountService.BeginOAuthLink.
-func (c *accountServiceClient) BeginOAuthLink(ctx context.Context, req *connect.Request[v1.BeginOAuthLinkRequest]) (*connect.Response[v1.BeginOAuthLinkResponse], error) {
-	return c.beginOAuthLink.CallUnary(ctx, req)
-}
-
-// ListOAuthIdentities calls memoh.iam.v1.AccountService.ListOAuthIdentities.
-func (c *accountServiceClient) ListOAuthIdentities(ctx context.Context, req *connect.Request[v1.ListOAuthIdentitiesRequest]) (*connect.Response[v1.ListOAuthIdentitiesResponse], error) {
-	return c.listOAuthIdentities.CallUnary(ctx, req)
-}
-
-// UnlinkOAuthIdentity calls memoh.iam.v1.AccountService.UnlinkOAuthIdentity.
-func (c *accountServiceClient) UnlinkOAuthIdentity(ctx context.Context, req *connect.Request[v1.UnlinkOAuthIdentityRequest]) (*connect.Response[v1.UnlinkOAuthIdentityResponse], error) {
-	return c.unlinkOAuthIdentity.CallUnary(ctx, req)
-}
-
-// BeginEmailChange calls memoh.iam.v1.AccountService.BeginEmailChange.
-func (c *accountServiceClient) BeginEmailChange(ctx context.Context, req *connect.Request[v1.BeginEmailChangeRequest]) (*connect.Response[v1.BeginEmailChangeResponse], error) {
-	return c.beginEmailChange.CallUnary(ctx, req)
-}
-
-// GetPendingEmailChange calls memoh.iam.v1.AccountService.GetPendingEmailChange.
-func (c *accountServiceClient) GetPendingEmailChange(ctx context.Context, req *connect.Request[v1.GetPendingEmailChangeRequest]) (*connect.Response[v1.GetPendingEmailChangeResponse], error) {
-	return c.getPendingEmailChange.CallUnary(ctx, req)
-}
-
-// ConfirmEmailChange calls memoh.iam.v1.AccountService.ConfirmEmailChange.
-func (c *accountServiceClient) ConfirmEmailChange(ctx context.Context, req *connect.Request[v1.ConfirmEmailChangeRequest]) (*connect.Response[v1.ConfirmEmailChangeResponse], error) {
-	return c.confirmEmailChange.CallUnary(ctx, req)
-}
-
-// CancelEmailChange calls memoh.iam.v1.AccountService.CancelEmailChange.
-func (c *accountServiceClient) CancelEmailChange(ctx context.Context, req *connect.Request[v1.CancelEmailChangeRequest]) (*connect.Response[v1.CancelEmailChangeResponse], error) {
-	return c.cancelEmailChange.CallUnary(ctx, req)
-}
-
-// AbortPendingEmailChange calls memoh.iam.v1.AccountService.AbortPendingEmailChange.
-func (c *accountServiceClient) AbortPendingEmailChange(ctx context.Context, req *connect.Request[v1.AbortPendingEmailChangeRequest]) (*connect.Response[v1.AbortPendingEmailChangeResponse], error) {
-	return c.abortPendingEmailChange.CallUnary(ctx, req)
+// NewAccountServiceClient constructs a client for the memoh.iam.v1.AccountService service. Multiple
+// service clients may share a single connect.Client.
+func NewAccountServiceClient(client *connect.Client) AccountServiceClient {
+	return &accountServiceClient{client: client}
 }
 
 // AccountServiceHandler is an implementation of the memoh.iam.v1.AccountService service.
 type AccountServiceHandler interface {
-	GetMe(context.Context, *connect.Request[v1.GetMeRequest]) (*connect.Response[v1.GetMeResponse], error)
-	UpdateMyProfile(context.Context, *connect.Request[v1.UpdateMyProfileRequest]) (*connect.Response[v1.UpdateMyProfileResponse], error)
-	DeleteMyAccount(context.Context, *connect.Request[v1.DeleteMyAccountRequest]) (*connect.Response[v1.DeleteMyAccountResponse], error)
-	ListSessions(context.Context, *connect.Request[v1.ListSessionsRequest]) (*connect.Response[v1.ListSessionsResponse], error)
-	RevokeSession(context.Context, *connect.Request[v1.RevokeSessionRequest]) (*connect.Response[v1.RevokeSessionResponse], error)
-	RevokeOtherSessions(context.Context, *connect.Request[v1.RevokeOtherSessionsRequest]) (*connect.Response[v1.RevokeOtherSessionsResponse], error)
-	BeginPasskeyRegistration(context.Context, *connect.Request[v1.BeginPasskeyRegistrationRequest]) (*connect.Response[v1.BeginPasskeyRegistrationResponse], error)
-	FinishPasskeyRegistration(context.Context, *connect.Request[v1.FinishPasskeyRegistrationRequest]) (*connect.Response[v1.FinishPasskeyRegistrationResponse], error)
-	ListPasskeys(context.Context, *connect.Request[v1.ListPasskeysRequest]) (*connect.Response[v1.ListPasskeysResponse], error)
-	RenamePasskey(context.Context, *connect.Request[v1.RenamePasskeyRequest]) (*connect.Response[v1.RenamePasskeyResponse], error)
-	DeletePasskey(context.Context, *connect.Request[v1.DeletePasskeyRequest]) (*connect.Response[v1.DeletePasskeyResponse], error)
-	GetMFAStatus(context.Context, *connect.Request[v1.GetMFAStatusRequest]) (*connect.Response[v1.GetMFAStatusResponse], error)
-	BeginTOTPEnrollment(context.Context, *connect.Request[v1.BeginTOTPEnrollmentRequest]) (*connect.Response[v1.BeginTOTPEnrollmentResponse], error)
-	ConfirmTOTPEnrollment(context.Context, *connect.Request[v1.ConfirmTOTPEnrollmentRequest]) (*connect.Response[v1.ConfirmTOTPEnrollmentResponse], error)
-	DisableTOTP(context.Context, *connect.Request[v1.DisableTOTPRequest]) (*connect.Response[v1.DisableTOTPResponse], error)
-	RegenerateRecoveryCodes(context.Context, *connect.Request[v1.RegenerateRecoveryCodesRequest]) (*connect.Response[v1.RegenerateRecoveryCodesResponse], error)
-	BeginStepUp(context.Context, *connect.Request[v1.BeginStepUpRequest]) (*connect.Response[v1.BeginStepUpResponse], error)
-	VerifyStepUp(context.Context, *connect.Request[v1.VerifyStepUpRequest]) (*connect.Response[v1.VerifyStepUpResponse], error)
-	ChangePassword(context.Context, *connect.Request[v1.ChangePasswordRequest]) (*connect.Response[v1.ChangePasswordResponse], error)
-	BeginPasskeyStepUp(context.Context, *connect.Request[v1.BeginPasskeyStepUpRequest]) (*connect.Response[v1.BeginPasskeyStepUpResponse], error)
-	FinishPasskeyStepUp(context.Context, *connect.Request[v1.FinishPasskeyStepUpRequest]) (*connect.Response[v1.FinishPasskeyStepUpResponse], error)
-	BeginOAuthLink(context.Context, *connect.Request[v1.BeginOAuthLinkRequest]) (*connect.Response[v1.BeginOAuthLinkResponse], error)
-	ListOAuthIdentities(context.Context, *connect.Request[v1.ListOAuthIdentitiesRequest]) (*connect.Response[v1.ListOAuthIdentitiesResponse], error)
-	UnlinkOAuthIdentity(context.Context, *connect.Request[v1.UnlinkOAuthIdentityRequest]) (*connect.Response[v1.UnlinkOAuthIdentityResponse], error)
-	BeginEmailChange(context.Context, *connect.Request[v1.BeginEmailChangeRequest]) (*connect.Response[v1.BeginEmailChangeResponse], error)
-	GetPendingEmailChange(context.Context, *connect.Request[v1.GetPendingEmailChangeRequest]) (*connect.Response[v1.GetPendingEmailChangeResponse], error)
-	ConfirmEmailChange(context.Context, *connect.Request[v1.ConfirmEmailChangeRequest]) (*connect.Response[v1.ConfirmEmailChangeResponse], error)
-	CancelEmailChange(context.Context, *connect.Request[v1.CancelEmailChangeRequest]) (*connect.Response[v1.CancelEmailChangeResponse], error)
-	AbortPendingEmailChange(context.Context, *connect.Request[v1.AbortPendingEmailChangeRequest]) (*connect.Response[v1.AbortPendingEmailChangeResponse], error)
+	GetMe(context.Context, *v1.GetMeRequest) (*v1.GetMeResponse, error)
+	UpdateMyProfile(context.Context, *v1.UpdateMyProfileRequest) (*v1.UpdateMyProfileResponse, error)
+	DeleteMyAccount(context.Context, *v1.DeleteMyAccountRequest) (*v1.DeleteMyAccountResponse, error)
+	ListSessions(context.Context, *v1.ListSessionsRequest) (*v1.ListSessionsResponse, error)
+	RevokeSession(context.Context, *v1.RevokeSessionRequest) (*v1.RevokeSessionResponse, error)
+	RevokeOtherSessions(context.Context, *v1.RevokeOtherSessionsRequest) (*v1.RevokeOtherSessionsResponse, error)
+	BeginPasskeyRegistration(context.Context, *v1.BeginPasskeyRegistrationRequest) (*v1.BeginPasskeyRegistrationResponse, error)
+	FinishPasskeyRegistration(context.Context, *v1.FinishPasskeyRegistrationRequest) (*v1.FinishPasskeyRegistrationResponse, error)
+	ListPasskeys(context.Context, *v1.ListPasskeysRequest) (*v1.ListPasskeysResponse, error)
+	RenamePasskey(context.Context, *v1.RenamePasskeyRequest) (*v1.RenamePasskeyResponse, error)
+	DeletePasskey(context.Context, *v1.DeletePasskeyRequest) (*v1.DeletePasskeyResponse, error)
+	GetMFAStatus(context.Context, *v1.GetMFAStatusRequest) (*v1.GetMFAStatusResponse, error)
+	BeginTOTPEnrollment(context.Context, *v1.BeginTOTPEnrollmentRequest) (*v1.BeginTOTPEnrollmentResponse, error)
+	ConfirmTOTPEnrollment(context.Context, *v1.ConfirmTOTPEnrollmentRequest) (*v1.ConfirmTOTPEnrollmentResponse, error)
+	DisableTOTP(context.Context, *v1.DisableTOTPRequest) (*v1.DisableTOTPResponse, error)
+	RegenerateRecoveryCodes(context.Context, *v1.RegenerateRecoveryCodesRequest) (*v1.RegenerateRecoveryCodesResponse, error)
+	BeginStepUp(context.Context, *v1.BeginStepUpRequest) (*v1.BeginStepUpResponse, error)
+	VerifyStepUp(context.Context, *v1.VerifyStepUpRequest) (*v1.VerifyStepUpResponse, error)
+	ChangePassword(context.Context, *v1.ChangePasswordRequest) (*v1.ChangePasswordResponse, error)
+	BeginPasskeyStepUp(context.Context, *v1.BeginPasskeyStepUpRequest) (*v1.BeginPasskeyStepUpResponse, error)
+	FinishPasskeyStepUp(context.Context, *v1.FinishPasskeyStepUpRequest) (*v1.FinishPasskeyStepUpResponse, error)
+	BeginOAuthLink(context.Context, *v1.BeginOAuthLinkRequest) (*v1.BeginOAuthLinkResponse, error)
+	ListOAuthIdentities(context.Context, *v1.ListOAuthIdentitiesRequest) (*v1.ListOAuthIdentitiesResponse, error)
+	UnlinkOAuthIdentity(context.Context, *v1.UnlinkOAuthIdentityRequest) (*v1.UnlinkOAuthIdentityResponse, error)
+	BeginEmailChange(context.Context, *v1.BeginEmailChangeRequest) (*v1.BeginEmailChangeResponse, error)
+	GetPendingEmailChange(context.Context, *v1.GetPendingEmailChangeRequest) (*v1.GetPendingEmailChangeResponse, error)
+	ConfirmEmailChange(context.Context, *v1.ConfirmEmailChangeRequest) (*v1.ConfirmEmailChangeResponse, error)
+	CancelEmailChange(context.Context, *v1.CancelEmailChangeRequest) (*v1.CancelEmailChangeResponse, error)
+	AbortPendingEmailChange(context.Context, *v1.AbortPendingEmailChangeRequest) (*v1.AbortPendingEmailChangeResponse, error)
 }
 
-// NewAccountServiceHandler builds an HTTP handler from the service implementation. It returns the
-// path on which to mount the handler and the handler itself.
-//
-// By default, handlers support the Connect, gRPC, and gRPC-Web protocols with the binary Protobuf
-// and JSON codecs. They also support gzip compression.
-func NewAccountServiceHandler(svc AccountServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
-	accountServiceMethods := v1.File_memoh_iam_v1_account_proto.Services().ByName("AccountService").Methods()
-	accountServiceGetMeHandler := connect.NewUnaryHandler(
-		AccountServiceGetMeProcedure,
-		svc.GetMe,
-		connect.WithSchema(accountServiceMethods.ByName("GetMe")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
+// RegisterAccountServiceHandler registers svc as the memoh.iam.v1.AccountService implementation on
+// server.
+func RegisterAccountServiceHandler(server *connect.Server, svc AccountServiceHandler) {
+	adapter := accountServiceHandler{svc: svc}
+	server.Register(
+		connect.Method{Spec: accountServiceGetMeSpec(), Handler: adapter.getMe},
+		connect.Method{Spec: accountServiceUpdateMyProfileSpec(), Handler: adapter.updateMyProfile},
+		connect.Method{Spec: accountServiceDeleteMyAccountSpec(), Handler: adapter.deleteMyAccount},
+		connect.Method{Spec: accountServiceListSessionsSpec(), Handler: adapter.listSessions},
+		connect.Method{Spec: accountServiceRevokeSessionSpec(), Handler: adapter.revokeSession},
+		connect.Method{Spec: accountServiceRevokeOtherSessionsSpec(), Handler: adapter.revokeOtherSessions},
+		connect.Method{Spec: accountServiceBeginPasskeyRegistrationSpec(), Handler: adapter.beginPasskeyRegistration},
+		connect.Method{Spec: accountServiceFinishPasskeyRegistrationSpec(), Handler: adapter.finishPasskeyRegistration},
+		connect.Method{Spec: accountServiceListPasskeysSpec(), Handler: adapter.listPasskeys},
+		connect.Method{Spec: accountServiceRenamePasskeySpec(), Handler: adapter.renamePasskey},
+		connect.Method{Spec: accountServiceDeletePasskeySpec(), Handler: adapter.deletePasskey},
+		connect.Method{Spec: accountServiceGetMFAStatusSpec(), Handler: adapter.getMFAStatus},
+		connect.Method{Spec: accountServiceBeginTOTPEnrollmentSpec(), Handler: adapter.beginTOTPEnrollment},
+		connect.Method{Spec: accountServiceConfirmTOTPEnrollmentSpec(), Handler: adapter.confirmTOTPEnrollment},
+		connect.Method{Spec: accountServiceDisableTOTPSpec(), Handler: adapter.disableTOTP},
+		connect.Method{Spec: accountServiceRegenerateRecoveryCodesSpec(), Handler: adapter.regenerateRecoveryCodes},
+		connect.Method{Spec: accountServiceBeginStepUpSpec(), Handler: adapter.beginStepUp},
+		connect.Method{Spec: accountServiceVerifyStepUpSpec(), Handler: adapter.verifyStepUp},
+		connect.Method{Spec: accountServiceChangePasswordSpec(), Handler: adapter.changePassword},
+		connect.Method{Spec: accountServiceBeginPasskeyStepUpSpec(), Handler: adapter.beginPasskeyStepUp},
+		connect.Method{Spec: accountServiceFinishPasskeyStepUpSpec(), Handler: adapter.finishPasskeyStepUp},
+		connect.Method{Spec: accountServiceBeginOAuthLinkSpec(), Handler: adapter.beginOAuthLink},
+		connect.Method{Spec: accountServiceListOAuthIdentitiesSpec(), Handler: adapter.listOAuthIdentities},
+		connect.Method{Spec: accountServiceUnlinkOAuthIdentitySpec(), Handler: adapter.unlinkOAuthIdentity},
+		connect.Method{Spec: accountServiceBeginEmailChangeSpec(), Handler: adapter.beginEmailChange},
+		connect.Method{Spec: accountServiceGetPendingEmailChangeSpec(), Handler: adapter.getPendingEmailChange},
+		connect.Method{Spec: accountServiceConfirmEmailChangeSpec(), Handler: adapter.confirmEmailChange},
+		connect.Method{Spec: accountServiceCancelEmailChangeSpec(), Handler: adapter.cancelEmailChange},
+		connect.Method{Spec: accountServiceAbortPendingEmailChangeSpec(), Handler: adapter.abortPendingEmailChange},
 	)
-	accountServiceUpdateMyProfileHandler := connect.NewUnaryHandler(
-		AccountServiceUpdateMyProfileProcedure,
-		svc.UpdateMyProfile,
-		connect.WithSchema(accountServiceMethods.ByName("UpdateMyProfile")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceDeleteMyAccountHandler := connect.NewUnaryHandler(
-		AccountServiceDeleteMyAccountProcedure,
-		svc.DeleteMyAccount,
-		connect.WithSchema(accountServiceMethods.ByName("DeleteMyAccount")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceListSessionsHandler := connect.NewUnaryHandler(
-		AccountServiceListSessionsProcedure,
-		svc.ListSessions,
-		connect.WithSchema(accountServiceMethods.ByName("ListSessions")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceRevokeSessionHandler := connect.NewUnaryHandler(
-		AccountServiceRevokeSessionProcedure,
-		svc.RevokeSession,
-		connect.WithSchema(accountServiceMethods.ByName("RevokeSession")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceRevokeOtherSessionsHandler := connect.NewUnaryHandler(
-		AccountServiceRevokeOtherSessionsProcedure,
-		svc.RevokeOtherSessions,
-		connect.WithSchema(accountServiceMethods.ByName("RevokeOtherSessions")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceBeginPasskeyRegistrationHandler := connect.NewUnaryHandler(
-		AccountServiceBeginPasskeyRegistrationProcedure,
-		svc.BeginPasskeyRegistration,
-		connect.WithSchema(accountServiceMethods.ByName("BeginPasskeyRegistration")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceFinishPasskeyRegistrationHandler := connect.NewUnaryHandler(
-		AccountServiceFinishPasskeyRegistrationProcedure,
-		svc.FinishPasskeyRegistration,
-		connect.WithSchema(accountServiceMethods.ByName("FinishPasskeyRegistration")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceListPasskeysHandler := connect.NewUnaryHandler(
-		AccountServiceListPasskeysProcedure,
-		svc.ListPasskeys,
-		connect.WithSchema(accountServiceMethods.ByName("ListPasskeys")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceRenamePasskeyHandler := connect.NewUnaryHandler(
-		AccountServiceRenamePasskeyProcedure,
-		svc.RenamePasskey,
-		connect.WithSchema(accountServiceMethods.ByName("RenamePasskey")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceDeletePasskeyHandler := connect.NewUnaryHandler(
-		AccountServiceDeletePasskeyProcedure,
-		svc.DeletePasskey,
-		connect.WithSchema(accountServiceMethods.ByName("DeletePasskey")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceGetMFAStatusHandler := connect.NewUnaryHandler(
-		AccountServiceGetMFAStatusProcedure,
-		svc.GetMFAStatus,
-		connect.WithSchema(accountServiceMethods.ByName("GetMFAStatus")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceBeginTOTPEnrollmentHandler := connect.NewUnaryHandler(
-		AccountServiceBeginTOTPEnrollmentProcedure,
-		svc.BeginTOTPEnrollment,
-		connect.WithSchema(accountServiceMethods.ByName("BeginTOTPEnrollment")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceConfirmTOTPEnrollmentHandler := connect.NewUnaryHandler(
-		AccountServiceConfirmTOTPEnrollmentProcedure,
-		svc.ConfirmTOTPEnrollment,
-		connect.WithSchema(accountServiceMethods.ByName("ConfirmTOTPEnrollment")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceDisableTOTPHandler := connect.NewUnaryHandler(
-		AccountServiceDisableTOTPProcedure,
-		svc.DisableTOTP,
-		connect.WithSchema(accountServiceMethods.ByName("DisableTOTP")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceRegenerateRecoveryCodesHandler := connect.NewUnaryHandler(
-		AccountServiceRegenerateRecoveryCodesProcedure,
-		svc.RegenerateRecoveryCodes,
-		connect.WithSchema(accountServiceMethods.ByName("RegenerateRecoveryCodes")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceBeginStepUpHandler := connect.NewUnaryHandler(
-		AccountServiceBeginStepUpProcedure,
-		svc.BeginStepUp,
-		connect.WithSchema(accountServiceMethods.ByName("BeginStepUp")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceVerifyStepUpHandler := connect.NewUnaryHandler(
-		AccountServiceVerifyStepUpProcedure,
-		svc.VerifyStepUp,
-		connect.WithSchema(accountServiceMethods.ByName("VerifyStepUp")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceChangePasswordHandler := connect.NewUnaryHandler(
-		AccountServiceChangePasswordProcedure,
-		svc.ChangePassword,
-		connect.WithSchema(accountServiceMethods.ByName("ChangePassword")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceBeginPasskeyStepUpHandler := connect.NewUnaryHandler(
-		AccountServiceBeginPasskeyStepUpProcedure,
-		svc.BeginPasskeyStepUp,
-		connect.WithSchema(accountServiceMethods.ByName("BeginPasskeyStepUp")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceFinishPasskeyStepUpHandler := connect.NewUnaryHandler(
-		AccountServiceFinishPasskeyStepUpProcedure,
-		svc.FinishPasskeyStepUp,
-		connect.WithSchema(accountServiceMethods.ByName("FinishPasskeyStepUp")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceBeginOAuthLinkHandler := connect.NewUnaryHandler(
-		AccountServiceBeginOAuthLinkProcedure,
-		svc.BeginOAuthLink,
-		connect.WithSchema(accountServiceMethods.ByName("BeginOAuthLink")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceListOAuthIdentitiesHandler := connect.NewUnaryHandler(
-		AccountServiceListOAuthIdentitiesProcedure,
-		svc.ListOAuthIdentities,
-		connect.WithSchema(accountServiceMethods.ByName("ListOAuthIdentities")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceUnlinkOAuthIdentityHandler := connect.NewUnaryHandler(
-		AccountServiceUnlinkOAuthIdentityProcedure,
-		svc.UnlinkOAuthIdentity,
-		connect.WithSchema(accountServiceMethods.ByName("UnlinkOAuthIdentity")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceBeginEmailChangeHandler := connect.NewUnaryHandler(
-		AccountServiceBeginEmailChangeProcedure,
-		svc.BeginEmailChange,
-		connect.WithSchema(accountServiceMethods.ByName("BeginEmailChange")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceGetPendingEmailChangeHandler := connect.NewUnaryHandler(
-		AccountServiceGetPendingEmailChangeProcedure,
-		svc.GetPendingEmailChange,
-		connect.WithSchema(accountServiceMethods.ByName("GetPendingEmailChange")),
-		connect.WithIdempotency(connect.IdempotencyNoSideEffects),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceConfirmEmailChangeHandler := connect.NewUnaryHandler(
-		AccountServiceConfirmEmailChangeProcedure,
-		svc.ConfirmEmailChange,
-		connect.WithSchema(accountServiceMethods.ByName("ConfirmEmailChange")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceCancelEmailChangeHandler := connect.NewUnaryHandler(
-		AccountServiceCancelEmailChangeProcedure,
-		svc.CancelEmailChange,
-		connect.WithSchema(accountServiceMethods.ByName("CancelEmailChange")),
-		connect.WithHandlerOptions(opts...),
-	)
-	accountServiceAbortPendingEmailChangeHandler := connect.NewUnaryHandler(
-		AccountServiceAbortPendingEmailChangeProcedure,
-		svc.AbortPendingEmailChange,
-		connect.WithSchema(accountServiceMethods.ByName("AbortPendingEmailChange")),
-		connect.WithHandlerOptions(opts...),
-	)
-	return "/memoh.iam.v1.AccountService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case AccountServiceGetMeProcedure:
-			accountServiceGetMeHandler.ServeHTTP(w, r)
-		case AccountServiceUpdateMyProfileProcedure:
-			accountServiceUpdateMyProfileHandler.ServeHTTP(w, r)
-		case AccountServiceDeleteMyAccountProcedure:
-			accountServiceDeleteMyAccountHandler.ServeHTTP(w, r)
-		case AccountServiceListSessionsProcedure:
-			accountServiceListSessionsHandler.ServeHTTP(w, r)
-		case AccountServiceRevokeSessionProcedure:
-			accountServiceRevokeSessionHandler.ServeHTTP(w, r)
-		case AccountServiceRevokeOtherSessionsProcedure:
-			accountServiceRevokeOtherSessionsHandler.ServeHTTP(w, r)
-		case AccountServiceBeginPasskeyRegistrationProcedure:
-			accountServiceBeginPasskeyRegistrationHandler.ServeHTTP(w, r)
-		case AccountServiceFinishPasskeyRegistrationProcedure:
-			accountServiceFinishPasskeyRegistrationHandler.ServeHTTP(w, r)
-		case AccountServiceListPasskeysProcedure:
-			accountServiceListPasskeysHandler.ServeHTTP(w, r)
-		case AccountServiceRenamePasskeyProcedure:
-			accountServiceRenamePasskeyHandler.ServeHTTP(w, r)
-		case AccountServiceDeletePasskeyProcedure:
-			accountServiceDeletePasskeyHandler.ServeHTTP(w, r)
-		case AccountServiceGetMFAStatusProcedure:
-			accountServiceGetMFAStatusHandler.ServeHTTP(w, r)
-		case AccountServiceBeginTOTPEnrollmentProcedure:
-			accountServiceBeginTOTPEnrollmentHandler.ServeHTTP(w, r)
-		case AccountServiceConfirmTOTPEnrollmentProcedure:
-			accountServiceConfirmTOTPEnrollmentHandler.ServeHTTP(w, r)
-		case AccountServiceDisableTOTPProcedure:
-			accountServiceDisableTOTPHandler.ServeHTTP(w, r)
-		case AccountServiceRegenerateRecoveryCodesProcedure:
-			accountServiceRegenerateRecoveryCodesHandler.ServeHTTP(w, r)
-		case AccountServiceBeginStepUpProcedure:
-			accountServiceBeginStepUpHandler.ServeHTTP(w, r)
-		case AccountServiceVerifyStepUpProcedure:
-			accountServiceVerifyStepUpHandler.ServeHTTP(w, r)
-		case AccountServiceChangePasswordProcedure:
-			accountServiceChangePasswordHandler.ServeHTTP(w, r)
-		case AccountServiceBeginPasskeyStepUpProcedure:
-			accountServiceBeginPasskeyStepUpHandler.ServeHTTP(w, r)
-		case AccountServiceFinishPasskeyStepUpProcedure:
-			accountServiceFinishPasskeyStepUpHandler.ServeHTTP(w, r)
-		case AccountServiceBeginOAuthLinkProcedure:
-			accountServiceBeginOAuthLinkHandler.ServeHTTP(w, r)
-		case AccountServiceListOAuthIdentitiesProcedure:
-			accountServiceListOAuthIdentitiesHandler.ServeHTTP(w, r)
-		case AccountServiceUnlinkOAuthIdentityProcedure:
-			accountServiceUnlinkOAuthIdentityHandler.ServeHTTP(w, r)
-		case AccountServiceBeginEmailChangeProcedure:
-			accountServiceBeginEmailChangeHandler.ServeHTTP(w, r)
-		case AccountServiceGetPendingEmailChangeProcedure:
-			accountServiceGetPendingEmailChangeHandler.ServeHTTP(w, r)
-		case AccountServiceConfirmEmailChangeProcedure:
-			accountServiceConfirmEmailChangeHandler.ServeHTTP(w, r)
-		case AccountServiceCancelEmailChangeProcedure:
-			accountServiceCancelEmailChangeHandler.ServeHTTP(w, r)
-		case AccountServiceAbortPendingEmailChangeProcedure:
-			accountServiceAbortPendingEmailChangeHandler.ServeHTTP(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	})
 }
 
 // UnimplementedAccountServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedAccountServiceHandler struct{}
 
-func (UnimplementedAccountServiceHandler) GetMe(context.Context, *connect.Request[v1.GetMeRequest]) (*connect.Response[v1.GetMeResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.GetMe is not implemented"))
+func (UnimplementedAccountServiceHandler) GetMe(context.Context, *v1.GetMeRequest) (*v1.GetMeResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.GetMe is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) UpdateMyProfile(context.Context, *connect.Request[v1.UpdateMyProfileRequest]) (*connect.Response[v1.UpdateMyProfileResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.UpdateMyProfile is not implemented"))
+func (UnimplementedAccountServiceHandler) UpdateMyProfile(context.Context, *v1.UpdateMyProfileRequest) (*v1.UpdateMyProfileResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.UpdateMyProfile is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) DeleteMyAccount(context.Context, *connect.Request[v1.DeleteMyAccountRequest]) (*connect.Response[v1.DeleteMyAccountResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.DeleteMyAccount is not implemented"))
+func (UnimplementedAccountServiceHandler) DeleteMyAccount(context.Context, *v1.DeleteMyAccountRequest) (*v1.DeleteMyAccountResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.DeleteMyAccount is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) ListSessions(context.Context, *connect.Request[v1.ListSessionsRequest]) (*connect.Response[v1.ListSessionsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.ListSessions is not implemented"))
+func (UnimplementedAccountServiceHandler) ListSessions(context.Context, *v1.ListSessionsRequest) (*v1.ListSessionsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.ListSessions is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) RevokeSession(context.Context, *connect.Request[v1.RevokeSessionRequest]) (*connect.Response[v1.RevokeSessionResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.RevokeSession is not implemented"))
+func (UnimplementedAccountServiceHandler) RevokeSession(context.Context, *v1.RevokeSessionRequest) (*v1.RevokeSessionResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.RevokeSession is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) RevokeOtherSessions(context.Context, *connect.Request[v1.RevokeOtherSessionsRequest]) (*connect.Response[v1.RevokeOtherSessionsResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.RevokeOtherSessions is not implemented"))
+func (UnimplementedAccountServiceHandler) RevokeOtherSessions(context.Context, *v1.RevokeOtherSessionsRequest) (*v1.RevokeOtherSessionsResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.RevokeOtherSessions is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) BeginPasskeyRegistration(context.Context, *connect.Request[v1.BeginPasskeyRegistrationRequest]) (*connect.Response[v1.BeginPasskeyRegistrationResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.BeginPasskeyRegistration is not implemented"))
+func (UnimplementedAccountServiceHandler) BeginPasskeyRegistration(context.Context, *v1.BeginPasskeyRegistrationRequest) (*v1.BeginPasskeyRegistrationResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.BeginPasskeyRegistration is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) FinishPasskeyRegistration(context.Context, *connect.Request[v1.FinishPasskeyRegistrationRequest]) (*connect.Response[v1.FinishPasskeyRegistrationResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.FinishPasskeyRegistration is not implemented"))
+func (UnimplementedAccountServiceHandler) FinishPasskeyRegistration(context.Context, *v1.FinishPasskeyRegistrationRequest) (*v1.FinishPasskeyRegistrationResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.FinishPasskeyRegistration is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) ListPasskeys(context.Context, *connect.Request[v1.ListPasskeysRequest]) (*connect.Response[v1.ListPasskeysResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.ListPasskeys is not implemented"))
+func (UnimplementedAccountServiceHandler) ListPasskeys(context.Context, *v1.ListPasskeysRequest) (*v1.ListPasskeysResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.ListPasskeys is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) RenamePasskey(context.Context, *connect.Request[v1.RenamePasskeyRequest]) (*connect.Response[v1.RenamePasskeyResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.RenamePasskey is not implemented"))
+func (UnimplementedAccountServiceHandler) RenamePasskey(context.Context, *v1.RenamePasskeyRequest) (*v1.RenamePasskeyResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.RenamePasskey is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) DeletePasskey(context.Context, *connect.Request[v1.DeletePasskeyRequest]) (*connect.Response[v1.DeletePasskeyResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.DeletePasskey is not implemented"))
+func (UnimplementedAccountServiceHandler) DeletePasskey(context.Context, *v1.DeletePasskeyRequest) (*v1.DeletePasskeyResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.DeletePasskey is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) GetMFAStatus(context.Context, *connect.Request[v1.GetMFAStatusRequest]) (*connect.Response[v1.GetMFAStatusResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.GetMFAStatus is not implemented"))
+func (UnimplementedAccountServiceHandler) GetMFAStatus(context.Context, *v1.GetMFAStatusRequest) (*v1.GetMFAStatusResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.GetMFAStatus is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) BeginTOTPEnrollment(context.Context, *connect.Request[v1.BeginTOTPEnrollmentRequest]) (*connect.Response[v1.BeginTOTPEnrollmentResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.BeginTOTPEnrollment is not implemented"))
+func (UnimplementedAccountServiceHandler) BeginTOTPEnrollment(context.Context, *v1.BeginTOTPEnrollmentRequest) (*v1.BeginTOTPEnrollmentResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.BeginTOTPEnrollment is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) ConfirmTOTPEnrollment(context.Context, *connect.Request[v1.ConfirmTOTPEnrollmentRequest]) (*connect.Response[v1.ConfirmTOTPEnrollmentResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.ConfirmTOTPEnrollment is not implemented"))
+func (UnimplementedAccountServiceHandler) ConfirmTOTPEnrollment(context.Context, *v1.ConfirmTOTPEnrollmentRequest) (*v1.ConfirmTOTPEnrollmentResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.ConfirmTOTPEnrollment is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) DisableTOTP(context.Context, *connect.Request[v1.DisableTOTPRequest]) (*connect.Response[v1.DisableTOTPResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.DisableTOTP is not implemented"))
+func (UnimplementedAccountServiceHandler) DisableTOTP(context.Context, *v1.DisableTOTPRequest) (*v1.DisableTOTPResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.DisableTOTP is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) RegenerateRecoveryCodes(context.Context, *connect.Request[v1.RegenerateRecoveryCodesRequest]) (*connect.Response[v1.RegenerateRecoveryCodesResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.RegenerateRecoveryCodes is not implemented"))
+func (UnimplementedAccountServiceHandler) RegenerateRecoveryCodes(context.Context, *v1.RegenerateRecoveryCodesRequest) (*v1.RegenerateRecoveryCodesResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.RegenerateRecoveryCodes is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) BeginStepUp(context.Context, *connect.Request[v1.BeginStepUpRequest]) (*connect.Response[v1.BeginStepUpResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.BeginStepUp is not implemented"))
+func (UnimplementedAccountServiceHandler) BeginStepUp(context.Context, *v1.BeginStepUpRequest) (*v1.BeginStepUpResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.BeginStepUp is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) VerifyStepUp(context.Context, *connect.Request[v1.VerifyStepUpRequest]) (*connect.Response[v1.VerifyStepUpResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.VerifyStepUp is not implemented"))
+func (UnimplementedAccountServiceHandler) VerifyStepUp(context.Context, *v1.VerifyStepUpRequest) (*v1.VerifyStepUpResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.VerifyStepUp is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) ChangePassword(context.Context, *connect.Request[v1.ChangePasswordRequest]) (*connect.Response[v1.ChangePasswordResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.ChangePassword is not implemented"))
+func (UnimplementedAccountServiceHandler) ChangePassword(context.Context, *v1.ChangePasswordRequest) (*v1.ChangePasswordResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.ChangePassword is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) BeginPasskeyStepUp(context.Context, *connect.Request[v1.BeginPasskeyStepUpRequest]) (*connect.Response[v1.BeginPasskeyStepUpResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.BeginPasskeyStepUp is not implemented"))
+func (UnimplementedAccountServiceHandler) BeginPasskeyStepUp(context.Context, *v1.BeginPasskeyStepUpRequest) (*v1.BeginPasskeyStepUpResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.BeginPasskeyStepUp is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) FinishPasskeyStepUp(context.Context, *connect.Request[v1.FinishPasskeyStepUpRequest]) (*connect.Response[v1.FinishPasskeyStepUpResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.FinishPasskeyStepUp is not implemented"))
+func (UnimplementedAccountServiceHandler) FinishPasskeyStepUp(context.Context, *v1.FinishPasskeyStepUpRequest) (*v1.FinishPasskeyStepUpResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.FinishPasskeyStepUp is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) BeginOAuthLink(context.Context, *connect.Request[v1.BeginOAuthLinkRequest]) (*connect.Response[v1.BeginOAuthLinkResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.BeginOAuthLink is not implemented"))
+func (UnimplementedAccountServiceHandler) BeginOAuthLink(context.Context, *v1.BeginOAuthLinkRequest) (*v1.BeginOAuthLinkResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.BeginOAuthLink is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) ListOAuthIdentities(context.Context, *connect.Request[v1.ListOAuthIdentitiesRequest]) (*connect.Response[v1.ListOAuthIdentitiesResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.ListOAuthIdentities is not implemented"))
+func (UnimplementedAccountServiceHandler) ListOAuthIdentities(context.Context, *v1.ListOAuthIdentitiesRequest) (*v1.ListOAuthIdentitiesResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.ListOAuthIdentities is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) UnlinkOAuthIdentity(context.Context, *connect.Request[v1.UnlinkOAuthIdentityRequest]) (*connect.Response[v1.UnlinkOAuthIdentityResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.UnlinkOAuthIdentity is not implemented"))
+func (UnimplementedAccountServiceHandler) UnlinkOAuthIdentity(context.Context, *v1.UnlinkOAuthIdentityRequest) (*v1.UnlinkOAuthIdentityResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.UnlinkOAuthIdentity is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) BeginEmailChange(context.Context, *connect.Request[v1.BeginEmailChangeRequest]) (*connect.Response[v1.BeginEmailChangeResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.BeginEmailChange is not implemented"))
+func (UnimplementedAccountServiceHandler) BeginEmailChange(context.Context, *v1.BeginEmailChangeRequest) (*v1.BeginEmailChangeResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.BeginEmailChange is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) GetPendingEmailChange(context.Context, *connect.Request[v1.GetPendingEmailChangeRequest]) (*connect.Response[v1.GetPendingEmailChangeResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.GetPendingEmailChange is not implemented"))
+func (UnimplementedAccountServiceHandler) GetPendingEmailChange(context.Context, *v1.GetPendingEmailChangeRequest) (*v1.GetPendingEmailChangeResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.GetPendingEmailChange is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) ConfirmEmailChange(context.Context, *connect.Request[v1.ConfirmEmailChangeRequest]) (*connect.Response[v1.ConfirmEmailChangeResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.ConfirmEmailChange is not implemented"))
+func (UnimplementedAccountServiceHandler) ConfirmEmailChange(context.Context, *v1.ConfirmEmailChangeRequest) (*v1.ConfirmEmailChangeResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.ConfirmEmailChange is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) CancelEmailChange(context.Context, *connect.Request[v1.CancelEmailChangeRequest]) (*connect.Response[v1.CancelEmailChangeResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.CancelEmailChange is not implemented"))
+func (UnimplementedAccountServiceHandler) CancelEmailChange(context.Context, *v1.CancelEmailChangeRequest) (*v1.CancelEmailChangeResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.CancelEmailChange is not implemented")
 }
 
-func (UnimplementedAccountServiceHandler) AbortPendingEmailChange(context.Context, *connect.Request[v1.AbortPendingEmailChangeRequest]) (*connect.Response[v1.AbortPendingEmailChangeResponse], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("memoh.iam.v1.AccountService.AbortPendingEmailChange is not implemented"))
+func (UnimplementedAccountServiceHandler) AbortPendingEmailChange(context.Context, *v1.AbortPendingEmailChangeRequest) (*v1.AbortPendingEmailChangeResponse, error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, "memoh.iam.v1.AccountService.AbortPendingEmailChange is not implemented")
+}
+
+type accountServiceClient struct {
+	client *connect.Client
+}
+
+func (c *accountServiceClient) GetMe(ctx context.Context, req *v1.GetMeRequest) (*v1.GetMeResponse, error) {
+	var res v1.GetMeResponse
+	if err := c.client.CallUnary(ctx, accountServiceGetMeSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) UpdateMyProfile(ctx context.Context, req *v1.UpdateMyProfileRequest) (*v1.UpdateMyProfileResponse, error) {
+	var res v1.UpdateMyProfileResponse
+	if err := c.client.CallUnary(ctx, accountServiceUpdateMyProfileSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) DeleteMyAccount(ctx context.Context, req *v1.DeleteMyAccountRequest) (*v1.DeleteMyAccountResponse, error) {
+	var res v1.DeleteMyAccountResponse
+	if err := c.client.CallUnary(ctx, accountServiceDeleteMyAccountSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) ListSessions(ctx context.Context, req *v1.ListSessionsRequest) (*v1.ListSessionsResponse, error) {
+	var res v1.ListSessionsResponse
+	if err := c.client.CallUnary(ctx, accountServiceListSessionsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) RevokeSession(ctx context.Context, req *v1.RevokeSessionRequest) (*v1.RevokeSessionResponse, error) {
+	var res v1.RevokeSessionResponse
+	if err := c.client.CallUnary(ctx, accountServiceRevokeSessionSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) RevokeOtherSessions(ctx context.Context, req *v1.RevokeOtherSessionsRequest) (*v1.RevokeOtherSessionsResponse, error) {
+	var res v1.RevokeOtherSessionsResponse
+	if err := c.client.CallUnary(ctx, accountServiceRevokeOtherSessionsSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) BeginPasskeyRegistration(ctx context.Context, req *v1.BeginPasskeyRegistrationRequest) (*v1.BeginPasskeyRegistrationResponse, error) {
+	var res v1.BeginPasskeyRegistrationResponse
+	if err := c.client.CallUnary(ctx, accountServiceBeginPasskeyRegistrationSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) FinishPasskeyRegistration(ctx context.Context, req *v1.FinishPasskeyRegistrationRequest) (*v1.FinishPasskeyRegistrationResponse, error) {
+	var res v1.FinishPasskeyRegistrationResponse
+	if err := c.client.CallUnary(ctx, accountServiceFinishPasskeyRegistrationSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) ListPasskeys(ctx context.Context, req *v1.ListPasskeysRequest) (*v1.ListPasskeysResponse, error) {
+	var res v1.ListPasskeysResponse
+	if err := c.client.CallUnary(ctx, accountServiceListPasskeysSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) RenamePasskey(ctx context.Context, req *v1.RenamePasskeyRequest) (*v1.RenamePasskeyResponse, error) {
+	var res v1.RenamePasskeyResponse
+	if err := c.client.CallUnary(ctx, accountServiceRenamePasskeySpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) DeletePasskey(ctx context.Context, req *v1.DeletePasskeyRequest) (*v1.DeletePasskeyResponse, error) {
+	var res v1.DeletePasskeyResponse
+	if err := c.client.CallUnary(ctx, accountServiceDeletePasskeySpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) GetMFAStatus(ctx context.Context, req *v1.GetMFAStatusRequest) (*v1.GetMFAStatusResponse, error) {
+	var res v1.GetMFAStatusResponse
+	if err := c.client.CallUnary(ctx, accountServiceGetMFAStatusSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) BeginTOTPEnrollment(ctx context.Context, req *v1.BeginTOTPEnrollmentRequest) (*v1.BeginTOTPEnrollmentResponse, error) {
+	var res v1.BeginTOTPEnrollmentResponse
+	if err := c.client.CallUnary(ctx, accountServiceBeginTOTPEnrollmentSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) ConfirmTOTPEnrollment(ctx context.Context, req *v1.ConfirmTOTPEnrollmentRequest) (*v1.ConfirmTOTPEnrollmentResponse, error) {
+	var res v1.ConfirmTOTPEnrollmentResponse
+	if err := c.client.CallUnary(ctx, accountServiceConfirmTOTPEnrollmentSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) DisableTOTP(ctx context.Context, req *v1.DisableTOTPRequest) (*v1.DisableTOTPResponse, error) {
+	var res v1.DisableTOTPResponse
+	if err := c.client.CallUnary(ctx, accountServiceDisableTOTPSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) RegenerateRecoveryCodes(ctx context.Context, req *v1.RegenerateRecoveryCodesRequest) (*v1.RegenerateRecoveryCodesResponse, error) {
+	var res v1.RegenerateRecoveryCodesResponse
+	if err := c.client.CallUnary(ctx, accountServiceRegenerateRecoveryCodesSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) BeginStepUp(ctx context.Context, req *v1.BeginStepUpRequest) (*v1.BeginStepUpResponse, error) {
+	var res v1.BeginStepUpResponse
+	if err := c.client.CallUnary(ctx, accountServiceBeginStepUpSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) VerifyStepUp(ctx context.Context, req *v1.VerifyStepUpRequest) (*v1.VerifyStepUpResponse, error) {
+	var res v1.VerifyStepUpResponse
+	if err := c.client.CallUnary(ctx, accountServiceVerifyStepUpSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) ChangePassword(ctx context.Context, req *v1.ChangePasswordRequest) (*v1.ChangePasswordResponse, error) {
+	var res v1.ChangePasswordResponse
+	if err := c.client.CallUnary(ctx, accountServiceChangePasswordSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) BeginPasskeyStepUp(ctx context.Context, req *v1.BeginPasskeyStepUpRequest) (*v1.BeginPasskeyStepUpResponse, error) {
+	var res v1.BeginPasskeyStepUpResponse
+	if err := c.client.CallUnary(ctx, accountServiceBeginPasskeyStepUpSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) FinishPasskeyStepUp(ctx context.Context, req *v1.FinishPasskeyStepUpRequest) (*v1.FinishPasskeyStepUpResponse, error) {
+	var res v1.FinishPasskeyStepUpResponse
+	if err := c.client.CallUnary(ctx, accountServiceFinishPasskeyStepUpSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) BeginOAuthLink(ctx context.Context, req *v1.BeginOAuthLinkRequest) (*v1.BeginOAuthLinkResponse, error) {
+	var res v1.BeginOAuthLinkResponse
+	if err := c.client.CallUnary(ctx, accountServiceBeginOAuthLinkSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) ListOAuthIdentities(ctx context.Context, req *v1.ListOAuthIdentitiesRequest) (*v1.ListOAuthIdentitiesResponse, error) {
+	var res v1.ListOAuthIdentitiesResponse
+	if err := c.client.CallUnary(ctx, accountServiceListOAuthIdentitiesSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) UnlinkOAuthIdentity(ctx context.Context, req *v1.UnlinkOAuthIdentityRequest) (*v1.UnlinkOAuthIdentityResponse, error) {
+	var res v1.UnlinkOAuthIdentityResponse
+	if err := c.client.CallUnary(ctx, accountServiceUnlinkOAuthIdentitySpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) BeginEmailChange(ctx context.Context, req *v1.BeginEmailChangeRequest) (*v1.BeginEmailChangeResponse, error) {
+	var res v1.BeginEmailChangeResponse
+	if err := c.client.CallUnary(ctx, accountServiceBeginEmailChangeSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) GetPendingEmailChange(ctx context.Context, req *v1.GetPendingEmailChangeRequest) (*v1.GetPendingEmailChangeResponse, error) {
+	var res v1.GetPendingEmailChangeResponse
+	if err := c.client.CallUnary(ctx, accountServiceGetPendingEmailChangeSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) ConfirmEmailChange(ctx context.Context, req *v1.ConfirmEmailChangeRequest) (*v1.ConfirmEmailChangeResponse, error) {
+	var res v1.ConfirmEmailChangeResponse
+	if err := c.client.CallUnary(ctx, accountServiceConfirmEmailChangeSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) CancelEmailChange(ctx context.Context, req *v1.CancelEmailChangeRequest) (*v1.CancelEmailChangeResponse, error) {
+	var res v1.CancelEmailChangeResponse
+	if err := c.client.CallUnary(ctx, accountServiceCancelEmailChangeSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *accountServiceClient) AbortPendingEmailChange(ctx context.Context, req *v1.AbortPendingEmailChangeRequest) (*v1.AbortPendingEmailChangeResponse, error) {
+	var res v1.AbortPendingEmailChangeResponse
+	if err := c.client.CallUnary(ctx, accountServiceAbortPendingEmailChangeSpec(), req, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+type accountServiceHandler struct{ svc AccountServiceHandler }
+
+func (h accountServiceHandler) getMe(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetMeRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetMe(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) updateMyProfile(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.UpdateMyProfileRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.UpdateMyProfile(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) deleteMyAccount(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.DeleteMyAccountRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.DeleteMyAccount(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) listSessions(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListSessionsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListSessions(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) revokeSession(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.RevokeSessionRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RevokeSession(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) revokeOtherSessions(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.RevokeOtherSessionsRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RevokeOtherSessions(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) beginPasskeyRegistration(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.BeginPasskeyRegistrationRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.BeginPasskeyRegistration(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) finishPasskeyRegistration(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.FinishPasskeyRegistrationRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.FinishPasskeyRegistration(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) listPasskeys(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListPasskeysRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListPasskeys(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) renamePasskey(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.RenamePasskeyRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RenamePasskey(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) deletePasskey(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.DeletePasskeyRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.DeletePasskey(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) getMFAStatus(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetMFAStatusRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetMFAStatus(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) beginTOTPEnrollment(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.BeginTOTPEnrollmentRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.BeginTOTPEnrollment(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) confirmTOTPEnrollment(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ConfirmTOTPEnrollmentRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ConfirmTOTPEnrollment(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) disableTOTP(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.DisableTOTPRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.DisableTOTP(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) regenerateRecoveryCodes(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.RegenerateRecoveryCodesRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.RegenerateRecoveryCodes(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) beginStepUp(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.BeginStepUpRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.BeginStepUp(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) verifyStepUp(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.VerifyStepUpRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.VerifyStepUp(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) changePassword(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ChangePasswordRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ChangePassword(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) beginPasskeyStepUp(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.BeginPasskeyStepUpRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.BeginPasskeyStepUp(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) finishPasskeyStepUp(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.FinishPasskeyStepUpRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.FinishPasskeyStepUp(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) beginOAuthLink(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.BeginOAuthLinkRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.BeginOAuthLink(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) listOAuthIdentities(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ListOAuthIdentitiesRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ListOAuthIdentities(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) unlinkOAuthIdentity(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.UnlinkOAuthIdentityRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.UnlinkOAuthIdentity(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) beginEmailChange(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.BeginEmailChangeRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.BeginEmailChange(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) getPendingEmailChange(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.GetPendingEmailChangeRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.GetPendingEmailChange(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) confirmEmailChange(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.ConfirmEmailChangeRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.ConfirmEmailChange(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) cancelEmailChange(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.CancelEmailChangeRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.CancelEmailChange(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
+}
+
+func (h accountServiceHandler) abortPendingEmailChange(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+	var req v1.AbortPendingEmailChangeRequest
+	if err := stream.Receive(&req); err != nil {
+		return err
+	}
+	res, err := h.svc.AbortPendingEmailChange(ctx, &req)
+	if err != nil {
+		return err
+	}
+	return stream.Send(res)
 }

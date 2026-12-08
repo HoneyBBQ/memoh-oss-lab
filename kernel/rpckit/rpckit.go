@@ -8,7 +8,8 @@ import (
 	"strconv"
 	"strings"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connectproto"
 	"go.opentelemetry.io/otel/trace"
 
 	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
@@ -48,13 +49,21 @@ func ToConnectError(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
 	}
+	if _, isPre := errors.AsType[*preInterceptorReceiveError](err); isPre {
+		return err
+	}
 	markConnectErrorHandled(ctx)
 
-	if ce, ok := errors.AsType[*connect.Error](err); ok {
+	if ce, ok := errors.AsType[*connect.Error](err); ok && !ce.IsRemote() {
 		return enrichConnectError(ctx, ce)
 	}
 
 	env := httpkit.ResolveAndRecordError(ctx, err)
+	if env.RetryAfterSecondsHeader != "" {
+		if info, ok := connect.CallInfoForServerContext(ctx); ok {
+			info.ResponseHeader().Set(httpkit.HeaderRetryAfter, env.RetryAfterSecondsHeader)
+		}
+	}
 	return httpkit.BuildConnectErrorFromEnvelope(env)
 }
 
@@ -65,7 +74,7 @@ func ExtractErrorDetail(err error) (*commonv1.ErrorDetail, bool) {
 		return nil, false
 	}
 	for _, detail := range ce.Details() {
-		msg, valErr := detail.Value()
+		msg, valErr := connectproto.UnmarshalErrorDetail(detail)
 		if valErr != nil {
 			continue
 		}
@@ -126,18 +135,28 @@ func enrichConnectError(ctx context.Context, ce *connect.Error) *connect.Error {
 		RequestID:  reqID,
 		TraceID:    traceID,
 	}
-	if rawRetry := strings.TrimSpace(ce.Meta().Get(httpkit.HeaderRetryAfter)); rawRetry != "" {
-		if secs, parseErr := strconv.ParseInt(rawRetry, retryAfterBase, retryAfterBitSize); parseErr == nil && secs > 0 {
-			env.RetryAfterMs = secs * millisPerSecond
-			env.RetryAfterSecondsHeader = rawRetry
-			env.Retryable = true
-		}
-	}
+	applyServerRetryAfterHeader(ctx, &env)
 	httpkit.RecordErrorTelemetry(ctx, env, ce.Unwrap())
-	if detail, detailErr := connect.NewErrorDetail(httpkit.ToCommonErrorDetail(env)); detailErr == nil {
-		ce.AddDetail(detail)
+	if detail, detailErr := connectproto.NewErrorDetail(httpkit.ToCommonErrorDetail(env)); detailErr == nil {
+		ce = ce.WithDetail(detail)
 	}
 	return ce
+}
+
+func applyServerRetryAfterHeader(ctx context.Context, env *apperr.Envelope) {
+	info, ok := connect.CallInfoForServerContext(ctx)
+	if !ok {
+		return
+	}
+	rawRetry := strings.TrimSpace(info.ResponseHeader().Get(httpkit.HeaderRetryAfter))
+	if rawRetry == "" {
+		return
+	}
+	if secs, parseErr := strconv.ParseInt(rawRetry, retryAfterBase, retryAfterBitSize); parseErr == nil && secs > 0 {
+		env.RetryAfterMs = secs * millisPerSecond
+		env.RetryAfterSecondsHeader = rawRetry
+		env.Retryable = true
+	}
 }
 
 func kindFromConnectCode(code connect.Code) apperr.Kind {

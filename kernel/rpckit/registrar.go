@@ -1,17 +1,20 @@
 package rpckit
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 
-	"connectrpc.com/connect"
-	"connectrpc.com/otelconnect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -21,6 +24,13 @@ import (
 )
 
 const reservedAuthenticatedPermission authctx.Permission = "authenticated"
+
+var (
+	recoveryInterceptorPC    = funcPC(NewRecoveryInterceptor())
+	authInterceptorPC        = funcPC(NewAuthInterceptor(nil))
+	otelInterceptorPC        = funcPC(wrapOTelServerInterceptor(nil))
+	metricsOTelInterceptorPC = funcPC(wrapPreserveRecordingSpan(nil))
+)
 
 // MethodRule holds the validated 4-axis authorization policy extracted from memoh.common.v1.service_auth and memoh.common.v1.method_auth.
 type MethodRule struct {
@@ -59,7 +69,8 @@ type ProcedureMeta struct {
 type ServiceRegistrar struct {
 	plane            commonv1.Plane
 	mu               sync.RWMutex
-	interceptors     []connect.Interceptor
+	interceptors     []connect.ServerInterceptor
+	httpOpts         []connecthttp.Option
 	procedures       []ProcedureMeta
 	services         map[string]struct{}
 	validationErrors []error
@@ -72,8 +83,8 @@ type procedureAnnotationError struct {
 }
 
 // NewRegistrar constructs a ServiceRegistrar bound strictly to plane, pre-configured with panic recovery
-// and optional ConnectRPC interceptors. It panics if plane is unspecified or unsupported.
-func NewRegistrar(plane commonv1.Plane, interceptors ...connect.Interceptor) *ServiceRegistrar {
+// and optional ConnectRPC server interceptors. It panics if plane is unspecified or unsupported.
+func NewRegistrar(plane commonv1.Plane, interceptors ...connect.ServerInterceptor) *ServiceRegistrar {
 	if !isValidServicePlane(plane) {
 		panic(fmt.Sprintf("rpckit: NewRegistrar requires PLANE_CUSTOMER, PLANE_STAFF, or PLANE_INTERNAL, got %v", plane))
 	}
@@ -88,7 +99,7 @@ func NewRegistrar(plane commonv1.Plane, interceptors ...connect.Interceptor) *Se
 		if ic == nil {
 			continue
 		}
-		if _, isRecovery := ic.(*recoveryInterceptor); isRecovery {
+		if isRecoveryInterceptor(ic) {
 			insertedRecovery = true
 		} else if !insertedRecovery && !isOTelInterceptor(ic) {
 			reg.interceptors = append(reg.interceptors, NewRecoveryInterceptor())
@@ -110,8 +121,8 @@ func (r *ServiceRegistrar) Plane() commonv1.Plane {
 	return r.plane
 }
 
-// Use appends additional ConnectRPC interceptors to be applied on subsequent Mount calls.
-func (r *ServiceRegistrar) Use(interceptors ...connect.Interceptor) {
+// Use appends additional ConnectRPC server interceptors to be applied on subsequent Mount calls.
+func (r *ServiceRegistrar) Use(interceptors ...connect.ServerInterceptor) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, ic := range interceptors {
@@ -121,13 +132,27 @@ func (r *ServiceRegistrar) Use(interceptors ...connect.Interceptor) {
 	}
 }
 
-// HandlerOptions returns the Connect HandlerOptions (including complete-mediation AuthInterceptor) for this registrar.
-func (r *ServiceRegistrar) HandlerOptions() []connect.HandlerOption {
+// UseHTTPOptions appends default connecthttp.Options applied to every subsequent Mount/MountRouter
+// call on r (for example, aligning connecthttp.WithReadMaxBytes with ServerConfig.MaxBodyBytes).
+// Per-mount httpOpts passed directly to Mount/MountRouter are appended after these defaults and win.
+func (r *ServiceRegistrar) UseHTTPOptions(opts ...connecthttp.Option) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, opt := range opts {
+		if opt != nil {
+			r.httpOpts = append(r.httpOpts, opt)
+		}
+	}
+}
+
+// ServerInterceptors returns the Connect ServerInterceptors (including panic recovery and
+// complete-mediation AuthInterceptor) configured for this registrar.
+func (r *ServiceRegistrar) ServerInterceptors() []connect.ServerInterceptor {
 	r.mu.RLock()
-	chain := make([]connect.Interceptor, 0, len(r.interceptors)+1)
+	chain := make([]connect.ServerInterceptor, 0, len(r.interceptors)+1)
 	hasAuth := false
 	for _, ic := range r.interceptors {
-		if ai, ok := ic.(*authInterceptor); ok && ai.reg == r {
+		if isAuthInterceptorFor(ic, r) {
 			hasAuth = true
 		}
 		chain = append(chain, ic)
@@ -137,47 +162,45 @@ func (r *ServiceRegistrar) HandlerOptions() []connect.HandlerOption {
 	if !hasAuth {
 		chain = append(chain, NewAuthInterceptor(r))
 	}
-	return []connect.HandlerOption{connect.WithInterceptors(chain...)}
+	return chain
 }
 
 // Mount extracts memoh.common.v1.service_auth and memoh.common.v1.method_auth extensions from sd, records procedure metadata,
-// and mounts the Connect handler onto mux.
+// builds a Connect v2 server with this registrar's interceptors, invokes register, and mounts the handler onto mux.
 func (r *ServiceRegistrar) Mount(
 	mux *http.ServeMux,
 	sd protoreflect.ServiceDescriptor,
-	handlerConstructor func(opts ...connect.HandlerOption) (string, http.Handler),
+	register func(*connect.Server),
+	httpOpts ...connecthttp.Option,
 ) {
 	r.recordDescriptor(sd)
-	if mux == nil || handlerConstructor == nil {
+	if mux == nil || register == nil {
 		return
 	}
-	prefix, handler := handlerConstructor(r.HandlerOptions()...)
-	r.recordServicePath(prefix)
-	mux.Handle(prefix, wrapConnectHandler(handler))
+	prefix, _, handler, ok := r.buildMountedHandler(sd, register, httpOpts...)
+	if !ok {
+		return
+	}
+	mux.Handle(prefix, handler)
 }
 
-// MountRouter extracts memoh.common.v1.service_auth and memoh.common.v1.method_auth extensions from sd and mounts the Connect
-// handler onto an *httpkit.Router.
+// MountRouter extracts memoh.common.v1.service_auth and memoh.common.v1.method_auth extensions from sd, builds a Connect v2
+// server with this registrar's interceptors, invokes register, and mounts the handler onto an *httpkit.Router.
 func (r *ServiceRegistrar) MountRouter(
 	rt *httpkit.Router,
 	sd protoreflect.ServiceDescriptor,
-	handlerConstructor func(opts ...connect.HandlerOption) (string, http.Handler),
+	register func(*connect.Server),
+	httpOpts ...connecthttp.Option,
 ) {
 	r.recordDescriptor(sd)
-	if rt == nil || handlerConstructor == nil {
+	if rt == nil || register == nil {
 		return
 	}
-	prefix, handler := handlerConstructor(r.HandlerOptions()...)
-	r.recordServicePath(prefix)
-	var procs []string
-	if sd != nil {
-		methods := sd.Methods()
-		procs = make([]string, 0, methods.Len())
-		for i := range methods.Len() {
-			procs = append(procs, "/"+string(sd.FullName())+"/"+string(methods.Get(i).Name()))
-		}
+	prefix, procs, handler, ok := r.buildMountedHandler(sd, register, httpOpts...)
+	if !ok {
+		return
 	}
-	rt.MountConnectProcedures(prefix, procs, wrapConnectHandler(handler))
+	rt.MountConnectProcedures(prefix, procs, handler)
 }
 
 // Procedures returns a snapshot of all mounted procedures and their authorization metadata.
@@ -225,6 +248,29 @@ func (r *ServiceRegistrar) ValidateAllAnnotated() error {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return errors.Join(r.validationErrors...)
+}
+
+func (r *ServiceRegistrar) buildMountedHandler(
+	sd protoreflect.ServiceDescriptor,
+	register func(*connect.Server),
+	httpOpts ...connecthttp.Option,
+) (string, []string, http.Handler, bool) {
+	srv := connect.NewServer(r.ServerInterceptors()...)
+	register(srv)
+	prefix := servicePrefixFromDescriptorOrServer(sd, srv)
+	if prefix == "" {
+		return "", nil, nil, false
+	}
+	procs := proceduresFromDescriptorOrServer(sd, srv)
+	r.mu.RLock()
+	mountOpts := make([]connecthttp.Option, 0, len(r.httpOpts)+len(httpOpts))
+	mountOpts = append(mountOpts, r.httpOpts...)
+	r.mu.RUnlock()
+	mountOpts = append(mountOpts, httpOpts...)
+	subMux := http.NewServeMux()
+	connecthttp.Mount(subMux, srv, mountOpts...)
+	r.recordServicePath(prefix)
+	return prefix, procs, wrapConnectHandler(subMux), true
 }
 
 func (r *ServiceRegistrar) recordDescriptor(sd protoreflect.ServiceDescriptor) {
@@ -338,13 +384,67 @@ func isValidServicePlane(plane commonv1.Plane) bool {
 	}
 }
 
-func isOTelInterceptor(ic connect.Interceptor) bool {
-	switch ic.(type) {
-	case *otelconnect.Interceptor, *preserveRecordingSpanInterceptor:
-		return true
-	default:
+func funcPC(ic connect.ServerInterceptor) uintptr {
+	if ic == nil {
+		return 0
+	}
+	return reflect.ValueOf(ic).Pointer()
+}
+
+func isRecoveryInterceptor(ic connect.ServerInterceptor) bool {
+	return ic != nil && funcPC(ic) == recoveryInterceptorPC
+}
+
+func isAuthInterceptorFor(ic connect.ServerInterceptor, target *ServiceRegistrar) bool {
+	if ic == nil || target == nil || funcPC(ic) != authInterceptorPC {
 		return false
 	}
+	probe := &authRegistrarProbe{}
+	ctx := context.WithValue(context.Background(), authRegistrarProbeKey{}, probe)
+	_ = ic(nil)(ctx, connect.Spec{}, nil)
+	return probe.reg == target
+}
+
+func isOTelInterceptor(ic connect.ServerInterceptor) bool {
+	if ic == nil {
+		return false
+	}
+	pc := funcPC(ic)
+	if pc == otelInterceptorPC || pc == metricsOTelInterceptorPC {
+		return true
+	}
+	if fn := runtime.FuncForPC(pc); fn != nil {
+		return strings.Contains(fn.Name(), "connectrpc.com/otelconnect.NewServerInterceptor")
+	}
+	return false
+}
+
+func servicePrefixFromDescriptorOrServer(sd protoreflect.ServiceDescriptor, srv *connect.Server) string {
+	if sd != nil {
+		return "/" + string(sd.FullName()) + "/"
+	}
+	for spec := range srv.Specs() {
+		if idx := strings.LastIndexByte(spec.Procedure, '/'); idx > 0 {
+			return spec.Procedure[:idx+1]
+		}
+	}
+	return ""
+}
+
+func proceduresFromDescriptorOrServer(sd protoreflect.ServiceDescriptor, srv *connect.Server) []string {
+	if sd != nil {
+		methods := sd.Methods()
+		procs := make([]string, 0, methods.Len())
+		for i := range methods.Len() {
+			procs = append(procs, "/"+string(sd.FullName())+"/"+string(methods.Get(i).Name()))
+		}
+		return procs
+	}
+	var procs []string
+	for spec := range srv.Specs() {
+		procs = append(procs, spec.Procedure)
+	}
+	return procs
 }
 
 func extractServicePlane(sd protoreflect.ServiceDescriptor, expected commonv1.Plane) (commonv1.Plane, error) {

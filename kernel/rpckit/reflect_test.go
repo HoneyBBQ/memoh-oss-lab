@@ -10,8 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"connectrpc.com/connect"
-	"connectrpc.com/grpcreflect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	"connectrpc.com/grpcreflect/v2"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
@@ -53,15 +54,10 @@ func TestServiceRegistrarRegisteredServicesSortedAndDeduplicated(t *testing.T) {
 
 	mountDummyUnary := func(sd protoreflect.ServiceDescriptor) {
 		proc := "/" + string(sd.FullName()) + "/Ping"
-		prefix := "/" + string(sd.FullName()) + "/"
-		reg.MountRouter(router, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
-			return prefix, connect.NewUnaryHandler(
-				proc,
-				func(_ context.Context, req *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
-					return connect.NewResponse(wrapperspb.String(req.Msg.GetValue())), nil
-				},
-				opts...,
-			)
+		reg.MountRouter(router, sd, func(srv *connect.Server) {
+			registerUnaryString(srv, proc, func(_ context.Context, req *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+				return wrapperspb.String(req.GetValue()), nil
+			})
 		})
 	}
 
@@ -70,14 +66,10 @@ func TestServiceRegistrarRegisteredServicesSortedAndDeduplicated(t *testing.T) {
 
 	// Mounting onto a separate ServeMux with the same service name deduplicates cleanly.
 	extraMux := http.NewServeMux()
-	reg.Mount(extraMux, alphaSD, func(opts ...connect.HandlerOption) (string, http.Handler) {
-		return "/reflectdemo.v1.AlphaService/", connect.NewUnaryHandler(
-			"/reflectdemo.v1.AlphaService/Ping",
-			func(_ context.Context, _ *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
-				return connect.NewResponse(wrapperspb.String("ok")), nil
-			},
-			opts...,
-		)
+	reg.Mount(extraMux, alphaSD, func(srv *connect.Server) {
+		registerUnaryString(srv, "/reflectdemo.v1.AlphaService/Ping", func(_ context.Context, _ *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+			return wrapperspb.String("ok"), nil
+		})
 	})
 
 	want := []string{
@@ -104,14 +96,10 @@ func TestMountReflectionDisabledReturns404(t *testing.T) {
 			Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
 		}},
 	})
-	reg.MountRouter(router, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
-		return "/reflectdemo.v1.DefaultOffService/", connect.NewUnaryHandler(
-			"/reflectdemo.v1.DefaultOffService/Ping",
-			func(_ context.Context, _ *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
-				return connect.NewResponse(wrapperspb.String("pong")), nil
-			},
-			opts...,
-		)
+	reg.MountRouter(router, sd, func(srv *connect.Server) {
+		registerUnaryString(srv, "/reflectdemo.v1.DefaultOffService/Ping", func(_ context.Context, _ *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+			return wrapperspb.String("pong"), nil
+		})
 	})
 
 	// Do NOT call MountReflection — reflection must stay fail-closed (404).
@@ -154,16 +142,11 @@ func TestServiceRegistrarMountReflectionServesV1AndV1Alpha(t *testing.T) {
 				Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC},
 			}},
 		})
-		prefix := "/" + string(sd.FullName()) + "/"
-		proc := prefix + "Ping"
-		reg.MountRouter(router, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
-			return prefix, connect.NewUnaryHandler(
-				proc,
-				func(_ context.Context, _ *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
-					return connect.NewResponse(wrapperspb.String("ok")), nil
-				},
-				opts...,
-			)
+		proc := "/" + string(sd.FullName()) + "/Ping"
+		reg.MountRouter(router, sd, func(srv *connect.Server) {
+			registerUnaryString(srv, proc, func(_ context.Context, _ *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+				return wrapperspb.String("ok"), nil
+			})
 		})
 	}
 
@@ -172,17 +155,18 @@ func TestServiceRegistrarMountReflectionServesV1AndV1Alpha(t *testing.T) {
 	srv := httptest.NewTestServer(t, router)
 	srv.EnableHTTP2 = true
 
-	client := grpcreflect.NewClient(srv.Client(), "https://example.com", connect.WithGRPC())
-	stream := client.NewStream(t.Context())
+	client := grpcreflect.NewClient(rpckit.NewClient(srv.Client(), "https://example.com", connecthttp.WithGRPC()))
+	streamCtx, info := connect.NewClientContext(t.Context())
+	stream := client.NewStream(streamCtx)
 	names, err := stream.ListServices()
 	if err != nil {
 		t.Fatalf("reflection v1 ListServices() failed: %v", err)
 	}
-	if _, closeErr := stream.Close(); closeErr != nil {
+	if closeErr := stream.Close(); closeErr != nil {
 		t.Fatalf("reflection v1 stream.Close() failed: %v", closeErr)
 	}
 
-	if gotProc := stream.Spec().Procedure; gotProc != "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo" {
+	if gotProc := info.Spec.Procedure; gotProc != "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo" {
 		t.Fatalf("reflection stream procedure = %q, want v1 endpoint", gotProc)
 	}
 
@@ -240,13 +224,13 @@ func TestMountReflectionStandaloneNormalizationAndNilSafety(t *testing.T) {
 	srv := httptest.NewTestServer(t, router)
 	srv.EnableHTTP2 = true
 
-	client := grpcreflect.NewClient(srv.Client(), "https://example.com", connect.WithGRPC())
+	client := grpcreflect.NewClient(rpckit.NewClient(srv.Client(), "https://example.com", connecthttp.WithGRPC()))
 	stream := client.NewStream(t.Context())
 	names, err := stream.ListServices()
 	if err != nil {
 		t.Fatalf("standalone MountReflection ListServices() failed: %v", err)
 	}
-	if _, closeErr := stream.Close(); closeErr != nil {
+	if closeErr := stream.Close(); closeErr != nil {
 		t.Fatalf("standalone MountReflection stream.Close() failed: %v", closeErr)
 	}
 

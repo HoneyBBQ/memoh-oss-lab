@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 
@@ -130,18 +130,18 @@ func (f securityE2EFixture) testPasskeyCeremonyAndCloneDefense(t *testing.T) {
 
 	// 1. Register a real software ECDSA P-256 non-backup-eligible passkey (signCount=5).
 	hwAuth := newTestAuthenticator(t, false)
-	beginReg, err := owner.BeginPasskeyRegistration(ctx, harness.BrowserRequest(owner, &iamv1.BeginPasskeyRegistrationRequest{}))
+	beginReg, err := owner.BeginPasskeyRegistration(harness.BrowserContext(ctx, owner), &iamv1.BeginPasskeyRegistrationRequest{})
 	creation := harness.Must(t, beginReg, err)
-	finishReg, err := owner.FinishPasskeyRegistration(ctx, harness.BrowserRequest(owner, &iamv1.FinishPasskeyRegistrationRequest{
+	finishReg, err := owner.FinishPasskeyRegistration(harness.BrowserContext(ctx, owner), &iamv1.FinishPasskeyRegistrationRequest{
 		ChallengeId:                    creation.GetChallengeId(),
 		Nickname:                       "Security Key P256",
 		CredentialCreationResponseJson: hwAuth.registration(t, creation.GetOptionsJson(), testWebAuthnOrigin, 5),
-	}))
+	})
 	key := harness.Must(t, finishReg, err).GetPasskey()
 	if key.GetId() == "" || key.GetNickname() != "Security Key P256" || key.GetBackupEligible() {
 		t.Fatalf("unexpected registered passkey metadata: %+v", key)
 	}
-	listed, err := owner.ListPasskeys(ctx, harness.BrowserRequest(owner, &iamv1.ListPasskeysRequest{}))
+	listed, err := owner.ListPasskeys(harness.BrowserContext(ctx, owner), &iamv1.ListPasskeysRequest{})
 	if items := harness.Must(t, listed, err).GetItems(); len(items) != 1 || items[0].GetId() != key.GetId() {
 		t.Fatalf("ListPasskeys = %+v, want single key %s", items, key.GetId())
 	}
@@ -149,14 +149,15 @@ func (f securityE2EFixture) testPasskeyCeremonyAndCloneDefense(t *testing.T) {
 	// 2. Passwordless Passkey login (signCount=6) and verify session via GetMe.
 	passkeyBrowser := harness.NewBrowser(t, f.public)
 	loginProof := discoverableProof(t, passkeyBrowser, hwAuth, testWebAuthnOrigin, 6)
-	loginResp, err := passkeyBrowser.FinishPasskeyLogin(ctx, harness.BrowserRequest(passkeyBrowser, loginProof))
+	loginCtx, loginInfo := connect.NewClientContext(ctx)
+	loginResp, err := passkeyBrowser.FinishPasskeyLogin(harness.BrowserContext(loginCtx, passkeyBrowser), loginProof)
 	loginOut := harness.Must(t, loginResp, err)
 	if loginOut.GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED || loginOut.GetUser().GetId() != userID {
 		t.Fatalf("passwordless passkey login unexpected result: %+v", loginOut)
 	}
-	assertBrowserLoginCookie(t, loginResp.Header())
+	assertBrowserLoginCookie(t, loginInfo)
 	assertBrowserSession(t, f.pg, passkeyBrowser, "AAL2", true)
-	meResp, err := passkeyBrowser.GetMe(ctx, harness.BrowserRequest(passkeyBrowser, &iamv1.GetMeRequest{}))
+	meResp, err := passkeyBrowser.GetMe(harness.BrowserContext(ctx, passkeyBrowser), &iamv1.GetMeRequest{})
 	if me := harness.Must(t, meResp, err).GetUser(); me.GetId() != userID || me.GetEmail() != email {
 		t.Fatalf("GetMe after passkey login = %+v, want user %s (%s)", me, userID, email)
 	}
@@ -164,21 +165,22 @@ func (f securityE2EFixture) testPasskeyCeremonyAndCloneDefense(t *testing.T) {
 	// 3. Passkey MFA challenge (Email OTP -> MFA_REQUIRED -> Begin/FinishPasskeyMFAChallenge with signCount=7).
 	mfaBrowser := harness.NewBrowser(t, f.public)
 	ticket := beginMFALogin(t, mfaBrowser, f.mailer, email, []string{"passkey"})
-	beginMFA, err := mfaBrowser.BeginPasskeyMFAChallenge(ctx, harness.BrowserRequest(mfaBrowser, &iamv1.BeginPasskeyMFAChallengeRequest{
+	beginMFA, err := mfaBrowser.BeginPasskeyMFAChallenge(harness.BrowserContext(ctx, mfaBrowser), &iamv1.BeginPasskeyMFAChallengeRequest{
 		MfaTicket: ticket,
-	}))
+	})
 	mfaOpts := harness.Must(t, beginMFA, err)
-	finishMFA, err := mfaBrowser.FinishPasskeyMFAChallenge(ctx, harness.BrowserRequest(mfaBrowser, &iamv1.FinishPasskeyMFAChallengeRequest{
+	mfaCtx, mfaInfo := connect.NewClientContext(ctx)
+	finishMFA, err := mfaBrowser.FinishPasskeyMFAChallenge(harness.BrowserContext(mfaCtx, mfaBrowser), &iamv1.FinishPasskeyMFAChallengeRequest{
 		MfaTicket:     ticket,
 		ChallengeId:   mfaOpts.GetChallengeId(),
 		AssertionJson: hwAuth.assertion(t, mfaOpts.GetOptionsJson(), testWebAuthnOrigin, 7),
-	}))
+	})
 	if harness.Must(t, finishMFA, err).GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED {
 		t.Fatal("passkey MFA challenge did not complete login")
 	}
-	assertBrowserLoginCookie(t, finishMFA.Header())
+	assertBrowserLoginCookie(t, mfaInfo)
 	assertBrowserSession(t, f.pg, mfaBrowser, "AAL2", true)
-	mfaMe, err := mfaBrowser.GetMe(ctx, harness.BrowserRequest(mfaBrowser, &iamv1.GetMeRequest{}))
+	mfaMe, err := mfaBrowser.GetMe(harness.BrowserContext(ctx, mfaBrowser), &iamv1.GetMeRequest{})
 	if harness.Must(t, mfaMe, err).GetUser().GetId() != userID {
 		t.Fatal("GetMe after passkey MFA failed to identify user")
 	}
@@ -187,17 +189,17 @@ func (f securityE2EFixture) testPasskeyCeremonyAndCloneDefense(t *testing.T) {
 	if _, execErr := f.pg.Exec(ctx, `UPDATE iam_sessions SET step_up_verified_at = now() - interval '10 minutes' WHERE token_sha256 = $1`, browserSessionDigest(t, passkeyBrowser)); execErr != nil {
 		t.Fatalf("backdate step_up_verified_at: %v", execErr)
 	}
-	_, err = passkeyBrowser.BeginPasskeyRegistration(ctx, harness.BrowserRequest(passkeyBrowser, &iamv1.BeginPasskeyRegistrationRequest{}))
+	_, err = passkeyBrowser.BeginPasskeyRegistration(harness.BrowserContext(ctx, passkeyBrowser), &iamv1.BeginPasskeyRegistrationRequest{})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStepUpRequired)
-	beginStepUp, err := passkeyBrowser.BeginPasskeyStepUp(ctx, harness.BrowserRequest(passkeyBrowser, &iamv1.BeginPasskeyStepUpRequest{}))
+	beginStepUp, err := passkeyBrowser.BeginPasskeyStepUp(harness.BrowserContext(ctx, passkeyBrowser), &iamv1.BeginPasskeyStepUpRequest{})
 	stepUpOpts := harness.Must(t, beginStepUp, err)
-	finishStepUp, err := passkeyBrowser.FinishPasskeyStepUp(ctx, harness.BrowserRequest(passkeyBrowser, &iamv1.FinishPasskeyStepUpRequest{
+	finishStepUp, err := passkeyBrowser.FinishPasskeyStepUp(harness.BrowserContext(ctx, passkeyBrowser), &iamv1.FinishPasskeyStepUpRequest{
 		ChallengeId:   stepUpOpts.GetChallengeId(),
 		AssertionJson: hwAuth.assertion(t, stepUpOpts.GetOptionsJson(), testWebAuthnOrigin, 8),
-	}))
+	})
 	harness.Must(t, finishStepUp, err)
 	assertBrowserSession(t, f.pg, passkeyBrowser, "AAL2", true)
-	afterStepUp, err := passkeyBrowser.GetMe(ctx, harness.BrowserRequest(passkeyBrowser, &iamv1.GetMeRequest{}))
+	afterStepUp, err := passkeyBrowser.GetMe(harness.BrowserContext(ctx, passkeyBrowser), &iamv1.GetMeRequest{})
 	if exp := harness.Must(t, afterStepUp, err).GetStepUpExpiresAt(); exp == nil || !exp.AsTime().After(time.Now()) {
 		t.Fatalf("GetMe after Passkey Step-Up missing future step_up_expires_at: %v", exp)
 	}
@@ -206,15 +208,16 @@ func (f securityE2EFixture) testPasskeyCeremonyAndCloneDefense(t *testing.T) {
 	for _, replayCount := range []uint32{8, 4} {
 		cloneBrowser := harness.NewBrowser(t, f.public)
 		replayProof := discoverableProof(t, cloneBrowser, hwAuth, testWebAuthnOrigin, replayCount)
-		replayResp, replayErr := cloneBrowser.FinishPasskeyLogin(ctx, harness.BrowserRequest(cloneBrowser, replayProof))
+		repCtx, repInfo := connect.NewClientContext(ctx)
+		_, replayErr := cloneBrowser.FinishPasskeyLogin(harness.BrowserContext(repCtx, cloneBrowser), replayProof)
 		harness.AssertCode(t, replayErr, connect.CodePermissionDenied, iampub.CodePasskeyCloned)
-		if replayResp != nil && len(replayResp.Header().Values("Set-Cookie")) != 0 {
+		if len(repInfo.ResponseHeader().Values("Set-Cookie")) != 0 {
 			t.Fatalf("clone replay (count=%d) unexpectedly emitted Set-Cookie header", replayCount)
 		}
 		if len(cloneBrowser.Cookies.Cookies(cloneBrowser.Origin)) != 0 {
 			t.Fatalf("clone replay (count=%d) unexpectedly stored session cookie", replayCount)
 		}
-		_, unauthErr := cloneBrowser.GetMe(ctx, harness.BrowserRequest(cloneBrowser, &iamv1.GetMeRequest{}))
+		_, unauthErr := cloneBrowser.GetMe(harness.BrowserContext(ctx, cloneBrowser), &iamv1.GetMeRequest{})
 		harness.AssertCode(t, unauthErr, connect.CodeUnauthenticated, "")
 	}
 	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_passkey_credentials WHERE id = $1 AND sign_count = 8`, key.GetId()), 1)
@@ -231,12 +234,12 @@ func (f securityE2EFixture) testStaffGovernanceOIDCAndBreakGlass(t *testing.T) {
 	seniorAuth := harness.IssueStaffSession(t, f.adminRW, "sec-senior-gov@memoh.test", secSeniorGovRole)
 
 	// 1. GetStaffMe returns canonical stf_... ID, non-zero created_at/updated_at, and populated permissions[].
-	superMeResp, err := f.staff.GetStaffMe(ctx, harness.StaffRequest(superAuth, &iamadminv1.GetStaffMeRequest{}))
+	superMeResp, err := f.staff.GetStaffMe(harness.StaffContext(ctx, superAuth), &iamadminv1.GetStaffMeRequest{})
 	superMe := harness.Must(t, superMeResp, err)
 	assertCanonicalStaffProfile(t, superMe, iampub.StaffSuperadmin, string(iampub.PermStaffGovernanceWrite))
 	superStaffID := superMe.GetStaff().GetId()
 
-	opsMeResp, err := f.staff.GetStaffMe(ctx, harness.StaffRequest(opsAuth, &iamadminv1.GetStaffMeRequest{}))
+	opsMeResp, err := f.staff.GetStaffMe(harness.StaffContext(ctx, opsAuth), &iamadminv1.GetStaffMeRequest{})
 	opsMe := harness.Must(t, opsMeResp, err)
 	assertCanonicalStaffProfile(t, opsMe, iampub.StaffOps, string(iampub.PermStaffWrite))
 	if slices.Contains(opsMe.GetPermissions(), string(iampub.PermStaffGovernanceWrite)) {
@@ -245,69 +248,69 @@ func (f securityE2EFixture) testStaffGovernanceOIDCAndBreakGlass(t *testing.T) {
 	opsStaffID := opsMe.GetStaff().GetId()
 
 	// 2. OPS is denied (CodePermissionDenied) on all 4 staff governance mutations.
-	_, err = f.staff.CreateStaffUser(ctx, harness.StaffRequest(opsAuth, &iamadminv1.CreateStaffUserRequest{
+	_, err = f.staff.CreateStaffUser(harness.StaffContext(ctx, opsAuth), &iamadminv1.CreateStaffUserRequest{
 		Email: "ops-denied@memoh.test", DisplayName: "Denied", Role: iampub.StaffReadOnly, Reason: secAuditReason,
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, "")
-	_, err = f.staff.UpdateStaffUserStatus(ctx, harness.StaffRequest(opsAuth, &iamadminv1.UpdateStaffUserStatusRequest{
+	_, err = f.staff.UpdateStaffUserStatus(harness.StaffContext(ctx, opsAuth), &iamadminv1.UpdateStaffUserStatusRequest{
 		StaffUserId: superStaffID, Status: iampub.StaffStatusDisabled, Reason: secAuditReason,
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, "")
-	_, err = f.staff.UpdateStaffUserRole(ctx, harness.StaffRequest(opsAuth, &iamadminv1.UpdateStaffUserRoleRequest{
+	_, err = f.staff.UpdateStaffUserRole(harness.StaffContext(ctx, opsAuth), &iamadminv1.UpdateStaffUserRoleRequest{
 		StaffUserId: opsStaffID, Role: iampub.StaffSuperadmin, Reason: secAuditReason,
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, "")
-	_, err = f.staff.RevokeStaffSessions(ctx, harness.StaffRequest(opsAuth, &iamadminv1.RevokeStaffSessionsRequest{
+	_, err = f.staff.RevokeStaffSessions(harness.StaffContext(ctx, opsAuth), &iamadminv1.RevokeStaffSessionsRequest{
 		StaffUserId: superStaffID, Reason: secAuditReason,
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, "")
 
 	// 3. Role dominance: JUNIOR_GOVERNANCE (priority 60 < SUPERADMIN 100) cannot mutate or assign SUPERADMIN.
-	_, err = f.staff.UpdateStaffUserStatus(ctx, harness.StaffRequest(juniorAuth, &iamadminv1.UpdateStaffUserStatusRequest{
+	_, err = f.staff.UpdateStaffUserStatus(harness.StaffContext(ctx, juniorAuth), &iamadminv1.UpdateStaffUserStatusRequest{
 		StaffUserId: superStaffID, Status: iampub.StaffStatusDisabled, Reason: secAuditReason,
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStaffRoleDominance)
-	_, err = f.staff.UpdateStaffUserRole(ctx, harness.StaffRequest(juniorAuth, &iamadminv1.UpdateStaffUserRoleRequest{
+	_, err = f.staff.UpdateStaffUserRole(harness.StaffContext(ctx, juniorAuth), &iamadminv1.UpdateStaffUserRoleRequest{
 		StaffUserId: superStaffID, Role: iampub.StaffOps, Reason: secAuditReason,
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStaffRoleDominance)
-	_, err = f.staff.UpdateStaffUserRole(ctx, harness.StaffRequest(juniorAuth, &iamadminv1.UpdateStaffUserRoleRequest{
+	_, err = f.staff.UpdateStaffUserRole(harness.StaffContext(ctx, juniorAuth), &iamadminv1.UpdateStaffUserRoleRequest{
 		StaffUserId: opsStaffID, Role: iampub.StaffSuperadmin, Reason: secAuditReason,
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStaffRoleDominance)
-	_, err = f.staff.CreateStaffUser(ctx, harness.StaffRequest(juniorAuth, &iamadminv1.CreateStaffUserRequest{
+	_, err = f.staff.CreateStaffUser(harness.StaffContext(ctx, juniorAuth), &iamadminv1.CreateStaffUserRequest{
 		Email: "junior-escalate@memoh.test", DisplayName: "Escalate", Role: iampub.StaffSuperadmin, Reason: secAuditReason,
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStaffRoleDominance)
-	_, err = f.staff.RevokeStaffSessions(ctx, harness.StaffRequest(juniorAuth, &iamadminv1.RevokeStaffSessionsRequest{
+	_, err = f.staff.RevokeStaffSessions(harness.StaffContext(ctx, juniorAuth), &iamadminv1.RevokeStaffSessionsRequest{
 		StaffUserId: superStaffID, Reason: secAuditReason,
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStaffRoleDominance)
 
 	// 4. Self-disable & self-demotion blocked with CodeFailedPrecondition.
-	_, err = f.staff.UpdateStaffUserStatus(ctx, harness.StaffRequest(superAuth, &iamadminv1.UpdateStaffUserStatusRequest{
+	_, err = f.staff.UpdateStaffUserStatus(harness.StaffContext(ctx, superAuth), &iamadminv1.UpdateStaffUserStatusRequest{
 		StaffUserId: superStaffID, Status: iampub.StaffStatusDisabled, Reason: secAuditReason,
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeStaffSelfMutationForbidden)
-	_, err = f.staff.UpdateStaffUserRole(ctx, harness.StaffRequest(superAuth, &iamadminv1.UpdateStaffUserRoleRequest{
+	_, err = f.staff.UpdateStaffUserRole(harness.StaffContext(ctx, superAuth), &iamadminv1.UpdateStaffUserRoleRequest{
 		StaffUserId: superStaffID, Role: iampub.StaffOps, Reason: secAuditReason,
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeStaffSelfMutationForbidden)
 
 	// 5. Last-active-SUPERADMIN guard: SENIOR_GOVERNANCE (rank 100) cannot disable or demote the sole active SUPERADMIN.
-	_, err = f.staff.UpdateStaffUserStatus(ctx, harness.StaffRequest(seniorAuth, &iamadminv1.UpdateStaffUserStatusRequest{
+	_, err = f.staff.UpdateStaffUserStatus(harness.StaffContext(ctx, seniorAuth), &iamadminv1.UpdateStaffUserStatusRequest{
 		StaffUserId: superStaffID, Status: iampub.StaffStatusDisabled, Reason: secAuditReason,
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeLastSuperadminProtected)
-	_, err = f.staff.UpdateStaffUserRole(ctx, harness.StaffRequest(seniorAuth, &iamadminv1.UpdateStaffUserRoleRequest{
+	_, err = f.staff.UpdateStaffUserRole(harness.StaffContext(ctx, seniorAuth), &iamadminv1.UpdateStaffUserRoleRequest{
 		StaffUserId: superStaffID, Role: iampub.StaffOps, Reason: secAuditReason,
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeLastSuperadminProtected)
 
 	// 6. SUPERADMIN succeeds on CreateStaffUser, UpdateStaffUserRole, RevokeStaffSessions, and UpdateStaffUserStatus.
-	createdResp, err := f.staff.CreateStaffUser(ctx, harness.StaffRequest(superAuth, &iamadminv1.CreateStaffUserRequest{
+	createdResp, err := f.staff.CreateStaffUser(harness.StaffContext(ctx, superAuth), &iamadminv1.CreateStaffUserRequest{
 		Email: "sec-created-staff@memoh.test", DisplayName: "Created Staff", Role: iampub.StaffReadOnly, Reason: secAuditReason,
-	}))
+	})
 	createdStaff := harness.Must(t, createdResp, err).GetStaff()
 	_ = staffUserUUID(t, createdStaff)
 	if createdStaff.GetRole() != iampub.StaffReadOnly || createdStaff.GetStatus() != iampub.StaffStatusActive ||
@@ -315,26 +318,26 @@ func (f securityE2EFixture) testStaffGovernanceOIDCAndBreakGlass(t *testing.T) {
 		t.Fatalf("unexpected created staff user: %+v", createdStaff)
 	}
 
-	promotedResp, err := f.staff.UpdateStaffUserRole(ctx, harness.StaffRequest(superAuth, &iamadminv1.UpdateStaffUserRoleRequest{
+	promotedResp, err := f.staff.UpdateStaffUserRole(harness.StaffContext(ctx, superAuth), &iamadminv1.UpdateStaffUserRoleRequest{
 		StaffUserId: createdStaff.GetId(), Role: iampub.StaffOps, Reason: secAuditReason,
-	}))
+	})
 	if got := harness.Must(t, promotedResp, err).GetStaff(); got.GetRole() != iampub.StaffOps {
 		t.Fatalf("UpdateStaffUserRole role = %q, want OPS", got.GetRole())
 	}
 
-	revokedResp, err := f.staff.RevokeStaffSessions(ctx, harness.StaffRequest(superAuth, &iamadminv1.RevokeStaffSessionsRequest{
+	revokedResp, err := f.staff.RevokeStaffSessions(harness.StaffContext(ctx, superAuth), &iamadminv1.RevokeStaffSessionsRequest{
 		StaffUserId: opsStaffID, Reason: secAuditReason,
-	}))
+	})
 	if count := harness.Must(t, revokedResp, err).GetRevokedSessions(); count < 1 {
 		t.Fatalf("RevokeStaffSessions revoked = %d, want >= 1", count)
 	}
 	// Revoked staff session MUST immediately fail with CodeUnauthenticated.
-	_, err = f.staff.GetStaffMe(ctx, harness.StaffRequest(opsAuth, &iamadminv1.GetStaffMeRequest{}))
+	_, err = f.staff.GetStaffMe(harness.StaffContext(ctx, opsAuth), &iamadminv1.GetStaffMeRequest{})
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
 
-	disabledResp, err := f.staff.UpdateStaffUserStatus(ctx, harness.StaffRequest(superAuth, &iamadminv1.UpdateStaffUserStatusRequest{
+	disabledResp, err := f.staff.UpdateStaffUserStatus(harness.StaffContext(ctx, superAuth), &iamadminv1.UpdateStaffUserStatusRequest{
 		StaffUserId: createdStaff.GetId(), Status: iampub.StaffStatusDisabled, Reason: secAuditReason,
-	}))
+	})
 	if got := harness.Must(t, disabledResp, err).GetStaff(); got.GetStatus() != iampub.StaffStatusDisabled {
 		t.Fatalf("UpdateStaffUserStatus status = %q, want DISABLED", got.GetStatus())
 	}
@@ -353,32 +356,33 @@ func (f securityE2EFixture) testStaffGovernanceOIDCAndBreakGlass(t *testing.T) {
 		Subject: "sec-oidc-staff", Email: "sec-oidc-staff@memoh.test", Verified: true, Name: "OIDC Staff", Groups: []string{"ops", "support"},
 	})
 	oidcCookie := assertOAuthLogin(t, oidcRes, f.cfg.AdminFrontendBaseURL, iampub.StaffCookieName)
-	oidcMeResp, err := f.staff.GetStaffMe(ctx, harness.CookieRequest(oidcCookie, &iamadminv1.GetStaffMeRequest{}))
+	oidcMeResp, err := f.staff.GetStaffMe(harness.CookieContext(ctx, oidcCookie), &iamadminv1.GetStaffMeRequest{})
 	assertCanonicalStaffProfile(t, harness.Must(t, oidcMeResp, err), iampub.StaffOps, string(iampub.PermStaffWrite))
 
 	// 8. Break-Glass emergency login (invalid token rejected; valid token mints SUPERADMIN session).
-	bgCall := func(token string) (*connect.Response[iamadminv1.BreakGlassLoginResponse], error) {
-		req := connect.NewRequest(&iamadminv1.BreakGlassLoginRequest{
+	bgCall := func(token string) (*iamadminv1.BreakGlassLoginResponse, *connect.CallInfo, error) {
+		bgCtx, bgInfo := connect.NewClientContext(ctx)
+		bgInfo.RequestHeader().Set("Origin", f.cfg.AdminFrontendBaseURL)
+		resp, callErr := f.staff.BreakGlassLogin(bgCtx, &iamadminv1.BreakGlassLoginRequest{
 			Email:          secBreakGlassEmail,
 			EmergencyToken: token,
 			Reason:         "Emergency incident recovery during OIDC outage",
 		})
-		req.Header().Set("Origin", f.cfg.AdminFrontendBaseURL)
-		return f.staff.BreakGlassLogin(ctx, req)
+		return resp, bgInfo, callErr
 	}
-	_, err = bgCall("wrong-break-glass-token")
+	_, _, err = bgCall("wrong-break-glass-token")
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeBreakGlassInvalid)
 
-	bgResp, err := bgCall(secBreakGlassToken)
+	bgResp, bgInfo, err := bgCall(secBreakGlassToken)
 	bgOut := harness.Must(t, bgResp, err)
 	if !bgOut.GetStaff().GetIsBreakGlass() || bgOut.GetStaff().GetRole() != iampub.StaffSuperadmin {
 		t.Fatalf("unexpected BreakGlassLogin staff payload: %+v", bgOut.GetStaff())
 	}
-	bgCookie := findCookie(&http.Response{Header: bgResp.Header()}, iampub.StaffCookieName)
+	bgCookie := findResponseCookie(bgInfo, iampub.StaffCookieName)
 	if bgCookie == nil || bgCookie.Value == "" || !bgCookie.Secure || !bgCookie.HttpOnly {
 		t.Fatalf("BreakGlassLogin over TLS did not set secure HttpOnly %s cookie", iampub.StaffCookieName)
 	}
-	bgMeResp, err := f.staff.GetStaffMe(ctx, harness.CookieRequest(bgCookie, &iamadminv1.GetStaffMeRequest{}))
+	bgMeResp, err := f.staff.GetStaffMe(harness.CookieContext(ctx, bgCookie), &iamadminv1.GetStaffMeRequest{})
 	assertCanonicalStaffProfile(t, harness.Must(t, bgMeResp, err), iampub.StaffSuperadmin, string(iampub.PermStaffGovernanceWrite))
 }
 
@@ -431,24 +435,24 @@ func (f securityE2EFixture) testOAuthInviteAndEmailChange(t *testing.T) {
 
 	// 2. AbortPendingEmailChange cancels caller's pending email change WITHOUT revoking active browser session.
 	stepProof := beginEmailStepUp(t, owner, f.mailer, victimEmail)
-	stepResp, err := owner.VerifyStepUp(ctx, harness.BrowserRequest(owner, stepProof))
+	stepResp, err := owner.VerifyStepUp(harness.BrowserContext(ctx, owner), stepProof)
 	harness.Must(t, stepResp, err)
-	beginChangeResp, err := owner.BeginEmailChange(ctx, harness.BrowserRequest(owner, &iamv1.BeginEmailChangeRequest{
+	beginChangeResp, err := owner.BeginEmailChange(harness.BrowserContext(ctx, owner), &iamv1.BeginEmailChangeRequest{
 		NewEmail: "sec-victim-next@example.net",
-	}))
+	})
 	changeID := harness.Must(t, beginChangeResp, err).GetRequestId()
-	pendingBefore, err := owner.GetPendingEmailChange(ctx, harness.BrowserRequest(owner, &iamv1.GetPendingEmailChangeRequest{}))
+	pendingBefore, err := owner.GetPendingEmailChange(harness.BrowserContext(ctx, owner), &iamv1.GetPendingEmailChangeRequest{})
 	if p := harness.Must(t, pendingBefore, err).GetPending(); p == nil || p.GetRequestId() != changeID {
 		t.Fatalf("GetPendingEmailChange before abort = %+v, want request_id %s", p, changeID)
 	}
-	abortResp, err := owner.AbortPendingEmailChange(ctx, harness.BrowserRequest(owner, &iamv1.AbortPendingEmailChangeRequest{}))
+	abortResp, err := owner.AbortPendingEmailChange(harness.BrowserContext(ctx, owner), &iamv1.AbortPendingEmailChangeRequest{})
 	harness.Must(t, abortResp, err)
-	pendingAfter, err := owner.GetPendingEmailChange(ctx, harness.BrowserRequest(owner, &iamv1.GetPendingEmailChangeRequest{}))
+	pendingAfter, err := owner.GetPendingEmailChange(harness.BrowserContext(ctx, owner), &iamv1.GetPendingEmailChangeRequest{})
 	if p := harness.Must(t, pendingAfter, err).GetPending(); p != nil {
 		t.Fatalf("expected nil pending email change after abort, got %+v", p)
 	}
 	harness.AssertCount(t, f.pg.QueryRow(ctx, `SELECT count(*) FROM iam_email_change_requests WHERE id = $1 AND status = 'CANCELED'`, changeID), 1)
-	meAfterAbort, err := owner.GetMe(ctx, harness.BrowserRequest(owner, &iamv1.GetMeRequest{}))
+	meAfterAbort, err := owner.GetMe(harness.BrowserContext(ctx, owner), &iamv1.GetMeRequest{})
 	if harness.Must(t, meAfterAbort, err).GetUser().GetEmail() != victimEmail {
 		t.Fatal("AbortPendingEmailChange unexpectedly invalidated active session or altered email")
 	}
@@ -457,30 +461,30 @@ func (f securityE2EFixture) testOAuthInviteAndEmailChange(t *testing.T) {
 	const inviteeEmail = "sec-invitee@example.com"
 	const inviteeName = "Invited Teammate"
 	beforeFirst := f.mailer.Count()
-	invResp, err := owner.CreateTeamInvitation(ctx, harness.BrowserTeamRequest(owner, teamID, &iamv1.CreateTeamInvitationRequest{
+	invResp, err := owner.CreateTeamInvitation(harness.BrowserTeamContext(ctx, owner, teamID), &iamv1.CreateTeamInvitationRequest{
 		Email: inviteeEmail, Role: string(iampub.RoleMember), Locale: "en-US",
-	}))
+	})
 	invID := harness.Must(t, invResp, err).GetInvitation().GetId()
 	oldToken := extractInviteToken(t, f.mailer.WaitTeamInvitation(t, beforeFirst, inviteeEmail).ActionPath)
 
-	_, err = owner.CreateTeamInvitation(ctx, harness.BrowserTeamRequest(owner, teamID, &iamv1.CreateTeamInvitationRequest{
+	_, err = owner.CreateTeamInvitation(harness.BrowserTeamContext(ctx, owner, teamID), &iamv1.CreateTeamInvitationRequest{
 		Email: strings.ToUpper(inviteeEmail), Role: string(iampub.RoleAdmin), Locale: "en-US",
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodeAlreadyExists, iampub.CodeInvitationAlreadyPending)
 
 	beforeResend := f.mailer.Count()
-	resendResp, err := owner.ResendTeamInvitation(ctx, harness.BrowserTeamRequest(owner, teamID, &iamv1.ResendTeamInvitationRequest{
+	resendResp, err := owner.ResendTeamInvitation(harness.BrowserTeamContext(ctx, owner, teamID), &iamv1.ResendTeamInvitationRequest{
 		InvitationId: invID, Locale: "en-US",
-	}))
+	})
 	harness.Must(t, resendResp, err)
 	newToken := extractInviteToken(t, f.mailer.WaitTeamInvitation(t, beforeResend, inviteeEmail).ActionPath)
 	if newToken == "" || newToken == oldToken {
 		t.Fatalf("ResendTeamInvitation did not rotate invitation token (old=%q new=%q)", oldToken, newToken)
 	}
 
-	_, err = owner.InspectInvitation(ctx, harness.BrowserRequest(owner, &iamv1.InspectInvitationRequest{Token: oldToken}))
+	_, err = owner.InspectInvitation(harness.BrowserContext(ctx, owner), &iamv1.InspectInvitationRequest{Token: oldToken})
 	harness.AssertCode(t, err, connect.CodeNotFound, iampub.CodeInviteNotFound)
-	inspectNew, err := owner.InspectInvitation(ctx, harness.BrowserRequest(owner, &iamv1.InspectInvitationRequest{Token: newToken}))
+	inspectNew, err := owner.InspectInvitation(harness.BrowserContext(ctx, owner), &iamv1.InspectInvitationRequest{Token: newToken})
 	if st := harness.Must(t, inspectNew, err).GetStatus(); st != string(iampub.InvitationPending) {
 		t.Fatalf("InspectInvitation(newToken) status = %q, want PENDING", st)
 	}
@@ -489,13 +493,13 @@ func (f securityE2EFixture) testOAuthInviteAndEmailChange(t *testing.T) {
 	invCh := harness.ChallengeWithMailer(t, invitee, f.mailer, inviteeEmail, "")
 	invCh.UserDisplayName = inviteeName
 	harness.Complete(t, invitee, invCh)
-	_, err = invitee.AcceptInvitation(ctx, harness.BrowserRequest(invitee, &iamv1.AcceptInvitationRequest{InviteToken: oldToken}))
+	_, err = invitee.AcceptInvitation(harness.BrowserContext(ctx, invitee), &iamv1.AcceptInvitationRequest{InviteToken: oldToken})
 	harness.AssertCode(t, err, connect.CodeNotFound, iampub.CodeInviteNotFound)
-	acceptedResp, err := invitee.AcceptInvitation(ctx, harness.BrowserRequest(invitee, &iamv1.AcceptInvitationRequest{InviteToken: newToken}))
+	acceptedResp, err := invitee.AcceptInvitation(harness.BrowserContext(ctx, invitee), &iamv1.AcceptInvitationRequest{InviteToken: newToken})
 	harness.Must(t, acceptedResp, err)
 
 	// 4. TeamMember hydration & GetCurrentTeam (my_role + permissions[]).
-	membersResp, err := owner.ListTeamMembers(ctx, harness.BrowserTeamRequest(owner, teamID, &iamv1.ListTeamMembersRequest{Limit: 20}))
+	membersResp, err := owner.ListTeamMembers(harness.BrowserTeamContext(ctx, owner, teamID), &iamv1.ListTeamMembersRequest{Limit: 20})
 	members := harness.Must(t, membersResp, err).GetItems()
 	if len(members) != 2 {
 		t.Fatalf("ListTeamMembers count = %d, want 2", len(members))
@@ -511,7 +515,7 @@ func (f securityE2EFixture) testOAuthInviteAndEmailChange(t *testing.T) {
 		}
 	}
 
-	ownerTeamResp, err := owner.GetCurrentTeam(ctx, harness.BrowserTeamRequest(owner, teamID, &iamv1.GetCurrentTeamRequest{}))
+	ownerTeamResp, err := owner.GetCurrentTeam(harness.BrowserTeamContext(ctx, owner, teamID), &iamv1.GetCurrentTeamRequest{})
 	ownerTeam := harness.Must(t, ownerTeamResp, err)
 	if !strings.HasPrefix(ownerTeam.GetTeam().GetId(), "tm_") || ownerTeam.GetMyRole() != string(iampub.RoleOwner) ||
 		!slices.Contains(ownerTeam.GetPermissions(), string(iampub.PermTeamRead)) ||
@@ -520,7 +524,7 @@ func (f securityE2EFixture) testOAuthInviteAndEmailChange(t *testing.T) {
 		t.Fatalf("unexpected OWNER GetCurrentTeam response: team=%s role=%q perms=%v", ownerTeam.GetTeam().GetId(), ownerTeam.GetMyRole(), ownerTeam.GetPermissions())
 	}
 
-	memberTeamResp, err := invitee.GetCurrentTeam(ctx, harness.BrowserTeamRequest(invitee, teamID, &iamv1.GetCurrentTeamRequest{}))
+	memberTeamResp, err := invitee.GetCurrentTeam(harness.BrowserTeamContext(ctx, invitee, teamID), &iamv1.GetCurrentTeamRequest{})
 	memberTeam := harness.Must(t, memberTeamResp, err)
 	if memberTeam.GetMyRole() != string(iampub.RoleMember) ||
 		!slices.Contains(memberTeam.GetPermissions(), string(iampub.PermTeamRead)) ||
@@ -542,59 +546,59 @@ func (f securityE2EFixture) testCredentialsCSRFHygieneAndNotifications(t *testin
 	teamB := signedB.GetActiveTeamId()
 
 	// 1. Narrow-scope PAT (iam:team:read only) & cross-team / cross-plane denial.
-	readPATResp, err := userA.CreatePersonalAccessToken(ctx, harness.BrowserRequest(userA, &iamv1.CreatePersonalAccessTokenRequest{
+	readPATResp, err := userA.CreatePersonalAccessToken(harness.BrowserContext(ctx, userA), &iamv1.CreatePersonalAccessTokenRequest{
 		Name: "narrow-team-read", ScopedTeamId: teamA, Scopes: []string{string(iampub.PermTeamRead)}, Environment: iampub.EnvLive,
-	}))
+	})
 	readPAT := harness.Must(t, readPATResp, err).GetRawToken()
-	selfPATResp, err := userA.CreatePersonalAccessToken(ctx, harness.BrowserRequest(userA, &iamv1.CreatePersonalAccessTokenRequest{
+	selfPATResp, err := userA.CreatePersonalAccessToken(harness.BrowserContext(ctx, userA), &iamv1.CreatePersonalAccessTokenRequest{
 		Name: "self-and-team-read", ScopedTeamId: teamA, Scopes: []string{string(iampub.PermSelfRead), string(iampub.PermTeamRead)}, Environment: iampub.EnvLive,
-	}))
+	})
 	selfPAT := harness.Must(t, selfPATResp, err).GetRawToken()
 
 	machine := harness.NewPublicClients(f.public.Client(), f.public.URL)
-	gotTeamA, err := machine.GetCurrentTeam(ctx, harness.MachineRequest(readPAT, teamA, &iamv1.GetCurrentTeamRequest{}))
+	gotTeamA, err := machine.GetCurrentTeam(harness.MachineContext(ctx, readPAT, teamA), &iamv1.GetCurrentTeamRequest{})
 	if harness.Must(t, gotTeamA, err).GetTeam().GetId() != teamA {
 		t.Fatal("narrow-scope PAT failed to read its own scoped team")
 	}
-	_, err = machine.UpdateTeam(ctx, harness.MachineRequest(readPAT, teamA, &iamv1.UpdateTeamRequest{DisplayName: new("Should Fail")}))
+	_, err = machine.UpdateTeam(harness.MachineContext(ctx, readPAT, teamA), &iamv1.UpdateTeamRequest{DisplayName: new("Should Fail")})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, "")
-	_, err = machine.CreateTeamInvitation(ctx, harness.MachineRequest(readPAT, teamA, &iamv1.CreateTeamInvitationRequest{Email: "pat-denied@example.com", Role: string(iampub.RoleMember)}))
+	_, err = machine.CreateTeamInvitation(harness.MachineContext(ctx, readPAT, teamA), &iamv1.CreateTeamInvitationRequest{Email: "pat-denied@example.com", Role: string(iampub.RoleMember)})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, "")
-	_, err = machine.GetCurrentTeam(ctx, harness.MachineRequest(readPAT, teamB, &iamv1.GetCurrentTeamRequest{}))
+	_, err = machine.GetCurrentTeam(harness.MachineContext(ctx, readPAT, teamB), &iamv1.GetCurrentTeamRequest{})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, "")
-	_, err = f.staff.GetStaffMe(ctx, harness.MachineRequest(readPAT, "", &iamadminv1.GetStaffMeRequest{}))
+	_, err = f.staff.GetStaffMe(harness.MachineContext(ctx, readPAT, ""), &iamadminv1.GetStaffMeRequest{})
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
 
 	// 2. Suspending team or user IMMEDIATELY invalidates existing PATs.
-	suspTeamResp, err := f.staff.SuspendTeam(ctx, harness.StaffRequest(staffAuth, &iamadminv1.SuspendTeamRequest{
+	suspTeamResp, err := f.staff.SuspendTeam(harness.StaffContext(ctx, staffAuth), &iamadminv1.SuspendTeamRequest{
 		TeamId: teamA, Reason: secAuditReason,
-	}))
+	})
 	if harness.Must(t, suspTeamResp, err).GetTeam().GetStatus() != string(iampub.TeamSuspended) {
 		t.Fatal("SuspendTeam did not transition team to SUSPENDED")
 	}
-	_, err = machine.GetCurrentTeam(ctx, harness.MachineRequest(readPAT, teamA, &iamv1.GetCurrentTeamRequest{}))
+	_, err = machine.GetCurrentTeam(harness.MachineContext(ctx, readPAT, teamA), &iamv1.GetCurrentTeamRequest{})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, "")
 
-	unsuspTeamResp, err := f.staff.UnsuspendTeam(ctx, harness.StaffRequest(staffAuth, &iamadminv1.UnsuspendTeamRequest{
+	unsuspTeamResp, err := f.staff.UnsuspendTeam(harness.StaffContext(ctx, staffAuth), &iamadminv1.UnsuspendTeamRequest{
 		TeamId: teamA, Reason: secAuditReason,
-	}))
+	})
 	if harness.Must(t, unsuspTeamResp, err).GetTeam().GetStatus() != string(iampub.TeamActive) {
 		t.Fatal("UnsuspendTeam did not reactivate team")
 	}
-	restoredTeamResp, err := machine.GetCurrentTeam(ctx, harness.MachineRequest(readPAT, teamA, &iamv1.GetCurrentTeamRequest{}))
+	restoredTeamResp, err := machine.GetCurrentTeam(harness.MachineContext(ctx, readPAT, teamA), &iamv1.GetCurrentTeamRequest{})
 	harness.Must(t, restoredTeamResp, err)
 
-	suspUserResp, err := f.staff.SuspendUser(ctx, harness.StaffRequest(staffAuth, &iamadminv1.SuspendUserRequest{
+	suspUserResp, err := f.staff.SuspendUser(harness.StaffContext(ctx, staffAuth), &iamadminv1.SuspendUserRequest{
 		UserId: userAID, Reason: secAuditReason,
-	}))
+	})
 	if harness.Must(t, suspUserResp, err).GetUser().GetStatus() != string(iampub.UserSuspended) {
 		t.Fatal("SuspendUser did not transition user to SUSPENDED")
 	}
-	_, err = machine.GetCurrentTeam(ctx, harness.MachineRequest(readPAT, teamA, &iamv1.GetCurrentTeamRequest{}))
+	_, err = machine.GetCurrentTeam(harness.MachineContext(ctx, readPAT, teamA), &iamv1.GetCurrentTeamRequest{})
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
-	_, err = machine.GetMe(ctx, harness.MachineRequest(selfPAT, "", &iamv1.GetMeRequest{}))
+	_, err = machine.GetMe(harness.MachineContext(ctx, selfPAT, ""), &iamv1.GetMeRequest{})
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
-	_, err = userA.GetMe(ctx, harness.BrowserRequest(userA, &iamv1.GetMeRequest{}))
+	_, err = userA.GetMe(harness.BrowserContext(ctx, userA), &iamv1.GetMeRequest{})
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
 
 	// 3. Brute-force rate-limit (CodeResourceExhausted / iam.rate_limited) on SendEmailOTP & VerifyEmailOTP.
@@ -608,21 +612,21 @@ func (f securityE2EFixture) testCredentialsCSRFHygieneAndNotifications(t *testin
 	assertUnregisteredPathReturns404(t, f.admin, secUnregisteredRPCURL)
 
 	// 6. Global \x00 wire hygiene -> CodeInvalidArgument (rpc.invalid_string), ZERO 500s.
-	_, err = f.staff.ListUsers(ctx, harness.StaffRequest(staffAuth, &iamadminv1.ListUsersRequest{
+	_, err = f.staff.ListUsers(harness.StaffContext(ctx, staffAuth), &iamadminv1.ListUsersRequest{
 		Query: "bad\x00query",
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodeInvalidArgument, rpckit.CodeInvalidString)
-	_, err = userB.UpdateMyProfile(ctx, harness.BrowserRequest(userB, &iamv1.UpdateMyProfileRequest{
+	_, err = userB.UpdateMyProfile(harness.BrowserContext(ctx, userB), &iamv1.UpdateMyProfileRequest{
 		DisplayName: new("alice\x00evil"),
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodeInvalidArgument, rpckit.CodeInvalidString)
-	_, err = userB.CreateTeam(ctx, harness.BrowserRequest(userB, &iamv1.CreateTeamRequest{
+	_, err = userB.CreateTeam(harness.BrowserContext(ctx, userB), &iamv1.CreateTeamRequest{
 		Slug: "nul-wire-check", DisplayName: "team\x00evil",
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodeInvalidArgument, rpckit.CodeInvalidString)
 
 	// 7. Negative limit -> CodeInvalidArgument (pagination.invalid_limit).
-	_, err = userB.ListTeamMembers(ctx, harness.BrowserTeamRequest(userB, teamB, &iamv1.ListTeamMembersRequest{Limit: -1}))
+	_, err = userB.ListTeamMembers(harness.BrowserTeamContext(ctx, userB, teamB), &iamv1.ListTeamMembersRequest{Limit: -1})
 	harness.AssertCode(t, err, connect.CodeInvalidArgument, pagination.CodeInvalidLimit)
 
 	// 8. Notifications hardening: fabricated channel key, mandatory category protection, and per-user preference isolation.
@@ -636,29 +640,29 @@ func (f securityE2EFixture) assertOTPRateLimits(t *testing.T) {
 
 	const sendTarget = "sec-rl-send@example.com"
 	for i := range secRateLimitPerEmail {
-		resp, err := probe.SendEmailOTP(ctx, harness.BrowserRequest(probe, &iamv1.SendEmailOTPRequest{Email: sendTarget, Locale: "en-US"}))
+		resp, err := probe.SendEmailOTP(harness.BrowserContext(ctx, probe), &iamv1.SendEmailOTPRequest{Email: sendTarget, Locale: "en-US"})
 		if err != nil {
 			t.Fatalf("SendEmailOTP attempt %d unexpectedly failed: %v", i+1, err)
 		}
-		if resp.Msg.GetChallengeId() == "" {
+		if resp.GetChallengeId() == "" {
 			t.Fatalf("SendEmailOTP attempt %d returned empty challenge_id", i+1)
 		}
 	}
-	_, err := probe.SendEmailOTP(ctx, harness.BrowserRequest(probe, &iamv1.SendEmailOTPRequest{Email: sendTarget, Locale: "en-US"}))
+	_, err := probe.SendEmailOTP(harness.BrowserContext(ctx, probe), &iamv1.SendEmailOTPRequest{Email: sendTarget, Locale: "en-US"})
 	harness.AssertCode(t, err, connect.CodeResourceExhausted, iampub.CodeRateLimited)
 
 	const verifyTarget = "sec-rl-verify@example.com"
-	sentResp, err := probe.SendEmailOTP(ctx, harness.BrowserRequest(probe, &iamv1.SendEmailOTPRequest{Email: verifyTarget, Locale: "en-US"}))
+	sentResp, err := probe.SendEmailOTP(harness.BrowserContext(ctx, probe), &iamv1.SendEmailOTPRequest{Email: verifyTarget, Locale: "en-US"})
 	challengeID := harness.Must(t, sentResp, err).GetChallengeId()
 	for range secRateLimitPerEmail {
-		_, verifyErr := probe.VerifyEmailOTP(ctx, harness.BrowserRequest(probe, &iamv1.VerifyEmailOTPRequest{
+		_, verifyErr := probe.VerifyEmailOTP(harness.BrowserContext(ctx, probe), &iamv1.VerifyEmailOTPRequest{
 			Email: verifyTarget, ChallengeId: challengeID, Code: "000000",
-		}))
+		})
 		harness.AssertCode(t, verifyErr, connect.CodeUnauthenticated, iampub.CodeOTPInvalid)
 	}
-	_, err = probe.VerifyEmailOTP(ctx, harness.BrowserRequest(probe, &iamv1.VerifyEmailOTPRequest{
+	_, err = probe.VerifyEmailOTP(harness.BrowserContext(ctx, probe), &iamv1.VerifyEmailOTPRequest{
 		Email: verifyTarget, ChallengeId: challengeID, Code: "000000",
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodeResourceExhausted, iampub.CodeRateLimited)
 }
 
@@ -718,11 +722,11 @@ func (f securityE2EFixture) assertNotificationsHardening(t *testing.T, userB har
 	userC := harness.NewBrowser(t, f.public)
 	harness.LoginWithMailer(t, userC, f.mailer, "sec-notif-c@example.com", "")
 
-	notifB := notificationsv1connect.NewNotificationServiceClient(userB.Client, f.public.URL)
-	notifC := notificationsv1connect.NewNotificationServiceClient(userC.Client, f.public.URL)
+	notifB := notificationsv1connect.NewNotificationServiceClient(rpckit.NewClient(userB.Client, f.public.URL))
+	notifC := notificationsv1connect.NewNotificationServiceClient(rpckit.NewClient(userC.Client, f.public.URL))
 
 	// Fabricated channel key MUST be rejected with CodeInvalidArgument.
-	_, err := notifB.UpdatePreferences(ctx, harness.BrowserRequest(userB, &notificationsv1.UpdatePreferencesRequest{
+	_, err := notifB.UpdatePreferences(harness.BrowserContext(ctx, userB), &notificationsv1.UpdatePreferencesRequest{
 		Patches: []*notificationsv1.ChannelPreferencePatch{
 			{
 				Category: string(notifpub.CategoryTeam),
@@ -730,11 +734,11 @@ func (f securityE2EFixture) assertNotificationsHardening(t *testing.T, userB har
 				Action:   &notificationsv1.ChannelPreferencePatch_Enabled{Enabled: true},
 			},
 		},
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodeInvalidArgument, notifpub.CodeInvalidInput)
 
 	// Mandatory SECURITY category cannot be disabled on in_app.
-	_, err = notifB.UpdatePreferences(ctx, harness.BrowserRequest(userB, &notificationsv1.UpdatePreferencesRequest{
+	_, err = notifB.UpdatePreferences(harness.BrowserContext(ctx, userB), &notificationsv1.UpdatePreferencesRequest{
 		Patches: []*notificationsv1.ChannelPreferencePatch{
 			{
 				Category: string(notifpub.CategorySecurity),
@@ -742,11 +746,11 @@ func (f securityE2EFixture) assertNotificationsHardening(t *testing.T, userB har
 				Action:   &notificationsv1.ChannelPreferencePatch_Enabled{Enabled: false},
 			},
 		},
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodeInvalidArgument, notifpub.CodeMandatoryCategory)
 
 	// User B disabling TEAM in_app preference MUST NOT affect User C (actor RLS isolation).
-	updatedB, err := notifB.UpdatePreferences(ctx, harness.BrowserRequest(userB, &notificationsv1.UpdatePreferencesRequest{
+	updatedB, err := notifB.UpdatePreferences(harness.BrowserContext(ctx, userB), &notificationsv1.UpdatePreferencesRequest{
 		Patches: []*notificationsv1.ChannelPreferencePatch{
 			{
 				Category: string(notifpub.CategoryTeam),
@@ -754,19 +758,19 @@ func (f securityE2EFixture) assertNotificationsHardening(t *testing.T, userB har
 				Action:   &notificationsv1.ChannelPreferencePatch_Enabled{Enabled: false},
 			},
 		},
-	}))
+	})
 	if findChannelEnabled(t, harness.Must(t, updatedB, err).GetPreferences(), string(notifpub.CategoryTeam), string(notifpub.ChannelInApp)) {
 		t.Fatal("User B TEAM/in_app preference remained enabled after disabling")
 	}
 
-	prefsC, err := notifC.GetPreferences(ctx, harness.BrowserRequest(userC, &notificationsv1.GetPreferencesRequest{}))
+	prefsC, err := notifC.GetPreferences(harness.BrowserContext(ctx, userC), &notificationsv1.GetPreferencesRequest{})
 	if !findChannelEnabled(t, harness.Must(t, prefsC, err).GetPreferences(), string(notifpub.CategoryTeam), string(notifpub.ChannelInApp)) {
 		t.Fatal("User C TEAM/in_app preference unexpectedly changed after User B update")
 	}
 
-	resetB, err := notifB.ResetPreferences(ctx, harness.BrowserRequest(userB, &notificationsv1.ResetPreferencesRequest{
+	resetB, err := notifB.ResetPreferences(harness.BrowserContext(ctx, userB), &notificationsv1.ResetPreferencesRequest{
 		Category: new(string(notifpub.CategoryTeam)),
-	}))
+	})
 	if !findChannelEnabled(t, harness.Must(t, resetB, err).GetPreferences(), string(notifpub.CategoryTeam), string(notifpub.ChannelInApp)) {
 		t.Fatal("User B TEAM/in_app preference did not reset to default enabled")
 	}

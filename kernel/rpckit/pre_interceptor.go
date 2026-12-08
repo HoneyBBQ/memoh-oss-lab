@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"net/http"
 	"strings"
 	"sync/atomic"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
@@ -36,11 +37,40 @@ type (
 		passthrough  bool
 		intercepting bool
 	}
+	preInterceptorReceiveError struct {
+		err *connect.Error
+	}
 )
+
+func (e *preInterceptorReceiveError) Error() string { return e.err.Error() }
+func (e *preInterceptorReceiveError) Unwrap() error { return e.err }
 
 func withConnectCallState(ctx context.Context) (context.Context, *connectCallState) {
 	st := &connectCallState{}
 	return context.WithValue(ctx, connectCallStateKey{}, st), st
+}
+
+func hasConnectCallState(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	st, ok := ctx.Value(connectCallStateKey{}).(*connectCallState)
+	return ok && st != nil
+}
+
+func shouldDeferReceiveErrorToPreInterceptor(ctx context.Context, spec connect.Spec, err error) bool {
+	if spec.StreamType != connect.StreamTypeUnary || !hasConnectCallState(ctx) {
+		return false
+	}
+	info, ok := connect.CallInfoForServerContext(ctx)
+	if !ok || info.Protocol != connect.ProtocolNameConnect {
+		return false
+	}
+	ce, ok := errors.AsType[*connect.Error](err)
+	if !ok {
+		return false
+	}
+	return ce.Code() == connect.CodeResourceExhausted || ce.Code() == connect.CodeInvalidArgument
 }
 
 func markConnectErrorHandled(ctx context.Context) {

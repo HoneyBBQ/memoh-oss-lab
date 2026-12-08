@@ -10,7 +10,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
@@ -66,11 +66,12 @@ func NewOnboardingClients(baseURL string) (OnboardingClients, error) {
 		return OnboardingClients{}, fmt.Errorf("create cookie jar: %w", err)
 	}
 	client := &http.Client{Jar: jar, Timeout: DefaultHTTPTimeout}
+	rpcClient := rpckit.NewClient(client, baseURL)
 	return OnboardingClients{
 		HTTPClient: client,
-		Auth:       iamv1connect.NewAuthServiceClient(client, baseURL),
-		Team:       iamv1connect.NewTeamServiceClient(client, baseURL),
-		Notif:      notificationsv1connect.NewNotificationServiceClient(client, baseURL),
+		Auth:       iamv1connect.NewAuthServiceClient(rpcClient),
+		Team:       iamv1connect.NewTeamServiceClient(rpcClient),
+		Notif:      notificationsv1connect.NewNotificationServiceClient(rpcClient),
 	}, nil
 }
 
@@ -167,19 +168,19 @@ func StepSendEmailOTP(
 	email string,
 ) (string, StepTrace, error) {
 	start := time.Now()
-	req := connect.NewRequest(&iamv1.SendEmailOTPRequest{
+	callCtx, info := connect.NewClientContext(ctx)
+	info.RequestHeader().Set(httpkit.HeaderOrigin, DefaultOrigin)
+	resp, err := authClient.SendEmailOTP(callCtx, &iamv1.SendEmailOTPRequest{
 		Email:  email,
 		Locale: DefaultLocale,
 	})
-	req.Header().Set(httpkit.HeaderOrigin, DefaultOrigin)
-	resp, err := authClient.SendEmailOTP(ctx, req)
 	if err != nil {
 		return "", StepTrace{}, fmt.Errorf("SendEmailOTP: %w", err)
 	}
-	return resp.Msg.GetChallengeId(), StepTrace{
+	return resp.GetChallengeId(), StepTrace{
 		Name:       "SendEmailOTP",
 		DurationMS: time.Since(start).Milliseconds(),
-		TraceID:    resp.Header().Get(httpkit.HeaderTraceID),
+		TraceID:    info.ResponseHeader().Get(httpkit.HeaderTraceID),
 	}, nil
 }
 
@@ -223,24 +224,24 @@ func StepVerifyEmailOTP(
 	email, challengeID, code string,
 ) (string, string, StepTrace, error) {
 	start := time.Now()
-	req := connect.NewRequest(&iamv1.VerifyEmailOTPRequest{
+	callCtx, info := connect.NewClientContext(ctx)
+	info.RequestHeader().Set(httpkit.HeaderOrigin, DefaultOrigin)
+	resp, err := authClient.VerifyEmailOTP(callCtx, &iamv1.VerifyEmailOTPRequest{
 		Email:           email,
 		ChallengeId:     challengeID,
 		Code:            code,
 		UserDisplayName: UserDisplayName,
 	})
-	req.Header().Set(httpkit.HeaderOrigin, DefaultOrigin)
-	resp, err := authClient.VerifyEmailOTP(ctx, req)
 	if err != nil {
 		return "", "", StepTrace{}, fmt.Errorf("VerifyEmailOTP: %w", err)
 	}
-	if resp.Msg.GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED {
-		return "", "", StepTrace{}, fmt.Errorf("VerifyEmailOTP unexpected outcome: %v", resp.Msg.GetOutcome())
+	if resp.GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED {
+		return "", "", StepTrace{}, fmt.Errorf("VerifyEmailOTP unexpected outcome: %v", resp.GetOutcome())
 	}
-	return resp.Msg.GetUser().GetId(), resp.Msg.GetActiveTeamId(), StepTrace{
+	return resp.GetUser().GetId(), resp.GetActiveTeamId(), StepTrace{
 		Name:       "VerifyEmailOTP",
 		DurationMS: time.Since(start).Milliseconds(),
-		TraceID:    resp.Header().Get(httpkit.HeaderTraceID),
+		TraceID:    info.ResponseHeader().Get(httpkit.HeaderTraceID),
 	}, nil
 }
 
@@ -252,12 +253,12 @@ func StepCreateTeam(
 	opts AuthOnboardingOptions,
 ) (string, StepTrace, error) {
 	start := time.Now()
-	req := connect.NewRequest(&iamv1.CreateTeamRequest{
+	callCtx, info := connect.NewClientContext(ctx)
+	info.RequestHeader().Set(httpkit.HeaderOrigin, DefaultOrigin)
+	resp, err := teamClient.CreateTeam(callCtx, &iamv1.CreateTeamRequest{
 		Slug:        slug,
 		DisplayName: displayName,
 	})
-	req.Header().Set(httpkit.HeaderOrigin, DefaultOrigin)
-	resp, err := teamClient.CreateTeam(ctx, req)
 	if err != nil {
 		if fallbackTeamID != "" && isTeamQuotaError(err, opts.ExtraQuotaErrorCodes) {
 			note := opts.QuotaFallbackNote
@@ -272,10 +273,10 @@ func StepCreateTeam(
 		}
 		return "", StepTrace{}, fmt.Errorf("CreateTeam: %w", err)
 	}
-	return resp.Msg.GetMembership().GetTeam().GetId(), StepTrace{
+	return resp.GetMembership().GetTeam().GetId(), StepTrace{
 		Name:       "CreateTeam",
 		DurationMS: time.Since(start).Milliseconds(),
-		TraceID:    resp.Header().Get(httpkit.HeaderTraceID),
+		TraceID:    info.ResponseHeader().Get(httpkit.HeaderTraceID),
 	}, nil
 }
 
@@ -295,21 +296,21 @@ func StepCreateTeamInvitation(
 	teamID, inviteeEmail string,
 ) (string, StepTrace, error) {
 	start := time.Now()
-	req := connect.NewRequest(&iamv1.CreateTeamInvitationRequest{
+	callCtx, info := connect.NewClientContext(ctx)
+	info.RequestHeader().Set(httpkit.HeaderOrigin, DefaultOrigin)
+	info.RequestHeader().Set(httpkit.DefaultTeamHeader, teamID)
+	resp, err := teamClient.CreateTeamInvitation(callCtx, &iamv1.CreateTeamInvitationRequest{
 		Email:  inviteeEmail,
 		Role:   string(iampub.RoleMember),
 		Locale: DefaultLocale,
 	})
-	req.Header().Set(httpkit.HeaderOrigin, DefaultOrigin)
-	req.Header().Set(httpkit.DefaultTeamHeader, teamID)
-	resp, err := teamClient.CreateTeamInvitation(ctx, req)
 	if err != nil {
 		return "", StepTrace{}, fmt.Errorf("CreateTeamInvitation: %w", err)
 	}
-	return resp.Msg.GetInvitation().GetId(), StepTrace{
+	return resp.GetInvitation().GetId(), StepTrace{
 		Name:       "CreateTeamInvitation",
 		DurationMS: time.Since(start).Milliseconds(),
-		TraceID:    resp.Header().Get(httpkit.HeaderTraceID),
+		TraceID:    info.ResponseHeader().Get(httpkit.HeaderTraceID),
 	}, nil
 }
 
@@ -319,14 +320,14 @@ func StepListInboxItems(
 	notifClient notificationsv1connect.NotificationServiceClient,
 ) (int, StepTrace, error) {
 	start := time.Now()
-	req := connect.NewRequest(&notifv1.ListInboxItemsRequest{Limit: 20})
-	resp, err := notifClient.ListInboxItems(ctx, req)
+	callCtx, info := connect.NewClientContext(ctx)
+	resp, err := notifClient.ListInboxItems(callCtx, &notifv1.ListInboxItemsRequest{Limit: 20})
 	if err != nil {
 		return 0, StepTrace{}, fmt.Errorf("ListInboxItems: %w", err)
 	}
-	return len(resp.Msg.GetItems()), StepTrace{
+	return len(resp.GetItems()), StepTrace{
 		Name:       "ListInboxItems",
 		DurationMS: time.Since(start).Milliseconds(),
-		TraceID:    resp.Header().Get(httpkit.HeaderTraceID),
+		TraceID:    info.ResponseHeader().Get(httpkit.HeaderTraceID),
 	}, nil
 }

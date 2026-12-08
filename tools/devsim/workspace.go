@@ -9,7 +9,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1/iamv1connect"
@@ -18,6 +18,7 @@ import (
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	notifpub "github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
+	"github.com/felinics/memoh/v2/kernel/rpckit"
 	"github.com/felinics/memoh/v2/tools/devsim/simlib"
 )
 
@@ -33,7 +34,7 @@ func runOSSWorkspaceScenario(ctx context.Context, opts simOptions) (authOnboardi
 	if attachErr := simlib.AttachSessionCookie(clients.HTTPClient.Jar, opts.baseURL, creds.customerSessionToken); attachErr != nil {
 		return authOnboardingReport{}, attachErr
 	}
-	accountClient := iamv1connect.NewAccountServiceClient(clients.HTTPClient, opts.baseURL)
+	accountClient := iamv1connect.NewAccountServiceClient(rpckit.NewClient(clients.HTTPClient, opts.baseURL))
 
 	userID, email, activeTeamID, stepSession, err := stepVerifySeededCustomerSession(ctx, accountClient, clients.Team)
 	if err != nil {
@@ -85,21 +86,22 @@ func stepVerifySeededCustomerSession(
 	teamClient iamv1connect.TeamServiceClient,
 ) (string, string, string, stepTrace, error) {
 	start := time.Now()
-	meResp, err := accountClient.GetMe(ctx, connect.NewRequest(&iamv1.GetMeRequest{}))
+	meCtx, meInfo := connect.NewClientContext(ctx)
+	meResp, err := accountClient.GetMe(meCtx, &iamv1.GetMeRequest{})
 	if err != nil {
 		return "", "", "", stepTrace{}, fmt.Errorf("seeded GetMe: %w", err)
 	}
-	user := meResp.Msg.GetUser()
+	user := meResp.GetUser()
 	if user.GetId() == "" || user.GetEmail() == "" {
 		return "", "", "", stepTrace{}, errors.New("seeded GetMe returned empty user identity")
 	}
 
-	teamsResp, err := teamClient.ListMyTeams(ctx, connect.NewRequest(&iamv1.ListMyTeamsRequest{}))
+	teamsResp, err := teamClient.ListMyTeams(ctx, &iamv1.ListMyTeamsRequest{})
 	if err != nil {
 		return "", "", "", stepTrace{}, fmt.Errorf("seeded ListMyTeams: %w", err)
 	}
 	var teamID string
-	for _, item := range teamsResp.Msg.GetItems() {
+	for _, item := range teamsResp.GetItems() {
 		if id := item.GetTeam().GetId(); id != "" {
 			teamID = id
 			break
@@ -111,8 +113,8 @@ func stepVerifySeededCustomerSession(
 	return user.GetId(), user.GetEmail(), teamID, stepTrace{
 		Name:       "SeededCustomerSession",
 		DurationMS: time.Since(start).Milliseconds(),
-		TraceID:    meResp.Header().Get(httpkit.HeaderTraceID),
-		Note:       "teams=" + strconv.Itoa(len(teamsResp.Msg.GetItems())),
+		TraceID:    meInfo.ResponseHeader().Get(httpkit.HeaderTraceID),
+		Note:       "teams=" + strconv.Itoa(len(teamsResp.GetItems())),
 	}, nil
 }
 
@@ -121,15 +123,17 @@ func stepVerifyPreferencesRoundTrip(
 	notifClient notificationsv1connect.NotificationServiceClient,
 ) (stepTrace, error) {
 	start := time.Now()
-	initial, err := notifClient.GetPreferences(ctx, connect.NewRequest(&notifv1.GetPreferencesRequest{}))
+	initial, err := notifClient.GetPreferences(ctx, &notifv1.GetPreferencesRequest{})
 	if err != nil {
 		return stepTrace{}, fmt.Errorf("GetPreferences: %w", err)
 	}
-	if !hasInAppChannelPreference(initial.Msg.GetPreferences(), string(notifpub.CategoryOperational)) {
+	if !hasInAppChannelPreference(initial.GetPreferences(), string(notifpub.CategoryOperational)) {
 		return stepTrace{}, errors.New("GetPreferences missing OPERATIONAL/in_app entry")
 	}
 
-	updateReq := connect.NewRequest(&notifv1.UpdatePreferencesRequest{
+	updCtx, updInfo := connect.NewClientContext(ctx)
+	updInfo.RequestHeader().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
+	if _, err := notifClient.UpdatePreferences(updCtx, &notifv1.UpdatePreferencesRequest{
 		Patches: []*notifv1.ChannelPreferencePatch{
 			{
 				Category: string(notifpub.CategoryOperational),
@@ -137,25 +141,22 @@ func stepVerifyPreferencesRoundTrip(
 				Action:   &notifv1.ChannelPreferencePatch_Enabled{Enabled: false},
 			},
 		},
-	})
-	updateReq.Header().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
-	updated, err := notifClient.UpdatePreferences(ctx, updateReq)
-	if err != nil {
+	}); err != nil {
 		return stepTrace{}, fmt.Errorf("UpdatePreferences: %w", err)
 	}
 
-	resetReq := connect.NewRequest(&notifv1.ResetPreferencesRequest{
+	resetCtx, resetInfo := connect.NewClientContext(ctx)
+	resetInfo.RequestHeader().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
+	if _, err := notifClient.ResetPreferences(resetCtx, &notifv1.ResetPreferencesRequest{
 		Category: new(string(notifpub.CategoryOperational)),
-	})
-	resetReq.Header().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
-	if _, err := notifClient.ResetPreferences(ctx, resetReq); err != nil {
+	}); err != nil {
 		return stepTrace{}, fmt.Errorf("ResetPreferences: %w", err)
 	}
 	return stepTrace{
 		Name:       "Preferences4NFRoundTrip",
 		DurationMS: time.Since(start).Milliseconds(),
-		TraceID:    updated.Header().Get(httpkit.HeaderTraceID),
-		Note:       "categories=" + strconv.Itoa(len(initial.Msg.GetPreferences())),
+		TraceID:    updInfo.ResponseHeader().Get(httpkit.HeaderTraceID),
+		Note:       "categories=" + strconv.Itoa(len(initial.GetPreferences())),
 	}, nil
 }
 

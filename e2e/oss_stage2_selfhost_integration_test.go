@@ -12,7 +12,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
@@ -29,6 +29,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/jobs"
+	"github.com/felinics/memoh/v2/kernel/rpckit"
 )
 
 const (
@@ -68,7 +69,7 @@ func testStage2NoviceDefaultBoot(t *testing.T) {
 	}
 
 	b := app.NewBrowser(t)
-	metaResp, err := b.GetSiteMeta(ctx, harness.BrowserRequest(b, &sitev1.GetSiteMetaRequest{}))
+	metaResp, err := b.GetSiteMeta(harness.BrowserContext(ctx, b), &sitev1.GetSiteMetaRequest{})
 	caps := harness.Must(t, metaResp, err).GetCapabilities()
 	if caps.GetTenancyMode() != sitev1.TenancyMode_TENANCY_MODE_SINGLE {
 		t.Fatalf("SiteMeta tenancy_mode = %v, want TENANCY_MODE_SINGLE", caps.GetTenancyMode())
@@ -94,10 +95,10 @@ func testStage2NoviceDefaultBoot(t *testing.T) {
 	}
 
 	// Mailer-backed and waitlist endpoints fail closed; email-change cancel route is not mounted.
-	_, err = b.SendEmailOTP(ctx, harness.BrowserRequest(b, &iamv1.SendEmailOTPRequest{Email: "novice-otp@example.com"}))
+	_, err = b.SendEmailOTP(harness.BrowserContext(ctx, b), &iamv1.SendEmailOTPRequest{Email: "novice-otp@example.com"})
 	harness.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeEmailDeliveryUnavailable)
 
-	_, err = b.SubmitWaitlist(ctx, harness.BrowserRequest(b, &iamv1.SubmitWaitlistRequest{Email: "novice-wait@example.com"}))
+	_, err = b.SubmitWaitlist(harness.BrowserContext(ctx, b), &iamv1.SubmitWaitlistRequest{Email: "novice-wait@example.com"})
 	harness.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeWaitlistDisabled)
 
 	for _, unmountedPath := range []string{iampub.EmailChangeCancelPath, "/auth/v1/email-change/cancel"} {
@@ -124,7 +125,7 @@ func testStage2SingleTenantFirstRunRace(t *testing.T) {
 	type raceResult struct {
 		email   string
 		browser harness.Browser
-		resp    *connect.Response[iamv1.RegisterWithPasswordResponse]
+		resp    *iamv1.RegisterWithPasswordResponse
 		err     error
 	}
 
@@ -137,12 +138,12 @@ func testStage2SingleTenantFirstRunRace(t *testing.T) {
 		email := fmt.Sprintf("racer-%d@example.com", i)
 		wg.Go(func() {
 			<-startGate
-			resp, err := browser.RegisterWithPassword(ctx, harness.BrowserRequest(browser, &iamv1.RegisterWithPasswordRequest{
+			resp, err := browser.RegisterWithPassword(harness.BrowserContext(ctx, browser), &iamv1.RegisterWithPasswordRequest{
 				Email:       email,
 				Password:    stage2InitialPassword,
 				DisplayName: fmt.Sprintf("Racer %d", i),
 				Locale:      "en-US",
-			}))
+			})
 			results[i] = raceResult{email: email, browser: browser, resp: resp, err: err}
 		})
 	}
@@ -158,7 +159,7 @@ func testStage2SingleTenantFirstRunRace(t *testing.T) {
 		if r.err != nil {
 			t.Fatalf("concurrent RegisterWithPassword(%s) returned unexpected RPC error: %v", r.email, r.err)
 		}
-		msg := r.resp.Msg
+		msg := r.resp
 		switch msg.GetOutcome() {
 		case iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED:
 			winnerCount++
@@ -197,7 +198,7 @@ func testStage2SingleTenantFirstRunRace(t *testing.T) {
 	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(user_id) FROM public.iam_user_passwords`), 1)
 
 	probe := app.NewBrowser(t)
-	metaResp, err := probe.GetSiteMeta(ctx, harness.BrowserRequest(probe, &sitev1.GetSiteMetaRequest{}))
+	metaResp, err := probe.GetSiteMeta(harness.BrowserContext(ctx, probe), &sitev1.GetSiteMetaRequest{})
 	if harness.Must(t, metaResp, err).GetCapabilities().GetNeedsInitialSetup() {
 		t.Fatal("expected SiteMeta needs_initial_setup=false after first-run setup completed")
 	}
@@ -211,44 +212,44 @@ func testStage2ImplicitTeamHeaderAndWriteGuards(t *testing.T) {
 	defaultTeamID := reg.GetActiveTeamId()
 
 	// Omitting X-Memoh-Team-ID resolves default_team_id under real PG18 FORCE RLS.
-	curResp, err := owner.GetCurrentTeam(ctx, harness.BrowserRequest(owner, &iamv1.GetCurrentTeamRequest{}))
+	curResp, err := owner.GetCurrentTeam(harness.BrowserContext(ctx, owner), &iamv1.GetCurrentTeamRequest{})
 	cur := harness.Must(t, curResp, err)
 	if cur.GetTeam().GetId() != defaultTeamID || cur.GetMyRole() != string(iampub.RoleOwner) {
 		t.Fatalf("implicit GetCurrentTeam = (%+v, role=%q), want team %s OWNER", cur.GetTeam(), cur.GetMyRole(), defaultTeamID)
 	}
 
-	memResp, err := owner.ListTeamMembers(ctx, harness.BrowserRequest(owner, &iamv1.ListTeamMembersRequest{Limit: 10}))
+	memResp, err := owner.ListTeamMembers(harness.BrowserContext(ctx, owner), &iamv1.ListTeamMembersRequest{Limit: 10})
 	if items := harness.Must(t, memResp, err).GetItems(); len(items) != 1 || items[0].GetEmail() != "owner-rls@example.com" {
 		t.Fatalf("implicit ListTeamMembers = %+v, want single owner", items)
 	}
 
 	// Explicit matching X-Memoh-Team-ID also succeeds.
-	explicitResp, err := owner.GetCurrentTeam(ctx, harness.BrowserTeamRequest(owner, defaultTeamID, &iamv1.GetCurrentTeamRequest{}))
+	explicitResp, err := owner.GetCurrentTeam(harness.BrowserTeamContext(ctx, owner, defaultTeamID), &iamv1.GetCurrentTeamRequest{})
 	if harness.Must(t, explicitResp, err).GetTeam().GetId() != defaultTeamID {
 		t.Fatal("explicit matching X-Memoh-Team-ID did not return default team")
 	}
 
 	// Passing a different foreign X-Memoh-Team-ID MUST return PERMISSION_DENIED (zero RLS bypass).
 	foreignTeamID := iampub.NewTeamID().String()
-	_, err = owner.GetCurrentTeam(ctx, harness.BrowserTeamRequest(owner, foreignTeamID, &iamv1.GetCurrentTeamRequest{}))
+	_, err = owner.GetCurrentTeam(harness.BrowserTeamContext(ctx, owner, foreignTeamID), &iamv1.GetCurrentTeamRequest{})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, "")
 
 	// Bare role_app_tenant query without app.team_id still sees 0 rows (FORCE RLS intact).
 	harness.AssertCount(t, app.Deps.Pool.RawPool().QueryRow(ctx, `SELECT count(*) FROM public.iam_teams`), 0)
 
 	// Single-tenant write guards reject multi-team mutations cleanly with iam.single_tenant_mode.
-	_, err = owner.CreateTeam(ctx, harness.BrowserRequest(owner, &iamv1.CreateTeamRequest{
+	_, err = owner.CreateTeam(harness.BrowserContext(ctx, owner), &iamv1.CreateTeamRequest{
 		Slug: "second-team", DisplayName: "Second Team",
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeSingleTenantMode)
 
-	_, err = owner.ScheduleTeamDeletion(ctx, harness.BrowserRequest(owner, &iamv1.ScheduleTeamDeletionRequest{}))
+	_, err = owner.ScheduleTeamDeletion(harness.BrowserContext(ctx, owner), &iamv1.ScheduleTeamDeletionRequest{})
 	harness.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeSingleTenantMode)
 
-	_, err = owner.RestoreTeam(ctx, harness.BrowserRequest(owner, &iamv1.RestoreTeamRequest{}))
+	_, err = owner.RestoreTeam(harness.BrowserContext(ctx, owner), &iamv1.RestoreTeamRequest{})
 	harness.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeSingleTenantMode)
 
-	_, err = owner.LeaveTeam(ctx, harness.BrowserRequest(owner, &iamv1.LeaveTeamRequest{}))
+	_, err = owner.LeaveTeam(harness.BrowserContext(ctx, owner), &iamv1.LeaveTeamRequest{})
 	harness.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeSingleTenantMode)
 }
 
@@ -268,28 +269,28 @@ func testStage2LocalPasswordLifecycleAndStepUp(t *testing.T) {
 	owner := app.NewBrowser(t)
 
 	// Weak password is rejected before creating any user.
-	_, err := owner.RegisterWithPassword(ctx, harness.BrowserRequest(owner, &iamv1.RegisterWithPasswordRequest{
+	_, err := owner.RegisterWithPassword(harness.BrowserContext(ctx, owner), &iamv1.RegisterWithPasswordRequest{
 		Email: ownerEmail, Password: "too-short", DisplayName: "Owner",
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodeInvalidArgument, iampub.CodeWeakPassword)
 
 	_ = registerPasswordUser(t, owner, ownerEmail, stage2InitialPassword, "Owner Password", "")
 
 	// GetMFAStatus reflects has_password=true.
-	mfaResp, err := owner.GetMFAStatus(ctx, harness.BrowserRequest(owner, &iamv1.GetMFAStatusRequest{}))
+	mfaResp, err := owner.GetMFAStatus(harness.BrowserContext(ctx, owner), &iamv1.GetMFAStatusRequest{})
 	if mfa := harness.Must(t, mfaResp, err); !mfa.GetHasPassword() || mfa.GetTotpEnabled() || mfa.GetPasskeyCount() != 0 {
 		t.Fatalf("unexpected GetMFAStatus: %+v", mfa)
 	}
 
 	// Wrong password and unknown email share identical iam.invalid_credentials error with zero session minted.
 	badBrowser := app.NewBrowser(t)
-	_, err = badBrowser.LoginWithPassword(ctx, harness.BrowserRequest(badBrowser, &iamv1.LoginWithPasswordRequest{
+	_, err = badBrowser.LoginWithPassword(harness.BrowserContext(ctx, badBrowser), &iamv1.LoginWithPasswordRequest{
 		Email: ownerEmail, Password: "Wrong-Password-123456!",
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeInvalidCredentials)
-	_, err = badBrowser.LoginWithPassword(ctx, harness.BrowserRequest(badBrowser, &iamv1.LoginWithPasswordRequest{
+	_, err = badBrowser.LoginWithPassword(harness.BrowserContext(ctx, badBrowser), &iamv1.LoginWithPasswordRequest{
 		Email: "unknown-user@example.com", Password: stage2InitialPassword,
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeInvalidCredentials)
 	if len(badBrowser.Cookies.Cookies(badBrowser.Origin)) != 0 {
 		t.Fatal("failed LoginWithPassword unexpectedly minted a session cookie")
@@ -297,11 +298,11 @@ func testStage2LocalPasswordLifecycleAndStepUp(t *testing.T) {
 
 	// Second login session via LoginWithPassword succeeds.
 	secondSession := app.NewBrowser(t)
-	loginResp, err := secondSession.LoginWithPassword(ctx, harness.BrowserRequest(secondSession, &iamv1.LoginWithPasswordRequest{
+	loginResp, err := secondSession.LoginWithPassword(harness.BrowserContext(ctx, secondSession), &iamv1.LoginWithPasswordRequest{
 		Email: ownerEmail, Password: stage2InitialPassword,
-	}))
+	})
 	if harness.Must(t, loginResp, err).GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED {
-		t.Fatalf("LoginWithPassword unexpected outcome: %v", loginResp.Msg.GetOutcome())
+		t.Fatalf("LoginWithPassword unexpected outcome: %v", loginResp.GetOutcome())
 	}
 
 	// Password Step-Up after first-factor window expiry unlocks HKDF-backed BeginTOTPEnrollment.
@@ -313,53 +314,53 @@ func testStage2LocalPasswordLifecycleAndStepUp(t *testing.T) {
 	); execErr != nil {
 		t.Fatalf("backdate second session created_at: %v", execErr)
 	}
-	_, err = secondSession.BeginTOTPEnrollment(ctx, harness.BrowserRequest(secondSession, &iamv1.BeginTOTPEnrollmentRequest{}))
+	_, err = secondSession.BeginTOTPEnrollment(harness.BrowserContext(ctx, secondSession), &iamv1.BeginTOTPEnrollmentRequest{})
 	harness.AssertCode(t, err, connect.CodePermissionDenied, iampub.CodeStepUpRequired)
 
-	beginStepResp, err := secondSession.BeginStepUp(ctx, harness.BrowserRequest(secondSession, &iamv1.BeginStepUpRequest{}))
+	beginStepResp, err := secondSession.BeginStepUp(harness.BrowserContext(ctx, secondSession), &iamv1.BeginStepUpRequest{})
 	if methods := harness.Must(t, beginStepResp, err).GetMethods(); !slices.Contains(methods, "password") {
 		t.Fatalf("BeginStepUp methods = %v, want password", methods)
 	}
-	_, err = secondSession.VerifyStepUp(ctx, harness.BrowserRequest(secondSession, &iamv1.VerifyStepUpRequest{
+	_, err = secondSession.VerifyStepUp(harness.BrowserContext(ctx, secondSession), &iamv1.VerifyStepUpRequest{
 		Password: "Wrong-StepUp-Password!",
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeInvalidCredentials)
 
-	stepOK, err := secondSession.VerifyStepUp(ctx, harness.BrowserRequest(secondSession, &iamv1.VerifyStepUpRequest{
+	stepOK, err := secondSession.VerifyStepUp(harness.BrowserContext(ctx, secondSession), &iamv1.VerifyStepUpRequest{
 		Password: stage2InitialPassword,
-	}))
+	})
 	harness.Must(t, stepOK, err)
 
-	totpBegin, err := secondSession.BeginTOTPEnrollment(ctx, harness.BrowserRequest(secondSession, &iamv1.BeginTOTPEnrollmentRequest{}))
+	totpBegin, err := secondSession.BeginTOTPEnrollment(harness.BrowserContext(ctx, secondSession), &iamv1.BeginTOTPEnrollmentRequest{})
 	if harness.Must(t, totpBegin, err).GetSecretBase32() == "" {
 		t.Fatal("BeginTOTPEnrollment after password Step-Up returned empty secret")
 	}
 
 	// ChangePassword with revoke_other_sessions=true revokes secondSession and updates password.
-	changeResp, err := owner.ChangePassword(ctx, harness.BrowserRequest(owner, &iamv1.ChangePasswordRequest{
+	changeResp, err := owner.ChangePassword(harness.BrowserContext(ctx, owner), &iamv1.ChangePasswordRequest{
 		CurrentPassword:     new(stage2InitialPassword),
 		NewPassword:         stage2RotatedPassword,
 		RevokeOtherSessions: true,
-	}))
+	})
 	harness.Must(t, changeResp, err)
 
-	_, err = secondSession.GetMe(ctx, harness.BrowserRequest(secondSession, &iamv1.GetMeRequest{}))
+	_, err = secondSession.GetMe(harness.BrowserContext(ctx, secondSession), &iamv1.GetMeRequest{})
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
 
-	meOwner, err := owner.GetMe(ctx, harness.BrowserRequest(owner, &iamv1.GetMeRequest{}))
+	meOwner, err := owner.GetMe(harness.BrowserContext(ctx, owner), &iamv1.GetMeRequest{})
 	if harness.Must(t, meOwner, err).GetUser().GetEmail() != ownerEmail {
 		t.Fatal("owner session did not survive ChangePassword")
 	}
 
-	_, err = badBrowser.LoginWithPassword(ctx, harness.BrowserRequest(badBrowser, &iamv1.LoginWithPasswordRequest{
+	_, err = badBrowser.LoginWithPassword(harness.BrowserContext(ctx, badBrowser), &iamv1.LoginWithPasswordRequest{
 		Email: ownerEmail, Password: stage2InitialPassword,
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeInvalidCredentials)
 
 	rotatedSession := app.NewBrowser(t)
-	rotLogin, err := rotatedSession.LoginWithPassword(ctx, harness.BrowserRequest(rotatedSession, &iamv1.LoginWithPasswordRequest{
+	rotLogin, err := rotatedSession.LoginWithPassword(harness.BrowserContext(ctx, rotatedSession), &iamv1.LoginWithPasswordRequest{
 		Email: ownerEmail, Password: stage2RotatedPassword,
-	}))
+	})
 	if harness.Must(t, rotLogin, err).GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED {
 		t.Fatal("LoginWithPassword with rotated password failed")
 	}
@@ -369,19 +370,19 @@ func testStage2LocalPasswordLifecycleAndStepUp(t *testing.T) {
 		t.Fatalf("ResetPasswordByEmail: %v", resetErr)
 	}
 	for _, revoked := range []harness.Browser{owner, rotatedSession} {
-		_, err = revoked.GetMe(ctx, harness.BrowserRequest(revoked, &iamv1.GetMeRequest{}))
+		_, err = revoked.GetMe(harness.BrowserContext(ctx, revoked), &iamv1.GetMeRequest{})
 		harness.AssertCode(t, err, connect.CodeUnauthenticated, "")
 	}
 
 	recovered := app.NewBrowser(t)
-	_, err = recovered.LoginWithPassword(ctx, harness.BrowserRequest(recovered, &iamv1.LoginWithPasswordRequest{
+	_, err = recovered.LoginWithPassword(harness.BrowserContext(ctx, recovered), &iamv1.LoginWithPasswordRequest{
 		Email: ownerEmail, Password: stage2RotatedPassword,
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodeUnauthenticated, iampub.CodeInvalidCredentials)
 
-	recLogin, err := recovered.LoginWithPassword(ctx, harness.BrowserRequest(recovered, &iamv1.LoginWithPasswordRequest{
+	recLogin, err := recovered.LoginWithPassword(harness.BrowserContext(ctx, recovered), &iamv1.LoginWithPasswordRequest{
 		Email: ownerEmail, Password: stage2RecoveryPassword,
-	}))
+	})
 	if harness.Must(t, recLogin, err).GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED {
 		t.Fatal("LoginWithPassword with CLI recovery password failed")
 	}
@@ -389,14 +390,14 @@ func testStage2LocalPasswordLifecycleAndStepUp(t *testing.T) {
 	// Verify Zero-Redis MemoryRateLimiter enforces PublicRateLimitPerEmail cleanly.
 	const rlEmail = "zero-redis-rl@example.com"
 	for range 10 {
-		_, rlErr := badBrowser.LoginWithPassword(ctx, harness.BrowserRequest(badBrowser, &iamv1.LoginWithPasswordRequest{
+		_, rlErr := badBrowser.LoginWithPassword(harness.BrowserContext(ctx, badBrowser), &iamv1.LoginWithPasswordRequest{
 			Email: rlEmail, Password: "Wrong-Password-123456!",
-		}))
+		})
 		harness.AssertCode(t, rlErr, connect.CodeUnauthenticated, iampub.CodeInvalidCredentials)
 	}
-	_, rlHit := badBrowser.LoginWithPassword(ctx, harness.BrowserRequest(badBrowser, &iamv1.LoginWithPasswordRequest{
+	_, rlHit := badBrowser.LoginWithPassword(harness.BrowserContext(ctx, badBrowser), &iamv1.LoginWithPasswordRequest{
 		Email: rlEmail, Password: "Wrong-Password-123456!",
-	}))
+	})
 	harness.AssertCode(t, rlHit, connect.CodeResourceExhausted, iampub.CodeRateLimited)
 }
 
@@ -410,10 +411,11 @@ func testStage2InviteOnlyManualLinkFlow(t *testing.T) {
 	defaultTeamID := reg.GetActiveTeamId()
 
 	const inviteeEmail = "teammate-manual@example.com"
-	createResp, err := owner.CreateTeamInvitation(ctx, harness.BrowserRequest(owner, &iamv1.CreateTeamInvitationRequest{
+	createCtx, createInfo := connect.NewClientContext(ctx)
+	createResp, err := owner.CreateTeamInvitation(harness.BrowserContext(createCtx, owner), &iamv1.CreateTeamInvitationRequest{
 		Email: inviteeEmail,
 		Role:  string(iampub.RoleMember),
-	}))
+	})
 	created := harness.Must(t, createResp, err)
 	if created.GetDeliveryMode() != iamv1.InvitationDeliveryMode_INVITATION_DELIVERY_MODE_MANUAL_LINK {
 		t.Fatalf("CreateTeamInvitation delivery_mode = %v, want MANUAL_LINK", created.GetDeliveryMode())
@@ -421,15 +423,15 @@ func testStage2InviteOnlyManualLinkFlow(t *testing.T) {
 	if !strings.HasPrefix(created.GetManualInvitePath(), "/teams/invites/") {
 		t.Fatalf("CreateTeamInvitation manual_invite_path = %q, want /teams/invites/ prefix", created.GetManualInvitePath())
 	}
-	if cc := createResp.Header().Get(httpkit.HeaderCacheControl); cc != httpkit.CacheControlNoStore {
+	if cc := createInfo.ResponseHeader().Get(httpkit.HeaderCacheControl); cc != httpkit.CacheControlNoStore {
 		t.Fatalf("CreateTeamInvitation Cache-Control = %q, want %q", cc, httpkit.CacheControlNoStore)
 	}
 	oldToken := extractInviteToken(t, created.GetManualInvitePath())
 
 	// ResendTeamInvitation rotates the one-time manual link and invalidates the old token.
-	resendResp, err := owner.ResendTeamInvitation(ctx, harness.BrowserRequest(owner, &iamv1.ResendTeamInvitationRequest{
+	resendResp, err := owner.ResendTeamInvitation(harness.BrowserContext(ctx, owner), &iamv1.ResendTeamInvitationRequest{
 		InvitationId: created.GetInvitation().GetId(),
-	}))
+	})
 	resent := harness.Must(t, resendResp, err)
 	if resent.GetDeliveryMode() != iamv1.InvitationDeliveryMode_INVITATION_DELIVERY_MODE_MANUAL_LINK {
 		t.Fatalf("ResendTeamInvitation delivery_mode = %v, want MANUAL_LINK", resent.GetDeliveryMode())
@@ -440,20 +442,20 @@ func testStage2InviteOnlyManualLinkFlow(t *testing.T) {
 	}
 
 	outsider := app.NewBrowser(t)
-	_, err = outsider.InspectInvitation(ctx, harness.BrowserRequest(outsider, &iamv1.InspectInvitationRequest{Token: oldToken}))
+	_, err = outsider.InspectInvitation(harness.BrowserContext(ctx, outsider), &iamv1.InspectInvitationRequest{Token: oldToken})
 	harness.AssertCode(t, err, connect.CodeNotFound, iampub.CodeInviteNotFound)
 
-	inspected, err := outsider.InspectInvitation(ctx, harness.BrowserRequest(outsider, &iamv1.InspectInvitationRequest{Token: newToken}))
+	inspected, err := outsider.InspectInvitation(harness.BrowserContext(ctx, outsider), &iamv1.InspectInvitationRequest{Token: newToken})
 	if harness.Must(t, inspected, err).GetStatus() != string(iampub.InvitationPending) {
-		t.Fatalf("InspectInvitation(newToken) status = %q, want PENDING", inspected.Msg.GetStatus())
+		t.Fatalf("InspectInvitation(newToken) status = %q, want PENDING", inspected.GetStatus())
 	}
 
 	// Uninvited signup is blocked in INVITE_ONLY mode.
-	blockedResp, err := outsider.RegisterWithPassword(ctx, harness.BrowserRequest(outsider, &iamv1.RegisterWithPasswordRequest{
+	blockedResp, err := outsider.RegisterWithPassword(harness.BrowserContext(ctx, outsider), &iamv1.RegisterWithPasswordRequest{
 		Email: "uninvited@example.com", Password: stage2MemberPassword, DisplayName: "Uninvited",
-	}))
+	})
 	if harness.Must(t, blockedResp, err).GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_INVITE_REQUIRED {
-		t.Fatalf("uninvited RegisterWithPassword outcome = %v, want INVITE_REQUIRED", blockedResp.Msg.GetOutcome())
+		t.Fatalf("uninvited RegisterWithPassword outcome = %v, want INVITE_REQUIRED", blockedResp.GetOutcome())
 	}
 
 	// Invitee registers with the manual link token and joins default_team_id as MEMBER.
@@ -469,7 +471,7 @@ func testStage2InviteOnlyManualLinkFlow(t *testing.T) {
 	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM public.iam_team_members`), 2)
 
 	// Teammate resolves default_team_id implicitly without X-Memoh-Team-ID as MEMBER.
-	curResp, err := teammate.GetCurrentTeam(ctx, harness.BrowserRequest(teammate, &iamv1.GetCurrentTeamRequest{}))
+	curResp, err := teammate.GetCurrentTeam(harness.BrowserContext(ctx, teammate), &iamv1.GetCurrentTeamRequest{})
 	if cur := harness.Must(t, curResp, err); cur.GetTeam().GetId() != defaultTeamID || cur.GetMyRole() != string(iampub.RoleMember) {
 		t.Fatalf("teammate implicit GetCurrentTeam = (%+v, role=%q), want team %s MEMBER", cur.GetTeam(), cur.GetMyRole(), defaultTeamID)
 	}
@@ -488,7 +490,7 @@ func testStage2OpenSingleTenantAutoJoin(t *testing.T) {
 	adminRO := app.Stack.DB.OpenRolePool(t, dbtest.RoleAdminRO, 2)
 
 	owner := app.NewBrowser(t)
-	metaBefore, err := owner.GetSiteMeta(ctx, harness.BrowserRequest(owner, &sitev1.GetSiteMetaRequest{}))
+	metaBefore, err := owner.GetSiteMeta(harness.BrowserContext(ctx, owner), &sitev1.GetSiteMetaRequest{})
 	capsBefore := harness.Must(t, metaBefore, err).GetCapabilities()
 	if capsBefore.GetAdmissionMode() != sitev1.AdmissionMode_ADMISSION_MODE_OPEN || !capsBefore.GetNeedsInitialSetup() {
 		t.Fatalf("unexpected pre-init OPEN single_tenant capabilities: %+v", capsBefore)
@@ -510,7 +512,7 @@ func testStage2OpenSingleTenantAutoJoin(t *testing.T) {
 	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM public.iam_team_members`), 2)
 	harness.AssertCount(t, adminRO.RawPool().QueryRow(ctx, `SELECT count(*) FROM public.iam_instance_state`), 1)
 
-	curResp, err := secondBrowser.GetCurrentTeam(ctx, harness.BrowserRequest(secondBrowser, &iamv1.GetCurrentTeamRequest{}))
+	curResp, err := secondBrowser.GetCurrentTeam(harness.BrowserContext(ctx, secondBrowser), &iamv1.GetCurrentTeamRequest{})
 	if cur := harness.Must(t, curResp, err); cur.GetTeam().GetId() != defaultTeamID || cur.GetMyRole() != string(iampub.RoleMember) {
 		t.Fatalf("auto-joined member implicit GetCurrentTeam = (%+v, role=%q), want team %s MEMBER", cur.GetTeam(), cur.GetMyRole(), defaultTeamID)
 	}
@@ -534,7 +536,7 @@ func testStage2GenericCustomerOIDC(t *testing.T) {
 	adminRO := app.Stack.DB.OpenRolePool(t, dbtest.RoleAdminRO, 2)
 
 	probe := app.NewBrowser(t)
-	metaResp, err := probe.GetSiteMeta(ctx, harness.BrowserRequest(probe, &sitev1.GetSiteMetaRequest{}))
+	metaResp, err := probe.GetSiteMeta(harness.BrowserContext(ctx, probe), &sitev1.GetSiteMetaRequest{})
 	caps := harness.Must(t, metaResp, err).GetCapabilities()
 	if !slices.Equal(caps.GetAuthMethods(), []string{"oauth_oidc"}) {
 		t.Fatalf("OIDC-only SiteMeta auth_methods = %v, want [oauth_oidc]", caps.GetAuthMethods())
@@ -544,9 +546,9 @@ func testStage2GenericCustomerOIDC(t *testing.T) {
 	}
 
 	// Local password RPCs fail cleanly when local_password.enabled=false.
-	_, err = probe.RegisterWithPassword(ctx, harness.BrowserRequest(probe, &iamv1.RegisterWithPasswordRequest{
+	_, err = probe.RegisterWithPassword(harness.BrowserContext(ctx, probe), &iamv1.RegisterWithPasswordRequest{
 		Email: "pw-disabled@example.com", Password: stage2InitialPassword, DisplayName: "Disabled",
-	}))
+	})
 	harness.AssertCode(t, err, connect.CodeFailedPrecondition, iampub.CodeAuthMethodDisabled)
 
 	// Complete full PKCE + State + Nonce generic customer OIDC login flow.
@@ -571,17 +573,17 @@ func testStage2GenericCustomerOIDC(t *testing.T) {
 	oidcBrowser := app.NewBrowser(t)
 	oidcBrowser.Cookies.SetCookies(oidcBrowser.Origin, []*http.Cookie{sessionCookie})
 
-	meResp, err := oidcBrowser.GetMe(ctx, harness.BrowserRequest(oidcBrowser, &iamv1.GetMeRequest{}))
+	meResp, err := oidcBrowser.GetMe(harness.BrowserContext(ctx, oidcBrowser), &iamv1.GetMeRequest{})
 	if me := harness.Must(t, meResp, err).GetUser(); me.GetEmail() != "oidc-owner@example.com" || me.GetDisplayName() != "OIDC Founder" {
 		t.Fatalf("unexpected OIDC GetMe user: %+v", me)
 	}
 
-	teamResp, err := oidcBrowser.GetCurrentTeam(ctx, harness.BrowserRequest(oidcBrowser, &iamv1.GetCurrentTeamRequest{}))
+	teamResp, err := oidcBrowser.GetCurrentTeam(harness.BrowserContext(ctx, oidcBrowser), &iamv1.GetCurrentTeamRequest{})
 	if cur := harness.Must(t, teamResp, err); cur.GetMyRole() != string(iampub.RoleOwner) || cur.GetTeam().GetSlug() != "workspace" {
 		t.Fatalf("OIDC first-run implicit GetCurrentTeam = (%+v, role=%q), want workspace OWNER", cur.GetTeam(), cur.GetMyRole())
 	}
 
-	metaAfter, err := probe.GetSiteMeta(ctx, harness.BrowserRequest(probe, &sitev1.GetSiteMetaRequest{}))
+	metaAfter, err := probe.GetSiteMeta(harness.BrowserContext(ctx, probe), &sitev1.GetSiteMetaRequest{})
 	if harness.Must(t, metaAfter, err).GetCapabilities().GetNeedsInitialSetup() {
 		t.Fatal("expected needs_initial_setup=false after first OIDC owner bootstrap")
 	}
@@ -763,28 +765,28 @@ func testStage2NoviceOmittedAdminWorkerDBAlertsLocaleAndPurge(t *testing.T) {
 	// Register owner, switch profile locale to zh-CN, and confirm TOTP to emit a real SecurityAlertV1 event.
 	owner := app.NewBrowser(t)
 	_ = registerPasswordUser(t, owner, "novice-alert@example.com", stage2InitialPassword, "Novice Alert Owner", "")
-	updResp, err := owner.UpdateMyProfile(ctx, harness.BrowserRequest(owner, &iamv1.UpdateMyProfileRequest{
+	updResp, err := owner.UpdateMyProfile(harness.BrowserContext(ctx, owner), &iamv1.UpdateMyProfileRequest{
 		Locale: new(notifpub.LocaleZhCN),
-	}))
+	})
 	harness.Must(t, updResp, err)
 
-	beginTOTP, err := owner.BeginTOTPEnrollment(ctx, harness.BrowserRequest(owner, &iamv1.BeginTOTPEnrollmentRequest{}))
+	beginTOTP, err := owner.BeginTOTPEnrollment(harness.BrowserContext(ctx, owner), &iamv1.BeginTOTPEnrollmentRequest{})
 	secret := harness.Must(t, beginTOTP, err).GetSecretBase32()
-	confirmTOTP, err := owner.ConfirmTOTPEnrollment(ctx, harness.BrowserRequest(owner, &iamv1.ConfirmTOTPEnrollmentRequest{
+	confirmTOTP, err := owner.ConfirmTOTPEnrollment(harness.BrowserContext(ctx, owner), &iamv1.ConfirmTOTPEnrollmentRequest{
 		Code: generateTestTOTP(t, secret, time.Now()),
-	}))
+	})
 	harness.Must(t, confirmTOTP, err)
 
 	// Verify HandleSecurityAlert delivers to personal inbox AND ListInboxItems without Accept-Language
 	// resolves the persisted zh-CN profile locale cleanly when crossRead == nil.
-	notifClient := notificationsv1connect.NewNotificationServiceClient(owner.Client, app.Public.URL)
+	notifClient := notificationsv1connect.NewNotificationServiceClient(rpckit.NewClient(owner.Client, app.Public.URL))
 	var delivered *notificationsv1.InboxItem
 	harness.Eventually(t, "novice SecurityAlertV1 inbox delivery", func() bool {
-		resp, listErr := notifClient.ListInboxItems(ctx, connect.NewRequest(&notificationsv1.ListInboxItemsRequest{Limit: 10}))
+		resp, listErr := notifClient.ListInboxItems(ctx, &notificationsv1.ListInboxItemsRequest{Limit: 10})
 		if listErr != nil {
 			return false
 		}
-		for _, item := range resp.Msg.GetItems() {
+		for _, item := range resp.GetItems() {
 			if item.GetCategory() == string(notifpub.CategorySecurity) {
 				delivered = item
 				return true
@@ -836,13 +838,13 @@ func registerPasswordUser(
 	email, password, displayName, inviteToken string,
 ) *iamv1.RegisterWithPasswordResponse {
 	t.Helper()
-	resp, err := b.RegisterWithPassword(t.Context(), harness.BrowserRequest(b, &iamv1.RegisterWithPasswordRequest{
+	resp, err := b.RegisterWithPassword(harness.BrowserContext(t.Context(), b), &iamv1.RegisterWithPasswordRequest{
 		Email:       email,
 		Password:    password,
 		DisplayName: displayName,
 		InviteToken: inviteToken,
 		Locale:      "en-US",
-	}))
+	})
 	out := harness.Must(t, resp, err)
 	if out.GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED || out.GetUser().GetId() == "" || out.GetActiveTeamId() == "" {
 		t.Fatalf("RegisterWithPassword(%s) unexpected outcome=%v user=%+v team=%q", email, out.GetOutcome(), out.GetUser(), out.GetActiveTeamId())

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"net/http"
@@ -12,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	iamadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1/iamadminv1connect"
@@ -25,6 +26,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
+	"github.com/felinics/memoh/v2/kernel/rpckit"
 )
 
 func TestSeedRefusesNonDevEnvironments(t *testing.T) {
@@ -263,105 +265,99 @@ func verifyLiveSeededCredentials(t *testing.T, testDB *dbtest.TestDatabase, rep 
 	adminSrv := httptest.NewTestServer(t, servers.Admin.Handler)
 	adminSrv.Start()
 
+	pubCli := rpckit.NewClient(pubSrv.Client(), pubSrv.URL)
+	adminCli := rpckit.NewClient(adminSrv.Client(), adminSrv.URL)
+	withHeaders := func(pairs ...string) context.Context {
+		ctx, info := connect.NewClientContext(t.Context())
+		for i := 0; i+1 < len(pairs); i += 2 {
+			info.RequestHeader().Set(pairs[i], pairs[i+1])
+		}
+		return ctx
+	}
+
 	// 1. Real Customer Session Cookie -> AccountService.GetMe + NotificationService.ListInboxItems (HTTP 200).
-	acctClient := iamv1connect.NewAccountServiceClient(pubSrv.Client(), pubSrv.URL)
-	meReq := connect.NewRequest(&iamv1.GetMeRequest{})
-	meReq.Header().Set("Cookie", rep.Credentials.CustomerSessionCookie)
-	meResp, err := acctClient.GetMe(t.Context(), meReq)
+	acctClient := iamv1connect.NewAccountServiceClient(pubCli)
+	meResp, err := acctClient.GetMe(withHeaders("Cookie", rep.Credentials.CustomerSessionCookie), &iamv1.GetMeRequest{})
 	if err != nil {
 		t.Fatalf("Customer Session Cookie GetMe failed: %v", err)
 	}
-	if meResp.Msg.GetUser().GetEmail() != founderEmail {
-		t.Fatalf("GetMe email = %q, want %q", meResp.Msg.GetUser().GetEmail(), founderEmail)
+	if meResp.GetUser().GetEmail() != founderEmail {
+		t.Fatalf("GetMe email = %q, want %q", meResp.GetUser().GetEmail(), founderEmail)
 	}
 
-	notifClient := notificationsv1connect.NewNotificationServiceClient(pubSrv.Client(), pubSrv.URL)
-	inboxReq := connect.NewRequest(&notifv1.ListInboxItemsRequest{Limit: 10})
-	inboxReq.Header().Set("Cookie", rep.Credentials.CustomerSessionCookie)
-	inboxResp, err := notifClient.ListInboxItems(t.Context(), inboxReq)
+	notifClient := notificationsv1connect.NewNotificationServiceClient(pubCli)
+	inboxResp, err := notifClient.ListInboxItems(withHeaders("Cookie", rep.Credentials.CustomerSessionCookie), &notifv1.ListInboxItemsRequest{Limit: 10})
 	if err != nil {
 		t.Fatalf("Customer Session Cookie ListInboxItems failed: %v", err)
 	}
-	if len(inboxResp.Msg.GetItems()) != 10 || inboxResp.Msg.GetNextPageToken() == "" {
-		t.Fatalf("expected paginated seeded inbox items, got count=%d next=%q", len(inboxResp.Msg.GetItems()), inboxResp.Msg.GetNextPageToken())
+	if len(inboxResp.GetItems()) != 10 || inboxResp.GetNextPageToken() == "" {
+		t.Fatalf("expected paginated seeded inbox items, got count=%d next=%q", len(inboxResp.GetItems()), inboxResp.GetNextPageToken())
 	}
 
-	prefReq := connect.NewRequest(&notifv1.GetPreferencesRequest{})
-	prefReq.Header().Set("Cookie", rep.Credentials.CustomerSessionCookie)
-	prefResp, err := notifClient.GetPreferences(t.Context(), prefReq)
+	prefResp, err := notifClient.GetPreferences(withHeaders("Cookie", rep.Credentials.CustomerSessionCookie), &notifv1.GetPreferencesRequest{})
 	if err != nil {
 		t.Fatalf("Customer Session Cookie GetPreferences failed: %v", err)
 	}
-	if len(prefResp.Msg.GetPreferences()) == 0 {
+	if len(prefResp.GetPreferences()) == 0 {
 		t.Fatal("expected non-empty 4NF notification preferences")
 	}
 
 	// 2. Real PAT -> TeamService.GetCurrentTeam (HTTP 200).
-	teamClient := iamv1connect.NewTeamServiceClient(pubSrv.Client(), pubSrv.URL)
-	patReq := connect.NewRequest(&iamv1.GetCurrentTeamRequest{})
-	patReq.Header().Set("Authorization", "Bearer "+rep.Credentials.PersonalAccessToken)
-	patReq.Header().Set(httpkit.DefaultTeamHeader, rep.DevTeamID)
-	patResp, err := teamClient.GetCurrentTeam(t.Context(), patReq)
+	teamClient := iamv1connect.NewTeamServiceClient(pubCli)
+	patResp, err := teamClient.GetCurrentTeam(withHeaders(
+		"Authorization", "Bearer "+rep.Credentials.PersonalAccessToken,
+		httpkit.DefaultTeamHeader, rep.DevTeamID,
+	), &iamv1.GetCurrentTeamRequest{})
 	if err != nil {
 		t.Fatalf("PAT GetCurrentTeam failed: %v", err)
 	}
-	if patResp.Msg.GetTeam().GetSlug() != devTeamSlug {
-		t.Fatalf("PAT GetCurrentTeam slug = %q, want %q", patResp.Msg.GetTeam().GetSlug(), devTeamSlug)
+	if patResp.GetTeam().GetSlug() != devTeamSlug {
+		t.Fatalf("PAT GetCurrentTeam slug = %q, want %q", patResp.GetTeam().GetSlug(), devTeamSlug)
 	}
 
 	// 3. Real Team API Key -> TeamService.GetCurrentTeam (HTTP 200).
-	tkReq := connect.NewRequest(&iamv1.GetCurrentTeamRequest{})
-	tkReq.Header().Set("Authorization", "Bearer "+rep.Credentials.TeamAPIKey)
-	tkResp, err := teamClient.GetCurrentTeam(t.Context(), tkReq)
+	tkResp, err := teamClient.GetCurrentTeam(withHeaders("Authorization", "Bearer "+rep.Credentials.TeamAPIKey), &iamv1.GetCurrentTeamRequest{})
 	if err != nil {
 		t.Fatalf("Team API Key GetCurrentTeam failed: %v", err)
 	}
-	if tkResp.Msg.GetTeam().GetSlug() != devTeamSlug {
-		t.Fatalf("Team API Key GetCurrentTeam slug = %q, want %q", tkResp.Msg.GetTeam().GetSlug(), devTeamSlug)
+	if tkResp.GetTeam().GetSlug() != devTeamSlug {
+		t.Fatalf("Team API Key GetCurrentTeam slug = %q, want %q", tkResp.GetTeam().GetSlug(), devTeamSlug)
 	}
 
 	// 4. Real Superadmin Staff Session -> Admin StaffService.GetStaffMe + Waitlist pagination (HTTP 200).
-	staffClient := iamadminv1connect.NewStaffServiceClient(adminSrv.Client(), adminSrv.URL)
-	saReq := connect.NewRequest(&iamadminv1.GetStaffMeRequest{})
-	saReq.Header().Set("Authorization", "Bearer "+rep.Credentials.SuperadminStaffToken)
-	saResp, err := staffClient.GetStaffMe(t.Context(), saReq)
+	staffClient := iamadminv1connect.NewStaffServiceClient(adminCli)
+	saResp, err := staffClient.GetStaffMe(withHeaders("Authorization", "Bearer "+rep.Credentials.SuperadminStaffToken), &iamadminv1.GetStaffMeRequest{})
 	if err != nil {
 		t.Fatalf("Superadmin Staff Session GetStaffMe failed: %v", err)
 	}
-	if saResp.Msg.GetStaff().GetEmail() != superadminEmail || saResp.Msg.GetStaff().GetRole() != iampub.StaffSuperadmin {
-		t.Fatalf("unexpected superadmin profile: %+v", saResp.Msg.GetStaff())
+	if saResp.GetStaff().GetEmail() != superadminEmail || saResp.GetStaff().GetRole() != iampub.StaffSuperadmin {
+		t.Fatalf("unexpected superadmin profile: %+v", saResp.GetStaff())
 	}
 
-	adminAuthClient := iamadminv1connect.NewAuthServiceClient(adminSrv.Client(), adminSrv.URL)
-	wlReq := connect.NewRequest(&iamadminv1.ListWaitlistEntriesRequest{Limit: 10})
-	wlReq.Header().Set("Authorization", "Bearer "+rep.Credentials.SuperadminStaffToken)
-	wlResp, err := adminAuthClient.ListWaitlistEntries(t.Context(), wlReq)
+	adminAuthClient := iamadminv1connect.NewAuthServiceClient(adminCli)
+	wlResp, err := adminAuthClient.ListWaitlistEntries(withHeaders("Authorization", "Bearer "+rep.Credentials.SuperadminStaffToken), &iamadminv1.ListWaitlistEntriesRequest{Limit: 10})
 	if err != nil {
 		t.Fatalf("Superadmin ListWaitlistEntries failed: %v", err)
 	}
-	if len(wlResp.Msg.GetItems()) != 10 || wlResp.Msg.GetNextPageToken() == "" {
-		t.Fatalf("expected paginated seeded waitlist, got count=%d next=%q", len(wlResp.Msg.GetItems()), wlResp.Msg.GetNextPageToken())
+	if len(wlResp.GetItems()) != 10 || wlResp.GetNextPageToken() == "" {
+		t.Fatalf("expected paginated seeded waitlist, got count=%d next=%q", len(wlResp.GetItems()), wlResp.GetNextPageToken())
 	}
 
 	// 5. Real Ops Staff Session -> Admin StaffService.GetStaffMe + AuthService.ListAuthSecurityEvents (HTTP 200).
-	opsReq := connect.NewRequest(&iamadminv1.GetStaffMeRequest{})
-	opsReq.Header().Set("Authorization", "Bearer "+rep.Credentials.OpsStaffToken)
-	opsResp, err := staffClient.GetStaffMe(t.Context(), opsReq)
+	opsResp, err := staffClient.GetStaffMe(withHeaders("Authorization", "Bearer "+rep.Credentials.OpsStaffToken), &iamadminv1.GetStaffMeRequest{})
 	if err != nil {
 		t.Fatalf("Ops Staff Session GetStaffMe failed: %v", err)
 	}
-	if opsResp.Msg.GetStaff().GetEmail() != opsStaffEmail || opsResp.Msg.GetStaff().GetRole() != iampub.StaffOps {
-		t.Fatalf("unexpected ops staff profile: %+v", opsResp.Msg.GetStaff())
+	if opsResp.GetStaff().GetEmail() != opsStaffEmail || opsResp.GetStaff().GetRole() != iampub.StaffOps {
+		t.Fatalf("unexpected ops staff profile: %+v", opsResp.GetStaff())
 	}
 
-	secReq := connect.NewRequest(&iamadminv1.ListAuthSecurityEventsRequest{Limit: 10})
-	secReq.Header().Set("Authorization", "Bearer "+rep.Credentials.OpsStaffToken)
-	secResp, err := adminAuthClient.ListAuthSecurityEvents(t.Context(), secReq)
+	secResp, err := adminAuthClient.ListAuthSecurityEvents(withHeaders("Authorization", "Bearer "+rep.Credentials.OpsStaffToken), &iamadminv1.ListAuthSecurityEventsRequest{Limit: 10})
 	if err != nil {
 		t.Fatalf("Ops ListAuthSecurityEvents failed: %v", err)
 	}
-	if len(secResp.Msg.GetItems()) != 10 || secResp.Msg.GetNextPageToken() == "" {
-		t.Fatalf("expected paginated seeded auth security events, got count=%d next=%q", len(secResp.Msg.GetItems()), secResp.Msg.GetNextPageToken())
+	if len(secResp.GetItems()) != 10 || secResp.GetNextPageToken() == "" {
+		t.Fatalf("expected paginated seeded auth security events, got count=%d next=%q", len(secResp.GetItems()), secResp.GetNextPageToken())
 	}
 
 	// 6. Verify HTTP status 200 directly on raw HTTP probe and rejection of synthetic Bearer dev: token.
@@ -418,27 +414,29 @@ func verifyLiveNoviceSeededCredentials(t *testing.T, testDB *dbtest.TestDatabase
 	pubSrv := httptest.NewTestServer(t, servers.Public.Handler)
 	pubSrv.Start()
 
+	pubCli := rpckit.NewClient(pubSrv.Client(), pubSrv.URL)
+
 	// Implicit X-Memoh-Team-ID resolution works under real FORCE RLS without sending team header.
-	teamClient := iamv1connect.NewTeamServiceClient(pubSrv.Client(), pubSrv.URL)
-	teamReq := connect.NewRequest(&iamv1.GetCurrentTeamRequest{})
-	teamReq.Header().Set("Cookie", rep.Credentials.CustomerSessionCookie)
-	teamResp, err := teamClient.GetCurrentTeam(t.Context(), teamReq)
+	teamClient := iamv1connect.NewTeamServiceClient(pubCli)
+	teamCtx, teamInfo := connect.NewClientContext(t.Context())
+	teamInfo.RequestHeader().Set("Cookie", rep.Credentials.CustomerSessionCookie)
+	teamResp, err := teamClient.GetCurrentTeam(teamCtx, &iamv1.GetCurrentTeamRequest{})
 	if err != nil {
 		t.Fatalf("novice implicit-team GetCurrentTeam failed: %v", err)
 	}
-	if teamResp.Msg.GetTeam().GetId() != rep.DevTeamID || teamResp.Msg.GetTeam().GetSlug() != devTeamSlug {
-		t.Fatalf("novice GetCurrentTeam = %+v, want team %s (%s)", teamResp.Msg.GetTeam(), rep.DevTeamID, devTeamSlug)
+	if teamResp.GetTeam().GetId() != rep.DevTeamID || teamResp.GetTeam().GetSlug() != devTeamSlug {
+		t.Fatalf("novice GetCurrentTeam = %+v, want team %s (%s)", teamResp.GetTeam(), rep.DevTeamID, devTeamSlug)
 	}
 
-	notifClient := notificationsv1connect.NewNotificationServiceClient(pubSrv.Client(), pubSrv.URL)
-	inboxReq := connect.NewRequest(&notifv1.ListInboxItemsRequest{Limit: 10})
-	inboxReq.Header().Set("Cookie", rep.Credentials.CustomerSessionCookie)
-	inboxResp, err := notifClient.ListInboxItems(t.Context(), inboxReq)
+	notifClient := notificationsv1connect.NewNotificationServiceClient(pubCli)
+	inboxCtx, inboxInfo := connect.NewClientContext(t.Context())
+	inboxInfo.RequestHeader().Set("Cookie", rep.Credentials.CustomerSessionCookie)
+	inboxResp, err := notifClient.ListInboxItems(inboxCtx, &notifv1.ListInboxItemsRequest{Limit: 10})
 	if err != nil {
 		t.Fatalf("novice ListInboxItems failed: %v", err)
 	}
-	if len(inboxResp.Msg.GetItems()) != 10 {
-		t.Fatalf("novice ListInboxItems count = %d, want 10", len(inboxResp.Msg.GetItems()))
+	if len(inboxResp.GetItems()) != 10 {
+		t.Fatalf("novice ListInboxItems count = %d, want 10", len(inboxResp.GetItems()))
 	}
 }
 

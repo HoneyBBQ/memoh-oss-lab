@@ -14,7 +14,8 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
 	"connectrpc.com/otelconnect"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/attribute"
@@ -33,6 +34,99 @@ import (
 	"github.com/felinics/memoh/v2/kernel/telemetry"
 	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
+
+type failingReceiveStream struct {
+	err error
+}
+
+func (f failingReceiveStream) Receive(any) error { return f.err }
+func (f failingReceiveStream) SendHeaders() error {
+	return nil
+}
+func (f failingReceiveStream) Send(any) error { return nil }
+
+func registerUnaryString(
+	srv *connect.Server,
+	proc string,
+	fn func(context.Context, *wrapperspb.StringValue) (*wrapperspb.StringValue, error),
+) {
+	srv.Register(connect.Method{
+		Spec: connect.Spec{
+			StreamType: connect.StreamTypeUnary,
+			Procedure:  proc,
+		},
+		Handler: func(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+			var req wrapperspb.StringValue
+			if err := stream.Receive(&req); err != nil {
+				return err
+			}
+			res, err := fn(ctx, &req)
+			if err != nil {
+				return err
+			}
+			return stream.Send(res)
+		},
+	})
+}
+
+func registerServerStreamString(
+	srv *connect.Server,
+	proc string,
+	fn func(context.Context, *wrapperspb.StringValue, func(*wrapperspb.StringValue) error) error,
+) {
+	srv.Register(connect.Method{
+		Spec: connect.Spec{
+			StreamType: connect.StreamTypeServer,
+			Procedure:  proc,
+		},
+		Handler: func(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+			var req wrapperspb.StringValue
+			if err := stream.Receive(&req); err != nil {
+				return err
+			}
+			return fn(ctx, &req, func(msg *wrapperspb.StringValue) error {
+				return stream.Send(msg)
+			})
+		},
+	})
+}
+
+func callUnaryString(ctx context.Context, cli *connect.Client, proc, val string) (*wrapperspb.StringValue, error) {
+	var res wrapperspb.StringValue
+	err := cli.CallUnary(
+		ctx,
+		connect.Spec{StreamType: connect.StreamTypeUnary, Procedure: proc},
+		wrapperspb.String(val),
+		&res,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func callServerStreamString(ctx context.Context, cli *connect.Client, proc, val string) ([]string, error) {
+	st, err := cli.CallServerStream(
+		ctx,
+		connect.Spec{StreamType: connect.StreamTypeServer, Procedure: proc},
+		wrapperspb.String(val),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = st.Close() }()
+	var out []string
+	for {
+		var msg wrapperspb.StringValue
+		if recvErr := st.Receive(&msg); recvErr != nil {
+			if errors.Is(recvErr, io.EOF) {
+				return out, nil
+			}
+			return out, recvErr
+		}
+		out = append(out, msg.GetValue())
+	}
+}
 
 func TestNewRegistrarPanicsOnUnspecifiedPlane(t *testing.T) {
 	t.Parallel()
@@ -159,8 +253,8 @@ func TestCompleteMediationUnaryAndStreamingErrorDetailAndOTel(t *testing.T) {
 		custPrefix  = "/testrpc.v1.EchoService/"
 		staffPrefix = "/testrpc.v1.AdminEchoService/"
 	)
-	echoUnary := func(_ context.Context, req *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
-		switch req.Msg.GetValue() {
+	echoUnary := func(_ context.Context, req *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+		switch req.GetValue() {
 		case "apperr_conflict":
 			sqlCause := errors.New(`ERROR: duplicate key value violates unique constraint "users_email_key" (SQLSTATE 23505)`)
 			return nil, apperr.Wrap(sqlCause, apperr.KindConflict, "iam.email_taken", "email is already registered").
@@ -169,45 +263,41 @@ func TestCompleteMediationUnaryAndStreamingErrorDetailAndOTel(t *testing.T) {
 		case "unexpected_sql":
 			return nil, errors.New("pgx: dial tcp 10.24.0.99:5432: connection refused")
 		default:
-			return connect.NewResponse(wrapperspb.String("ok:" + req.Msg.GetValue())), nil
+			return wrapperspb.String("ok:" + req.GetValue()), nil
 		}
 	}
 
-	echoStream := func(_ context.Context, req *connect.Request[wrapperspb.StringValue], stream *connect.ServerStream[wrapperspb.StringValue]) error {
-		if err := stream.Send(wrapperspb.String("item-1:" + req.Msg.GetValue())); err != nil {
+	echoStream := func(_ context.Context, req *wrapperspb.StringValue, send func(*wrapperspb.StringValue) error) error {
+		if err := send(wrapperspb.String("item-1:" + req.GetValue())); err != nil {
 			return err
 		}
-		if req.Msg.GetValue() == "stream_apperr" {
+		if req.GetValue() == "stream_apperr" {
 			sqlCause := errors.New("SQLSTATE 40001 serialization_failure on shard 3")
 			return apperr.Wrap(sqlCause, apperr.KindRateLimited, "stream.throttled", "stream rate limit reached").
 				WithRetryable(true).
 				WithField("window", "60s")
 		}
-		return stream.Send(wrapperspb.String("item-2:" + req.Msg.GetValue()))
+		return send(wrapperspb.String("item-2:" + req.GetValue()))
 	}
 
 	custRT := httpkit.NewRouter()
-	custReg.MountRouter(custRT, custSD, func(opts ...connect.HandlerOption) (string, http.Handler) {
-		subMux := http.NewServeMux()
-		subMux.Handle(custPrefix+"PublicPing", connect.NewUnaryHandler(custPrefix+"PublicPing", echoUnary, opts...))
-		subMux.Handle(custPrefix+"PublicStream", connect.NewServerStreamHandler(custPrefix+"PublicStream", echoStream, opts...))
-		subMux.Handle(custPrefix+"AccountSessionOnly", connect.NewUnaryHandler(custPrefix+"AccountSessionOnly", echoUnary, opts...))
-		subMux.Handle(custPrefix+"AccountMachineRead", connect.NewUnaryHandler(custPrefix+"AccountMachineRead", echoUnary, opts...))
-		subMux.Handle(custPrefix+"CustomerEcho", connect.NewUnaryHandler(custPrefix+"CustomerEcho", echoUnary, opts...))
-		subMux.Handle(custPrefix+"CustomerHumanTeamDelete", connect.NewUnaryHandler(custPrefix+"CustomerHumanTeamDelete", echoUnary, opts...))
-		subMux.Handle(custPrefix+"CustomerStream", connect.NewServerStreamHandler(custPrefix+"CustomerStream", echoStream, opts...))
-		return custPrefix, subMux
+	custReg.MountRouter(custRT, custSD, func(srv *connect.Server) {
+		registerUnaryString(srv, custPrefix+"PublicPing", echoUnary)
+		registerServerStreamString(srv, custPrefix+"PublicStream", echoStream)
+		registerUnaryString(srv, custPrefix+"AccountSessionOnly", echoUnary)
+		registerUnaryString(srv, custPrefix+"AccountMachineRead", echoUnary)
+		registerUnaryString(srv, custPrefix+"CustomerEcho", echoUnary)
+		registerUnaryString(srv, custPrefix+"CustomerHumanTeamDelete", echoUnary)
+		registerServerStreamString(srv, custPrefix+"CustomerStream", echoStream)
 	})
 
 	staffRT := httpkit.NewRouter()
-	staffReg.MountRouter(staffRT, staffSD, func(opts ...connect.HandlerOption) (string, http.Handler) {
-		subMux := http.NewServeMux()
-		subMux.Handle(staffPrefix+"StaffPublicLogin", connect.NewUnaryHandler(staffPrefix+"StaffPublicLogin", echoUnary, opts...))
-		subMux.Handle(staffPrefix+"StaffSessionOnly", connect.NewUnaryHandler(staffPrefix+"StaffSessionOnly", echoUnary, opts...))
-		subMux.Handle(staffPrefix+"StaffInspect", connect.NewUnaryHandler(staffPrefix+"StaffInspect", echoUnary, opts...))
-		subMux.Handle(staffPrefix+"StaffMutate", connect.NewUnaryHandler(staffPrefix+"StaffMutate", echoUnary, opts...))
-		subMux.Handle(staffPrefix+"StaffStream", connect.NewServerStreamHandler(staffPrefix+"StaffStream", echoStream, opts...))
-		return staffPrefix, subMux
+	staffReg.MountRouter(staffRT, staffSD, func(srv *connect.Server) {
+		registerUnaryString(srv, staffPrefix+"StaffPublicLogin", echoUnary)
+		registerUnaryString(srv, staffPrefix+"StaffSessionOnly", echoUnary)
+		registerUnaryString(srv, staffPrefix+"StaffInspect", echoUnary)
+		registerUnaryString(srv, staffPrefix+"StaffMutate", echoUnary)
+		registerServerStreamString(srv, staffPrefix+"StaffStream", echoStream)
 	})
 
 	if err := custReg.ValidateAllAnnotated(); err != nil {
@@ -300,35 +390,25 @@ func TestCompleteMediationUnaryAndStreamingErrorDetailAndOTel(t *testing.T) {
 	staffSrv.Start()
 
 	callUnary := func(srv *httptest.Server, proc, bearer, payload string) (string, error) {
-		cli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](srv.Client(), srv.URL+proc)
-		req := connect.NewRequest(wrapperspb.String(payload))
+		cli := rpckit.NewClient(srv.Client(), srv.URL)
+		ctx, info := connect.NewClientContext(t.Context())
 		if bearer != "" {
-			req.Header().Set("Authorization", "Bearer "+bearer)
+			info.RequestHeader().Set("Authorization", "Bearer "+bearer)
 		}
-		resp, callErr := cli.CallUnary(t.Context(), req)
+		resp, callErr := callUnaryString(ctx, cli, proc, payload)
 		if callErr != nil {
 			return "", callErr
 		}
-		return resp.Msg.GetValue(), nil
+		return resp.GetValue(), nil
 	}
 
 	callStream := func(srv *httptest.Server, proc, bearer, payload string) ([]string, error) {
-		cli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](srv.Client(), srv.URL+proc)
-		req := connect.NewRequest(wrapperspb.String(payload))
+		cli := rpckit.NewClient(srv.Client(), srv.URL)
+		ctx, info := connect.NewClientContext(t.Context())
 		if bearer != "" {
-			req.Header().Set("Authorization", "Bearer "+bearer)
+			info.RequestHeader().Set("Authorization", "Bearer "+bearer)
 		}
-		stream, callErr := cli.CallServerStream(t.Context(), req)
-		if callErr != nil {
-			return nil, callErr
-		}
-		defer func() { _ = stream.Close() }()
-
-		var items []string
-		for stream.Receive() {
-			items = append(items, stream.Msg().GetValue())
-		}
-		return items, stream.Err()
+		return callServerStreamString(ctx, cli, proc, payload)
 	}
 
 	// ① Customer-plane AUTH_REQUIREMENT_PUBLIC: Unary & Server-Streaming succeed anonymously.
@@ -527,17 +607,11 @@ func TestServiceAuthMismatchAndMissingFailClosed(t *testing.T) {
 	mux := http.NewServeMux()
 	const wrongPrefix = "/testrpc.v1.WrongPlaneService/"
 	var executed bool
-	reg.Mount(mux, staffSD, func(opts ...connect.HandlerOption) (string, http.Handler) {
-		sub := http.NewServeMux()
-		sub.Handle(wrongPrefix+"Ping", connect.NewUnaryHandler(
-			wrongPrefix+"Ping",
-			func(context.Context, *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
-				executed = true
-				return connect.NewResponse(wrapperspb.String("nope")), nil
-			},
-			opts...,
-		))
-		return wrongPrefix, sub
+	reg.Mount(mux, staffSD, func(srv *connect.Server) {
+		registerUnaryString(srv, wrongPrefix+"Ping", func(context.Context, *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+			executed = true
+			return wrapperspb.String("nope"), nil
+		})
 	})
 	reg.Mount(nil, noSvcAuthSD, nil)
 	reg.Mount(nil, unspecifiedSvcSD, nil)
@@ -554,8 +628,8 @@ func TestServiceAuthMismatchAndMissingFailClosed(t *testing.T) {
 
 	srv := httptest.NewTestServer(t, mux)
 	srv.Start()
-	cli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](srv.Client(), srv.URL+wrongPrefix+"Ping")
-	if _, err := cli.CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("probe"))); connect.CodeOf(err) != connect.CodePermissionDenied {
+	cli := rpckit.NewClient(srv.Client(), srv.URL)
+	if _, err := callUnaryString(t.Context(), cli, wrongPrefix+"Ping", "probe"); connect.CodeOf(err) != connect.CodePermissionDenied {
 		t.Fatalf("mismatched plane runtime code = %v, want permission_denied", connect.CodeOf(err))
 	}
 	if executed {
@@ -596,25 +670,15 @@ func TestMethodAuthValidationMatrixRejectsAllInvalidCombinations(t *testing.T) {
 		mux := http.NewServeMux()
 		const prefix = "/testrpc.v1.BadCustomerService/"
 		var handlerExecuted bool
-		reg.Mount(mux, badSD, func(opts ...connect.HandlerOption) (string, http.Handler) {
-			sub := http.NewServeMux()
-			sub.Handle(prefix+"MissingAuth", connect.NewUnaryHandler(
-				prefix+"MissingAuth",
-				func(context.Context, *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
-					handlerExecuted = true
-					return connect.NewResponse(wrapperspb.String("never")), nil
-				},
-				opts...,
-			))
-			sub.Handle(prefix+"MissingStreamAuth", connect.NewServerStreamHandler(
-				prefix+"MissingStreamAuth",
-				func(_ context.Context, _ *connect.Request[wrapperspb.StringValue], stream *connect.ServerStream[wrapperspb.StringValue]) error {
-					handlerExecuted = true
-					return stream.Send(wrapperspb.String("never"))
-				},
-				opts...,
-			))
-			return prefix, sub
+		reg.Mount(mux, badSD, func(srv *connect.Server) {
+			registerUnaryString(srv, prefix+"MissingAuth", func(context.Context, *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+				handlerExecuted = true
+				return wrapperspb.String("never"), nil
+			})
+			registerServerStreamString(srv, prefix+"MissingStreamAuth", func(_ context.Context, _ *wrapperspb.StringValue, send func(*wrapperspb.StringValue) error) error {
+				handlerExecuted = true
+				return send(wrapperspb.String("never"))
+			})
 		})
 
 		valErr := reg.ValidateAllAnnotated()
@@ -637,19 +701,11 @@ func TestMethodAuthValidationMatrixRejectsAllInvalidCombinations(t *testing.T) {
 		srv := httptest.NewTestServer(t, mux)
 		srv.Start()
 
-		unaryCli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](srv.Client(), srv.URL+prefix+"MissingAuth")
-		if _, err := unaryCli.CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("probe"))); connect.CodeOf(err) != connect.CodePermissionDenied {
+		cli := rpckit.NewClient(srv.Client(), srv.URL)
+		if _, err := callUnaryString(t.Context(), cli, prefix+"MissingAuth", "probe"); connect.CodeOf(err) != connect.CodePermissionDenied {
 			t.Fatalf("unannotated Unary code = %v, want permission_denied", connect.CodeOf(err))
 		}
-		streamCli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](srv.Client(), srv.URL+prefix+"MissingStreamAuth")
-		st, err := streamCli.CallServerStream(t.Context(), connect.NewRequest(wrapperspb.String("probe")))
-		if err == nil {
-			for st.Receive() {
-			}
-			err = st.Err()
-			_ = st.Close()
-		}
-		if connect.CodeOf(err) != connect.CodePermissionDenied {
+		if _, err := callServerStreamString(t.Context(), cli, prefix+"MissingStreamAuth", "probe"); connect.CodeOf(err) != connect.CodePermissionDenied {
 			t.Fatalf("unannotated Stream code = %v, want permission_denied", connect.CodeOf(err))
 		}
 		if handlerExecuted {
@@ -767,29 +823,19 @@ func TestInternalServerAndClientInterceptorsUnaryStreamingAndTrustedTracePropaga
 	mux := http.NewServeMux()
 	const prefix = "/internalrpc.v1.ControlService/"
 
-	reg.Mount(mux, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
-		subMux := http.NewServeMux()
-		subMux.Handle(prefix+"VerifyGrant", connect.NewUnaryHandler(
-			prefix+"VerifyGrant",
-			func(ctx context.Context, req *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
-				if _, hasDL := ctx.Deadline(); !hasDL {
-					return nil, errors.New("missing deadline")
-				}
-				return connect.NewResponse(wrapperspb.String("verified:" + req.Msg.GetValue())), nil
-			},
-			opts...,
-		))
-		subMux.Handle(prefix+"WatchSignals", connect.NewServerStreamHandler(
-			prefix+"WatchSignals",
-			func(ctx context.Context, req *connect.Request[wrapperspb.StringValue], stream *connect.ServerStream[wrapperspb.StringValue]) error {
-				if _, hasDL := ctx.Deadline(); !hasDL {
-					return errors.New("missing stream deadline")
-				}
-				return stream.Send(wrapperspb.String("signal:" + req.Msg.GetValue()))
-			},
-			opts...,
-		))
-		return prefix, subMux
+	reg.Mount(mux, sd, func(srv *connect.Server) {
+		registerUnaryString(srv, prefix+"VerifyGrant", func(ctx context.Context, req *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+			if _, hasDL := ctx.Deadline(); !hasDL {
+				return nil, errors.New("missing deadline")
+			}
+			return wrapperspb.String("verified:" + req.GetValue()), nil
+		})
+		registerServerStreamString(srv, prefix+"WatchSignals", func(ctx context.Context, req *wrapperspb.StringValue, send func(*wrapperspb.StringValue) error) error {
+			if _, hasDL := ctx.Deadline(); !hasDL {
+				return errors.New("missing stream deadline")
+			}
+			return send(wrapperspb.String("signal:" + req.GetValue()))
+		})
 	})
 
 	if valErr := reg.ValidateAllAnnotated(); valErr != nil {
@@ -820,33 +866,16 @@ func TestInternalServerAndClientInterceptorsUnaryStreamingAndTrustedTracePropaga
 	parentCtx, parentSpan := prov.TracerProvider.Tracer("test").Start(t.Context(), "caller_root")
 	wantTraceID := parentSpan.SpanContext().TraceID().String()
 
-	unaryCli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](
-		srv.Client(),
-		srv.URL+prefix+"VerifyGrant",
-		connect.WithInterceptors(cliInt),
-	)
-	resp, err := unaryCli.CallUnary(parentCtx, connect.NewRequest(wrapperspb.String("grant_1")))
-	if err != nil || resp.Msg.GetValue() != "verified:grant_1" {
+	cli := rpckit.NewClientWithInterceptors(srv.Client(), srv.URL, []connect.ClientInterceptor{cliInt})
+	resp, err := callUnaryString(parentCtx, cli, prefix+"VerifyGrant", "grant_1")
+	if err != nil || resp.GetValue() != "verified:grant_1" {
 		t.Fatalf("VerifyGrant = (%v, %v), want verified:grant_1", resp, err)
 	}
 
-	streamCli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](
-		srv.Client(),
-		srv.URL+prefix+"WatchSignals",
-		connect.WithInterceptors(cliInt),
-	)
-	stream, err := streamCli.CallServerStream(parentCtx, connect.NewRequest(wrapperspb.String("cell_a")))
+	gotSignals, err := callServerStreamString(parentCtx, cli, prefix+"WatchSignals", "cell_a")
 	if err != nil {
-		t.Fatalf("WatchSignals CallServerStream: %v", err)
-	}
-	var gotSignals []string
-	for stream.Receive() {
-		gotSignals = append(gotSignals, stream.Msg().GetValue())
-	}
-	if err := stream.Err(); err != nil {
 		t.Fatalf("WatchSignals stream error: %v", err)
 	}
-	_ = stream.Close()
 	parentSpan.End()
 
 	if len(gotSignals) != 1 || gotSignals[0] != "signal:cell_a" {
@@ -865,19 +894,15 @@ func TestInternalServerAndClientInterceptorsUnaryStreamingAndTrustedTracePropaga
 
 	badCfg := cliCfg
 	badCfg.SharedSecret = config.NewSecret("wrong-token")
-	badCli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](
-		srv.Client(),
-		srv.URL+prefix+"VerifyGrant",
-		connect.WithInterceptors(rpckit.NewClientInterceptor(badCfg)),
-	)
-	if _, err := badCli.CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("x"))); connect.CodeOf(err) != connect.CodeUnauthenticated {
+	badCli := rpckit.NewClientWithInterceptors(srv.Client(), srv.URL, []connect.ClientInterceptor{rpckit.NewClientInterceptor(badCfg)})
+	if _, err := callUnaryString(t.Context(), badCli, prefix+"VerifyGrant", "x"); connect.CodeOf(err) != connect.CodeUnauthenticated {
 		t.Fatalf("wrong token Unary code = %v, want unauthenticated", connect.CodeOf(err))
 	}
 
-	rawCli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](srv.Client(), srv.URL+prefix+"VerifyGrant")
-	noDeadlineReq := connect.NewRequest(wrapperspb.String("x"))
-	noDeadlineReq.Header().Set("X-Memoh-Internal-Token", "s2s-shared-workload-secret")
-	if _, err := rawCli.CallUnary(t.Context(), noDeadlineReq); connect.CodeOf(err) != connect.CodeInvalidArgument {
+	rawCli := rpckit.NewClient(srv.Client(), srv.URL)
+	noDeadlineCtx, noDeadlineInfo := connect.NewClientContext(t.Context())
+	noDeadlineInfo.RequestHeader().Set("X-Memoh-Internal-Token", "s2s-shared-workload-secret")
+	if _, err := callUnaryString(noDeadlineCtx, rawCli, prefix+"VerifyGrant", "x"); connect.CodeOf(err) != connect.CodeInvalidArgument {
 		t.Fatalf("missing deadline code = %v, want invalid_argument", connect.CodeOf(err))
 	}
 
@@ -910,23 +935,13 @@ func TestInternalPlaneFailsClosedOnEmptySecretAndRejectsPlaneMachineShortcut(t *
 
 	emptySecretReg := rpckit.NewRegistrar(commonv1.Plane_PLANE_INTERNAL, rpckit.NewInternalServerInterceptor(config.Secret{}))
 	emptyMux := http.NewServeMux()
-	emptySecretReg.Mount(emptyMux, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
-		sub := http.NewServeMux()
-		sub.Handle(prefix+"InternalUnary", connect.NewUnaryHandler(
-			prefix+"InternalUnary",
-			func(context.Context, *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
-				return connect.NewResponse(wrapperspb.String("unexpected")), nil
-			},
-			opts...,
-		))
-		sub.Handle(prefix+"InternalStream", connect.NewServerStreamHandler(
-			prefix+"InternalStream",
-			func(_ context.Context, _ *connect.Request[wrapperspb.StringValue], s *connect.ServerStream[wrapperspb.StringValue]) error {
-				return s.Send(wrapperspb.String("unexpected"))
-			},
-			opts...,
-		))
-		return prefix, sub
+	emptySecretReg.Mount(emptyMux, sd, func(srv *connect.Server) {
+		registerUnaryString(srv, prefix+"InternalUnary", func(context.Context, *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+			return wrapperspb.String("unexpected"), nil
+		})
+		registerServerStreamString(srv, prefix+"InternalStream", func(_ context.Context, _ *wrapperspb.StringValue, send func(*wrapperspb.StringValue) error) error {
+			return send(wrapperspb.String("unexpected"))
+		})
 	})
 	emptySrv := httptest.NewTestServer(t, emptyMux)
 	emptySrv.Start()
@@ -934,43 +949,23 @@ func TestInternalPlaneFailsClosedOnEmptySecretAndRejectsPlaneMachineShortcut(t *
 	dlCtx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 
-	uCli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](emptySrv.Client(), emptySrv.URL+prefix+"InternalUnary")
-	_, uErr := uCli.CallUnary(dlCtx, connect.NewRequest(wrapperspb.String("ping")))
-	if connect.CodeOf(uErr) != connect.CodeUnauthenticated {
+	emptyCli := rpckit.NewClient(emptySrv.Client(), emptySrv.URL)
+	if _, uErr := callUnaryString(dlCtx, emptyCli, prefix+"InternalUnary", "ping"); connect.CodeOf(uErr) != connect.CodeUnauthenticated {
 		t.Fatalf("empty secret Unary err = %v, want unauthenticated", uErr)
 	}
-
-	sCli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](emptySrv.Client(), emptySrv.URL+prefix+"InternalStream")
-	st, sErr := sCli.CallServerStream(dlCtx, connect.NewRequest(wrapperspb.String("ping")))
-	if sErr == nil {
-		for st.Receive() {
-		}
-		sErr = st.Err()
-		_ = st.Close()
-	}
-	if connect.CodeOf(sErr) != connect.CodeUnauthenticated {
+	if _, sErr := callServerStreamString(dlCtx, emptyCli, prefix+"InternalStream", "ping"); connect.CodeOf(sErr) != connect.CodeUnauthenticated {
 		t.Fatalf("empty secret Stream err = %v, want unauthenticated", sErr)
 	}
 
 	machineReg := rpckit.NewRegistrar(commonv1.Plane_PLANE_INTERNAL)
 	machineRt := httpkit.NewRouter()
-	machineReg.MountRouter(machineRt, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
-		sub := http.NewServeMux()
-		sub.Handle(prefix+"InternalUnary", connect.NewUnaryHandler(
-			prefix+"InternalUnary",
-			func(context.Context, *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
-				return connect.NewResponse(wrapperspb.String("unexpected")), nil
-			},
-			opts...,
-		))
-		sub.Handle(prefix+"InternalStream", connect.NewServerStreamHandler(
-			prefix+"InternalStream",
-			func(_ context.Context, _ *connect.Request[wrapperspb.StringValue], s *connect.ServerStream[wrapperspb.StringValue]) error {
-				return s.Send(wrapperspb.String("unexpected"))
-			},
-			opts...,
-		))
-		return prefix, sub
+	machineReg.MountRouter(machineRt, sd, func(srv *connect.Server) {
+		registerUnaryString(srv, prefix+"InternalUnary", func(context.Context, *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+			return wrapperspb.String("unexpected"), nil
+		})
+		registerServerStreamString(srv, prefix+"InternalStream", func(_ context.Context, _ *wrapperspb.StringValue, send func(*wrapperspb.StringValue) error) error {
+			return send(wrapperspb.String("unexpected"))
+		})
 	})
 	machineAuth := httpkit.AuthenticatorFunc(func(*http.Request) (authctx.AuthContext, error) {
 		return authctx.AuthContext{
@@ -983,8 +978,8 @@ func TestInternalPlaneFailsClosedOnEmptySecretAndRejectsPlaneMachineShortcut(t *
 	machineSrv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(machineRt, httpkit.DefaultEdgeConfig(), machineAuth, nil))
 	machineSrv.Start()
 
-	muCli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](machineSrv.Client(), machineSrv.URL+prefix+"InternalUnary")
-	_, muErr := muCli.CallUnary(dlCtx, connect.NewRequest(wrapperspb.String("ping")))
+	machineCli := rpckit.NewClient(machineSrv.Client(), machineSrv.URL)
+	_, muErr := callUnaryString(dlCtx, machineCli, prefix+"InternalUnary", "ping")
 	if connect.CodeOf(muErr) != connect.CodePermissionDenied {
 		t.Fatalf("PlaneMachine on PLANE_INTERNAL Unary code = %v, want permission_denied", connect.CodeOf(muErr))
 	}
@@ -992,15 +987,7 @@ func TestInternalPlaneFailsClosedOnEmptySecretAndRejectsPlaneMachineShortcut(t *
 		t.Fatalf("expected auth.internal_only ErrorDetail, got %+v (ok=%v)", ed, ok)
 	}
 
-	msCli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](machineSrv.Client(), machineSrv.URL+prefix+"InternalStream")
-	mst, msErr := msCli.CallServerStream(dlCtx, connect.NewRequest(wrapperspb.String("ping")))
-	if msErr == nil {
-		for mst.Receive() {
-		}
-		msErr = mst.Err()
-		_ = mst.Close()
-	}
-	if connect.CodeOf(msErr) != connect.CodePermissionDenied {
+	if _, msErr := callServerStreamString(dlCtx, machineCli, prefix+"InternalStream", "ping"); connect.CodeOf(msErr) != connect.CodePermissionDenied {
 		t.Fatalf("PlaneMachine on PLANE_INTERNAL Stream code = %v, want permission_denied", connect.CodeOf(msErr))
 	}
 }
@@ -1020,39 +1007,39 @@ func TestPreInterceptorAndCanonicalErrorDetailParity(t *testing.T) {
 
 	reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
 	rt := httpkit.NewRouter()
-	reg.MountRouter(rt, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
-		opts = append(opts, connect.WithReadMaxBytes(32))
-		sub := http.NewServeMux()
-		sub.Handle(prefix+"Echo", connect.NewUnaryHandler(
-			prefix+"Echo",
-			func(_ context.Context, req *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
-				switch req.Msg.GetValue() {
-				case "soft_locked":
-					return nil, apperr.New(apperr.KindSoftLocked, "billing.soft_locked", "team is soft locked")
-				case "precondition":
-					return nil, apperr.New(apperr.KindPrecondition, "team.invalid_state", "team cannot be modified in current state")
-				case "dependency":
-					return nil, apperr.New(apperr.KindDependency, "upstream.down", "upstream unavailable").WithRetryAfter(4 * time.Second)
-				case "canceled":
-					return nil, context.Canceled
-				case "deadline":
-					return nil, context.DeadlineExceeded
-				case "raw_connect":
-					return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("precondition failed"))
-				default:
-					return connect.NewResponse(wrapperspb.String("ok")), nil
+	reg.MountRouter(rt, sd, func(srv *connect.Server) {
+		registerUnaryString(srv, prefix+"Echo", func(ctx context.Context, req *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+			switch req.GetValue() {
+			case "soft_locked":
+				return nil, apperr.New(apperr.KindSoftLocked, "billing.soft_locked", "team is soft locked")
+			case "precondition":
+				return nil, apperr.New(apperr.KindPrecondition, "team.invalid_state", "team cannot be modified in current state")
+			case "dependency":
+				return nil, apperr.New(apperr.KindDependency, "upstream.down", "upstream unavailable").WithRetryAfter(4 * time.Second)
+			case "canceled":
+				return nil, context.Canceled
+			case "deadline":
+				return nil, context.DeadlineExceeded
+			case "raw_connect":
+				return nil, connect.NewError(connect.CodeFailedPrecondition, "precondition failed")
+			case "raw_connect_retry":
+				if info, ok := connect.CallInfoForServerContext(ctx); ok {
+					info.ResponseHeader().Set(httpkit.HeaderRetryAfter, "7")
 				}
-			},
-			opts...,
-		))
-		return prefix, sub
-	})
+				return nil, connect.NewError(connect.CodeResourceExhausted, "throttled")
+			case "remote_connect":
+				return nil, connect.NewError(connect.CodePermissionDenied, "upstream secret").WithRemote()
+			default:
+				return wrapperspb.String("ok"), nil
+			}
+		})
+	}, connecthttp.WithReadMaxBytes(32))
 
 	prov := telemetrytest.NewProviders(t)
 	srv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(rt, httpkit.DefaultEdgeConfig(), nil, nil, otelhttp.WithTracerProvider(prov.TracerProvider)))
 	srv.Start()
 
-	cli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](srv.Client(), srv.URL+prefix+"Echo", connect.WithProtoJSON())
+	cli := rpckit.NewClient(srv.Client(), srv.URL, connecthttp.WithProtoJSON())
 
 	postJSON := func(path, contentType, body, method string) (int, []byte) {
 		req, err := http.NewRequestWithContext(t.Context(), method, srv.URL+path, strings.NewReader(body))
@@ -1107,31 +1094,31 @@ func TestPreInterceptorAndCanonicalErrorDetailParity(t *testing.T) {
 		})
 	}
 
-	_, softErr := cli.CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("soft_locked")))
+	_, softErr := callUnaryString(t.Context(), cli, prefix+"Echo", "soft_locked")
 	if ed, ok := rpckit.ExtractErrorDetail(softErr); !ok || ed.GetKind() != "soft_locked" || ed.GetHttpStatus() != http.StatusPaymentRequired || ed.GetRequestId() == "" || ed.GetTraceId() == "" {
 		t.Fatalf("unexpected soft_locked ErrorDetail: %+v (ok=%v)", ed, ok)
 	}
 
-	_, depErr := cli.CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("dependency")))
+	depCtx, depInfo := connect.NewClientContext(t.Context())
+	_, depErr := callUnaryString(depCtx, cli, prefix+"Echo", "dependency")
 	if ed, ok := rpckit.ExtractErrorDetail(depErr); !ok || connect.CodeOf(depErr) != connect.CodeUnavailable || ed.GetHttpStatus() != http.StatusServiceUnavailable || ed.GetRetryAfterMs() != 4000 || !ed.GetRetryable() {
 		t.Fatalf("unexpected dependency ErrorDetail: %+v (err=%v)", ed, depErr)
 	}
-	ceDep, ok := errors.AsType[*connect.Error](depErr)
-	if !ok || ceDep.Meta().Get("Retry-After") != "4" {
-		t.Fatalf("expected Retry-After=4 on Connect error meta, got %v", depErr)
+	if gotRetry := depInfo.ResponseHeader().Get("Retry-After"); gotRetry != "4" {
+		t.Fatalf("expected Retry-After=4 on Connect response header, got %q (%v)", gotRetry, depErr)
 	}
 
-	_, cancErr := cli.CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("canceled")))
+	_, cancErr := callUnaryString(t.Context(), cli, prefix+"Echo", "canceled")
 	if ed, ok := rpckit.ExtractErrorDetail(cancErr); !ok || ed.GetCode() != "rpc.canceled" || ed.GetKind() != "canceled" {
 		t.Fatalf("unexpected canceled ErrorDetail: %+v", ed)
 	}
 
-	_, dlErr := cli.CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("deadline")))
+	_, dlErr := callUnaryString(t.Context(), cli, prefix+"Echo", "deadline")
 	if ed, ok := rpckit.ExtractErrorDetail(dlErr); !ok || ed.GetCode() != "rpc.deadline_exceeded" || ed.GetKind() != "timeout" {
 		t.Fatalf("unexpected deadline ErrorDetail: %+v", ed)
 	}
 
-	_, preErr := cli.CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("precondition")))
+	_, preErr := callUnaryString(t.Context(), cli, prefix+"Echo", "precondition")
 	if connect.CodeOf(preErr) != connect.CodeFailedPrecondition {
 		t.Fatalf("precondition code = %v, want failed_precondition", connect.CodeOf(preErr))
 	}
@@ -1139,9 +1126,20 @@ func TestPreInterceptorAndCanonicalErrorDetailParity(t *testing.T) {
 		t.Fatalf("unexpected precondition ErrorDetail: %+v (ok=%v)", ed, ok)
 	}
 
-	_, rawErr := cli.CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("raw_connect")))
+	_, rawErr := callUnaryString(t.Context(), cli, prefix+"Echo", "raw_connect")
 	if ed, ok := rpckit.ExtractErrorDetail(rawErr); !ok || ed.GetCode() != "rpc.failed_precondition" || ed.GetKind() != "failed_precondition" || ed.GetHttpStatus() != http.StatusConflict {
 		t.Fatalf("expected enriched ErrorDetail on raw *connect.Error, got %+v (ok=%v)", ed, ok)
+	}
+
+	retryCtx, retryInfo := connect.NewClientContext(t.Context())
+	_, rawRetryErr := callUnaryString(retryCtx, cli, prefix+"Echo", "raw_connect_retry")
+	if ed, ok := rpckit.ExtractErrorDetail(rawRetryErr); !ok || ed.GetRetryAfterMs() != 7000 || !ed.GetRetryable() || retryInfo.ResponseHeader().Get("Retry-After") != "7" {
+		t.Fatalf("expected Retry-After=7 enrichment on raw *connect.Error, got detail=%+v header=%q", ed, retryInfo.ResponseHeader().Get("Retry-After"))
+	}
+
+	_, remoteErr := callUnaryString(t.Context(), cli, prefix+"Echo", "remote_connect")
+	if connect.CodeOf(remoteErr) != connect.CodeInternal || strings.Contains(remoteErr.Error(), "upstream secret") {
+		t.Fatalf("expected remote *connect.Error to be scrubbed to internal, got %v", remoteErr)
 	}
 }
 
@@ -1168,42 +1166,32 @@ func TestMetricsOnlyOTelInterceptorPreservesRecordingSpanAndRecordsMetrics(t *te
 
 	reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER, otelInt)
 	rt := httpkit.NewRouter()
-	reg.MountRouter(rt, sd, func(opts ...connect.HandlerOption) (string, http.Handler) {
-		sub := http.NewServeMux()
-		sub.Handle(prefix+"UnaryFail", connect.NewUnaryHandler(
-			prefix+"UnaryFail",
-			func(ctx context.Context, _ *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
-				sp := trace.SpanFromContext(ctx)
-				if !sp.IsRecording() {
-					return nil, errors.New("expected recording edge span on unary ctx")
-				}
-				sp.AddEvent("feature_flag.evaluation", trace.WithAttributes(
-					attribute.String("feature_flag.key", "exp.unary"),
-					attribute.Bool("feature_flag.result.value", true),
-				))
-				return nil, apperr.New(apperr.KindInvalidInput, "iam.bad_input", "invalid input")
-			},
-			opts...,
-		))
-		sub.Handle(prefix+"StreamFail", connect.NewServerStreamHandler(
-			prefix+"StreamFail",
-			func(ctx context.Context, _ *connect.Request[wrapperspb.StringValue], stream *connect.ServerStream[wrapperspb.StringValue]) error {
-				sp := trace.SpanFromContext(ctx)
-				if !sp.IsRecording() {
-					return errors.New("expected recording edge span on stream ctx")
-				}
-				sp.AddEvent("feature_flag.evaluation", trace.WithAttributes(
-					attribute.String("feature_flag.key", "exp.stream"),
-					attribute.Bool("feature_flag.result.value", false),
-				))
-				if sendErr := stream.Send(wrapperspb.String("chunk1")); sendErr != nil {
-					return sendErr
-				}
-				return apperr.Wrap(errors.New("downstream broken pipe"), apperr.KindInternal, "stream.boom", "stream failed").WithRetryable(true)
-			},
-			opts...,
-		))
-		return prefix, sub
+	reg.MountRouter(rt, sd, func(srv *connect.Server) {
+		registerUnaryString(srv, prefix+"UnaryFail", func(ctx context.Context, _ *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+			sp := trace.SpanFromContext(ctx)
+			if !sp.IsRecording() {
+				return nil, errors.New("expected recording edge span on unary ctx")
+			}
+			sp.AddEvent("feature_flag.evaluation", trace.WithAttributes(
+				attribute.String("feature_flag.key", "exp.unary"),
+				attribute.Bool("feature_flag.result.value", true),
+			))
+			return nil, apperr.New(apperr.KindInvalidInput, "iam.bad_input", "invalid input")
+		})
+		registerServerStreamString(srv, prefix+"StreamFail", func(ctx context.Context, _ *wrapperspb.StringValue, send func(*wrapperspb.StringValue) error) error {
+			sp := trace.SpanFromContext(ctx)
+			if !sp.IsRecording() {
+				return errors.New("expected recording edge span on stream ctx")
+			}
+			sp.AddEvent("feature_flag.evaluation", trace.WithAttributes(
+				attribute.String("feature_flag.key", "exp.stream"),
+				attribute.Bool("feature_flag.result.value", false),
+			))
+			if sendErr := send(wrapperspb.String("chunk1")); sendErr != nil {
+				return sendErr
+			}
+			return apperr.Wrap(errors.New("downstream broken pipe"), apperr.KindInternal, "stream.boom", "stream failed").WithRetryable(true)
+		})
 	})
 
 	srv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(
@@ -1216,20 +1204,12 @@ func TestMetricsOnlyOTelInterceptorPreservesRecordingSpanAndRecordsMetrics(t *te
 	))
 	srv.Start()
 
-	unaryCli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](srv.Client(), srv.URL+prefix+"UnaryFail")
-	if _, uErr := unaryCli.CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("go"))); connect.CodeOf(uErr) != connect.CodeInvalidArgument {
+	cli := rpckit.NewClient(srv.Client(), srv.URL)
+	if _, uErr := callUnaryString(t.Context(), cli, prefix+"UnaryFail", "go"); connect.CodeOf(uErr) != connect.CodeInvalidArgument {
 		t.Fatalf("UnaryFail code = %v, want invalid_argument", connect.CodeOf(uErr))
 	}
 
-	streamCli := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](srv.Client(), srv.URL+prefix+"StreamFail")
-	st, sErr := streamCli.CallServerStream(t.Context(), connect.NewRequest(wrapperspb.String("go")))
-	if sErr == nil {
-		for st.Receive() {
-		}
-		sErr = st.Err()
-		_ = st.Close()
-	}
-	if connect.CodeOf(sErr) != connect.CodeInternal {
+	if _, sErr := callServerStreamString(t.Context(), cli, prefix+"StreamFail", "go"); connect.CodeOf(sErr) != connect.CodeInternal {
 		t.Fatalf("StreamFail code = %v, want internal", connect.CodeOf(sErr))
 	}
 
@@ -1275,5 +1255,156 @@ func TestMetricsOnlyOTelInterceptorPreservesRecordingSpanAndRecordsMetrics(t *te
 
 	if !prov.HasMetric(t, "rpc.server.call.duration") {
 		t.Fatal("expected otelconnect to record rpc.server.call.duration metric")
+	}
+}
+
+func TestRegistrarInterceptorOrderingAndDeduplication(t *testing.T) {
+	t.Parallel()
+
+	prov := telemetrytest.NewProviders(t)
+	otelInt, err := rpckit.NewMetricsOnlyOTelInterceptor(otelconnect.WithMeterProvider(prov.MeterProvider))
+	if err != nil {
+		t.Fatalf("NewMetricsOnlyOTelInterceptor: %v", err)
+	}
+	rawOTel, err := otelconnect.NewServerInterceptor(otelconnect.WithMeterProvider(prov.MeterProvider))
+	if err != nil {
+		t.Fatalf("otelconnect.NewServerInterceptor: %v", err)
+	}
+	customIC := func(next connect.ServerFunc) connect.ServerFunc {
+		return next
+	}
+
+	// Default: otel -> auto recovery -> custom -> auto auth (4 interceptors).
+	reg1 := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER, otelInt, customIC)
+	if got := len(reg1.ServerInterceptors()); got != 4 {
+		t.Fatalf("default registrar interceptor count = %d, want 4", got)
+	}
+
+	// Explicit Use(NewAuthInterceptor(reg)) does not append a second auth interceptor.
+	reg1.Use(rpckit.NewAuthInterceptor(reg1))
+	if got := len(reg1.ServerInterceptors()); got != 4 {
+		t.Fatalf("explicit auth registrar interceptor count = %d, want 4", got)
+	}
+
+	// Explicit NewRecoveryInterceptor() after raw otelconnect does not insert a second recovery interceptor.
+	reg2 := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER, rawOTel, rpckit.NewRecoveryInterceptor(), customIC)
+	if got := len(reg2.ServerInterceptors()); got != 4 {
+		t.Fatalf("explicit recovery registrar interceptor count = %d, want 4", got)
+	}
+
+	// P2-2: AuthInterceptor bound to a different registrar (or nil) MUST NOT suppress appending reg3's own auth interceptor.
+	reg3 := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER, otelInt)
+	reg3.Use(rpckit.NewAuthInterceptor(reg2))
+	if got := len(reg3.ServerInterceptors()); got != 4 {
+		t.Fatalf("foreign auth registrar interceptor count = %d, want 4 (otel + recovery + foreign + own auth)", got)
+	}
+	reg4 := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER, otelInt)
+	reg4.Use(rpckit.NewAuthInterceptor(nil))
+	if got := len(reg4.ServerInterceptors()); got != 4 {
+		t.Fatalf("nil auth registrar interceptor count = %d, want 4 (otel + recovery + nil + own auth)", got)
+	}
+}
+
+func TestReceiveCodeUnknownIsSanitizedWithoutLeakingRawIOError(t *testing.T) {
+	t.Parallel()
+
+	sd := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+		Package: "testrpc.v1",
+		Name:    "ReadErrService",
+		Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
+		Methods: []rpckittest.MethodSpec{
+			{Name: "Ping", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC}},
+		},
+	})
+	const proc = "/testrpc.v1.ReadErrService/Ping"
+
+	reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
+	reg.Mount(nil, sd, nil)
+
+	srv := connect.NewServer(reg.ServerInterceptors()...)
+	registerUnaryString(srv, proc, func(_ context.Context, req *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+		return req, nil
+	})
+
+	var logBuf bytes.Buffer
+	logger := telemetry.NewLogger(&logBuf, slog.LevelInfo)
+	ctx, we := telemetry.NewWideEvent(t.Context())
+
+	rawCause := errors.New("read tcp 10.24.0.5:44321->10.24.0.9:5432: connection reset by peer")
+	streamErr := connect.Errorf(connect.CodeUnknown, "read message: %s", rawCause).WithCause(rawCause)
+	callErr := srv.Call(ctx, proc, &connect.CallInfo{Protocol: connect.ProtocolNameConnect}, failingReceiveStream{err: streamErr})
+	we.Emit(ctx, logger, "rpc_request", http.StatusInternalServerError, time.Millisecond)
+
+	if connect.CodeOf(callErr) != connect.CodeInternal {
+		t.Fatalf("CodeUnknown receive error code = %v, want internal (%v)", connect.CodeOf(callErr), callErr)
+	}
+	if strings.Contains(callErr.Error(), "10.24.0.5") || strings.Contains(callErr.Error(), "connection reset") {
+		t.Fatalf("CodeUnknown receive error leaked raw IO message on wire: %v", callErr)
+	}
+	ed, ok := rpckit.ExtractErrorDetail(callErr)
+	if !ok || ed.GetCode() != apperr.CodeInternalError {
+		t.Fatalf("expected internal_error ErrorDetail, got ok=%v ed=%+v", ok, ed)
+	}
+	if !strings.Contains(logBuf.String(), "connection reset by peer") {
+		t.Fatalf("expected WideEvent internal_error to preserve underlying IO cause, got: %s", logBuf.String())
+	}
+}
+
+func TestReadMaxBytesRegistrarDefaultsAndLargeClientResponse(t *testing.T) {
+	t.Parallel()
+
+	sd := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+		Package: "testrpc.v1",
+		Name:    "BulkService",
+		Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
+		Methods: []rpckittest.MethodSpec{
+			{Name: "Echo", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC}},
+		},
+	})
+	const proc = "/testrpc.v1.BulkService/Echo"
+
+	// 1. Registrar UseHTTPOptions raises server ReadMaxBytes above Connect v2's 4 MiB default,
+	//    and rpckit.NewClient's DefaultClientReadMaxBytes (32 MiB) reads >4 MiB responses cleanly.
+	const payloadSize = (4 << 20) + 64*1024
+	largePayload := strings.Repeat("a", payloadSize)
+
+	regLarge := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
+	regLarge.UseHTTPOptions(connecthttp.WithReadMaxBytes(8 << 20))
+	rtLarge := httpkit.NewRouter()
+	regLarge.MountRouter(rtLarge, sd, func(srv *connect.Server) {
+		registerUnaryString(srv, proc, func(_ context.Context, req *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+			return wrapperspb.String(req.GetValue()), nil
+		})
+	})
+	srvLarge := httptest.NewTestServer(t, rtLarge)
+	srvLarge.Start()
+
+	cli := rpckit.NewClient(srvLarge.Client(), srvLarge.URL)
+	got, err := callUnaryString(t.Context(), cli, proc, largePayload)
+	if err != nil || len(got.GetValue()) != payloadSize {
+		t.Fatalf("large >4MiB RPC = (len=%d, %v), want len=%d", len(got.GetValue()), err, payloadSize)
+	}
+
+	// 2. Caller connecthttp.WithReadMaxBytes overrides rpckit.DefaultClientReadMaxBytes on the client.
+	tightCli := rpckit.NewClient(srvLarge.Client(), srvLarge.URL, connecthttp.WithReadMaxBytes(1024))
+	if _, tightErr := callUnaryString(t.Context(), tightCli, proc, largePayload); connect.CodeOf(tightErr) != connect.CodeResourceExhausted {
+		t.Fatalf("tight client ReadMaxBytes code = %v, want resource_exhausted (%v)", connect.CodeOf(tightErr), tightErr)
+	}
+
+	// 3. Per-mount httpOpts override registrar UseHTTPOptions on the server.
+	regOverride := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER)
+	regOverride.UseHTTPOptions(connecthttp.WithReadMaxBytes(8 << 20))
+	rtOverride := httpkit.NewRouter()
+	regOverride.MountRouter(rtOverride, sd, func(srv *connect.Server) {
+		registerUnaryString(srv, proc, func(_ context.Context, req *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+			return req, nil
+		})
+	}, connecthttp.WithReadMaxBytes(32))
+	srvOverride := httptest.NewTestServer(t, rtOverride)
+	srvOverride.Start()
+
+	overrideCli := rpckit.NewClient(srvOverride.Client(), srvOverride.URL)
+	if _, ovErr := callUnaryString(t.Context(), overrideCli, proc, strings.Repeat("b", 128)); connect.CodeOf(ovErr) != connect.CodeResourceExhausted {
+		t.Fatalf("per-mount ReadMaxBytes override code = %v, want resource_exhausted (%v)", connect.CodeOf(ovErr), ovErr)
 	}
 }

@@ -11,7 +11,8 @@ const (
 	structPBImportPath   = "google.golang.org/protobuf/types/known/structpb"
 	legacyJSONImportPath = "encoding/json"
 	pgxImportPath        = "github.com/jackc/pgx/v5"
-	connectImportPath    = "connectrpc.com/connect"
+	connectImportPath    = "connectrpc.com/connect" // matches both v1 and connectrpc.com/connect/v2/* via packageWithin
+	connectV2ImportPath  = "connectrpc.com/connect/v2"
 	dbImportPath         = modulePath + "/kernel/db"
 	httpkitImportPath    = modulePath + "/kernel/httpkit"
 	otelMetricImportPath = "go.opentelemetry.io/otel/metric"
@@ -303,6 +304,7 @@ func permittedAsyncAdapterImport(pkg, owner string, rules Rules) bool {
 		owner + "/internal/transport",
 		pgxImportPath,
 		connectImportPath,
+		connectV2ImportPath,
 		rawImportPath,
 	} {
 		if packageWithin(pkg, forbidden) {
@@ -372,6 +374,7 @@ func permittedMetricsImport(pkg, owner string, rules Rules) bool {
 		owner + "/internal/service",
 		owner + "/internal/jobs",
 		connectImportPath,
+		connectV2ImportPath,
 		"google.golang.org/protobuf",
 		pgxImportPath,
 		rawImportPath,
@@ -414,6 +417,7 @@ func isPureDomainImport(pkg string, rules Rules) bool {
 		pgxImportPath,
 		riverImportPath,
 		connectImportPath,
+		connectV2ImportPath,
 		"google.golang.org/protobuf",
 		rawImportPath,
 	} {

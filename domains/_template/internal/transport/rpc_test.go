@@ -6,7 +6,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
 	templateadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/template/admin/v1"
@@ -81,31 +81,31 @@ func TestHandlerListItemsForwardsPaginationFilters(t *testing.T) {
 			"Bearer staff":    authctxtest.Staff(uuid.NewV7(), string(authctx.StaffReadOnly), authctx.StaffReadOnly),
 		}),
 	)
-	client := templateadminv1connect.NewTemplateServiceClient(srv.Client(), srv.URL())
+	client := templateadminv1connect.NewTemplateServiceClient(srv.ConnectClient())
 
 	// Unauthenticated call fails closed.
-	_, err := client.ListItems(t.Context(), connect.NewRequest(&templateadminv1.ListItemsRequest{
+	_, err := client.ListItems(t.Context(), &templateadminv1.ListItemsRequest{
 		Limit: 15,
-	}))
+	})
 	rpckittest.RequireCode(t, err, connect.CodeUnauthenticated, "")
 
 	// Customer principal fails closed on staff RPC.
-	custReq := connect.NewRequest(&templateadminv1.ListItemsRequest{
+	custCtx, custInfo := connect.NewClientContext(t.Context())
+	custInfo.RequestHeader().Set(httpkit.HeaderAuthorization, "Bearer customer")
+	_, err = client.ListItems(custCtx, &templateadminv1.ListItemsRequest{
 		Limit: 15,
 	})
-	custReq.Header().Set(httpkit.HeaderAuthorization, "Bearer customer")
-	_, err = client.ListItems(t.Context(), custReq)
 	rpckittest.RequireCode(t, err, connect.CodePermissionDenied, "")
 
 	// Staff principal succeeds and forwards team_id, query, limit, page_token without requiring an audit reason.
-	staffReq := connect.NewRequest(&templateadminv1.ListItemsRequest{
+	staffCtx, staffInfo := connect.NewClientContext(t.Context())
+	staffInfo.RequestHeader().Set(httpkit.HeaderAuthorization, "Bearer staff")
+	rawResp, err := client.ListItems(staffCtx, &templateadminv1.ListItemsRequest{
 		TeamId:    teamID.String(),
 		Query:     "Visible",
 		Limit:     15,
 		PageToken: "prev-cursor-token",
 	})
-	staffReq.Header().Set(httpkit.HeaderAuthorization, "Bearer staff")
-	rawResp, err := client.ListItems(t.Context(), staffReq)
 	resp := rpckittest.Must(t, rawResp, err)
 	wantIn := ports.AdminListItemsInput{
 		TeamID:    teamID.String(),

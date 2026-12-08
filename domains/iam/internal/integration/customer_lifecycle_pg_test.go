@@ -15,7 +15,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	commonv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/common/v1"
 	iamadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
@@ -42,6 +42,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/jobs"
 	"github.com/felinics/memoh/v2/kernel/jobs/jobstest"
 	"github.com/felinics/memoh/v2/kernel/redis"
+	"github.com/felinics/memoh/v2/kernel/rpckit"
 	"github.com/felinics/memoh/v2/kernel/rpckit/rpckittest"
 )
 
@@ -97,10 +98,11 @@ func newLifecycleBrowser(t *testing.T, srv *rpckittest.EdgeServer) lifecycleBrow
 	okResult(t, err)
 	client := *srv.Client()
 	client.Jar = jar
+	cli := rpckit.NewClient(&client, srv.URL())
 	return lifecycleBrowser{
-		auth:    iamv1connect.NewAuthServiceClient(&client, srv.URL()),
-		account: iamv1connect.NewAccountServiceClient(&client, srv.URL()),
-		team:    iamv1connect.NewTeamServiceClient(&client, srv.URL()),
+		auth:    iamv1connect.NewAuthServiceClient(cli),
+		account: iamv1connect.NewAccountServiceClient(cli),
+		team:    iamv1connect.NewTeamServiceClient(cli),
 		origin:  origin,
 	}
 }
@@ -311,43 +313,45 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	sessionCookieName := public.SessionCookieName(cfg.SessionCookieName, false)
 	staffID := uuid.NewV4()
 	pubSrv, adminSrv := mountIAMTestServers(t, mod, sessionCookieName, staffID)
-	adminAuth := iamadminv1connect.NewAuthServiceClient(adminSrv.Client(), adminSrv.URL())
-	adminTeam := iamadminv1connect.NewTeamServiceClient(adminSrv.Client(), adminSrv.URL())
+	adminCli := adminSrv.ConnectClient()
+	adminAuth := iamadminv1connect.NewAuthServiceClient(adminCli)
+	adminTeam := iamadminv1connect.NewTeamServiceClient(adminCli)
 
 	ctx := t.Context()
 	ownerBrowser := newLifecycleBrowser(t, pubSrv)
 
 	email := uuid.NewV4().String() + "@example.test"
-	pendingResp, err := ownerBrowser.auth.SendEmailOTP(ctx, connect.NewRequest(&iamv1.SendEmailOTPRequest{Email: email}))
+	pendingResp, err := ownerBrowser.auth.SendEmailOTP(ctx, &iamv1.SendEmailOTPRequest{Email: email})
 	okResult(t, err)
-	queuedResp, err := ownerBrowser.auth.VerifyEmailOTP(ctx, connect.NewRequest(&iamv1.VerifyEmailOTPRequest{
-		ChallengeId:     pendingResp.Msg.GetChallengeId(),
+	queuedCtx, queuedInfo := connect.NewClientContext(ctx)
+	queuedResp, err := ownerBrowser.auth.VerifyEmailOTP(queuedCtx, &iamv1.VerifyEmailOTPRequest{
+		ChallengeId:     pendingResp.GetChallengeId(),
 		Code:            mail.lastCode(),
 		UserDisplayName: "Member A",
-	}))
+	})
 	okResult(t, err)
-	if queuedResp.Msg.GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_WAITLIST_REQUIRED ||
-		queuedResp.Msg.GetUser() != nil ||
-		extractCookieToken(queuedResp.Header(), sessionCookieName) != "" {
-		t.Fatalf("verified waitlist email was provisioned: %+v", queuedResp.Msg)
+	if queuedResp.GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_WAITLIST_REQUIRED ||
+		queuedResp.GetUser() != nil ||
+		extractCookieToken(queuedInfo.ResponseHeader(), sessionCookieName) != "" {
+		t.Fatalf("verified waitlist email was provisioned: %+v", queuedResp)
 	}
 	entry, err := store.New().GetWaitlistEntryByEmail(ctx, pool, email)
 	okResult(t, err)
-	_, decideErr := adminAuth.ApproveWaitlistEntry(ctx, staffReq(&iamadminv1.ApproveWaitlistEntryRequest{EntryId: entry.ID.String()}))
+	_, decideErr := adminAuth.ApproveWaitlistEntry(staffCtx(ctx), &iamadminv1.ApproveWaitlistEntryRequest{EntryId: entry.ID.String()})
 	rpckittest.RequireCode(t, decideErr, connect.CodeInvalidArgument, authctx.CodeInvalidAuditReason)
-	rejectedResp, err := adminAuth.RejectWaitlistEntry(ctx, staffReq(&iamadminv1.RejectWaitlistEntryRequest{
+	rejectedResp, err := adminAuth.RejectWaitlistEntry(staffCtx(ctx), &iamadminv1.RejectWaitlistEntryRequest{
 		EntryId: entry.ID.String(),
 		Reason:  "Capacity unavailable",
-	}))
+	})
 	okResult(t, err)
-	rejected := rejectedResp.Msg.GetEntry()
+	rejected := rejectedResp.GetEntry()
 	if rejected.GetStatus() != string(public.WaitlistRejected) || rejected.GetCooldownUntil() == nil || !rejected.GetCooldownUntil().AsTime().After(time.Now()) {
 		t.Fatalf("rejection did not start a reapplication cooldown: %+v", rejected)
 	}
-	_, err = ownerBrowser.auth.SubmitWaitlist(ctx, connect.NewRequest(&iamv1.SubmitWaitlistRequest{
+	_, err = ownerBrowser.auth.SubmitWaitlist(ctx, &iamv1.SubmitWaitlistRequest{
 		Email:       email,
 		DisplayName: "This should not be saved",
-	}))
+	})
 	okResult(t, err)
 	stillRejected, err := store.New().GetWaitlistEntryByEmail(ctx, pool, email)
 	okResult(t, err)
@@ -357,9 +361,9 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 
 	// Opening admission rejects SubmitWaitlist and converts any pre-existing queue entry on signup.
 	gate.Replace([]flags.Rule{{Key: public.FlagRegistrationMode, StringValue: new(string(public.AdmissionOpen))}})
-	_, openWlErr := ownerBrowser.auth.SubmitWaitlist(ctx, connect.NewRequest(&iamv1.SubmitWaitlistRequest{
+	_, openWlErr := ownerBrowser.auth.SubmitWaitlist(ctx, &iamv1.SubmitWaitlistRequest{
 		Email: uuid.NewV4().String() + "@example.test",
-	}))
+	})
 	rpckittest.RequireCode(t, openWlErr, connect.CodeFailedPrecondition, public.CodeWaitlistDisabled)
 	login, firstSessionToken := sendAndVerify(t, ownerBrowser, mail, email, "", sessionCookieName)
 	if login.GetUser().GetEmail() != email || len(login.GetTeams()) != 1 || login.GetTeams()[0].GetMember().GetRole() != string(public.RoleOwner) {
@@ -373,31 +377,31 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	if converted.Status != public.WaitlistConverted {
 		t.Fatalf("verified signup did not convert the waitlist entry: %+v", converted)
 	}
-	mineResp, err := ownerBrowser.team.ListMyTeams(ctx, connect.NewRequest(&iamv1.ListMyTeamsRequest{}))
+	mineResp, err := ownerBrowser.team.ListMyTeams(ctx, &iamv1.ListMyTeamsRequest{})
 	okResult(t, err)
-	mine := mineResp.Msg.GetItems()
+	mine := mineResp.GetItems()
 	if len(mine) != 1 || mine[0].GetTeam().GetId() != login.GetActiveTeamId() {
 		t.Fatalf("ListMyTeams returned unexpected memberships: %+v", mine)
 	}
 	ownerTeamIDStr := mine[0].GetTeam().GetId()
-	_, leaveErr := ownerBrowser.team.LeaveTeam(ctx, teamReq(ownerTeamIDStr, &iamv1.LeaveTeamRequest{}))
+	_, leaveErr := ownerBrowser.team.LeaveTeam(teamCtx(ctx, ownerTeamIDStr), &iamv1.LeaveTeamRequest{})
 	rpckittest.RequireCode(t, leaveErr, connect.CodeFailedPrecondition, public.CodeLastOwner)
 
 	// Switch back to WAITLIST to submit an applicant, then approve via role_admin_rw and verify zero-PII event emission.
 	gate.Replace([]flags.Rule{{Key: public.FlagRegistrationMode, StringValue: new(string(public.AdmissionWaitlist))}})
 	approvedEmail := uuid.NewV4().String() + "@example.test"
-	_, err = ownerBrowser.auth.SubmitWaitlist(ctx, connect.NewRequest(&iamv1.SubmitWaitlistRequest{
+	_, err = ownerBrowser.auth.SubmitWaitlist(ctx, &iamv1.SubmitWaitlistRequest{
 		Email:       approvedEmail,
 		DisplayName: "Approved",
-	}))
+	})
 	okResult(t, err)
 	approvedEntry, err := store.New().GetWaitlistEntryByEmail(ctx, pool, approvedEmail)
 	okResult(t, err)
 	pub.setFailWaitlist(errors.New("waitlist event outbox failed"))
-	_, decideErr = adminAuth.ApproveWaitlistEntry(ctx, staffReq(&iamadminv1.ApproveWaitlistEntryRequest{
+	_, decideErr = adminAuth.ApproveWaitlistEntry(staffCtx(ctx), &iamadminv1.ApproveWaitlistEntryRequest{
 		EntryId: approvedEntry.ID.String(),
 		Reason:  "Admitted",
-	}))
+	})
 	rpckittest.RequireCode(t, decideErr, connect.CodeInternal, "")
 	if pub.failedCount() != 1 {
 		t.Fatalf("expected waitlist outbox failure hook to trigger once, got %d", pub.failedCount())
@@ -408,10 +412,10 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 		t.Fatal("approval survived the outbox transaction failure")
 	}
 	pub.setFailWaitlist(nil)
-	_, err = adminAuth.ApproveWaitlistEntry(ctx, staffReq(&iamadminv1.ApproveWaitlistEntryRequest{
+	_, err = adminAuth.ApproveWaitlistEntry(staffCtx(ctx), &iamadminv1.ApproveWaitlistEntryRequest{
 		EntryId: approvedEntry.ID.String(),
 		Reason:  "Admitted",
-	}))
+	})
 	okResult(t, err)
 	lastWaitlist := pub.lastApproved()
 	if lastWaitlist == nil || lastWaitlist.EntryID != approvedEntry.ID {
@@ -427,24 +431,25 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 
 	modeSwitchBrowser := newLifecycleBrowser(t, pubSrv)
 	modeSwitchEmail := uuid.NewV4().String() + "@example.test"
-	modeSwitchChallenge, err := modeSwitchBrowser.auth.SendEmailOTP(ctx, connect.NewRequest(&iamv1.SendEmailOTPRequest{Email: modeSwitchEmail}))
+	modeSwitchChallenge, err := modeSwitchBrowser.auth.SendEmailOTP(ctx, &iamv1.SendEmailOTPRequest{Email: modeSwitchEmail})
 	okResult(t, err)
 	gate.Replace([]flags.Rule{{Key: public.FlagRegistrationMode, StringValue: new(string(public.AdmissionInviteOnly))}})
 	modeSwitchIn := &iamv1.VerifyEmailOTPRequest{
 		Email:       modeSwitchEmail,
-		ChallengeId: modeSwitchChallenge.Msg.GetChallengeId(),
+		ChallengeId: modeSwitchChallenge.GetChallengeId(),
 		Code:        mail.lastCode(),
 	}
-	inviteRequiredResp, err := modeSwitchBrowser.auth.VerifyEmailOTP(ctx, connect.NewRequest(modeSwitchIn))
+	invReqCtx, invReqInfo := connect.NewClientContext(ctx)
+	inviteRequiredResp, err := modeSwitchBrowser.auth.VerifyEmailOTP(invReqCtx, modeSwitchIn)
 	okResult(t, err)
-	if inviteRequiredResp.Msg.GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_INVITE_REQUIRED ||
-		inviteRequiredResp.Msg.GetUser() != nil ||
-		extractCookieToken(inviteRequiredResp.Header(), sessionCookieName) != "" {
-		t.Fatalf("verified email bypassed closed admission: %+v", inviteRequiredResp.Msg)
+	if inviteRequiredResp.GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_INVITE_REQUIRED ||
+		inviteRequiredResp.GetUser() != nil ||
+		extractCookieToken(invReqInfo.ResponseHeader(), sessionCookieName) != "" {
+		t.Fatalf("verified email bypassed closed admission: %+v", inviteRequiredResp)
 	}
-	_, verifyErr := modeSwitchBrowser.auth.VerifyEmailOTP(ctx, connect.NewRequest(modeSwitchIn))
+	_, verifyErr := modeSwitchBrowser.auth.VerifyEmailOTP(ctx, modeSwitchIn)
 	rpckittest.RequireCode(t, verifyErr, connect.CodeUnauthenticated, public.CodeOTPInvalid)
-	_, closedWlErr := modeSwitchBrowser.auth.SubmitWaitlist(ctx, connect.NewRequest(&iamv1.SubmitWaitlistRequest{Email: modeSwitchEmail}))
+	_, closedWlErr := modeSwitchBrowser.auth.SubmitWaitlist(ctx, &iamv1.SubmitWaitlistRequest{Email: modeSwitchEmail})
 	rpckittest.RequireCode(t, closedWlErr, connect.CodeFailedPrecondition, public.CodeWaitlistDisabled)
 
 	approvedBrowser := newLifecycleBrowser(t, pubSrv)
@@ -454,17 +459,17 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	}
 	inviteEmail := uuid.NewV4().String() + "@example.test"
 	before := mail.criticalCount()
-	suppressedResp, err := modeSwitchBrowser.auth.SendEmailOTP(ctx, connect.NewRequest(&iamv1.SendEmailOTPRequest{Email: inviteEmail}))
+	suppressedResp, err := modeSwitchBrowser.auth.SendEmailOTP(ctx, &iamv1.SendEmailOTPRequest{Email: inviteEmail})
 	okResult(t, err)
-	suppressedID, parseErr := uuid.Parse(suppressedResp.Msg.GetChallengeId())
+	suppressedID, parseErr := uuid.Parse(suppressedResp.GetChallengeId())
 	okResult(t, parseErr)
-	if suppressedID == uuid.Nil() || !suppressedResp.Msg.GetExpiresAt().AsTime().After(time.Now()) || mail.criticalCount() != before {
-		t.Fatalf("suppressed branch sent a message or returned a distinguishable shape: %+v", suppressedResp.Msg)
+	if suppressedID == uuid.Nil() || !suppressedResp.GetExpiresAt().AsTime().After(time.Now()) || mail.criticalCount() != before {
+		t.Fatalf("suppressed branch sent a message or returned a distinguishable shape: %+v", suppressedResp)
 	}
-	_, err = ownerBrowser.team.CreateTeamInvitation(ctx, teamReq(ownerTeamIDStr, &iamv1.CreateTeamInvitationRequest{
+	_, err = ownerBrowser.team.CreateTeamInvitation(teamCtx(ctx, ownerTeamIDStr), &iamv1.CreateTeamInvitationRequest{
 		Email: inviteEmail,
 		Role:  string(public.RoleMember),
-	}))
+	})
 	okResult(t, err)
 	inviteToken := mail.lastInviteToken()
 	if inviteToken == "" {
@@ -472,35 +477,35 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	}
 	invitedBrowser := newLifecycleBrowser(t, pubSrv)
 	invitedLogin, _ := sendAndVerify(t, invitedBrowser, mail, inviteEmail, inviteToken, sessionCookieName)
-	invitedTeamsResp, err := invitedBrowser.team.ListMyTeams(ctx, connect.NewRequest(&iamv1.ListMyTeamsRequest{}))
+	invitedTeamsResp, err := invitedBrowser.team.ListMyTeams(ctx, &iamv1.ListMyTeamsRequest{})
 	okResult(t, err)
-	invitedTeams := invitedTeamsResp.Msg.GetItems()
+	invitedTeams := invitedTeamsResp.GetItems()
 	if len(invitedTeams) != 1 || invitedTeams[0].GetTeam().GetId() != ownerTeamIDStr || invitedTeams[0].GetMember().GetRole() != string(public.RoleMember) {
 		t.Fatalf("invited signup did not join exactly the target team: %+v", invitedTeams)
 	}
-	_, delErr := invitedBrowser.team.ScheduleTeamDeletion(ctx, teamReq(ownerTeamIDStr, &iamv1.ScheduleTeamDeletionRequest{}))
+	_, delErr := invitedBrowser.team.ScheduleTeamDeletion(teamCtx(ctx, ownerTeamIDStr), &iamv1.ScheduleTeamDeletionRequest{})
 	rpckittest.RequireCode(t, delErr, connect.CodePermissionDenied, authctx.CodeForbidden)
 	completeStepUp(t, ownerBrowser, mail)
-	_, transferErr := ownerBrowser.team.TransferTeamOwnership(ctx, teamReq(ownerTeamIDStr, &iamv1.TransferTeamOwnershipRequest{
+	_, transferErr := ownerBrowser.team.TransferTeamOwnership(teamCtx(ctx, ownerTeamIDStr), &iamv1.TransferTeamOwnershipRequest{
 		UserId: invitedLogin.GetUser().GetId(),
-	}))
+	})
 	okResult(t, transferErr)
 	if stats := probe.snapshot(); stats.transferChecks < 1 {
 		t.Fatalf("expected single-tx SPI TransferOwnership middleware to run, got %d", stats.transferChecks)
 	}
-	_, delErr = ownerBrowser.team.ScheduleTeamDeletion(ctx, teamReq(ownerTeamIDStr, &iamv1.ScheduleTeamDeletionRequest{}))
+	_, delErr = ownerBrowser.team.ScheduleTeamDeletion(teamCtx(ctx, ownerTeamIDStr), &iamv1.ScheduleTeamDeletionRequest{})
 	rpckittest.RequireCode(t, delErr, connect.CodePermissionDenied, authctx.CodeForbidden)
 	completeStepUp(t, invitedBrowser, mail)
-	scheduledResp, err := invitedBrowser.team.ScheduleTeamDeletion(ctx, teamReq(ownerTeamIDStr, &iamv1.ScheduleTeamDeletionRequest{}))
+	scheduledResp, err := invitedBrowser.team.ScheduleTeamDeletion(teamCtx(ctx, ownerTeamIDStr), &iamv1.ScheduleTeamDeletionRequest{})
 	okResult(t, err)
 	if stats := probe.snapshot(); stats.deleteChecks < 1 {
 		t.Fatalf("expected single-tx SPI DeleteTeam middleware to run, got %d", stats.deleteChecks)
 	}
-	scheduled := scheduledResp.Msg.GetTeam()
+	scheduled := scheduledResp.GetTeam()
 	if scheduled.GetStatus() != string(public.TeamPendingDeletion) || scheduled.GetDeleteAfter() == nil {
 		t.Fatalf("unexpected scheduled team deletion state: %+v", scheduled)
 	}
-	_, teamErr := invitedBrowser.team.GetCurrentTeam(ctx, teamReq(ownerTeamIDStr, &iamv1.GetCurrentTeamRequest{}))
+	_, teamErr := invitedBrowser.team.GetCurrentTeam(teamCtx(ctx, ownerTeamIDStr), &iamv1.GetCurrentTeamRequest{})
 	rpckittest.RequireCode(t, teamErr, connect.CodePermissionDenied, authctx.CodeTeamRequired)
 
 	// Admin SuspendTeam on role_admin_rw + GDPR account erasure under FORCE RLS and WithTeamScope:
@@ -515,16 +520,16 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 		approvedUserID, parseUserErr := public.ParseUserID(approvedLogin.GetUser().GetId())
 		okResult(t, parseUserErr)
 
-		secondTeamResp, teamCreateErr := approvedBrowser.team.CreateTeam(ctx, connect.NewRequest(&iamv1.CreateTeamRequest{
+		secondTeamResp, teamCreateErr := approvedBrowser.team.CreateTeam(ctx, &iamv1.CreateTeamRequest{
 			Slug:        "gdpr-susp-" + uuid.NewV4().String()[:8],
 			DisplayName: "Suspended Team",
-		}))
+		})
 		okResult(t, teamCreateErr)
 		lastOwnedTeamIDs := probe.snapshot().lastOwnedTeamIDs
 		if len(lastOwnedTeamIDs) != 1 || lastOwnedTeamIDs[0] != approvedTeamID {
 			t.Fatalf("expected CreateTeamMiddleware ownedTeamIDs=[%s], got %v", approvedTeamID, lastOwnedTeamIDs)
 		}
-		suspendedTeamIDStr := secondTeamResp.Msg.GetMembership().GetTeam().GetId()
+		suspendedTeamIDStr := secondTeamResp.GetMembership().GetTeam().GetId()
 		suspendedTeamID, parseSuspErr := public.ParseTeamID(suspendedTeamIDStr)
 		okResult(t, parseSuspErr)
 
@@ -536,26 +541,26 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 		}
 
 		// Suspend second team on role_admin_rw (proves WithTeamScope on AdminWriter).
-		suspTeamResp, suspErr := adminTeam.SuspendTeam(ctx, staffReq(&iamadminv1.SuspendTeamRequest{
+		suspTeamResp, suspErr := adminTeam.SuspendTeam(staffCtx(ctx), &iamadminv1.SuspendTeamRequest{
 			TeamId: suspendedTeamIDStr,
 			Reason: "billing dispute",
-		}))
+		})
 		okResult(t, suspErr)
-		if suspTeamResp.Msg.GetTeam().GetStatus() != string(public.TeamSuspended) {
-			t.Fatalf("SuspendTeam status = %s, want SUSPENDED", suspTeamResp.Msg.GetTeam().GetStatus())
+		if suspTeamResp.GetTeam().GetStatus() != string(public.TeamSuspended) {
+			t.Fatalf("SuspendTeam status = %s, want SUSPENDED", suspTeamResp.GetTeam().GetStatus())
 		}
 
 		// Complete step-up verification on approvedBrowser so DeleteMyAccount and ScheduleTeamDeletion pass step-up check.
 		completeStepUp(t, approvedBrowser, mail)
 
 		// While approvedTeamID is still ACTIVE, DeleteMyAccount must fail with CodeSoleOwnerMustTransferOrDeleteTeam.
-		_, activeDelErr := approvedBrowser.account.DeleteMyAccount(ctx, connect.NewRequest(&iamv1.DeleteMyAccountRequest{}))
+		_, activeDelErr := approvedBrowser.account.DeleteMyAccount(ctx, &iamv1.DeleteMyAccountRequest{})
 		rpckittest.RequireCode(t, activeDelErr, connect.CodeFailedPrecondition, public.CodeSoleOwnerMustTransferOrDeleteTeam)
 
 		// Schedule approvedTeamID for deletion; now the user owns only PENDING_DELETION + SUSPENDED teams.
-		schedTeamResp, schedErr := approvedBrowser.team.ScheduleTeamDeletion(ctx, teamReq(approvedTeamIDStr, &iamv1.ScheduleTeamDeletionRequest{}))
+		schedTeamResp, schedErr := approvedBrowser.team.ScheduleTeamDeletion(teamCtx(ctx, approvedTeamIDStr), &iamv1.ScheduleTeamDeletionRequest{})
 		okResult(t, schedErr)
-		deleteAfter := schedTeamResp.Msg.GetTeam().GetDeleteAfter()
+		deleteAfter := schedTeamResp.GetTeam().GetDeleteAfter()
 		if deleteAfter == nil {
 			t.Fatal("ScheduleTeamDeletion returned nil DeleteAfter")
 		}
@@ -594,7 +599,7 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 		}
 
 		// DeleteMyAccount must succeed cleanly under real FORCE RLS without deadlocking.
-		_, eraseErr := approvedBrowser.account.DeleteMyAccount(ctx, connect.NewRequest(&iamv1.DeleteMyAccountRequest{}))
+		_, eraseErr := approvedBrowser.account.DeleteMyAccount(ctx, &iamv1.DeleteMyAccountRequest{})
 		okResult(t, eraseErr)
 
 		// Verify user is tombstoned, PENDING_DELETION team was expedited to DELETED, and SUSPENDED team remains SUSPENDED.
@@ -618,20 +623,20 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	// Existing ACTIVE accounts can still log in when admission is closed, and revocation invalidates resolution immediately.
 	secondBrowser := newLifecycleBrowser(t, pubSrv)
 	_, secondSessionToken := sendAndVerify(t, secondBrowser, mail, email, "", sessionCookieName)
-	sessionsResp, err := secondBrowser.account.ListSessions(ctx, connect.NewRequest(&iamv1.ListSessionsRequest{}))
+	sessionsResp, err := secondBrowser.account.ListSessions(ctx, &iamv1.ListSessionsRequest{})
 	okResult(t, err)
-	sessions := sessionsResp.Msg.GetItems()
+	sessions := sessionsResp.GetItems()
 	if len(sessions) != 2 || !sessions[0].GetIsCurrent() || sessions[1].GetIsCurrent() {
 		t.Fatalf("unexpected session list: %+v", sessions)
 	}
-	_, err = secondBrowser.account.RevokeOtherSessions(ctx, connect.NewRequest(&iamv1.RevokeOtherSessionsRequest{}))
+	_, err = secondBrowser.account.RevokeOtherSessions(ctx, &iamv1.RevokeOtherSessionsRequest{})
 	okResult(t, err)
 	_, resolveErr := mod.CredentialResolver().ResolveCredential(ctx, public.CredentialRequest{
 		Kind:  authctx.CredentialSession,
 		Token: firstSessionToken,
 	})
 	_ = apperrtest.RequireError(t, resolveErr, apperr.KindUnauthenticated, "auth.invalid_token")
-	_, err = secondBrowser.auth.Logout(ctx, connect.NewRequest(&iamv1.LogoutRequest{}))
+	_, err = secondBrowser.auth.Logout(ctx, &iamv1.LogoutRequest{})
 	okResult(t, err)
 	_, resolveErr = mod.CredentialResolver().ResolveCredential(ctx, public.CredentialRequest{
 		Kind:  authctx.CredentialSession,
@@ -752,40 +757,41 @@ func sendAndVerify(
 	email, invite, cookieName string,
 ) (*iamv1.VerifyEmailOTPResponse, string) {
 	t.Helper()
-	challengeResp, err := browser.auth.SendEmailOTP(t.Context(), connect.NewRequest(&iamv1.SendEmailOTPRequest{
+	challengeResp, err := browser.auth.SendEmailOTP(t.Context(), &iamv1.SendEmailOTPRequest{
 		Email:       email,
 		InviteToken: invite,
-	}))
+	})
 	okResult(t, err)
-	verifyResp, err := browser.auth.VerifyEmailOTP(t.Context(), connect.NewRequest(&iamv1.VerifyEmailOTPRequest{
-		ChallengeId: challengeResp.Msg.GetChallengeId(),
+	verifyCtx, verifyInfo := connect.NewClientContext(t.Context())
+	verifyResp, err := browser.auth.VerifyEmailOTP(verifyCtx, &iamv1.VerifyEmailOTPRequest{
+		ChallengeId: challengeResp.GetChallengeId(),
 		Code:        mail.lastCode(),
 		InviteToken: invite,
-	}))
+	})
 	okResult(t, err)
-	if verifyResp.Msg.GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED {
-		t.Fatalf("expected authenticated OTP outcome, got %v", verifyResp.Msg.GetOutcome())
+	if verifyResp.GetOutcome() != iamv1.OtpOutcome_OTP_OUTCOME_AUTHENTICATED {
+		t.Fatalf("expected authenticated OTP outcome, got %v", verifyResp.GetOutcome())
 	}
-	token := extractCookieToken(verifyResp.Header(), cookieName)
+	token := extractCookieToken(verifyInfo.ResponseHeader(), cookieName)
 	if token == "" {
 		t.Fatal("login did not issue a session cookie")
 	}
-	return verifyResp.Msg, token
+	return verifyResp, token
 }
 
 func completeStepUp(t *testing.T, browser lifecycleBrowser, mail *lifecycleMailRecorder) {
 	t.Helper()
-	beginResp, err := browser.account.BeginStepUp(t.Context(), connect.NewRequest(&iamv1.BeginStepUpRequest{}))
+	beginResp, err := browser.account.BeginStepUp(t.Context(), &iamv1.BeginStepUpRequest{})
 	okResult(t, err)
-	_, err = browser.account.VerifyStepUp(t.Context(), connect.NewRequest(&iamv1.VerifyStepUpRequest{
-		ChallengeId: beginResp.Msg.GetChallengeId(),
+	_, err = browser.account.VerifyStepUp(t.Context(), &iamv1.VerifyStepUpRequest{
+		ChallengeId: beginResp.GetChallengeId(),
 		OtpCode:     mail.lastCode(),
-	}))
+	})
 	okResult(t, err)
 }
 
-func extractCookieToken(headers http.Header, name string) string {
-	for _, c := range (&http.Response{Header: headers}).Cookies() {
+func extractCookieToken(headers *connect.Header, name string) string {
+	for _, c := range (&http.Response{Header: http.Header{httpkit.HeaderSetCookie: headers.Values(httpkit.HeaderSetCookie)}}).Cookies() {
 		if c.Name == name && c.Value != "" {
 			return c.Value
 		}
@@ -793,18 +799,18 @@ func extractCookieToken(headers http.Header, name string) string {
 	return ""
 }
 
-func teamReq[T any](teamID string, msg *T) *connect.Request[T] {
-	req := connect.NewRequest(msg)
+func teamCtx(ctx context.Context, teamID string) context.Context {
+	out, info := connect.NewClientContext(ctx)
 	if teamID != "" {
-		req.Header().Set(httpkit.DefaultTeamHeader, teamID)
+		info.RequestHeader().Set(httpkit.DefaultTeamHeader, teamID)
 	}
-	return req
+	return out
 }
 
-func staffReq[T any](msg *T) *connect.Request[T] {
-	req := connect.NewRequest(msg)
-	req.Header().Set(httpkit.HeaderAuthorization, staffAuthHeader)
-	return req
+func staffCtx(ctx context.Context) context.Context {
+	out, info := connect.NewClientContext(ctx)
+	info.RequestHeader().Set(httpkit.HeaderAuthorization, staffAuthHeader)
+	return out
 }
 
 func okResult(t *testing.T, err error) {

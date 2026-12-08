@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	iamadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1/iamadminv1connect"
@@ -40,45 +40,45 @@ func stepVerifyNarrowPATDenial(
 	teamID, credEnv string,
 ) (stepTrace, error) {
 	start := time.Now()
-	createReq := connect.NewRequest(&iamv1.CreatePersonalAccessTokenRequest{
+	createCtx, createInfo := connect.NewClientContext(ctx)
+	createInfo.RequestHeader().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
+	created, err := c.cred.CreatePersonalAccessToken(createCtx, &iamv1.CreatePersonalAccessTokenRequest{
 		Name:         "devsim-sec-narrow-read",
 		ScopedTeamId: teamID,
 		Scopes:       []string{string(iampub.PermTeamRead)},
 		Environment:  credEnv,
 	})
-	createReq.Header().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
-	created, err := c.cred.CreatePersonalAccessToken(ctx, createReq)
 	if err != nil {
 		return stepTrace{}, fmt.Errorf("security CreatePersonalAccessToken: %w", err)
 	}
-	rawPAT := created.Msg.GetRawToken()
+	rawPAT := created.GetRawToken()
 	defer func() {
-		revReq := connect.NewRequest(&iamv1.RevokePersonalAccessTokenRequest{TokenId: created.Msg.GetToken().GetId()})
-		revReq.Header().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
-		_, _ = c.cred.RevokePersonalAccessToken(ctx, revReq)
+		revCtx, revInfo := connect.NewClientContext(ctx)
+		revInfo.RequestHeader().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
+		_, _ = c.cred.RevokePersonalAccessToken(revCtx, &iamv1.RevokePersonalAccessTokenRequest{TokenId: created.GetToken().GetId()})
 	}()
 
-	readReq := connect.NewRequest(&iamv1.GetCurrentTeamRequest{})
-	readReq.Header().Set(httpkit.HeaderAuthorization, "Bearer "+rawPAT)
-	readReq.Header().Set(httpkit.DefaultTeamHeader, teamID)
-	if _, err := c.machine.GetCurrentTeam(ctx, readReq); err != nil {
+	readCtx, readInfo := connect.NewClientContext(ctx)
+	readInfo.RequestHeader().Set(httpkit.HeaderAuthorization, "Bearer "+rawPAT)
+	readInfo.RequestHeader().Set(httpkit.DefaultTeamHeader, teamID)
+	if _, err := c.machine.GetCurrentTeam(readCtx, &iamv1.GetCurrentTeamRequest{}); err != nil {
 		return stepTrace{}, fmt.Errorf("security narrow PAT GetCurrentTeam failed: %w", err)
 	}
 
-	mutReq := connect.NewRequest(&iamv1.CreateTeamInvitationRequest{
+	mutCtx, mutInfo := connect.NewClientContext(ctx)
+	mutInfo.RequestHeader().Set(httpkit.HeaderAuthorization, "Bearer "+rawPAT)
+	mutInfo.RequestHeader().Set(httpkit.DefaultTeamHeader, teamID)
+	_, mutErr := c.machine.CreateTeamInvitation(mutCtx, &iamv1.CreateTeamInvitationRequest{
 		Email: "sim-sec-pat-denied@dev.memoh.local",
 		Role:  string(iampub.RoleMember),
 	})
-	mutReq.Header().Set(httpkit.HeaderAuthorization, "Bearer "+rawPAT)
-	mutReq.Header().Set(httpkit.DefaultTeamHeader, teamID)
-	_, mutErr := c.machine.CreateTeamInvitation(ctx, mutReq)
 	if err := simlib.RequireConnectCode(mutErr, connect.CodePermissionDenied, "", "narrow-scope PAT mutation"); err != nil {
 		return stepTrace{}, err
 	}
 	return stepTrace{
 		Name:       "NarrowScopePATDenial",
 		DurationMS: time.Since(start).Milliseconds(),
-		TraceID:    created.Header().Get(httpkit.HeaderTraceID),
+		TraceID:    createInfo.ResponseHeader().Get(httpkit.HeaderTraceID),
 		Note:       "read=200 mutate=403",
 	}, nil
 }
@@ -156,9 +156,9 @@ func stepVerifyUnregisteredRoute404(ctx context.Context, c securityClients) (ste
 
 func stepVerifyNULByteRejected(ctx context.Context, acct iamv1connect.AccountServiceClient) (stepTrace, error) {
 	start := time.Now()
-	req := connect.NewRequest(&iamv1.UpdateMyProfileRequest{DisplayName: new("sim\x00evil")})
-	req.Header().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
-	_, err := acct.UpdateMyProfile(ctx, req)
+	callCtx, info := connect.NewClientContext(ctx)
+	info.RequestHeader().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
+	_, err := acct.UpdateMyProfile(callCtx, &iamv1.UpdateMyProfileRequest{DisplayName: new("sim\x00evil")})
 	if checkErr := simlib.RequireConnectCode(err, connect.CodeInvalidArgument, rpckit.CodeInvalidString, "NUL byte wire hygiene"); checkErr != nil {
 		return stepTrace{}, checkErr
 	}
@@ -175,9 +175,9 @@ func stepVerifyNegativeLimitRejected(
 	teamID string,
 ) (stepTrace, error) {
 	start := time.Now()
-	req := connect.NewRequest(&iamv1.ListTeamMembersRequest{Limit: -1})
-	req.Header().Set(httpkit.DefaultTeamHeader, teamID)
-	_, err := teamClient.ListTeamMembers(ctx, req)
+	callCtx, info := connect.NewClientContext(ctx)
+	info.RequestHeader().Set(httpkit.DefaultTeamHeader, teamID)
+	_, err := teamClient.ListTeamMembers(callCtx, &iamv1.ListTeamMembersRequest{Limit: -1})
 	if checkErr := simlib.RequireConnectCode(err, connect.CodeInvalidArgument, pagination.CodeInvalidLimit, "negative pagination limit"); checkErr != nil {
 		return stepTrace{}, checkErr
 	}
@@ -193,7 +193,9 @@ func stepVerifyFabricatedChannelRejected(
 	notifClient notificationsv1connect.NotificationServiceClient,
 ) (stepTrace, error) {
 	start := time.Now()
-	req := connect.NewRequest(&notifv1.UpdatePreferencesRequest{
+	callCtx, info := connect.NewClientContext(ctx)
+	info.RequestHeader().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
+	_, err := notifClient.UpdatePreferences(callCtx, &notifv1.UpdatePreferencesRequest{
 		Patches: []*notifv1.ChannelPreferencePatch{
 			{
 				Category: string(notifpub.CategoryTeam),
@@ -202,8 +204,6 @@ func stepVerifyFabricatedChannelRejected(
 			},
 		},
 	})
-	req.Header().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
-	_, err := notifClient.UpdatePreferences(ctx, req)
 	if checkErr := simlib.RequireConnectCode(err, connect.CodeInvalidArgument, notifpub.CodeInvalidInput, "fabricated notification channel key"); checkErr != nil {
 		return stepTrace{}, checkErr
 	}
@@ -219,7 +219,9 @@ func stepVerifyMandatoryCategoryProtected(
 	notifClient notificationsv1connect.NotificationServiceClient,
 ) (stepTrace, error) {
 	start := time.Now()
-	req := connect.NewRequest(&notifv1.UpdatePreferencesRequest{
+	callCtx, info := connect.NewClientContext(ctx)
+	info.RequestHeader().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
+	_, err := notifClient.UpdatePreferences(callCtx, &notifv1.UpdatePreferencesRequest{
 		Patches: []*notifv1.ChannelPreferencePatch{
 			{
 				Category: string(notifpub.CategorySecurity),
@@ -228,8 +230,6 @@ func stepVerifyMandatoryCategoryProtected(
 			},
 		},
 	})
-	req.Header().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
-	_, err := notifClient.UpdatePreferences(ctx, req)
 	if checkErr := simlib.RequireConnectCode(err, connect.CodeInvalidArgument, notifpub.CodeMandatoryCategory, "mandatory notification category disable"); checkErr != nil {
 		return stepTrace{}, checkErr
 	}
@@ -289,21 +289,21 @@ func verifySeededSuperadminMe(
 	if probeBearer == "" {
 		probeBearer = creds.opsBearer
 	}
-	req := connect.NewRequest(&iamadminv1.GetStaffMeRequest{})
-	req.Header().Set(httpkit.HeaderAuthorization, "Bearer "+probeBearer)
-	resp, err := staff.GetStaffMe(ctx, req)
+	callCtx, info := connect.NewClientContext(ctx)
+	info.RequestHeader().Set(httpkit.HeaderAuthorization, "Bearer "+probeBearer)
+	resp, err := staff.GetStaffMe(callCtx, &iamadminv1.GetStaffMeRequest{})
 	if err != nil {
 		if !creds.explicit && (connect.CodeOf(err) == connect.CodeUnauthenticated || isAdminPlaneUnreachable(err)) {
 			return "", false, nil
 		}
 		return "", false, fmt.Errorf("security GetStaffMe: %w", err)
 	}
-	if err := validateStaffMeResponse(resp.Msg); err != nil {
+	if err := validateStaffMeResponse(resp); err != nil {
 		return "", false, err
 	}
 	targetID := creds.superadminID
 	if targetID == "" {
-		targetID = resp.Msg.GetStaff().GetId()
+		targetID = resp.GetStaff().GetId()
 	}
 	return targetID, true, nil
 }
@@ -314,25 +314,25 @@ func verifySeededOpsDenied(
 	opsBearer, targetStaffID string,
 	explicit bool,
 ) error {
-	meReq := connect.NewRequest(&iamadminv1.GetStaffMeRequest{})
-	meReq.Header().Set(httpkit.HeaderAuthorization, "Bearer "+opsBearer)
-	meResp, err := staff.GetStaffMe(ctx, meReq)
+	meCtx, meInfo := connect.NewClientContext(ctx)
+	meInfo.RequestHeader().Set(httpkit.HeaderAuthorization, "Bearer "+opsBearer)
+	meResp, err := staff.GetStaffMe(meCtx, &iamadminv1.GetStaffMeRequest{})
 	if err != nil {
 		if !explicit && connect.CodeOf(err) == connect.CodeUnauthenticated {
 			return nil
 		}
 		return fmt.Errorf("security OPS GetStaffMe: %w", err)
 	}
-	if err := validateStaffMeResponse(meResp.Msg); err != nil {
+	if err := validateStaffMeResponse(meResp); err != nil {
 		return err
 	}
-	mutReq := connect.NewRequest(&iamadminv1.UpdateStaffUserStatusRequest{
+	mutCtx, mutInfo := connect.NewClientContext(ctx)
+	mutInfo.RequestHeader().Set(httpkit.HeaderAuthorization, "Bearer "+opsBearer)
+	_, mutErr := staff.UpdateStaffUserStatus(mutCtx, &iamadminv1.UpdateStaffUserStatusRequest{
 		StaffUserId: targetStaffID,
 		Status:      iampub.StaffStatusDisabled,
 		Reason:      secStaffAuditReason,
 	})
-	mutReq.Header().Set(httpkit.HeaderAuthorization, "Bearer "+opsBearer)
-	_, mutErr := staff.UpdateStaffUserStatus(ctx, mutReq)
 	return simlib.RequireConnectCode(mutErr, connect.CodePermissionDenied, "", "OPS UpdateStaffUserStatus")
 }
 

@@ -12,7 +12,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"go.opentelemetry.io/otel"
@@ -35,6 +35,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/jobs"
 	"github.com/felinics/memoh/v2/kernel/redis/redistest"
+	"github.com/felinics/memoh/v2/kernel/rpckit"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
 	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
@@ -164,11 +165,10 @@ func TestPostgres18ForceRLSOSSCoreAndOTelIntegration(t *testing.T) {
 	// Duplicate slug must return Connect CodeAlreadyExists + structured ErrorDetail iam.team_slug_taken!
 	dupUser := insertTestUser(t, pool, "other@alpha.example.com", "Other User")
 	dupCookie := harness.IssueCustomerSessionCookie(t, pool, dupUser.ID, iampub.LocalSessionCookieName)
-	dupReq := customerRequest(dupCookie, pubSrv.URL, "", &iamv1.CreateTeamRequest{
+	_, dupErr := pubIAMClient.CreateTeam(customerContext(ctx, dupCookie, pubSrv.URL, ""), &iamv1.CreateTeamRequest{
 		Slug:        "team-alpha",
 		DisplayName: "Duplicate Team",
 	})
-	_, dupErr := pubIAMClient.CreateTeam(ctx, dupReq)
 	harness.AssertCode(t, dupErr, connect.CodeAlreadyExists, iampub.CodeTeamSlugTaken)
 
 	teamBRes := provisionTeamViaConnectRPC(t, pool, pubSrv.URL, pubIAMClient, "bob@bravo.example.com", "Bob Bravo", "team-bravo", "Bravo Team")
@@ -185,22 +185,22 @@ func TestPostgres18ForceRLSOSSCoreAndOTelIntegration(t *testing.T) {
 	}
 
 	// Emit real iam.team.audit.v1 domain events for both teams via IAM writes and drain direct DeliverEventJobArgs on workerPool (role_worker).
-	keyReqA := customerRequest(teamARes.SessionCookie, pubSrv.URL, teamARes.Team.ID.String(), &iamv1.CreateTeamAPIKeyRequest{
+	keyCtxA, keyInfoA := connect.NewClientContext(ctx)
+	keyRespA, keyErr := pubIAMClient.CreateTeamAPIKey(customerContext(keyCtxA, teamARes.SessionCookie, pubSrv.URL, teamARes.Team.ID.String()), &iamv1.CreateTeamAPIKeyRequest{
 		Name: "alpha-audit-seed", Scopes: []string{string(iampub.PermTeamRead)}, Environment: iampub.EnvLive,
 	})
-	keyRespA, keyErr := pubIAMClient.CreateTeamAPIKey(ctx, keyReqA)
 	if keyErr != nil {
 		t.Fatalf("CreateTeamAPIKey(Team A) failed: %v", keyErr)
 	}
-	auditTraceIDA := strings.TrimSpace(keyRespA.Header().Get("X-Trace-Id"))
-	keyReqB := customerRequest(teamBRes.SessionCookie, pubSrv.URL, teamBRes.Team.ID.String(), &iamv1.CreateTeamAPIKeyRequest{
+	auditTraceIDA := strings.TrimSpace(keyInfoA.ResponseHeader().Get("X-Trace-Id"))
+	keyCtxB, keyInfoB := connect.NewClientContext(ctx)
+	keyRespB, keyErr := pubIAMClient.CreateTeamAPIKey(customerContext(keyCtxB, teamBRes.SessionCookie, pubSrv.URL, teamBRes.Team.ID.String()), &iamv1.CreateTeamAPIKeyRequest{
 		Name: "bravo-audit-seed", Scopes: []string{string(iampub.PermTeamRead)}, Environment: iampub.EnvLive,
 	})
-	keyRespB, keyErr := pubIAMClient.CreateTeamAPIKey(ctx, keyReqB)
 	if keyErr != nil {
 		t.Fatalf("CreateTeamAPIKey(Team B) failed: %v", keyErr)
 	}
-	auditTraceIDB := strings.TrimSpace(keyRespB.Header().Get("X-Trace-Id"))
+	auditTraceIDB := strings.TrimSpace(keyInfoB.ResponseHeader().Get("X-Trace-Id"))
 
 	assertRiverDomainEventsDrainCleanly(t, workerPool, asm.Workers)
 
@@ -221,7 +221,7 @@ func TestPostgres18ForceRLSOSSCoreAndOTelIntegration(t *testing.T) {
 	assertStaffOpsLifelineAndInternalAccess(
 		t, cfg, asm, pool, adminRWPool, pubSrv,
 		pubIAMClient, adminIAMClient,
-		teamARes, teamBRes, keyRespA.Msg.GetRawKey(), keyRespB.Msg.GetRawKey(),
+		teamARes, teamBRes, keyRespA.GetRawKey(), keyRespB.GetRawKey(),
 	)
 
 	assertEndToEndOTelSpansAndRiverLinks(t, adminROPool, prov, auditTraceIDA, auditTraceIDB)
@@ -232,11 +232,14 @@ func TestPostgres18ForceRLSOSSCoreAndOTelIntegration(t *testing.T) {
 	}
 }
 
-func customerRequest[T any](sessionCookie, origin, teamID string, msg *T) *connect.Request[T] {
-	req := harness.TeamRequest(teamID, msg)
-	req.Header().Set("Cookie", sessionCookie)
-	req.Header().Set("Origin", origin)
-	return req
+func customerContext(ctx context.Context, sessionCookie, origin, teamID string) context.Context {
+	info, ok := connect.CallInfoForClientContext(ctx)
+	if !ok {
+		ctx, info = connect.NewClientContext(ctx)
+	}
+	info.RequestHeader().Set("Cookie", sessionCookie)
+	info.RequestHeader().Set("Origin", origin)
+	return harness.TeamContext(ctx, teamID)
 }
 
 func insertTestUser(t *testing.T, pool *db.Pool, email, displayName string) iampub.User {
@@ -275,16 +278,15 @@ func provisionTeamViaConnectRPC(
 
 	user := insertTestUser(t, pool, email, userDisplayName)
 	sessionCookie := harness.IssueCustomerSessionCookie(t, pool, user.ID, iampub.LocalSessionCookieName)
-	req := customerRequest(sessionCookie, pubURL, "", &iamv1.CreateTeamRequest{
+	resp, err := client.CreateTeam(customerContext(t.Context(), sessionCookie, pubURL, ""), &iamv1.CreateTeamRequest{
 		Slug:        teamSlug,
 		DisplayName: teamDisplayName,
 	})
-	resp, err := client.CreateTeam(t.Context(), req)
 	if err != nil {
 		t.Fatalf("ConnectRPC CreateTeam(%s) failed: %v", teamSlug, err)
 	}
 
-	teamMsg := resp.Msg.GetMembership().GetTeam()
+	teamMsg := resp.GetMembership().GetTeam()
 	teamID, err := iampub.ParseTeamID(teamMsg.GetId())
 	if err != nil {
 		t.Fatalf("ParseTeamID(%q): %v", teamMsg.GetId(), err)
@@ -488,29 +490,26 @@ func assertForceRLSCrossTeamIsolation(
 	assertSingleTeamVisibleInRLSScope(t, tenantPool, teamBUUID, teamAUUID)
 
 	// Verify full HTTP + EdgeMiddleware + ConnectRPC + WithinTeamRead isolation for Customer A vs Customer B!
-	teamReqA := customerRequest(teamA.SessionCookie, pubURL, teamA.Team.ID.String(), &iamv1.GetCurrentTeamRequest{})
-	teamRespA, err := pubIAMClient.GetCurrentTeam(ctx, teamReqA)
-	if err != nil || teamRespA.Msg.GetTeam().GetId() != teamA.Team.ID.String() || teamRespA.Msg.GetTeam().GetSlug() != "team-alpha" {
+	teamRespA, err := pubIAMClient.GetCurrentTeam(customerContext(ctx, teamA.SessionCookie, pubURL, teamA.Team.ID.String()), &iamv1.GetCurrentTeamRequest{})
+	if err != nil || teamRespA.GetTeam().GetId() != teamA.Team.ID.String() || teamRespA.GetTeam().GetSlug() != "team-alpha" {
 		t.Fatalf("GetCurrentTeam(Team A) unexpected result: %+v, err=%v", teamRespA, err)
 	}
 
-	teamReqB := customerRequest(teamB.SessionCookie, pubURL, teamB.Team.ID.String(), &iamv1.GetCurrentTeamRequest{})
-	teamRespB, err := pubIAMClient.GetCurrentTeam(ctx, teamReqB)
-	if err != nil || teamRespB.Msg.GetTeam().GetId() != teamB.Team.ID.String() || teamRespB.Msg.GetTeam().GetSlug() != "team-bravo" {
+	teamRespB, err := pubIAMClient.GetCurrentTeam(customerContext(ctx, teamB.SessionCookie, pubURL, teamB.Team.ID.String()), &iamv1.GetCurrentTeamRequest{})
+	if err != nil || teamRespB.GetTeam().GetId() != teamB.Team.ID.String() || teamRespB.GetTeam().GetSlug() != "team-bravo" {
 		t.Fatalf("GetCurrentTeam(Team B) unexpected result: %+v, err=%v", teamRespB, err)
 	}
 
 	// Verify Team A invitation write + cross-team isolation over ConnectRPC.
-	invReq := customerRequest(teamA.SessionCookie, pubURL, teamA.Team.ID.String(), &iamv1.CreateTeamInvitationRequest{
+	invResp, err := pubIAMClient.CreateTeamInvitation(customerContext(ctx, teamA.SessionCookie, pubURL, teamA.Team.ID.String()), &iamv1.CreateTeamInvitationRequest{
 		Email: teamB.User.Email,
 		Role:  string(iampub.RoleMember),
 	})
-	invResp, err := pubIAMClient.CreateTeamInvitation(ctx, invReq)
-	if err != nil || invResp.Msg.GetInvitation().GetTeamId() != teamA.Team.ID.String() {
+	if err != nil || invResp.GetInvitation().GetTeamId() != teamA.Team.ID.String() {
 		t.Fatalf("ConnectRPC CreateTeamInvitation failed: resp=%+v err=%v", invResp, err)
 	}
-	listBInv, err := pubIAMClient.ListTeamInvitations(ctx, customerRequest(teamB.SessionCookie, pubURL, teamB.Team.ID.String(), &iamv1.ListTeamInvitationsRequest{}))
-	if err != nil || len(listBInv.Msg.GetItems()) != 0 {
+	listBInv, err := pubIAMClient.ListTeamInvitations(customerContext(ctx, teamB.SessionCookie, pubURL, teamB.Team.ID.String()), &iamv1.ListTeamInvitationsRequest{})
+	if err != nil || len(listBInv.GetItems()) != 0 {
 		t.Fatalf("Team B unexpectedly saw Team A invitations: resp=%+v err=%v", listBInv, err)
 	}
 }
@@ -589,12 +588,12 @@ func assertAdminROCrossTeamReadAndWriteDenial(
 	staffToken := harness.IssueStaffSession(t, adminRWPool, "readonly-pg@memoh.test", "READONLY")
 
 	// AccountService.ListUsers sees both User A and User B via role_admin_ro.
-	usersResp, err := adminIAMClient.ListUsers(ctx, harness.StaffRequest(staffToken, &iamadminv1.ListUsersRequest{Limit: 20}))
+	usersResp, err := adminIAMClient.ListUsers(harness.StaffContext(ctx, staffToken), &iamadminv1.ListUsersRequest{Limit: 20})
 	if err != nil {
 		t.Fatalf("AccountService.ListUsers failed: %v", err)
 	}
-	if len(usersResp.Msg.GetItems()) < 2 {
-		t.Fatalf("expected at least 2 users on admin plane, got %+v", usersResp.Msg.GetItems())
+	if len(usersResp.GetItems()) < 2 {
+		t.Fatalf("expected at least 2 users on admin plane, got %+v", usersResp.GetItems())
 	}
 
 	// Attempting INSERT as role_admin_ro MUST fail with SQLSTATE 42501.
@@ -865,84 +864,83 @@ func assertStaffOpsLifelineAndInternalAccess(
 	internalLogger := slog.New(slog.NewJSONHandler(&internalLogBuf, nil))
 	internalSrv := httptest.NewTestServer(t, httpkit.InternalEdgeMiddleware(asm.InternalRouter, internalLogger))
 	internalSrv.Start()
-	internalClient := iamauthzv1connect.NewAuthzServiceClient(internalSrv.Client(), internalSrv.URL)
+	internalClient := iamauthzv1connect.NewAuthzServiceClient(rpckit.NewClient(internalSrv.Client(), internalSrv.URL))
 
 	intCtx, cancelInt := context.WithTimeout(ctx, 5*time.Second)
 	defer cancelInt()
-	resReq := connect.NewRequest(&iamauthzv1.ResolveAccessRequest{
+	resCtx, resInfo := connect.NewClientContext(intCtx)
+	resInfo.RequestHeader().Set("X-Memoh-Internal-Token", cfg.InternalRPC.SharedSecret.ExposeSecret())
+	resResp, err := internalClient.ResolveAccess(resCtx, &iamauthzv1.ResolveAccessRequest{
 		BearerToken:         rawKeyA,
 		TeamId:              teamA.Team.ID.String(),
 		RequiredPermissions: []string{string(iampub.PermTeamRead)},
 	})
-	resReq.Header().Set("X-Memoh-Internal-Token", cfg.InternalRPC.SharedSecret.ExposeSecret())
-	resResp, err := internalClient.ResolveAccess(intCtx, resReq)
-	if err != nil || !resResp.Msg.GetValid() || !resResp.Msg.GetAllowed() || resResp.Msg.GetTeamId() != teamA.Team.ID.String() {
+	if err != nil || !resResp.GetValid() || !resResp.GetAllowed() || resResp.GetTeamId() != teamA.Team.ID.String() {
 		t.Fatalf("AuthzService.ResolveAccess(Team A) failed: resp=%+v err=%v", resResp, err)
 	}
 	if !strings.Contains(internalLogBuf.String(), iamauthzv1connect.AuthzServiceResolveAccessProcedure) {
 		t.Fatalf("expected WideEvent log on :19090 InternalEdgeMiddleware, got %q", internalLogBuf.String())
 	}
 
-	crossReq := connect.NewRequest(&iamauthzv1.ResolveAccessRequest{
+	crossCtx, crossInfo := connect.NewClientContext(intCtx)
+	crossInfo.RequestHeader().Set("X-Memoh-Internal-Token", cfg.InternalRPC.SharedSecret.ExposeSecret())
+	crossResp, err := internalClient.ResolveAccess(crossCtx, &iamauthzv1.ResolveAccessRequest{
 		BearerToken: rawKeyA,
 		TeamId:      teamB.Team.ID.String(),
 	})
-	crossReq.Header().Set("X-Memoh-Internal-Token", cfg.InternalRPC.SharedSecret.ExposeSecret())
-	crossResp, err := internalClient.ResolveAccess(intCtx, crossReq)
-	if err != nil || crossResp.Msg.GetAllowed() || crossResp.Msg.GetTeamId() != "" {
+	if err != nil || crossResp.GetAllowed() || crossResp.GetTeamId() != "" {
 		t.Fatalf("expected confused-deputy denial for Key A on Team B, got %+v err=%v", crossResp, err)
 	}
 
 	// Verify staff IAM & Notifications admin endpoints and SUSPENDED team lifeline.
-	getTeamResp, err := adminIAMClient.GetTeam(ctx, harness.StaffRequest(staffToken, &iamadminv1.GetTeamRequest{TeamId: teamB.Team.ID.String()}))
-	if err != nil || getTeamResp.Msg.GetTeam().GetId() != teamB.Team.ID.String() {
+	getTeamResp, err := adminIAMClient.GetTeam(harness.StaffContext(ctx, staffToken), &iamadminv1.GetTeamRequest{TeamId: teamB.Team.ID.String()})
+	if err != nil || getTeamResp.GetTeam().GetId() != teamB.Team.ID.String() {
 		t.Fatalf("TeamService.GetTeam failed: resp=%+v err=%v", getTeamResp, err)
 	}
-	listMembersResp, err := adminIAMClient.ListTeamMembers(ctx, harness.StaffRequest(staffToken, &iamadminv1.ListTeamMembersRequest{TeamId: teamB.Team.ID.String(), Limit: 10}))
-	if err != nil || len(listMembersResp.Msg.GetItems()) != 1 {
+	listMembersResp, err := adminIAMClient.ListTeamMembers(harness.StaffContext(ctx, staffToken), &iamadminv1.ListTeamMembersRequest{TeamId: teamB.Team.ID.String(), Limit: 10})
+	if err != nil || len(listMembersResp.GetItems()) != 1 {
 		t.Fatalf("TeamService.ListTeamMembers failed: resp=%+v err=%v", listMembersResp, err)
 	}
 
-	suspTeamResp, err := adminIAMClient.SuspendTeam(ctx, harness.StaffRequest(staffToken, &iamadminv1.SuspendTeamRequest{TeamId: teamB.Team.ID.String(), Reason: "chargeback hold"}))
-	if err != nil || suspTeamResp.Msg.GetTeam().GetStatus() != string(iampub.TeamSuspended) {
+	suspTeamResp, err := adminIAMClient.SuspendTeam(harness.StaffContext(ctx, staffToken), &iamadminv1.SuspendTeamRequest{TeamId: teamB.Team.ID.String(), Reason: "chargeback hold"})
+	if err != nil || suspTeamResp.GetTeam().GetStatus() != string(iampub.TeamSuspended) {
 		t.Fatalf("TeamService.SuspendTeam failed: resp=%+v err=%v", suspTeamResp, err)
 	}
 
 	// Suspended Team B retains lifeline read (GetCurrentTeam) while data-plane ResolveAccess fails for key B.
-	teamReqB := customerRequest(teamB.SessionCookie, pubSrv.URL, teamB.Team.ID.String(), &iamv1.GetCurrentTeamRequest{})
-	if lifelineResp, lifelineErr := pubIAMClient.GetCurrentTeam(ctx, teamReqB); lifelineErr != nil || lifelineResp.Msg.GetTeam().GetStatus() != string(iampub.TeamSuspended) {
+	if lifelineResp, lifelineErr := pubIAMClient.GetCurrentTeam(customerContext(ctx, teamB.SessionCookie, pubSrv.URL, teamB.Team.ID.String()), &iamv1.GetCurrentTeamRequest{}); lifelineErr != nil || lifelineResp.GetTeam().GetStatus() != string(iampub.TeamSuspended) {
 		t.Fatalf("expected GetCurrentTeam lifeline on SUSPENDED Team B, got resp=%+v err=%v", lifelineResp, lifelineErr)
 	}
-	suspKeyReq := connect.NewRequest(&iamauthzv1.ResolveAccessRequest{BearerToken: rawKeyB, TeamId: teamB.Team.ID.String()})
-	suspKeyReq.Header().Set("X-Memoh-Internal-Token", cfg.InternalRPC.SharedSecret.ExposeSecret())
-	suspKeyResp, err := internalClient.ResolveAccess(intCtx, suspKeyReq)
-	if err != nil || suspKeyResp.Msg.GetValid() || suspKeyResp.Msg.GetAllowed() {
+	suspKeyCtx, suspKeyInfo := connect.NewClientContext(intCtx)
+	suspKeyInfo.RequestHeader().Set("X-Memoh-Internal-Token", cfg.InternalRPC.SharedSecret.ExposeSecret())
+	suspKeyResp, err := internalClient.ResolveAccess(suspKeyCtx, &iamauthzv1.ResolveAccessRequest{BearerToken: rawKeyB, TeamId: teamB.Team.ID.String()})
+	if err != nil || suspKeyResp.GetValid() || suspKeyResp.GetAllowed() {
 		t.Fatalf("expected suspended team API key B to fail ResolveAccess, got %+v err=%v", suspKeyResp, err)
 	}
 
-	unsuspTeamResp, err := adminIAMClient.UnsuspendTeam(ctx, harness.StaffRequest(staffToken, &iamadminv1.UnsuspendTeamRequest{TeamId: teamB.Team.ID.String(), Reason: "chargeback cleared"}))
-	if err != nil || unsuspTeamResp.Msg.GetTeam().GetStatus() != string(iampub.TeamActive) {
+	unsuspTeamResp, err := adminIAMClient.UnsuspendTeam(harness.StaffContext(ctx, staffToken), &iamadminv1.UnsuspendTeamRequest{TeamId: teamB.Team.ID.String(), Reason: "chargeback cleared"})
+	if err != nil || unsuspTeamResp.GetTeam().GetStatus() != string(iampub.TeamActive) {
 		t.Fatalf("TeamService.UnsuspendTeam failed: resp=%+v err=%v", unsuspTeamResp, err)
 	}
 
 	// Staff AccountService: SuspendUser, UnsuspendUser, RevokeUserSessions, ListAuthSecurityEvents
-	suspUserResp, err := adminIAMClient.SuspendUser(ctx, harness.StaffRequest(staffToken, &iamadminv1.SuspendUserRequest{UserId: teamB.User.ID.String(), Reason: "phishing lock"}))
-	if err != nil || suspUserResp.Msg.GetUser().GetStatus() != string(iampub.UserSuspended) {
+	suspUserResp, err := adminIAMClient.SuspendUser(harness.StaffContext(ctx, staffToken), &iamadminv1.SuspendUserRequest{UserId: teamB.User.ID.String(), Reason: "phishing lock"})
+	if err != nil || suspUserResp.GetUser().GetStatus() != string(iampub.UserSuspended) {
 		t.Fatalf("AccountService.SuspendUser failed: resp=%+v err=%v", suspUserResp, err)
 	}
-	if _, unsuspErr := adminIAMClient.UnsuspendUser(ctx, harness.StaffRequest(staffToken, &iamadminv1.UnsuspendUserRequest{UserId: teamB.User.ID.String(), Reason: "phishing cleared"})); unsuspErr != nil {
+	if _, unsuspErr := adminIAMClient.UnsuspendUser(harness.StaffContext(ctx, staffToken), &iamadminv1.UnsuspendUserRequest{UserId: teamB.User.ID.String(), Reason: "phishing cleared"}); unsuspErr != nil {
 		t.Fatalf("AccountService.UnsuspendUser failed: %v", unsuspErr)
 	}
-	if _, revErr := adminIAMClient.RevokeUserSessions(ctx, harness.StaffRequest(staffToken, &iamadminv1.RevokeUserSessionsRequest{UserId: teamB.User.ID.String(), Reason: "routine session wipe"})); revErr != nil {
+	if _, revErr := adminIAMClient.RevokeUserSessions(harness.StaffContext(ctx, staffToken), &iamadminv1.RevokeUserSessionsRequest{UserId: teamB.User.ID.String(), Reason: "routine session wipe"}); revErr != nil {
 		t.Fatalf("AccountService.RevokeUserSessions failed: %v", revErr)
 	}
-	secResp, err := adminIAMClient.ListAuthSecurityEvents(ctx, harness.StaffRequest(staffToken, &iamadminv1.ListAuthSecurityEventsRequest{Limit: 20}))
-	if err != nil || len(secResp.Msg.GetItems()) < 4 {
+	secResp, err := adminIAMClient.ListAuthSecurityEvents(harness.StaffContext(ctx, staffToken), &iamadminv1.ListAuthSecurityEventsRequest{Limit: 20})
+	if err != nil || len(secResp.GetItems()) < 4 {
 		t.Fatalf("AuthService.ListAuthSecurityEvents failed: resp=%+v err=%v", secResp, err)
 	}
 
 	// Verify iam_auth_security_events immutability trigger!
-	secID := secResp.Msg.GetItems()[0].GetId()
+	secID := secResp.GetItems()[0].GetId()
 	if _, delSecErr := pool.RawPool().Exec(ctx, `UPDATE iam_auth_security_events SET reason = 'tampered' WHERE id = $1`, uuid.MustParse(secID)); delSecErr == nil {
 		t.Fatal("expected UPDATE on iam_auth_security_events to be blocked by immutability trigger")
 	}

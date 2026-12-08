@@ -6,7 +6,7 @@ import (
 	"time"
 	"uuid"
 
-	"connectrpc.com/connect"
+	"connectrpc.com/connect/v2"
 
 	iamv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/v1"
 	notificationsv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/notifications/v1"
@@ -18,6 +18,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/events"
+	"github.com/felinics/memoh/v2/kernel/rpckit"
 )
 
 func TestNotificationsPersonalInboxAnd4NFPreferencesPG18Integration(t *testing.T) {
@@ -51,7 +52,7 @@ func TestNotificationsPersonalInboxAnd4NFPreferencesPG18Integration(t *testing.T
 	daveUUID := dave.User.ID.UUID()
 	daveTeamStr := dave.Team.ID.String()
 
-	notifClient := notificationsv1connect.NewNotificationServiceClient(pubSrv.Client(), pubSrv.URL)
+	notifClient := notificationsv1connect.NewNotificationServiceClient(rpckit.NewClient(pubSrv.Client(), pubSrv.URL))
 
 	// -------------------------------------------------------------------------
 	// 1. Personal Inbox Create, Dedup, UnreadCount, Filter, MarkRead, Delete & FORCE RLS
@@ -87,26 +88,26 @@ func TestNotificationsPersonalInboxAnd4NFPreferencesPG18Integration(t *testing.T
 	// Bare role_app_tenant reads must see 0 rows under FORCE RLS.
 	harness.AssertCount(t, pool.RawPool().QueryRow(ctx, `SELECT count(*) FROM public.notif_inbox_items`), 0)
 
-	unreadResp, err := notifClient.GetUnreadCount(ctx, customerRequest(carol.SessionCookie, pubSrv.URL, "", &notificationsv1.GetUnreadCountRequest{}))
-	if err != nil || unreadResp.Msg.GetUnreadCount() != 1 {
+	unreadResp, err := notifClient.GetUnreadCount(customerContext(ctx, carol.SessionCookie, pubSrv.URL, ""), &notificationsv1.GetUnreadCountRequest{})
+	if err != nil || unreadResp.GetUnreadCount() != 1 {
 		t.Fatalf("GetUnreadCount(carol) = (%+v, %v), want 1", unreadResp, err)
 	}
 
 	// Cross-user isolation: Dave cannot mark read or delete Carol's item.
-	_, crossMarkErr := notifClient.MarkInboxItemRead(ctx, customerRequest(dave.SessionCookie, pubSrv.URL, "", &notificationsv1.MarkInboxItemReadRequest{
+	_, crossMarkErr := notifClient.MarkInboxItemRead(customerContext(ctx, dave.SessionCookie, pubSrv.URL, ""), &notificationsv1.MarkInboxItemReadRequest{
 		ItemId: res1.Item.ID.String(),
-	}))
+	})
 	harness.AssertCode(t, crossMarkErr, connect.CodeNotFound, notifpub.CodeInboxItemNotFound)
 
-	markResp, err := notifClient.MarkInboxItemRead(ctx, customerRequest(carol.SessionCookie, pubSrv.URL, "", &notificationsv1.MarkInboxItemReadRequest{
+	markResp, err := notifClient.MarkInboxItemRead(customerContext(ctx, carol.SessionCookie, pubSrv.URL, ""), &notificationsv1.MarkInboxItemReadRequest{
 		ItemId: res1.Item.ID.String(),
-	}))
-	if err != nil || markResp.Msg.GetItem().GetReadAt() == nil {
+	})
+	if err != nil || markResp.GetItem().GetReadAt() == nil {
 		t.Fatalf("MarkInboxItemRead(carol) failed: resp=%+v err=%v", markResp, err)
 	}
 
-	unreadAfter, err := notifClient.GetUnreadCount(ctx, customerRequest(carol.SessionCookie, pubSrv.URL, "", &notificationsv1.GetUnreadCountRequest{}))
-	if err != nil || unreadAfter.Msg.GetUnreadCount() != 0 {
+	unreadAfter, err := notifClient.GetUnreadCount(customerContext(ctx, carol.SessionCookie, pubSrv.URL, ""), &notificationsv1.GetUnreadCountRequest{})
+	if err != nil || unreadAfter.GetUnreadCount() != 0 {
 		t.Fatalf("GetUnreadCount after mark-read = (%+v, %v), want 0", unreadAfter, err)
 	}
 
@@ -114,33 +115,33 @@ func TestNotificationsPersonalInboxAnd4NFPreferencesPG18Integration(t *testing.T
 	// 2. 4NF Preferences: Global vs Team Inheritance, OptOutRequired, Fail-Closed Membership, Reset
 	// -------------------------------------------------------------------------
 	// Required SECURITY category cannot be disabled.
-	_, mandErr := notifClient.UpdatePreferences(ctx, customerRequest(carol.SessionCookie, pubSrv.URL, "", &notificationsv1.UpdatePreferencesRequest{
+	_, mandErr := notifClient.UpdatePreferences(customerContext(ctx, carol.SessionCookie, pubSrv.URL, ""), &notificationsv1.UpdatePreferencesRequest{
 		Patches: []*notificationsv1.ChannelPreferencePatch{{
 			Category: string(notifpub.CategorySecurity),
 			Channel:  string(notifpub.ChannelInApp),
 			Action:   &notificationsv1.ChannelPreferencePatch_Enabled{Enabled: false},
 		}},
-	}))
+	})
 	harness.AssertCode(t, mandErr, connect.CodeInvalidArgument, notifpub.CodeMandatoryCategory)
 
 	// Fail-closed team membership check: Carol cannot access Dave's team preferences.
-	_, crossTeamPrefErr := notifClient.GetPreferences(ctx, customerRequest(carol.SessionCookie, pubSrv.URL, "", &notificationsv1.GetPreferencesRequest{
+	_, crossTeamPrefErr := notifClient.GetPreferences(customerContext(ctx, carol.SessionCookie, pubSrv.URL, ""), &notificationsv1.GetPreferencesRequest{
 		ScopeTeamId: &daveTeamStr,
-	}))
+	})
 	harness.AssertCode(t, crossTeamPrefErr, connect.CodePermissionDenied, "")
 
 	// Disable ACCOUNT/in_app globally -> global ACCOUNT inbox item skipped by preference.
-	updGlobal, err := notifClient.UpdatePreferences(ctx, customerRequest(carol.SessionCookie, pubSrv.URL, "", &notificationsv1.UpdatePreferencesRequest{
+	updGlobal, err := notifClient.UpdatePreferences(customerContext(ctx, carol.SessionCookie, pubSrv.URL, ""), &notificationsv1.UpdatePreferencesRequest{
 		Patches: []*notificationsv1.ChannelPreferencePatch{{
 			Category: string(notifpub.CategoryAccount),
 			Channel:  string(notifpub.ChannelInApp),
 			Action:   &notificationsv1.ChannelPreferencePatch_Enabled{Enabled: false},
 		}},
-	}))
+	})
 	if err != nil {
 		t.Fatalf("UpdatePreferences(global ACCOUNT in_app=false): %v", err)
 	}
-	assertE2EInAppPref(t, updGlobal.Msg.GetPreferences(), string(notifpub.CategoryAccount), false, false)
+	assertE2EInAppPref(t, updGlobal.GetPreferences(), string(notifpub.CategoryAccount), false, false)
 	harness.AssertCount(t, pool.RawPool().QueryRow(ctx, `SELECT count(*) FROM public.notif_preferences`), 0)
 
 	skippedRes, err := asm.Notifications.InAppWriter().CreateInboxItem(ctx, notifpub.CreateInboxItemInput{
@@ -156,18 +157,18 @@ func TestNotificationsPersonalInboxAnd4NFPreferencesPG18Integration(t *testing.T
 	}
 
 	// Re-enable ACCOUNT/in_app at Carol's team scope -> team-scoped ACCOUNT item persists.
-	updTeam, err := notifClient.UpdatePreferences(ctx, customerRequest(carol.SessionCookie, pubSrv.URL, "", &notificationsv1.UpdatePreferencesRequest{
+	updTeam, err := notifClient.UpdatePreferences(customerContext(ctx, carol.SessionCookie, pubSrv.URL, ""), &notificationsv1.UpdatePreferencesRequest{
 		ScopeTeamId: &carolTeamStr,
 		Patches: []*notificationsv1.ChannelPreferencePatch{{
 			Category: string(notifpub.CategoryAccount),
 			Channel:  string(notifpub.ChannelInApp),
 			Action:   &notificationsv1.ChannelPreferencePatch_Enabled{Enabled: true},
 		}},
-	}))
+	})
 	if err != nil {
 		t.Fatalf("UpdatePreferences(team ACCOUNT in_app=true): %v", err)
 	}
-	assertE2EInAppPref(t, updTeam.Msg.GetPreferences(), string(notifpub.CategoryAccount), true, false)
+	assertE2EInAppPref(t, updTeam.GetPreferences(), string(notifpub.CategoryAccount), true, false)
 
 	teamAllowedRes, err := asm.Notifications.InAppWriter().CreateInboxItem(ctx, notifpub.CreateInboxItemInput{
 		RecipientUserID: carolUUID,
@@ -183,14 +184,14 @@ func TestNotificationsPersonalInboxAnd4NFPreferencesPG18Integration(t *testing.T
 	}
 
 	// ResetPreferences at Carol's team scope falls back to global false (Inherited=true).
-	resetTeam, err := notifClient.ResetPreferences(ctx, customerRequest(carol.SessionCookie, pubSrv.URL, "", &notificationsv1.ResetPreferencesRequest{
+	resetTeam, err := notifClient.ResetPreferences(customerContext(ctx, carol.SessionCookie, pubSrv.URL, ""), &notificationsv1.ResetPreferencesRequest{
 		ScopeTeamId: &carolTeamStr,
 		Category:    new(string(notifpub.CategoryAccount)),
-	}))
+	})
 	if err != nil {
 		t.Fatalf("ResetPreferences(team ACCOUNT): %v", err)
 	}
-	assertE2EInAppPref(t, resetTeam.Msg.GetPreferences(), string(notifpub.CategoryAccount), false, true)
+	assertE2EInAppPref(t, resetTeam.GetPreferences(), string(notifpub.CategoryAccount), false, true)
 
 	// Verify real IAM IsTeamMember authorization across non-owner MEMBER, removed member, and deleted team.
 	assertTeamScopedPreferenceMembershipEnforcement(t, pool, pubSrv.URL, pubIAM, notifClient, carol, dave)
@@ -222,11 +223,11 @@ func TestNotificationsPersonalInboxAnd4NFPreferencesPG18Integration(t *testing.T
 	}
 
 	harness.Eventually(t, "security alert inbox item created via River", func() bool {
-		resp, listErr := notifClient.ListInboxItems(ctx, customerRequest(carol.SessionCookie, pubSrv.URL, "", &notificationsv1.ListInboxItemsRequest{
+		resp, listErr := notifClient.ListInboxItems(customerContext(ctx, carol.SessionCookie, pubSrv.URL, ""), &notificationsv1.ListInboxItemsRequest{
 			Categories: []string{string(notifpub.CategorySecurity)},
 			Limit:      10,
-		}))
-		return listErr == nil && len(resp.Msg.GetItems()) == 1
+		})
+		return listErr == nil && len(resp.GetItems()) == 1
 	})
 
 	// -------------------------------------------------------------------------
@@ -253,16 +254,16 @@ VALUES ($1, $2, $3, 'SYSTEM', 'INFO', 'en-US', 'Retired Snapshot Title', 'Retire
 	if commitErr := retiredTx.Commit(ctx); commitErr != nil {
 		t.Fatalf("commit retired template tx: %v", commitErr)
 	}
-	fallbackReq := customerRequest(carol.SessionCookie, pubSrv.URL, "", &notificationsv1.ListInboxItemsRequest{
+	fbCtx, fbInfo := connect.NewClientContext(ctx)
+	fbInfo.RequestHeader().Set("Accept-Language", "ja-JP,ja;q=0.9")
+	fallbackResp, err := notifClient.ListInboxItems(customerContext(fbCtx, carol.SessionCookie, pubSrv.URL, ""), &notificationsv1.ListInboxItemsRequest{
 		Categories: []string{string(notifpub.CategorySystem)},
 		Limit:      10,
 	})
-	fallbackReq.Header().Set("Accept-Language", "ja-JP,ja;q=0.9")
-	fallbackResp, err := notifClient.ListInboxItems(ctx, fallbackReq)
-	if err != nil || len(fallbackResp.Msg.GetItems()) != 1 {
+	if err != nil || len(fallbackResp.GetItems()) != 1 {
 		t.Fatalf("ListInboxItems(retired fallback): resp=%+v err=%v", fallbackResp, err)
 	}
-	gotRetired := fallbackResp.Msg.GetItems()[0]
+	gotRetired := fallbackResp.GetItems()[0]
 	if gotRetired.GetLocale() != notifpub.LocaleEnUS || gotRetired.GetTitle() != "Retired Snapshot Title" || gotRetired.GetBody() != "Retired Snapshot Body" {
 		t.Fatalf("retired template did not fall back to PG snapshot: %+v", gotRetired)
 	}
@@ -362,66 +363,66 @@ VALUES ($1, $2, 'MEMBER', $3)`, teamUUID, eve.ID.UUID(), time.Now().UTC()); insE
 	}
 
 	// 2. Non-owner MEMBER succeeds on Get/Update/ResetPreferences WITHOUT X-Team-Id header (AUTH_SCOPE_ACCOUNT).
-	getMemberResp, err := notifClient.GetPreferences(ctx, customerRequest(eveCookie, pubURL, "", &notificationsv1.GetPreferencesRequest{
+	getMemberResp, err := notifClient.GetPreferences(customerContext(ctx, eveCookie, pubURL, ""), &notificationsv1.GetPreferencesRequest{
 		ScopeTeamId: &teamStr,
-	}))
+	})
 	if err != nil {
 		t.Fatalf("GetPreferences(non-owner MEMBER) failed: %v", err)
 	}
-	assertE2EInAppPref(t, getMemberResp.Msg.GetPreferences(), string(notifpub.CategoryAccount), true, true)
-	assertE2EInAppPref(t, getMemberResp.Msg.GetPreferences(), string(notifpub.CategorySecurity), true, true)
+	assertE2EInAppPref(t, getMemberResp.GetPreferences(), string(notifpub.CategoryAccount), true, true)
+	assertE2EInAppPref(t, getMemberResp.GetPreferences(), string(notifpub.CategorySecurity), true, true)
 
-	updMemberResp, err := notifClient.UpdatePreferences(ctx, customerRequest(eveCookie, pubURL, "", &notificationsv1.UpdatePreferencesRequest{
+	updMemberResp, err := notifClient.UpdatePreferences(customerContext(ctx, eveCookie, pubURL, ""), &notificationsv1.UpdatePreferencesRequest{
 		ScopeTeamId: &teamStr,
 		Patches: []*notificationsv1.ChannelPreferencePatch{{
 			Category: string(notifpub.CategoryAccount),
 			Channel:  string(notifpub.ChannelInApp),
 			Action:   &notificationsv1.ChannelPreferencePatch_Enabled{Enabled: false},
 		}},
-	}))
+	})
 	if err != nil {
 		t.Fatalf("UpdatePreferences(non-owner MEMBER) failed: %v", err)
 	}
-	assertE2EInAppPref(t, updMemberResp.Msg.GetPreferences(), string(notifpub.CategoryAccount), false, false)
+	assertE2EInAppPref(t, updMemberResp.GetPreferences(), string(notifpub.CategoryAccount), false, false)
 
-	resetMemberResp, err := notifClient.ResetPreferences(ctx, customerRequest(eveCookie, pubURL, "", &notificationsv1.ResetPreferencesRequest{
+	resetMemberResp, err := notifClient.ResetPreferences(customerContext(ctx, eveCookie, pubURL, ""), &notificationsv1.ResetPreferencesRequest{
 		ScopeTeamId: &teamStr,
 		Category:    new(string(notifpub.CategoryAccount)),
-	}))
+	})
 	if err != nil {
 		t.Fatalf("ResetPreferences(non-owner MEMBER) failed: %v", err)
 	}
-	assertE2EInAppPref(t, resetMemberResp.Msg.GetPreferences(), string(notifpub.CategoryAccount), true, true)
+	assertE2EInAppPref(t, resetMemberResp.GetPreferences(), string(notifpub.CategoryAccount), true, true)
 
 	// 3. Non-member (otherTeam's owner) gets PERMISSION_DENIED on team-scoped preferences.
-	_, nonMemberErr := notifClient.UpdatePreferences(ctx, customerRequest(otherTeam.SessionCookie, pubURL, "", &notificationsv1.UpdatePreferencesRequest{
+	_, nonMemberErr := notifClient.UpdatePreferences(customerContext(ctx, otherTeam.SessionCookie, pubURL, ""), &notificationsv1.UpdatePreferencesRequest{
 		ScopeTeamId: &teamStr,
 		Patches: []*notificationsv1.ChannelPreferencePatch{{
 			Category: string(notifpub.CategoryAccount),
 			Channel:  string(notifpub.ChannelInApp),
 			Action:   &notificationsv1.ChannelPreferencePatch_Enabled{Enabled: false},
 		}},
-	}))
+	})
 	harness.AssertCode(t, nonMemberErr, connect.CodePermissionDenied, "")
 
 	// 4. Remove Eve from ownerTeam -> immediate PERMISSION_DENIED on Get/UpdatePreferences.
-	if _, remErr := pubIAM.RemoveTeamMember(ctx, customerRequest(ownerTeam.SessionCookie, pubURL, teamStr, &iamv1.RemoveTeamMemberRequest{
+	if _, remErr := pubIAM.RemoveTeamMember(customerContext(ctx, ownerTeam.SessionCookie, pubURL, teamStr), &iamv1.RemoveTeamMemberRequest{
 		UserId: eve.ID.String(),
-	})); remErr != nil {
+	}); remErr != nil {
 		t.Fatalf("RemoveTeamMember(eve): %v", remErr)
 	}
-	_, removedGetErr := notifClient.GetPreferences(ctx, customerRequest(eveCookie, pubURL, "", &notificationsv1.GetPreferencesRequest{
+	_, removedGetErr := notifClient.GetPreferences(customerContext(ctx, eveCookie, pubURL, ""), &notificationsv1.GetPreferencesRequest{
 		ScopeTeamId: &teamStr,
-	}))
+	})
 	harness.AssertCode(t, removedGetErr, connect.CodePermissionDenied, "")
-	_, removedUpdErr := notifClient.UpdatePreferences(ctx, customerRequest(eveCookie, pubURL, "", &notificationsv1.UpdatePreferencesRequest{
+	_, removedUpdErr := notifClient.UpdatePreferences(customerContext(ctx, eveCookie, pubURL, ""), &notificationsv1.UpdatePreferencesRequest{
 		ScopeTeamId: &teamStr,
 		Patches: []*notificationsv1.ChannelPreferencePatch{{
 			Category: string(notifpub.CategoryAccount),
 			Channel:  string(notifpub.ChannelInApp),
 			Action:   &notificationsv1.ChannelPreferencePatch_Enabled{Enabled: false},
 		}},
-	}))
+	})
 	harness.AssertCode(t, removedUpdErr, connect.CodePermissionDenied, "")
 
 	// 5. Deleted/inactive team denies even its primary owner on team-scoped preferences.
@@ -443,8 +444,8 @@ VALUES ($1, $2, 'MEMBER', $3)`, teamUUID, eve.ID.UUID(), time.Now().UTC()); insE
 	if commitErr := delTx.Commit(ctx); commitErr != nil {
 		t.Fatalf("commit mark ephemeral team DELETED tx: %v", commitErr)
 	}
-	_, deletedTeamErr := notifClient.GetPreferences(ctx, customerRequest(ephemeral.SessionCookie, pubURL, "", &notificationsv1.GetPreferencesRequest{
+	_, deletedTeamErr := notifClient.GetPreferences(customerContext(ctx, ephemeral.SessionCookie, pubURL, ""), &notificationsv1.GetPreferencesRequest{
 		ScopeTeamId: &ephemeralTeamStr,
-	}))
+	})
 	harness.AssertCode(t, deletedTeamErr, connect.CodePermissionDenied, "")
 }
