@@ -563,17 +563,41 @@ func (r *WaitlistRepo) GetWaitlistEntryByEmail(_ context.Context, _ db.GlobalRea
 	return public.WaitlistEntry{}, apperr.New(apperr.KindNotFound, public.CodeWaitlistNotFound, errMsgNotFound)
 }
 
+func (r *WaitlistRepo) GetWaitlistEntryByEmailForUpdate(ctx context.Context, _ db.GlobalTx, normalizedEmail string) (public.WaitlistEntry, error) {
+	return r.GetWaitlistEntryByEmail(ctx, nil, normalizedEmail)
+}
+
 func (r *WaitlistRepo) GetWaitlistEntryByEmailForUpdateInTeam(ctx context.Context, _ db.Tx, normalizedEmail string) (public.WaitlistEntry, error) {
 	return r.GetWaitlistEntryByEmail(ctx, nil, normalizedEmail)
 }
 
-func (r *WaitlistRepo) UpsertWaitlistEntry(_ context.Context, _ db.GlobalExec, entry public.WaitlistEntry, _ time.Time) (bool, error) {
+func (r *WaitlistRepo) UpsertWaitlistEntry(_ context.Context, _ db.GlobalExec, entry public.WaitlistEntry, at time.Time) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for i, existing := range r.entries {
 		if existing.EmailNormalized == entry.EmailNormalized {
-			r.entries[i] = entry
-			return false, nil
+			switch existing.Status {
+			case public.WaitlistWaiting:
+			case public.WaitlistRejected:
+				if existing.PermanentBlock || (existing.CooldownUntil != nil && existing.CooldownUntil.After(at)) {
+					return false, nil
+				}
+			default:
+				return false, nil
+			}
+			existing.DisplayName = entry.DisplayName
+			existing.UseCaseNote = entry.UseCaseNote
+			if entry.Locale != "" {
+				existing.Locale = entry.Locale
+			}
+			existing.Status = public.WaitlistWaiting
+			existing.CooldownUntil = nil
+			existing.PermanentBlock = false
+			existing.DecidedByStaffID = nil
+			existing.DecisionReason = ""
+			existing.UpdatedAt = at
+			r.entries[i] = existing
+			return true, nil
 		}
 	}
 	r.entries = append(r.entries, entry)
@@ -584,16 +608,23 @@ func (r *WaitlistRepo) DecideWaitlistEntry(_ context.Context, _ db.GlobalTx, d p
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.decideCalls++
-	status := public.WaitlistRejected
+	status, cooldown, permanent := public.WaitlistRejected, d.CooldownUntil, d.PermanentBlock
 	if d.Approved {
-		status = public.WaitlistApproved
+		status, cooldown, permanent = public.WaitlistApproved, nil, false
+	}
+	if permanent {
+		cooldown = nil
 	}
 	for i, e := range r.entries {
 		if e.ID == d.EntryID {
+			if e.Status == public.WaitlistConverted || (e.Status == status && status != public.WaitlistRejected) {
+				return public.WaitlistEntry{}, apperr.New(apperr.KindPrecondition, public.CodeWaitlistNotDecidable, "waitlist entry cannot receive this decision")
+			}
 			e.Status = status
 			e.DecisionReason = d.Reason
 			e.DecidedByStaffID = &d.StaffID
-			e.CooldownUntil = d.CooldownUntil
+			e.CooldownUntil = cooldown
+			e.PermanentBlock = permanent
 			e.UpdatedAt = d.At
 			r.entries[i] = e
 			return e, nil
@@ -606,7 +637,8 @@ func (r *WaitlistRepo) DecideWaitlistEntry(_ context.Context, _ db.GlobalTx, d p
 		Status:           status,
 		DecidedByStaffID: &d.StaffID,
 		DecisionReason:   d.Reason,
-		CooldownUntil:    d.CooldownUntil,
+		CooldownUntil:    cooldown,
+		PermanentBlock:   permanent,
 		UpdatedAt:        d.At,
 	}, nil
 }
@@ -631,8 +663,10 @@ func (r *WaitlistRepo) ConvertWaitlistEntry(_ context.Context, _ db.GlobalExec, 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for i, e := range r.entries {
-		if e.EmailNormalized == normalizedEmail {
+		if e.EmailNormalized == normalizedEmail && e.Status != public.WaitlistConverted {
 			e.Status = public.WaitlistConverted
+			e.CooldownUntil = nil
+			e.PermanentBlock = false
 			e.UpdatedAt = at
 			r.entries[i] = e
 			return true, nil

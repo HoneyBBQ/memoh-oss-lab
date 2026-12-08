@@ -218,6 +218,7 @@ type IamWaitlistEntry struct {
 	Locale           string
 	Status           string
 	CooldownUntil    *time.Time
+	PermanentBlock   bool
 	DecidedByStaffID *uuid.UUID
 	DecisionReason   string
 	CreatedAt        time.Time

@@ -62,8 +62,29 @@ func TestInvitationWaitlistEmailChangeAndTickets(t *testing.T) {
 	}
 	// Resubmit after cooldown re-enters WAITING.
 	w2, changed, err := domain.SubmitWaitlist(rejected, uuid.NewV7(), "wait@example.com", "Retry User", "", "zh-CN", now.Add(48*time.Hour))
-	if err != nil || !changed || w2.Record.Status != public.WaitlistWaiting || w2.Record.DisplayName != "Retry User" {
+	if err != nil || !changed || w2.Record.Status != public.WaitlistWaiting || w2.Record.DisplayName != "Retry User" || w2.Record.PermanentBlock {
 		t.Fatalf("expected post-cooldown resubmit to succeed: %+v changed=%v err=%v", w2, changed, err)
+	}
+	// Permanent block suppresses re-submission indefinitely, even without CooldownUntil.
+	permBlocked := &domain.WaitlistEntry{Record: public.WaitlistEntry{
+		ID:              w.Record.ID,
+		EmailNormalized: w.Record.EmailNormalized,
+		Status:          public.WaitlistRejected,
+		PermanentBlock:  true,
+	}}
+	wPerm, changed, err := domain.SubmitWaitlist(permBlocked, uuid.NewV7(), "wait@example.com", "Ignored", "", "en-US", now.Add(10*365*24*time.Hour))
+	if err != nil || changed || !wPerm.Record.PermanentBlock || wPerm.Record.Status != public.WaitlistRejected {
+		t.Fatalf("expected permanent block no-op, got w=%+v changed=%v err=%v", wPerm, changed, err)
+	}
+	// Zero-cooldown rejection (CooldownUntil == nil, PermanentBlock == false) allows immediate re-submission.
+	immediateRejected := &domain.WaitlistEntry{Record: public.WaitlistEntry{
+		ID:              w.Record.ID,
+		EmailNormalized: w.Record.EmailNormalized,
+		Status:          public.WaitlistRejected,
+	}}
+	wImm, changed, err := domain.SubmitWaitlist(immediateRejected, uuid.NewV7(), "wait@example.com", "Immediate Retry", "", "en-US", now)
+	if err != nil || !changed || wImm.Record.Status != public.WaitlistWaiting || wImm.Record.PermanentBlock {
+		t.Fatalf("expected zero-cooldown resubmit to succeed: w=%+v changed=%v err=%v", wImm, changed, err)
 	}
 
 	// EmailChange invariants

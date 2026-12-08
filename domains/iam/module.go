@@ -403,7 +403,6 @@ func buildSettings(cfg Config) (shared.CustomerSettings, shared.RateLimitSetting
 		StepUpWindow:            time.Duration(cfg.StepUpWindowMinutes) * time.Minute,
 		DefaultPersonalTeamName: cfg.DefaultPersonalTeamName,
 		DefaultPasskeyNickname:  cfg.DefaultPasskeyNickname,
-		WaitlistCooldown:        time.Duration(cfg.WaitlistCooldownHours) * time.Hour,
 		InvitationTTL:           time.Duration(cfg.InvitationTTLHours) * time.Hour,
 		EmailChangeTTL:          time.Duration(cfg.EmailChangeTTLMinutes) * time.Minute,
 		FactorChallengeTTL:      time.Duration(cfg.FactorChallengeTTLMinutes) * time.Minute,

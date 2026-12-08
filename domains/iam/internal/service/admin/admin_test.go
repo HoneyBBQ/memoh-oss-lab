@@ -82,7 +82,8 @@ func TestAdminFailClosedAuditorZeroPIIWaitlistEventAndPagination(t *testing.T) {
 	security := shared.NewSecurityRecorder(st.SecurityEvents, pub, pub, nil, nil, clock)
 	policy := shared.NewPolicy(nil, public.EnvLive)
 
-	// 1. DecideWaitlistEntry must fail closed when StaffAuditor == nil.
+	// 1. DecideWaitlistEntry must reject unauthenticated callers and fail closed when StaffAuditor == nil.
+	staffCtx := authctxtest.WithStaff(t.Context(), staffID, public.StaffOps, public.StaffPermissions(public.StaffOps)...)
 	unwiredSvc := admin.New(admin.Deps{
 		AdminReader:  dbtest.FakeGlobalReader(),
 		AdminWriter:  adminWriter,
@@ -94,7 +95,14 @@ func TestAdminFailClosedAuditorZeroPIIWaitlistEventAndPagination(t *testing.T) {
 		Policy:       policy,
 		Clock:        clock,
 	})
-	_, err := unwiredSvc.DecideWaitlistEntry(t.Context(), public.DecideWaitlistInput{
+	_, unauthErr := unwiredSvc.DecideWaitlistEntry(t.Context(), public.DecideWaitlistInput{
+		EntryID:  entryID,
+		StaffID:  staffID,
+		Approved: true,
+		Reason:   "approved",
+	})
+	_ = apperrtest.RequireCode(t, unauthErr, authctx.CodeUnauthenticated)
+	_, err := unwiredSvc.DecideWaitlistEntry(staffCtx, public.DecideWaitlistInput{
 		EntryID:  entryID,
 		StaffID:  staffID,
 		Approved: true,
@@ -117,7 +125,7 @@ func TestAdminFailClosedAuditorZeroPIIWaitlistEventAndPagination(t *testing.T) {
 		Policy:       policy,
 		Clock:        clock,
 	})
-	decided, err := svc.DecideWaitlistEntry(t.Context(), public.DecideWaitlistInput{
+	decided, err := svc.DecideWaitlistEntry(staffCtx, public.DecideWaitlistInput{
 		EntryID:  entryID,
 		StaffID:  staffID,
 		Approved: true,
@@ -137,7 +145,7 @@ func TestAdminFailClosedAuditorZeroPIIWaitlistEventAndPagination(t *testing.T) {
 
 	// 2b. DecideWaitlistEntry delegates reason validation to authctx.RequireAuditReason -> auth.invalid_audit_reason.
 	for _, badReason := range []string{"", "   ", "ok"} {
-		_, reasonErr := svc.DecideWaitlistEntry(t.Context(), public.DecideWaitlistInput{
+		_, reasonErr := svc.DecideWaitlistEntry(staffCtx, public.DecideWaitlistInput{
 			EntryID:  entryID,
 			StaffID:  staffID,
 			Approved: true,
@@ -147,7 +155,6 @@ func TestAdminFailClosedAuditorZeroPIIWaitlistEventAndPagination(t *testing.T) {
 	}
 
 	// 3. ListWaitlistEntries rejects unauthenticated/non-staff callers, whitespace page_token, and supports keyset cursors without WORM staff audit writes.
-	staffCtx := authctxtest.WithStaff(t.Context(), staffID, public.StaffOps, public.StaffPermissions(public.StaffOps)...)
 	_, err = svc.ListWaitlistEntries(t.Context(), public.ListWaitlistInput{Limit: 1})
 	_ = apperrtest.RequireCode(t, err, authctx.CodeUnauthenticated)
 	_, err = svc.ListWaitlistEntries(staffCtx, public.ListWaitlistInput{PageToken: "   "})
@@ -584,5 +591,107 @@ func TestAdminPaginationAndFilterHardening(t *testing.T) {
 	wlRes, err := svc.ListWaitlistEntries(staffCtx, public.ListWaitlistInput{Query: "   "})
 	if err != nil || len(wlRes.Items) != 1 {
 		t.Fatalf("ListWaitlistEntries(whitespace query) = (%+v, %v)", wlRes, err)
+	}
+}
+
+func TestWaitlistRejectionCooldownAndPermanentBlock(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	staffID := uuid.NewV7()
+	entryID := uuid.NewV7()
+	st := iamtest.NewMemStore()
+	st.Waitlist.Seed(public.WaitlistEntry{
+		ID: entryID, EmailNormalized: "spammer@example.com", DisplayName: "Applicant",
+		Locale: "en-US", Status: public.WaitlistWaiting, CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour),
+	})
+	pub := &eventstest.FakePublisher{}
+	auditor := &authctxtest.FakeAdminAuditor{}
+	clock := shared.NewClock(func() time.Time { return now })
+	svc := admin.New(admin.Deps{
+		AdminReader:  dbtest.FakeGlobalReader(),
+		AdminWriter:  dbtest.NewFakeTransactor(),
+		Waitlist:     st.Waitlist,
+		GlobalEvents: pub,
+		Auditor:      auditor,
+		Security:     shared.NewSecurityRecorder(st.SecurityEvents, pub, pub, nil, nil, clock),
+		Policy:       shared.NewPolicy(nil, public.EnvLive),
+		Clock:        clock,
+	})
+	staffCtx := authctxtest.WithStaff(t.Context(), staffID, public.StaffOps, public.StaffPermissions(public.StaffOps)...)
+
+	// 1. Default cooldown (nil CooldownHours, Permanent=false) applies 168 hours.
+	decided, err := svc.DecideWaitlistEntry(staffCtx, public.DecideWaitlistInput{
+		EntryID: entryID, StaffID: staffID, Approved: false, Reason: "defer one week",
+	})
+	if err != nil || decided.Status != public.WaitlistRejected || decided.PermanentBlock ||
+		decided.CooldownUntil == nil || !decided.CooldownUntil.Equal(now.Add(168*time.Hour)) {
+		t.Fatalf("default rejection = (%+v, %v), want 168h cooldown", decided, err)
+	}
+	inputs := auditor.Inputs()
+	if got := inputs[len(inputs)-1].Metadata; got["permanent"] != false ||
+		got["cooldown_hours"] != public.DefaultWaitlistCooldownHours ||
+		got["cooldown_until"] != now.Add(168*time.Hour).UTC().Format(time.RFC3339) {
+		t.Fatalf("unexpected default rejection audit metadata: %+v", got)
+	}
+
+	// 2. Explicit custom cooldown (24h) and zero cooldown (0h = immediate re-apply).
+	decided, err = svc.DecideWaitlistEntry(staffCtx, public.DecideWaitlistInput{
+		EntryID: entryID, StaffID: staffID, Approved: false, Reason: "short cooldown", CooldownHours: new(int32(24)),
+	})
+	if err != nil || decided.PermanentBlock || decided.CooldownUntil == nil || !decided.CooldownUntil.Equal(now.Add(24*time.Hour)) {
+		t.Fatalf("24h rejection = (%+v, %v)", decided, err)
+	}
+	decided, err = svc.DecideWaitlistEntry(staffCtx, public.DecideWaitlistInput{
+		EntryID: entryID, StaffID: staffID, Approved: false, Reason: "allow immediate retry", CooldownHours: new(int32(0)),
+	})
+	if err != nil || decided.PermanentBlock || decided.CooldownUntil != nil {
+		t.Fatalf("0h rejection = (%+v, %v), want nil cooldown", decided, err)
+	}
+
+	// 3. Upgrade rejected entry to permanent block.
+	decided, err = svc.DecideWaitlistEntry(staffCtx, public.DecideWaitlistInput{
+		EntryID: entryID, StaffID: staffID, Approved: false, Reason: "confirmed spam abuse", Permanent: true,
+	})
+	if err != nil || decided.Status != public.WaitlistRejected || !decided.PermanentBlock || decided.CooldownUntil != nil {
+		t.Fatalf("permanent rejection = (%+v, %v)", decided, err)
+	}
+	inputs = auditor.Inputs()
+	if got := inputs[len(inputs)-1].Metadata; got["permanent"] != true || got["cooldown_hours"] != nil {
+		t.Fatalf("unexpected permanent rejection audit metadata: %+v", got)
+	}
+
+	// 4. Staff approval unbans a permanently blocked entry and emits WaitlistApprovedV1.
+	decided, err = svc.DecideWaitlistEntry(staffCtx, public.DecideWaitlistInput{
+		EntryID: entryID, StaffID: staffID, Approved: true, Reason: "appeal verified",
+	})
+	if err != nil || decided.Status != public.WaitlistApproved || decided.PermanentBlock || decided.CooldownUntil != nil {
+		t.Fatalf("unban approval = (%+v, %v)", decided, err)
+	}
+	if len(pub.Events) != 1 || pub.Events[0].Type != public.EventWaitlistApprovedV1 {
+		t.Fatalf("expected 1 WaitlistApprovedV1 event after unban approval, got %+v", pub.Events)
+	}
+
+	// 5. Invalid rejection/approval combinations fail fast without writing audit records.
+	callsBefore := auditor.ScopeCalls()
+	for _, tc := range []struct {
+		name string
+		in   public.DecideWaitlistInput
+	}{
+		{"permanent_with_cooldown", public.DecideWaitlistInput{EntryID: entryID, StaffID: staffID, Reason: "invalid mix", Permanent: true, CooldownHours: new(int32(24))}},
+		{"permanent_with_zero_cooldown", public.DecideWaitlistInput{EntryID: entryID, StaffID: staffID, Reason: "invalid mix", Permanent: true, CooldownHours: new(int32(0))}},
+		{"negative_cooldown", public.DecideWaitlistInput{EntryID: entryID, StaffID: staffID, Reason: "negative hours", CooldownHours: new(int32(-1))}},
+		{"cooldown_above_max", public.DecideWaitlistInput{EntryID: entryID, StaffID: staffID, Reason: "excessive hours", CooldownHours: new(public.MaxWaitlistCooldownHours + 1)}},
+		{"approved_with_permanent", public.DecideWaitlistInput{EntryID: entryID, StaffID: staffID, Approved: true, Reason: "bad approve", Permanent: true}},
+		{"approved_with_cooldown", public.DecideWaitlistInput{EntryID: entryID, StaffID: staffID, Approved: true, Reason: "bad approve", CooldownHours: new(int32(12))}},
+		{"mismatched_staff_id", public.DecideWaitlistInput{EntryID: entryID, StaffID: uuid.NewV7(), Reason: "wrong actor"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, invErr := svc.DecideWaitlistEntry(staffCtx, tc.in)
+			_ = apperrtest.RequireKind(t, invErr, apperr.KindInvalidInput)
+		})
+	}
+	if auditor.ScopeCalls() != callsBefore {
+		t.Fatalf("invalid inputs must not invoke auditor: got %d, want %d", auditor.ScopeCalls(), callsBefore)
 	}
 }

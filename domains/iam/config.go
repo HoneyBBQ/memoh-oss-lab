@@ -124,7 +124,6 @@ type Config struct {
 	DefaultPersonalTeamName   string                   `json:"default_personal_team_name"`
 	DefaultCLIClientName      string                   `json:"default_cli_client_name"`
 	DefaultPasskeyNickname    string                   `json:"default_passkey_nickname"`
-	WaitlistCooldownHours     int                      `json:"waitlist_cooldown_hours"`
 	InvitationTTLHours        int                      `json:"invitation_ttl_hours"`
 	OAuthStateTTLMinutes      int                      `json:"oauth_state_ttl_minutes"`
 	EmailChangeTTLMinutes     int                      `json:"email_change_ttl_minutes"`
@@ -248,7 +247,6 @@ func DefaultConfig() Config {
 		DefaultPersonalTeamName:   shared.DefaultPersonalTeamName,
 		DefaultCLIClientName:      shared.DefaultCLIClientName,
 		DefaultPasskeyNickname:    shared.DefaultPasskeyNickname,
-		WaitlistCooldownHours:     shared.DefaultWaitlistCooldownHours,
 		InvitationTTLHours:        shared.DefaultInvitationTTLHours,
 		OAuthStateTTLMinutes:      shared.DefaultOAuthStateTTLMinutes,
 		EmailChangeTTLMinutes:     shared.DefaultEmailChangeTTLMinutes,
@@ -371,7 +369,6 @@ func (c Config) withOperationalDefaults() Config {
 }
 
 func (c Config) applyOperationalTimingDefaults(d Config) Config {
-	defaultZero(&c.WaitlistCooldownHours, d.WaitlistCooldownHours)
 	defaultZero(&c.InvitationTTLHours, d.InvitationTTLHours)
 	defaultZero(&c.OAuthStateTTLMinutes, d.OAuthStateTTLMinutes)
 	defaultZero(&c.EmailChangeTTLMinutes, d.EmailChangeTTLMinutes)
@@ -463,7 +460,7 @@ func (c Config) validateOperationalSettings() error {
 		return errors.New("iam: step_up_window_minutes must be positive")
 	}
 	for _, ttl := range []int{
-		c.WaitlistCooldownHours, c.InvitationTTLHours, c.OAuthStateTTLMinutes,
+		c.InvitationTTLHours, c.OAuthStateTTLMinutes,
 		c.EmailChangeTTLMinutes, c.FactorChallengeTTLMinutes, c.FirstFactorWindowMinutes,
 		c.FactorAlertTTLHours, c.DeviceCodeTTLMinutes, c.PATMaxRotationGraceHours,
 	} {

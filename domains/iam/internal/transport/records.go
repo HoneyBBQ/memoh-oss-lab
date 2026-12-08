@@ -205,8 +205,8 @@ func toProtoSession(s public.SessionView) *iamv1.Session {
 func toProtoWaitlist(w public.WaitlistEntry) *iamadminv1.WaitlistEntry {
 	return &iamadminv1.WaitlistEntry{
 		Id: w.ID.String(), Email: w.EmailNormalized, DisplayName: w.DisplayName, UseCaseNote: w.UseCaseNote, Status: string(w.Status),
-		CooldownUntil: timestamp(w.CooldownUntil), DecidedByStaffId: staffUUIDPtrString(w.DecidedByStaffID), DecisionReason: w.DecisionReason,
-		CreatedAt: timestamppb.New(w.CreatedAt), UpdatedAt: timestamppb.New(w.UpdatedAt), Locale: w.Locale,
+		CooldownUntil: timestamp(w.CooldownUntil), PermanentBlock: w.PermanentBlock, DecidedByStaffId: staffUUIDPtrString(w.DecidedByStaffID),
+		DecisionReason: w.DecisionReason, CreatedAt: timestamppb.New(w.CreatedAt), UpdatedAt: timestamppb.New(w.UpdatedAt), Locale: w.Locale,
 	}
 }
 

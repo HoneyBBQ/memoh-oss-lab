@@ -104,6 +104,60 @@ func TestListAuthSecurityEventsTypeIDAndUUIDParsingAndWaitlistFilters(t *testing
 	}
 }
 
+func TestRejectWaitlistEntryForwardsCooldownAndPermanentFlag(t *testing.T) {
+	t.Parallel()
+
+	stub := &stubTransportService{}
+	h := transport.New(stub.services(nil), transport.Options{})
+	staffID := uuid.NewV7()
+	srv := rpckittest.NewEdgeServer(
+		t,
+		h.RegisterAdmin,
+		rpckittest.WithPlane(commonv1.Plane_PLANE_STAFF),
+		rpckittest.WithStaticAuth(authctxtest.Staff(staffID, public.StaffOps, public.PermStaffWrite)),
+	)
+	client := iamadminv1connect.NewAuthServiceClient(srv.ConnectClient())
+	entryID := uuid.NewV7()
+
+	// Omitted cooldown_hours preserves nil pointer (default cooldown).
+	resp, err := client.RejectWaitlistEntry(t.Context(), &iamadminv1.RejectWaitlistEntryRequest{
+		EntryId: entryID.String(),
+		Reason:  "default cooldown rejection",
+	})
+	if err != nil {
+		t.Fatalf("RejectWaitlistEntry(default) failed: %v", err)
+	}
+	if stub.lastDecideWaitlist.CooldownHours != nil || stub.lastDecideWaitlist.Permanent || resp.GetEntry().GetPermanentBlock() {
+		t.Fatalf("unexpected default rejection forwarding: in=%+v entry=%+v", stub.lastDecideWaitlist, resp.GetEntry())
+	}
+
+	// Explicit 0 cooldown_hours is preserved as non-nil pointer to 0.
+	_, err = client.RejectWaitlistEntry(t.Context(), &iamadminv1.RejectWaitlistEntryRequest{
+		EntryId:       entryID.String(),
+		Reason:        "immediate reapply allowed",
+		CooldownHours: new(int32(0)),
+	})
+	if err != nil {
+		t.Fatalf("RejectWaitlistEntry(0h) failed: %v", err)
+	}
+	if stub.lastDecideWaitlist.CooldownHours == nil || *stub.lastDecideWaitlist.CooldownHours != 0 || stub.lastDecideWaitlist.Permanent {
+		t.Fatalf("expected non-nil 0 cooldown_hours, got %+v", stub.lastDecideWaitlist)
+	}
+
+	// Permanent block flag forwards and round-trips permanent_block in WaitlistEntry.
+	permResp, err := client.RejectWaitlistEntry(t.Context(), &iamadminv1.RejectWaitlistEntryRequest{
+		EntryId:   entryID.String(),
+		Reason:    "confirmed abuse",
+		Permanent: true,
+	})
+	if err != nil {
+		t.Fatalf("RejectWaitlistEntry(permanent) failed: %v", err)
+	}
+	if stub.lastDecideWaitlist.CooldownHours != nil || !stub.lastDecideWaitlist.Permanent || !permResp.GetEntry().GetPermanentBlock() {
+		t.Fatalf("unexpected permanent rejection round-trip: in=%+v entry=%+v", stub.lastDecideWaitlist, permResp.GetEntry())
+	}
+}
+
 func TestTransferTeamOwnershipForbidsPATAndAllowsBrowserSession(t *testing.T) {
 	t.Parallel()
 

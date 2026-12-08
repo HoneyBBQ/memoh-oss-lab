@@ -34,6 +34,11 @@ message ApproveWaitlistEntryResponse {
 message RejectWaitlistEntryRequest {
   string entry_id = 1;
   string reason = 2;
+  // Optional re-application cooldown in hours (0..8760). Omitted uses the default 168h (7 days);
+  // 0 permits immediate re-submission. Must be unset when permanent is true.
+  optional int32 cooldown_hours = 3;
+  // When true, permanently blocks future waitlist submissions for this email until explicitly approved by staff.
+  bool permanent = 4;
 }
 
 message RejectWaitlistEntryResponse {

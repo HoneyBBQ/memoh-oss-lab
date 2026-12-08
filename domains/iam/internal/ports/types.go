@@ -62,12 +62,13 @@ type ResolveAccessResult struct {
 
 // WaitlistDecision captures the staff decision and its audit reason.
 type WaitlistDecision struct {
-	EntryID       uuid.UUID
-	StaffID       uuid.UUID
-	Approved      bool
-	Reason        string
-	CooldownUntil *time.Time
-	At            time.Time
+	EntryID        uuid.UUID
+	StaffID        uuid.UUID
+	Approved       bool
+	Reason         string
+	CooldownUntil  *time.Time
+	PermanentBlock bool
+	At             time.Time
 }
 
 // CredentialRotation holds only the newly minted material and the predecessor grace schedule.

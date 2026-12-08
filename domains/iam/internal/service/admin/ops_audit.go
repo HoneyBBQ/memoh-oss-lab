@@ -2,6 +2,8 @@ package admin
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +18,23 @@ import (
 	"github.com/felinics/memoh/v2/kernel/events"
 	"github.com/felinics/memoh/v2/kernel/pagination"
 )
+
+type waitlistRejectionPolicy struct {
+	permanent     bool
+	cooldownHours int32
+}
+
+type waitlistDecisionTxInput struct {
+	entryID        uuid.UUID
+	staffID        uuid.UUID
+	approved       bool
+	reason         string
+	action         string
+	cooldownUntil  *time.Time
+	permanentBlock bool
+	secMeta        jsontext.Value
+	now            time.Time
+}
 
 // ListWaitlistEntries returns a filtered, keyset-paginated page of waitlist entries ordered by (created_at DESC, id DESC).
 func (s *Service) ListWaitlistEntries(ctx context.Context, in public.ListWaitlistInput) (public.ListWaitlistResult, error) {
@@ -57,13 +76,14 @@ func (s *Service) ListWaitlistEntries(ctx context.Context, in public.ListWaitlis
 // DecideWaitlistEntry records an audited staff approval or rejection on AdminWriter
 // and emits a zero-PII WaitlistApprovedV1 event on approval.
 func (s *Service) DecideWaitlistEntry(ctx context.Context, in public.DecideWaitlistInput) (public.WaitlistEntry, error) {
+	ac, err := authctx.RequireStaff(ctx)
+	if err != nil {
+		return public.WaitlistEntry{}, err
+	}
 	if s.waitlist == nil {
 		return public.WaitlistEntry{}, shared.NotConfigured("waitlist repository")
 	}
-	if in.EntryID == uuid.Nil() || in.StaffID == uuid.Nil() {
-		return public.WaitlistEntry{}, domain.Invalid("entry_id and staff_id are required")
-	}
-	reason, err := authctx.RequireAuditReason(in.Reason)
+	staffID, reason, policy, err := parseWaitlistDecisionInput(ac.ActorID, in)
 	if err != nil {
 		return public.WaitlistEntry{}, err
 	}
@@ -74,15 +94,32 @@ func (s *Service) DecideWaitlistEntry(ctx context.Context, in public.DecideWaitl
 	if in.Approved {
 		action = shared.AuditStaffWaitlistApprove
 	}
+	now := s.clock.Now()
+	cooldown := computeWaitlistCooldown(now, in.Approved, policy)
+	auditMeta, secMeta, err := buildWaitlistAuditMetadata(in.Approved, policy, cooldown)
+	if err != nil {
+		return public.WaitlistEntry{}, err
+	}
 	var entry public.WaitlistEntry
 	err = s.withinAuditedAdminWrite(ctx, authctx.AdminAuditInput{
 		Action:     action,
 		TargetType: shared.AuditTargetUpperWaitlistEntry,
 		TargetID:   in.EntryID.String(),
 		Reason:     reason,
+		Metadata:   auditMeta,
 	}, func(txCtx context.Context, tx db.GlobalTx) error {
 		var decErr error
-		entry, decErr = s.decideWaitlistEntryTx(txCtx, tx, in, reason, action)
+		entry, decErr = s.decideWaitlistEntryTx(txCtx, tx, waitlistDecisionTxInput{
+			entryID:        in.EntryID,
+			staffID:        staffID,
+			approved:       in.Approved,
+			reason:         reason,
+			action:         action,
+			cooldownUntil:  cooldown,
+			permanentBlock: !in.Approved && policy.permanent,
+			secMeta:        secMeta,
+			now:            now,
+		})
 		return decErr
 	})
 	return entry, err
@@ -121,37 +158,32 @@ func (s *Service) ListAuthSecurityEvents(ctx context.Context, in ports.AdminList
 func (s *Service) decideWaitlistEntryTx(
 	txCtx context.Context,
 	tx db.GlobalTx,
-	in public.DecideWaitlistInput,
-	reason, action string,
+	in waitlistDecisionTxInput,
 ) (public.WaitlistEntry, error) {
-	now := s.clock.Now()
-	var cooldown *time.Time
-	if !in.Approved {
-		cooldown = new(now.Add(s.settings.WaitlistCooldownOrDefault()))
-	}
 	entry, err := s.waitlist.DecideWaitlistEntry(txCtx, tx, ports.WaitlistDecision{
-		EntryID:       in.EntryID,
-		StaffID:       in.StaffID,
-		Approved:      in.Approved,
-		Reason:        reason,
-		CooldownUntil: cooldown,
-		At:            now,
+		EntryID:        in.entryID,
+		StaffID:        in.staffID,
+		Approved:       in.approved,
+		Reason:         in.reason,
+		CooldownUntil:  in.cooldownUntil,
+		PermanentBlock: in.permanentBlock,
+		At:             in.now,
 	})
 	if err != nil {
 		return public.WaitlistEntry{}, err
 	}
-	if in.Approved {
+	if in.approved {
 		if pubErr := s.globalEvents.PublishGlobalTx(txCtx, tx, events.Envelope{
 			ID:      uuid.NewV7(),
 			Source:  public.EventSource,
 			Type:    public.EventWaitlistApprovedV1,
 			Subject: entry.ID.String(),
-			Time:    now,
+			Time:    in.now,
 			Data: public.WaitlistApprovedV1{
 				EntryID:    entry.ID,
 				Locale:     s.locale.Normalize(entry.Locale),
 				ActionPath: s.settings.LoginPathOrDefault(),
-				ApprovedAt: now,
+				ApprovedAt: in.now,
 			},
 		}); pubErr != nil {
 			return public.WaitlistEntry{}, pubErr
@@ -159,18 +191,88 @@ func (s *Service) decideWaitlistEntryTx(
 	}
 	if secErr := s.security.RecordEvent(txCtx, tx, ports.AuthSecurityEvent{
 		ID:         uuid.NewV7(),
-		OccurredAt: now,
+		OccurredAt: in.now,
 		ActorType:  shared.SecurityActorStaff,
-		ActorID:    new(in.StaffID),
-		Action:     action,
+		ActorID:    new(in.staffID),
+		Action:     in.action,
 		TargetType: shared.AuditTargetUpperWaitlistEntry,
 		TargetID:   entry.ID.String(),
 		Outcome:    shared.SecurityOutcomeSuccess,
-		Reason:     reason,
+		Reason:     in.reason,
+		Metadata:   in.secMeta,
 	}); secErr != nil {
 		return public.WaitlistEntry{}, secErr
 	}
 	return entry, nil
+}
+
+func parseWaitlistDecisionInput(actorStaffID uuid.UUID, in public.DecideWaitlistInput) (uuid.UUID, string, waitlistRejectionPolicy, error) {
+	staffID := actorStaffID
+	if in.StaffID != uuid.Nil() && in.StaffID != actorStaffID {
+		return uuid.Nil(), "", waitlistRejectionPolicy{}, domain.Invalid("staff_id must match authenticated staff actor")
+	}
+	if in.EntryID == uuid.Nil() || staffID == uuid.Nil() {
+		return uuid.Nil(), "", waitlistRejectionPolicy{}, domain.Invalid("entry_id and staff_id are required")
+	}
+	reason, err := authctx.RequireAuditReason(in.Reason)
+	if err != nil {
+		return uuid.Nil(), "", waitlistRejectionPolicy{}, err
+	}
+	policy, err := parseWaitlistRejectionPolicy(in)
+	if err != nil {
+		return uuid.Nil(), "", waitlistRejectionPolicy{}, err
+	}
+	return staffID, reason, policy, nil
+}
+
+func parseWaitlistRejectionPolicy(in public.DecideWaitlistInput) (waitlistRejectionPolicy, error) {
+	if in.Approved {
+		if in.Permanent || in.CooldownHours != nil {
+			return waitlistRejectionPolicy{}, domain.Invalid("cooldown_hours and permanent are only valid when rejecting a waitlist entry")
+		}
+		return waitlistRejectionPolicy{}, nil
+	}
+	if in.Permanent {
+		if in.CooldownHours != nil {
+			return waitlistRejectionPolicy{}, domain.Invalid("cooldown_hours must not be set when permanent is true")
+		}
+		return waitlistRejectionPolicy{permanent: true}, nil
+	}
+	if in.CooldownHours == nil {
+		return waitlistRejectionPolicy{cooldownHours: public.DefaultWaitlistCooldownHours}, nil
+	}
+	hours := *in.CooldownHours
+	if hours < 0 || hours > public.MaxWaitlistCooldownHours {
+		return waitlistRejectionPolicy{}, domain.Invalid("cooldown_hours must be between 0 and 8760")
+	}
+	return waitlistRejectionPolicy{cooldownHours: hours}, nil
+}
+
+func computeWaitlistCooldown(now time.Time, approved bool, policy waitlistRejectionPolicy) *time.Time {
+	if approved || policy.permanent || policy.cooldownHours <= 0 {
+		return nil
+	}
+	return new(now.Add(time.Duration(policy.cooldownHours) * time.Hour))
+}
+
+func buildWaitlistAuditMetadata(approved bool, policy waitlistRejectionPolicy, cooldown *time.Time) (map[string]any, jsontext.Value, error) {
+	if approved {
+		return nil, nil, nil
+	}
+	meta := map[string]any{
+		"permanent": policy.permanent,
+	}
+	if !policy.permanent {
+		meta["cooldown_hours"] = policy.cooldownHours
+		if cooldown != nil {
+			meta["cooldown_until"] = cooldown.UTC().Format(time.RFC3339)
+		}
+	}
+	rawMeta, err := json.Marshal(meta)
+	if err != nil {
+		return nil, nil, err
+	}
+	return meta, jsontext.Value(rawMeta), nil
 }
 
 func buildAuthSecurityEventsFilter(in ports.AdminListAuthSecurityEventsInput, page adminPageParams) (ports.ListAuthSecurityEventsFilter, error) {

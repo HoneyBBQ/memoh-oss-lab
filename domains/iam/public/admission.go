@@ -32,6 +32,13 @@ const (
 	LoginInviteRequired LoginOutcome = "INVITE_REQUIRED"
 	// LoginMFARequired indicates primary authentication succeeded and second-factor step-up is required.
 	LoginMFARequired LoginOutcome = "MFA_REQUIRED"
+
+	// DefaultWaitlistCooldownHours is the default waitlist rejection cooldown (7 days)
+	// applied when rejecting an entry without an explicit CooldownHours override.
+	DefaultWaitlistCooldownHours int32 = 7 * 24
+	// MaxWaitlistCooldownHours is the maximum explicit waitlist rejection cooldown (365 days);
+	// set Permanent on DecideWaitlistInput for indefinite blocks.
+	MaxWaitlistCooldownHours int32 = 365 * 24
 )
 
 // AdmissionMode controls admission of new customer identities, not existing users.
@@ -286,6 +293,11 @@ type DecideWaitlistInput struct {
 	Approved bool
 	// Reason records the audit rationale for the decision.
 	Reason string
+	// CooldownHours optionally overrides the rejection cooldown in hours (0 allows immediate re-application;
+	// nil applies DefaultWaitlistCooldownHours when Approved and Permanent are both false).
+	CooldownHours *int32
+	// Permanent permanently blocks the email from re-submitting to the waitlist when Approved is false.
+	Permanent bool
 }
 
 // SessionView identifies the current session without exposing a bearer credential.

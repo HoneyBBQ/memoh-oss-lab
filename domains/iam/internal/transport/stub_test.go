@@ -58,6 +58,7 @@ type stubTransportService struct {
 	lastCreateStaff    ports.AdminCreateStaffUserInput
 	lastSecIn          ports.AdminListAuthSecurityEventsInput
 	lastWaitlistIn     public.ListWaitlistInput
+	lastDecideWaitlist public.DecideWaitlistInput
 	transferCalls      int
 	cancelCalls        int
 	lastCancelToken    string
@@ -439,6 +440,25 @@ func (s *stubTransportService) ListWaitlistEntries(_ context.Context, in public.
 			DecidedByStaffID: decider, DecisionReason: "verified", CreatedAt: now, UpdatedAt: now,
 		}},
 		NextPageToken: "wl-next",
+	}, nil
+}
+
+func (s *stubTransportService) DecideWaitlistEntry(_ context.Context, in public.DecideWaitlistInput) (public.WaitlistEntry, error) {
+	s.lastDecideWaitlist = in
+	now := time.Now().UTC()
+	status := public.WaitlistRejected
+	if in.Approved {
+		status = public.WaitlistApproved
+	}
+	return public.WaitlistEntry{
+		ID:               in.EntryID,
+		EmailNormalized:  "wait@example.com",
+		Status:           status,
+		PermanentBlock:   !in.Approved && in.Permanent,
+		DecidedByStaffID: &in.StaffID,
+		DecisionReason:   in.Reason,
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}, nil
 }
 

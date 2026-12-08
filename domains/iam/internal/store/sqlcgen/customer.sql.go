@@ -35,7 +35,7 @@ func (q *Queries) AttemptOrConsumeOTPChallenge(ctx context.Context, db DBTX, arg
 }
 
 const convertWaitlistEntry = `-- name: ConvertWaitlistEntry :execrows
-UPDATE iam_waitlist_entries SET status = 'CONVERTED', cooldown_until = NULL, updated_at = $1
+UPDATE iam_waitlist_entries SET status = 'CONVERTED', cooldown_until = NULL, permanent_block = FALSE, updated_at = $1
 WHERE email_normalized = $2 AND status <> 'CONVERTED'
 `
 
@@ -153,26 +153,30 @@ func (q *Queries) CreateSession(ctx context.Context, db DBTX, arg CreateSessionP
 const decideWaitlistEntry = `-- name: DecideWaitlistEntry :one
 UPDATE iam_waitlist_entries
 SET status = $1, cooldown_until = $2,
-    decided_by_staff_id = $3::uuid, decision_reason = $4, updated_at = $5
-WHERE id = $6 AND status NOT IN ('CONVERTED', $1)
+    permanent_block = $3,
+    decided_by_staff_id = $4::uuid, decision_reason = $5, updated_at = $6
+WHERE id = $7 AND status <> 'CONVERTED'
+  AND (status <> $1 OR $1 = 'REJECTED')
   AND $1 IN ('APPROVED', 'REJECTED')
-  AND btrim($4::text) <> ''
-RETURNING id, email_normalized, display_name, use_case_note, locale, status, cooldown_until, decided_by_staff_id, decision_reason, created_at, updated_at
+  AND btrim($5::text) <> ''
+RETURNING id, email_normalized, display_name, use_case_note, locale, status, cooldown_until, permanent_block, decided_by_staff_id, decision_reason, created_at, updated_at
 `
 
 type DecideWaitlistEntryParams struct {
-	Status        string
-	CooldownUntil *time.Time
-	StaffID       uuid.UUID
-	Reason        string
-	At            time.Time
-	ID            uuid.UUID
+	Status         string
+	CooldownUntil  *time.Time
+	PermanentBlock bool
+	StaffID        uuid.UUID
+	Reason         string
+	At             time.Time
+	ID             uuid.UUID
 }
 
 func (q *Queries) DecideWaitlistEntry(ctx context.Context, db DBTX, arg DecideWaitlistEntryParams) (IamWaitlistEntry, error) {
 	row := db.QueryRow(ctx, decideWaitlistEntry,
 		arg.Status,
 		arg.CooldownUntil,
+		arg.PermanentBlock,
 		arg.StaffID,
 		arg.Reason,
 		arg.At,
@@ -187,6 +191,7 @@ func (q *Queries) DecideWaitlistEntry(ctx context.Context, db DBTX, arg DecideWa
 		&i.Locale,
 		&i.Status,
 		&i.CooldownUntil,
+		&i.PermanentBlock,
 		&i.DecidedByStaffID,
 		&i.DecisionReason,
 		&i.CreatedAt,
@@ -261,7 +266,7 @@ func (q *Queries) GetSessionByID(ctx context.Context, db DBTX, arg GetSessionByI
 }
 
 const getWaitlistEntryByEmail = `-- name: GetWaitlistEntryByEmail :one
-SELECT id, email_normalized, display_name, use_case_note, locale, status, cooldown_until, decided_by_staff_id, decision_reason, created_at, updated_at FROM iam_waitlist_entries WHERE email_normalized = $1
+SELECT id, email_normalized, display_name, use_case_note, locale, status, cooldown_until, permanent_block, decided_by_staff_id, decision_reason, created_at, updated_at FROM iam_waitlist_entries WHERE email_normalized = $1
 `
 
 func (q *Queries) GetWaitlistEntryByEmail(ctx context.Context, db DBTX, emailNormalized string) (IamWaitlistEntry, error) {
@@ -275,6 +280,7 @@ func (q *Queries) GetWaitlistEntryByEmail(ctx context.Context, db DBTX, emailNor
 		&i.Locale,
 		&i.Status,
 		&i.CooldownUntil,
+		&i.PermanentBlock,
 		&i.DecidedByStaffID,
 		&i.DecisionReason,
 		&i.CreatedAt,
@@ -284,7 +290,7 @@ func (q *Queries) GetWaitlistEntryByEmail(ctx context.Context, db DBTX, emailNor
 }
 
 const getWaitlistEntryByEmailForUpdate = `-- name: GetWaitlistEntryByEmailForUpdate :one
-SELECT id, email_normalized, display_name, use_case_note, locale, status, cooldown_until, decided_by_staff_id, decision_reason, created_at, updated_at FROM iam_waitlist_entries WHERE email_normalized = $1 FOR UPDATE
+SELECT id, email_normalized, display_name, use_case_note, locale, status, cooldown_until, permanent_block, decided_by_staff_id, decision_reason, created_at, updated_at FROM iam_waitlist_entries WHERE email_normalized = $1 FOR UPDATE
 `
 
 func (q *Queries) GetWaitlistEntryByEmailForUpdate(ctx context.Context, db DBTX, emailNormalized string) (IamWaitlistEntry, error) {
@@ -298,6 +304,7 @@ func (q *Queries) GetWaitlistEntryByEmailForUpdate(ctx context.Context, db DBTX,
 		&i.Locale,
 		&i.Status,
 		&i.CooldownUntil,
+		&i.PermanentBlock,
 		&i.DecidedByStaffID,
 		&i.DecisionReason,
 		&i.CreatedAt,
@@ -492,7 +499,7 @@ func (q *Queries) ListSessions(ctx context.Context, db DBTX, arg ListSessionsPar
 }
 
 const listWaitlistEntries = `-- name: ListWaitlistEntries :many
-SELECT id, email_normalized, display_name, use_case_note, locale, status, cooldown_until, decided_by_staff_id, decision_reason, created_at, updated_at FROM iam_waitlist_entries
+SELECT id, email_normalized, display_name, use_case_note, locale, status, cooldown_until, permanent_block, decided_by_staff_id, decision_reason, created_at, updated_at FROM iam_waitlist_entries
 WHERE (COALESCE(cardinality($1::text[]), 0) = 0 OR status = ANY($1::text[]))
   AND (
     $2::text = ''
@@ -544,6 +551,7 @@ func (q *Queries) ListWaitlistEntries(ctx context.Context, db DBTX, arg ListWait
 			&i.Locale,
 			&i.Status,
 			&i.CooldownUntil,
+			&i.PermanentBlock,
 			&i.DecidedByStaffID,
 			&i.DecisionReason,
 			&i.CreatedAt,
@@ -729,10 +737,11 @@ VALUES ($1, $2, $3, $4,
 ON CONFLICT (email_normalized) DO UPDATE
 SET display_name = EXCLUDED.display_name, use_case_note = EXCLUDED.use_case_note,
     locale = EXCLUDED.locale,
-    status = 'WAITING', cooldown_until = NULL, decided_by_staff_id = NULL,
+    status = 'WAITING', cooldown_until = NULL, permanent_block = FALSE, decided_by_staff_id = NULL,
     decision_reason = '', updated_at = EXCLUDED.updated_at
 WHERE iam_waitlist_entries.status = 'WAITING'
    OR (iam_waitlist_entries.status = 'REJECTED'
+       AND NOT iam_waitlist_entries.permanent_block
        AND (iam_waitlist_entries.cooldown_until IS NULL OR iam_waitlist_entries.cooldown_until <= EXCLUDED.updated_at))
 `
 

@@ -53,7 +53,7 @@ func SubmitWaitlist(
 	case public.WaitlistApproved, public.WaitlistConverted:
 		return existing, false, nil
 	case public.WaitlistRejected:
-		if existing.Record.CooldownUntil != nil && existing.Record.CooldownUntil.After(ts) {
+		if existing.Record.PermanentBlock || (existing.Record.CooldownUntil != nil && existing.Record.CooldownUntil.After(ts)) {
 			return existing, false, nil
 		}
 	case public.WaitlistWaiting:
@@ -69,6 +69,7 @@ func SubmitWaitlist(
 	}
 	updated.Status = public.WaitlistWaiting
 	updated.CooldownUntil = nil
+	updated.PermanentBlock = false
 	updated.DecidedByStaffID = nil
 	updated.DecisionReason = ""
 	updated.UpdatedAt = ts

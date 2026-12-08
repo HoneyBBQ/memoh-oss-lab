@@ -30,17 +30,20 @@ VALUES (sqlc.arg(id), sqlc.arg(email_normalized), sqlc.arg(display_name), sqlc.a
 ON CONFLICT (email_normalized) DO UPDATE
 SET display_name = EXCLUDED.display_name, use_case_note = EXCLUDED.use_case_note,
     locale = EXCLUDED.locale,
-    status = 'WAITING', cooldown_until = NULL, decided_by_staff_id = NULL,
+    status = 'WAITING', cooldown_until = NULL, permanent_block = FALSE, decided_by_staff_id = NULL,
     decision_reason = '', updated_at = EXCLUDED.updated_at
 WHERE iam_waitlist_entries.status = 'WAITING'
    OR (iam_waitlist_entries.status = 'REJECTED'
+       AND NOT iam_waitlist_entries.permanent_block
        AND (iam_waitlist_entries.cooldown_until IS NULL OR iam_waitlist_entries.cooldown_until <= EXCLUDED.updated_at));
 
 -- name: DecideWaitlistEntry :one
 UPDATE iam_waitlist_entries
 SET status = sqlc.arg(status), cooldown_until = sqlc.narg(cooldown_until),
+    permanent_block = sqlc.arg(permanent_block),
     decided_by_staff_id = sqlc.arg(staff_id)::uuid, decision_reason = sqlc.arg(reason), updated_at = sqlc.arg(at)
-WHERE id = sqlc.arg(id) AND status NOT IN ('CONVERTED', sqlc.arg(status))
+WHERE id = sqlc.arg(id) AND status <> 'CONVERTED'
+  AND (status <> sqlc.arg(status) OR sqlc.arg(status) = 'REJECTED')
   AND sqlc.arg(status) IN ('APPROVED', 'REJECTED')
   AND btrim(sqlc.arg(reason)::text) <> ''
 RETURNING *;
@@ -63,7 +66,7 @@ ORDER BY created_at DESC, id DESC
 LIMIT sqlc.arg(page_limit);
 
 -- name: ConvertWaitlistEntry :execrows
-UPDATE iam_waitlist_entries SET status = 'CONVERTED', cooldown_until = NULL, updated_at = sqlc.arg(at)
+UPDATE iam_waitlist_entries SET status = 'CONVERTED', cooldown_until = NULL, permanent_block = FALSE, updated_at = sqlc.arg(at)
 WHERE email_normalized = sqlc.arg(email_normalized) AND status <> 'CONVERTED';
 
 -- name: CreateSession :one

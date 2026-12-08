@@ -37,6 +37,7 @@ message WaitlistEntry {
   google.protobuf.Timestamp created_at = 9;
   google.protobuf.Timestamp updated_at = 10;
   string locale = 11;
+  bool permanent_block = 12;
 }
 
 // StaffUser represents an internal operations staff principal.

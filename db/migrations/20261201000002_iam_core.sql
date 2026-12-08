@@ -120,10 +120,12 @@ CREATE TABLE iam_waitlist_entries (
     locale TEXT NOT NULL DEFAULT 'en-US',
     status TEXT NOT NULL CHECK (status IN ('WAITING', 'APPROVED', 'CONVERTED', 'REJECTED')),
     cooldown_until TIMESTAMPTZ,
+    permanent_block BOOLEAN NOT NULL DEFAULT FALSE,
     decided_by_staff_id UUID,
     decision_reason TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT chk_iam_waitlist_permanent_block CHECK (NOT permanent_block OR (status = 'REJECTED' AND cooldown_until IS NULL))
 );
 
 CREATE INDEX idx_iam_waitlist_created
@@ -133,6 +135,45 @@ CREATE INDEX idx_iam_waitlist_status_created
 
 ALTER TABLE iam_waitlist_entries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE iam_waitlist_entries FORCE ROW LEVEL SECURITY;
+
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION iam_waitlist_entries_enforce_transitions() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF OLD.status = 'CONVERTED' THEN
+        RAISE EXCEPTION 'converted waitlist entries are immutable'
+            USING ERRCODE = '55000';
+    END IF;
+    IF current_user = 'role_app_tenant' THEN
+        IF NEW.status = 'WAITING' THEN
+            IF NOT (
+                OLD.status = 'WAITING'
+                OR (
+                    OLD.status = 'REJECTED'
+                    AND NOT OLD.permanent_block
+                    AND (OLD.cooldown_until IS NULL OR OLD.cooldown_until <= NEW.updated_at)
+                )
+            ) THEN
+                RAISE EXCEPTION 'role_app_tenant cannot reopen locked or permanently blocked waitlist entry'
+                    USING ERRCODE = '42501';
+            END IF;
+        ELSIF NEW.status = 'CONVERTED' THEN
+            IF NEW.decided_by_staff_id IS DISTINCT FROM OLD.decided_by_staff_id
+               OR NEW.decision_reason IS DISTINCT FROM OLD.decision_reason
+               OR NEW.email_normalized IS DISTINCT FROM OLD.email_normalized THEN
+                RAISE EXCEPTION 'role_app_tenant cannot alter staff decision metadata during waitlist conversion'
+                    USING ERRCODE = '42501';
+            END IF;
+        END IF;
+    END IF;
+    RETURN NEW;
+END
+$$;
+-- +goose StatementEnd
+
+CREATE TRIGGER trg_iam_waitlist_entries_enforce_transitions
+    BEFORE UPDATE ON iam_waitlist_entries
+    FOR EACH ROW EXECUTE FUNCTION iam_waitlist_entries_enforce_transitions();
 
 CREATE TABLE iam_team_invitations (
     id UUID PRIMARY KEY,
@@ -519,7 +560,7 @@ BEGIN
             iam_team_invitations, iam_team_api_keys, iam_personal_access_tokens, iam_auth_security_events
             TO role_app_tenant;
         GRANT UPDATE (attempts, consumed_at, expires_at) ON iam_otp_challenges TO role_app_tenant;
-        GRANT UPDATE (display_name, use_case_note, locale, status, cooldown_until, decided_by_staff_id, decision_reason, updated_at)
+        GRANT UPDATE (display_name, use_case_note, locale, status, cooldown_until, permanent_block, decided_by_staff_id, decision_reason, updated_at)
             ON iam_waitlist_entries TO role_app_tenant;
         GRANT UPDATE (token_sha256, aal, step_up_verified_at, last_seen_at, revoked_at) ON iam_sessions TO role_app_tenant;
         GRANT UPDATE (status, accepted_by_user_id, accepted_at) ON iam_team_invitations TO role_app_tenant;
@@ -539,11 +580,11 @@ BEGIN
         CREATE POLICY iam_waitlist_entries_tenant_read ON iam_waitlist_entries FOR SELECT TO role_app_tenant
             USING (true);
         CREATE POLICY iam_waitlist_entries_tenant_insert ON iam_waitlist_entries FOR INSERT TO role_app_tenant
-            WITH CHECK (status = 'WAITING' AND decided_by_staff_id IS NULL AND decision_reason = '' AND cooldown_until IS NULL);
+            WITH CHECK (status = 'WAITING' AND decided_by_staff_id IS NULL AND decision_reason = '' AND cooldown_until IS NULL AND NOT permanent_block);
         CREATE POLICY iam_waitlist_entries_tenant_update ON iam_waitlist_entries FOR UPDATE TO role_app_tenant
             USING (true)
-            WITH CHECK ((status = 'WAITING' AND decided_by_staff_id IS NULL AND decision_reason = '' AND cooldown_until IS NULL)
-                        OR (status = 'CONVERTED' AND cooldown_until IS NULL));
+            WITH CHECK ((status = 'WAITING' AND decided_by_staff_id IS NULL AND decision_reason = '' AND cooldown_until IS NULL AND NOT permanent_block)
+                        OR (status = 'CONVERTED' AND cooldown_until IS NULL AND NOT permanent_block));
         CREATE POLICY iam_waitlist_entries_tenant_erasure_delete ON iam_waitlist_entries FOR DELETE TO role_app_tenant
             USING (
                 email_normalized = (
@@ -758,7 +799,9 @@ DROP TABLE IF EXISTS iam_personal_access_tokens;
 DROP TABLE IF EXISTS iam_team_api_keys;
 DROP TABLE IF EXISTS iam_sessions;
 DROP TABLE IF EXISTS iam_team_invitations;
+DROP TRIGGER IF EXISTS trg_iam_waitlist_entries_enforce_transitions ON iam_waitlist_entries;
 DROP TABLE IF EXISTS iam_waitlist_entries;
+DROP FUNCTION IF EXISTS iam_waitlist_entries_enforce_transitions();
 DROP TABLE IF EXISTS iam_otp_challenges;
 DROP POLICY IF EXISTS iam_teams_read ON iam_teams;
 DROP TABLE IF EXISTS iam_team_members;

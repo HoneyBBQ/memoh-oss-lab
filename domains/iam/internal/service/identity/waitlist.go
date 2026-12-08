@@ -53,7 +53,7 @@ func (s *Service) submitWaitlistTx(txCtx context.Context, tx db.GlobalTx, email 
 	if err != nil || known {
 		return err
 	}
-	existing, getErr := s.waitlist.GetWaitlistEntryByEmail(txCtx, tx, email)
+	existing, getErr := s.waitlist.GetWaitlistEntryByEmailForUpdate(txCtx, tx, email)
 	if getErr != nil && !shared.HasCode(getErr, public.CodeWaitlistNotFound) {
 		return getErr
 	}

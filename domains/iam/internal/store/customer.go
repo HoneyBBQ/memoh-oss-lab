@@ -66,7 +66,7 @@ func (s *Store) AttemptOrConsumeOTPChallenge(ctx context.Context, tx db.WriteTx,
 // GetWaitlistEntryByID reads a waitlist entry by ID on a global/system read handle.
 func (s *Store) GetWaitlistEntryByID(ctx context.Context, r db.GlobalReader, id uuid.UUID) (public.WaitlistEntry, error) {
 	const q = `
-SELECT id, email_normalized, display_name, use_case_note, locale, status, cooldown_until, decided_by_staff_id, decision_reason, created_at, updated_at
+SELECT id, email_normalized, display_name, use_case_note, locale, status, cooldown_until, permanent_block, decided_by_staff_id, decision_reason, created_at, updated_at
 FROM iam_waitlist_entries
 WHERE id = $1`
 	var row sqlcgen.IamWaitlistEntry
@@ -78,6 +78,7 @@ WHERE id = $1`
 		&row.Locale,
 		&row.Status,
 		&row.CooldownUntil,
+		&row.PermanentBlock,
 		&row.DecidedByStaffID,
 		&row.DecisionReason,
 		&row.CreatedAt,
@@ -117,12 +118,15 @@ func (s *Store) UpsertWaitlistEntry(ctx context.Context, exec db.GlobalExec, ent
 
 // DecideWaitlistEntry applies a staff decision and records the reason atomically.
 func (s *Store) DecideWaitlistEntry(ctx context.Context, tx db.GlobalTx, in ports.WaitlistDecision) (public.WaitlistEntry, error) {
-	status, cooldown := public.WaitlistRejected, in.CooldownUntil
+	status, cooldown, permanent := public.WaitlistRejected, in.CooldownUntil, in.PermanentBlock
 	if in.Approved {
-		status, cooldown = public.WaitlistApproved, nil
+		status, cooldown, permanent = public.WaitlistApproved, nil, false
+	}
+	if permanent {
+		cooldown = nil
 	}
 	row, err := s.q.DecideWaitlistEntry(ctx, raw.UnwrapGlobalTx(tx), sqlcgen.DecideWaitlistEntryParams{
-		ID: in.EntryID, Status: string(status), StaffID: in.StaffID, CooldownUntil: cooldown, Reason: in.Reason, At: in.At,
+		ID: in.EntryID, Status: string(status), StaffID: in.StaffID, CooldownUntil: cooldown, PermanentBlock: permanent, Reason: in.Reason, At: in.At,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return public.WaitlistEntry{}, apperr.Wrap(err, apperr.KindPrecondition, public.CodeWaitlistNotDecidable, "waitlist entry cannot receive this decision")
@@ -316,8 +320,8 @@ func (s *Store) ListAuthSecurityEvents(ctx context.Context, r db.GlobalReader, f
 func toDomainWaitlistEntry(row sqlcgen.IamWaitlistEntry) public.WaitlistEntry {
 	return public.WaitlistEntry{
 		ID: row.ID, EmailNormalized: row.EmailNormalized, DisplayName: row.DisplayName, UseCaseNote: row.UseCaseNote,
-		Locale: row.Locale, Status: public.WaitlistStatus(row.Status), CooldownUntil: row.CooldownUntil, DecidedByStaffID: row.DecidedByStaffID,
-		DecisionReason: row.DecisionReason, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		Locale: row.Locale, Status: public.WaitlistStatus(row.Status), CooldownUntil: row.CooldownUntil, PermanentBlock: row.PermanentBlock,
+		DecidedByStaffID: row.DecidedByStaffID, DecisionReason: row.DecisionReason, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 	}
 }
 

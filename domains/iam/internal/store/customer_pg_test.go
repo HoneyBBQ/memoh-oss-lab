@@ -325,9 +325,14 @@ SELECT NOT rolsuper AND NOT rolbypassrls AND rolname = 'role_app_tenant' FROM pg
 			_, decideErr := s.DecideWaitlistEntry(ctx, tx, decision)
 			return decideErr
 		}
-		// role_app_tenant MUST be rejected by RLS (SQLSTATE 42501) from deciding waitlist entries.
+		// role_app_tenant MUST be rejected by RLS (SQLSTATE 42501) from deciding waitlist entries or setting permanent_block.
 		tenantErr := pool.WithinGlobalTx(ctx, nil, decide)
 		dbtest.AssertSQLState(t, tenantErr, pgerrcode.InsufficientPrivilege)
+		tenantPermErr := pool.WithinGlobalTx(ctx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
+			_, execErr := raw.UnwrapGlobalTx(tx).Exec(txCtx, `UPDATE iam_waitlist_entries SET permanent_block = true WHERE id = $1`, entry.ID)
+			return execErr
+		})
+		dbtest.AssertSQLState(t, tenantPermErr, pgerrcode.InsufficientPrivilege)
 		if adminWriter != nil {
 			mustSucceed(t, adminWriter.WithinGlobalTx(ctx, nil, decide))
 			entry.DisplayName = "new submission"
@@ -336,8 +341,44 @@ SELECT NOT rolsuper AND NOT rolbypassrls AND rolname = 'role_app_tenant' FROM pg
 			if changed {
 				t.Fatal("resubmission bypassed cooldown")
 			}
-			decision.Approved = true
+			// Re-rejecting an already rejected entry can upgrade it to permanent_block=true with cooldown_until=NULL.
+			decision.CooldownUntil = nil
+			decision.PermanentBlock = true
 			mustSucceed(t, adminWriter.WithinGlobalTx(ctx, nil, decide))
+			changed, err = s.UpsertWaitlistEntry(ctx, pool, entry, at.Add(10*365*24*time.Hour))
+			mustSucceed(t, err)
+			if changed {
+				t.Fatal("resubmission bypassed permanent_block")
+			}
+			// role_app_tenant MUST be blocked at the DB trigger boundary from clearing permanent_block back to WAITING.
+			clearPermErr := pool.WithinGlobalTx(ctx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
+				_, execErr := raw.UnwrapGlobalTx(tx).Exec(txCtx, `
+					UPDATE iam_waitlist_entries
+					SET status = 'WAITING', cooldown_until = NULL, permanent_block = false, decided_by_staff_id = NULL, decision_reason = ''
+					WHERE id = $1`, entry.ID)
+				return execErr
+			})
+			dbtest.AssertSQLState(t, clearPermErr, pgerrcode.InsufficientPrivilege)
+			if adminReader != nil {
+				permRow, permReadErr := s.GetWaitlistEntryByID(ctx, adminReader, entry.ID)
+				mustSucceed(t, permReadErr)
+				if !permRow.PermanentBlock || permRow.CooldownUntil != nil {
+					t.Fatalf("GetWaitlistEntryByID did not reflect permanent_block: %+v", permRow)
+				}
+			}
+			// Staff approval clears permanent_block and unbans the applicant.
+			decision.Approved = true
+			decision.PermanentBlock = false
+			mustSucceed(t, adminWriter.WithinGlobalTx(ctx, nil, decide))
+			// role_app_tenant MUST NOT alter staff decision metadata during waitlist conversion.
+			tamperConvertErr := pool.WithinGlobalTx(ctx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
+				_, execErr := raw.UnwrapGlobalTx(tx).Exec(txCtx, `
+					UPDATE iam_waitlist_entries
+					SET status = 'CONVERTED', cooldown_until = NULL, permanent_block = false, decision_reason = 'tampered'
+					WHERE id = $1`, entry.ID)
+				return execErr
+			})
+			dbtest.AssertSQLState(t, tamperConvertErr, pgerrcode.InsufficientPrivilege)
 			changed, err = s.UpsertWaitlistEntry(ctx, pool, entry, cooldown)
 			mustSucceed(t, err)
 			if changed {
@@ -345,6 +386,15 @@ SELECT NOT rolsuper AND NOT rolbypassrls AND rolname = 'role_app_tenant' FROM pg
 			}
 			_, err = s.ConvertWaitlistEntry(ctx, pool, entry.EmailNormalized, cooldown)
 			mustSucceed(t, err)
+			// CONVERTED waitlist rows are immutable even against direct UPDATE attempts.
+			mutateConvertedErr := pool.WithinGlobalTx(ctx, nil, func(txCtx context.Context, tx db.GlobalTx) error {
+				_, execErr := raw.UnwrapGlobalTx(tx).Exec(txCtx, `
+					UPDATE iam_waitlist_entries
+					SET status = 'WAITING', cooldown_until = NULL, permanent_block = false, decided_by_staff_id = NULL, decision_reason = ''
+					WHERE id = $1`, entry.ID)
+				return execErr
+			})
+			dbtest.AssertSQLState(t, mutateConvertedErr, pgerrcode.ObjectNotInPrerequisiteState)
 			changed, err = s.UpsertWaitlistEntry(ctx, pool, entry, cooldown)
 			mustSucceed(t, err)
 			if changed {
@@ -352,13 +402,13 @@ SELECT NOT rolsuper AND NOT rolbypassrls AND rolname = 'role_app_tenant' FROM pg
 			}
 			row, err := s.GetWaitlistEntryByEmail(ctx, pool, entry.EmailNormalized)
 			mustSucceed(t, err)
-			if row.Status != public.WaitlistConverted || row.DisplayName != "original" || row.DecisionReason != decision.Reason {
+			if row.Status != public.WaitlistConverted || row.PermanentBlock || row.DisplayName != "original" || row.DecisionReason != decision.Reason {
 				t.Fatalf("unexpected waitlist conversion: %+v", row)
 			}
 			if adminReader != nil {
 				byID, err := s.GetWaitlistEntryByID(ctx, adminReader, entry.ID)
 				mustSucceed(t, err)
-				if byID.ID != entry.ID || byID.EmailNormalized != entry.EmailNormalized {
+				if byID.ID != entry.ID || byID.EmailNormalized != entry.EmailNormalized || byID.PermanentBlock {
 					t.Fatalf("GetWaitlistEntryByID returned unexpected entry: %+v", byID)
 				}
 			}

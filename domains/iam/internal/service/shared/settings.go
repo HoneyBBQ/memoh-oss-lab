@@ -18,7 +18,6 @@ const (
 	DefaultSingleTenantTeamSlug      = "workspace"
 	DefaultPasskeyNickname           = "Passkey"
 	DefaultCLIClientName             = "Memoh CLI"
-	DefaultWaitlistCooldownHours     = 7 * HoursPerDay
 	DefaultInvitationTTLHours        = 7 * HoursPerDay
 	DefaultOAuthStateTTLMinutes      = 10
 	DefaultEmailChangeTTLMinutes     = 20
@@ -41,7 +40,6 @@ const (
 	DefaultTeamInvitePathPrefix  = "/teams/invites/"
 	DefaultEmailChangeResultPath = "/settings/email-change"
 
-	defaultWaitlistCooldown    = DefaultWaitlistCooldownHours * time.Hour
 	defaultInvitationTTL       = DefaultInvitationTTLHours * time.Hour
 	defaultEmailChangeTTL      = DefaultEmailChangeTTLMinutes * time.Minute
 	defaultFactorChallengeTTL  = DefaultFactorChallengeTTLMinutes * time.Minute
@@ -89,7 +87,6 @@ type CustomerSettings struct {
 	StepUpWindow            time.Duration
 	DefaultPersonalTeamName string
 	DefaultPasskeyNickname  string
-	WaitlistCooldown        time.Duration
 	InvitationTTL           time.Duration
 	EmailChangeTTL          time.Duration
 	FactorChallengeTTL      time.Duration
@@ -174,13 +171,6 @@ func (s CustomerSettings) PasskeyNicknameOrDefault() string {
 		return v
 	}
 	return DefaultPasskeyNickname
-}
-
-func (s CustomerSettings) WaitlistCooldownOrDefault() time.Duration {
-	if s.WaitlistCooldown > 0 {
-		return s.WaitlistCooldown
-	}
-	return defaultWaitlistCooldown
 }
 
 func (s CustomerSettings) InvitationTTLOrDefault() time.Duration {

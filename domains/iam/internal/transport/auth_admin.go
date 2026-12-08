@@ -53,7 +53,7 @@ func (h *AdminAuthHandler) ApproveWaitlistEntry(
 	ctx context.Context,
 	req *iamadminv1.ApproveWaitlistEntryRequest,
 ) (*iamadminv1.ApproveWaitlistEntryResponse, error) {
-	out, err := h.decideWaitlist(ctx, req.GetEntryId(), req.GetReason(), true)
+	out, err := h.decideWaitlist(ctx, req.GetEntryId(), req.GetReason(), true, nil, false)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +65,11 @@ func (h *AdminAuthHandler) RejectWaitlistEntry(
 	ctx context.Context,
 	req *iamadminv1.RejectWaitlistEntryRequest,
 ) (*iamadminv1.RejectWaitlistEntryResponse, error) {
-	out, err := h.decideWaitlist(ctx, req.GetEntryId(), req.GetReason(), false)
+	var cooldownHours *int32
+	if req != nil && req.CooldownHours != nil {
+		cooldownHours = new(req.GetCooldownHours())
+	}
+	out, err := h.decideWaitlist(ctx, req.GetEntryId(), req.GetReason(), false, cooldownHours, req.GetPermanent())
 	if err != nil {
 		return nil, err
 	}
@@ -145,16 +149,24 @@ func (h *AdminAuthHandler) UpdateAdmissionSettings(
 	}, nil
 }
 
-func (h *AdminAuthHandler) decideWaitlist(ctx context.Context, entryID, reason string, approved bool) (public.WaitlistEntry, error) {
+func (h *AdminAuthHandler) decideWaitlist(
+	ctx context.Context,
+	entryID, reason string,
+	approved bool,
+	cooldownHours *int32,
+	permanent bool,
+) (public.WaitlistEntry, error) {
 	id, err := parseID(entryID, "entry_id")
 	if err != nil {
 		return public.WaitlistEntry{}, err
 	}
 	ac, _ := authctx.FromContext(ctx)
 	return h.svc.DecideWaitlistEntry(ctx, public.DecideWaitlistInput{
-		EntryID:  id,
-		StaffID:  ac.ActorID,
-		Reason:   reason,
-		Approved: approved,
+		EntryID:       id,
+		StaffID:       ac.ActorID,
+		Reason:        reason,
+		Approved:      approved,
+		CooldownHours: cooldownHours,
+		Permanent:     permanent,
 	})
 }

@@ -360,8 +360,24 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	})
 	okResult(t, err)
 	rejected := rejectedResp.GetEntry()
-	if rejected.GetStatus() != string(public.WaitlistRejected) || rejected.GetCooldownUntil() == nil || !rejected.GetCooldownUntil().AsTime().After(time.Now()) {
+	if rejected.GetStatus() != string(public.WaitlistRejected) || rejected.GetPermanentBlock() || rejected.GetCooldownUntil() == nil || !rejected.GetCooldownUntil().AsTime().After(time.Now()) {
 		t.Fatalf("rejection did not start a reapplication cooldown: %+v", rejected)
+	}
+	_, badMixErr := adminAuth.RejectWaitlistEntry(staffCtx(ctx), &iamadminv1.RejectWaitlistEntryRequest{
+		EntryId:       entry.ID.String(),
+		Reason:        "Invalid permanent plus cooldown",
+		CooldownHours: new(int32(24)),
+		Permanent:     true,
+	})
+	rpckittest.RequireCode(t, badMixErr, connect.CodeInvalidArgument, "")
+	permResp, err := adminAuth.RejectWaitlistEntry(staffCtx(ctx), &iamadminv1.RejectWaitlistEntryRequest{
+		EntryId:   entry.ID.String(),
+		Reason:    "Escalated to permanent block",
+		Permanent: true,
+	})
+	okResult(t, err)
+	if !permResp.GetEntry().GetPermanentBlock() || permResp.GetEntry().GetCooldownUntil() != nil {
+		t.Fatalf("permanent rejection did not set permanent_block and clear cooldown: %+v", permResp.GetEntry())
 	}
 	_, err = ownerBrowser.auth.SubmitWaitlist(ctx, &iamv1.SubmitWaitlistRequest{
 		Email:       email,
@@ -370,11 +386,11 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	okResult(t, err)
 	stillRejected, err := store.New().GetWaitlistEntryByEmail(ctx, pool, email)
 	okResult(t, err)
-	if stillRejected.Status != public.WaitlistRejected || stillRejected.DisplayName != entry.DisplayName {
-		t.Fatal("resubmission during cooldown modified the entry")
+	if stillRejected.Status != public.WaitlistRejected || !stillRejected.PermanentBlock || stillRejected.DisplayName != entry.DisplayName {
+		t.Fatal("resubmission during permanent block modified the entry")
 	}
 
-	// Opening admission rejects SubmitWaitlist and converts any pre-existing queue entry on signup.
+	// Opening admission rejects SubmitWaitlist and converts any pre-existing queue entry on signup (clearing permanent_block).
 	setMode(iamadminv1.AdmissionMode_ADMISSION_MODE_OPEN)
 	_, openWlErr := ownerBrowser.auth.SubmitWaitlist(ctx, &iamv1.SubmitWaitlistRequest{
 		Email: uuid.NewV4().String() + "@example.test",
@@ -389,8 +405,8 @@ func TestCustomerLifecycleOnTenantPostgres(t *testing.T) {
 	}
 	converted, err := store.New().GetWaitlistEntryByEmail(ctx, pool, email)
 	okResult(t, err)
-	if converted.Status != public.WaitlistConverted {
-		t.Fatalf("verified signup did not convert the waitlist entry: %+v", converted)
+	if converted.Status != public.WaitlistConverted || converted.PermanentBlock {
+		t.Fatalf("verified signup did not convert the waitlist entry cleanly: %+v", converted)
 	}
 	mineResp, err := ownerBrowser.team.ListMyTeams(ctx, &iamv1.ListMyTeamsRequest{})
 	okResult(t, err)

@@ -98,6 +98,8 @@ type WaitlistEntry struct {
 	Status WaitlistStatus
 	// CooldownUntil specifies when a rejected email may re-apply.
 	CooldownUntil *time.Time
+	// PermanentBlock reports whether staff permanently blocked this email from re-submitting to the waitlist.
+	PermanentBlock bool
 	// DecidedByStaffID identifies the staff reviewer when decided.
 	DecidedByStaffID *uuid.UUID
 	// DecisionReason holds the recorded staff approval or rejection reason.

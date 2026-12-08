@@ -256,9 +256,14 @@ func (x *ApproveWaitlistEntryResponse) GetEntry() *WaitlistEntry {
 }
 
 type RejectWaitlistEntryRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	EntryId       string                 `protobuf:"bytes,1,opt,name=entry_id,json=entryId,proto3" json:"entry_id,omitempty"`
-	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	EntryId string                 `protobuf:"bytes,1,opt,name=entry_id,json=entryId,proto3" json:"entry_id,omitempty"`
+	Reason  string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	// Optional re-application cooldown in hours (0..8760). Omitted uses the default 168h (7 days);
+	// 0 permits immediate re-submission. Must be unset when permanent is true.
+	CooldownHours *int32 `protobuf:"varint,3,opt,name=cooldown_hours,json=cooldownHours,proto3,oneof" json:"cooldown_hours,omitempty"`
+	// When true, permanently blocks future waitlist submissions for this email until explicitly approved by staff.
+	Permanent     bool `protobuf:"varint,4,opt,name=permanent,proto3" json:"permanent,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -305,6 +310,20 @@ func (x *RejectWaitlistEntryRequest) GetReason() string {
 		return x.Reason
 	}
 	return ""
+}
+
+func (x *RejectWaitlistEntryRequest) GetCooldownHours() int32 {
+	if x != nil && x.CooldownHours != nil {
+		return *x.CooldownHours
+	}
+	return 0
+}
+
+func (x *RejectWaitlistEntryRequest) GetPermanent() bool {
+	if x != nil {
+		return x.Permanent
+	}
+	return false
 }
 
 type RejectWaitlistEntryResponse struct {
@@ -732,10 +751,13 @@ const file_memoh_iam_admin_v1_auth_proto_rawDesc = "" +
 	"\bentry_id\x18\x01 \x01(\tR\aentryId\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\"W\n" +
 	"\x1cApproveWaitlistEntryResponse\x127\n" +
-	"\x05entry\x18\x01 \x01(\v2!.memoh.iam.admin.v1.WaitlistEntryR\x05entry\"O\n" +
+	"\x05entry\x18\x01 \x01(\v2!.memoh.iam.admin.v1.WaitlistEntryR\x05entry\"\xac\x01\n" +
 	"\x1aRejectWaitlistEntryRequest\x12\x19\n" +
 	"\bentry_id\x18\x01 \x01(\tR\aentryId\x12\x16\n" +
-	"\x06reason\x18\x02 \x01(\tR\x06reason\"V\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\x12*\n" +
+	"\x0ecooldown_hours\x18\x03 \x01(\x05H\x00R\rcooldownHours\x88\x01\x01\x12\x1c\n" +
+	"\tpermanent\x18\x04 \x01(\bR\tpermanentB\x11\n" +
+	"\x0f_cooldown_hours\"V\n" +
 	"\x1bRejectWaitlistEntryResponse\x127\n" +
 	"\x05entry\x18\x01 \x01(\v2!.memoh.iam.admin.v1.WaitlistEntryR\x05entry\"\xa8\x03\n" +
 	"\x1dListAuthSecurityEventsRequest\x12\x1d\n" +
@@ -847,6 +869,7 @@ func file_memoh_iam_admin_v1_auth_proto_init() {
 		return
 	}
 	file_memoh_iam_admin_v1_types_proto_init()
+	file_memoh_iam_admin_v1_auth_proto_msgTypes[4].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

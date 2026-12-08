@@ -803,14 +803,14 @@ func seedIAMWaitlistEntries(ctx context.Context, tx pgx.Tx, now time.Time, useCa
 		if i%3 == 0 {
 			locale = LocaleZhCN
 		}
-		status, decidedBy, cooldown, reason := waitlistRowState(i, now)
+		status, decidedBy, cooldown, permanentBlock, reason := waitlistRowState(i, now)
 		createdAt := SeedBaseTimestamp.Add(-time.Duration(WaitlistSeedCount-i) * time.Hour)
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO iam_waitlist_entries
-				(id, email_normalized, display_name, use_case_note, locale, status, cooldown_until, decided_by_staff_id, decision_reason, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
+				(id, email_normalized, display_name, use_case_note, locale, status, cooldown_until, permanent_block, decided_by_staff_id, decision_reason, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)
 			ON CONFLICT DO NOTHING`,
-			id, email, displayName, useCase, locale, status, cooldown, decidedBy, reason, createdAt,
+			id, email, displayName, useCase, locale, status, cooldown, permanentBlock, decidedBy, reason, createdAt,
 		); err != nil {
 			return 0, fmt.Errorf("insert waitlist entry %d: %w", i+1, err)
 		}
@@ -818,20 +818,23 @@ func seedIAMWaitlistEntries(ctx context.Context, tx pgx.Tx, now time.Time, useCa
 	return WaitlistSeedCount, nil
 }
 
-func waitlistRowState(idx int, now time.Time) (string, *uuid.UUID, *time.Time, string) {
+func waitlistRowState(idx int, now time.Time) (string, *uuid.UUID, *time.Time, bool, string) {
 	switch {
 	case idx < 24:
-		return "WAITING", nil, nil, ""
+		return "WAITING", nil, nil, false, ""
 	case idx < 30:
 		staffID := SuperadminStaffID
-		return "APPROVED", &staffID, nil, "Approved for developer preview cohort"
+		return "APPROVED", &staffID, nil, false, "Approved for developer preview cohort"
 	case idx < 34:
 		staffID := SuperadminStaffID
-		return "CONVERTED", &staffID, nil, "Converted to active workspace account"
+		return "CONVERTED", &staffID, nil, false, "Converted to active workspace account"
+	case idx == WaitlistSeedCount-1:
+		staffID := SuperadminStaffID
+		return "REJECTED", &staffID, nil, true, "Disposable spam domain — permanently blocked"
 	default:
 		staffID := SuperadminStaffID
 		cooldown := now.Add(24 * time.Hour)
-		return "REJECTED", &staffID, &cooldown, "Deferred pending next capacity window"
+		return "REJECTED", &staffID, &cooldown, false, "Deferred pending next capacity window"
 	}
 }
 

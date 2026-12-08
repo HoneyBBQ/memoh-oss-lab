@@ -128,6 +128,7 @@ type WaitlistRepository interface {
 	LockAdmissionEmail(ctx context.Context, tx db.WriteTx, email string) error
 	GetWaitlistEntryByID(ctx context.Context, r db.GlobalReader, id uuid.UUID) (public.WaitlistEntry, error)
 	GetWaitlistEntryByEmail(ctx context.Context, r db.GlobalReader, normalizedEmail string) (public.WaitlistEntry, error)
+	GetWaitlistEntryByEmailForUpdate(ctx context.Context, tx db.GlobalTx, normalizedEmail string) (public.WaitlistEntry, error)
 	GetWaitlistEntryByEmailForUpdateInTeam(ctx context.Context, tx db.Tx, normalizedEmail string) (public.WaitlistEntry, error)
 	UpsertWaitlistEntry(ctx context.Context, exec db.GlobalExec, entry public.WaitlistEntry, at time.Time) (bool, error)
 	DecideWaitlistEntry(ctx context.Context, tx db.GlobalTx, decision WaitlistDecision) (public.WaitlistEntry, error)

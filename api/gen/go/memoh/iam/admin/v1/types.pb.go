@@ -174,6 +174,7 @@ type WaitlistEntry struct {
 	CreatedAt        *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	UpdatedAt        *timestamppb.Timestamp `protobuf:"bytes,10,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
 	Locale           string                 `protobuf:"bytes,11,opt,name=locale,proto3" json:"locale,omitempty"`
+	PermanentBlock   bool                   `protobuf:"varint,12,opt,name=permanent_block,json=permanentBlock,proto3" json:"permanent_block,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -283,6 +284,13 @@ func (x *WaitlistEntry) GetLocale() string {
 		return x.Locale
 	}
 	return ""
+}
+
+func (x *WaitlistEntry) GetPermanentBlock() bool {
+	if x != nil {
+		return x.PermanentBlock
+	}
+	return false
 }
 
 // StaffUser represents an internal operations staff principal.
@@ -549,7 +557,7 @@ const file_memoh_iam_admin_v1_types_proto_rawDesc = "" +
 	"overridden\x12-\n" +
 	"\x13updated_by_staff_id\x18\x05 \x01(\tR\x10updatedByStaffId\x129\n" +
 	"\n" +
-	"updated_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\xbd\x03\n" +
+	"updated_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\xe6\x03\n" +
 	"\rWaitlistEntry\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05email\x18\x02 \x01(\tR\x05email\x12!\n" +
@@ -564,7 +572,8 @@ const file_memoh_iam_admin_v1_types_proto_rawDesc = "" +
 	"\n" +
 	"updated_at\x18\n" +
 	" \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\x12\x16\n" +
-	"\x06locale\x18\v \x01(\tR\x06locale\"\x9c\x02\n" +
+	"\x06locale\x18\v \x01(\tR\x06locale\x12'\n" +
+	"\x0fpermanent_block\x18\f \x01(\bR\x0epermanentBlock\"\x9c\x02\n" +
 	"\tStaffUser\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05email\x18\x02 \x01(\tR\x05email\x12!\n" +

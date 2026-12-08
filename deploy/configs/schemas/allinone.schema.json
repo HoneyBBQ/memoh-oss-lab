@@ -602,9 +602,6 @@
           "description": "Active key identifier (kid) for TOTP secret AEAD encryption (defaults to v1)",
           "type": "string"
         },
-        "waitlist_cooldown_hours": {
-          "type": "integer"
-        },
         "webauthn": {
           "$ref": "#/$defs/IamWebAuthnConfig"
         }
