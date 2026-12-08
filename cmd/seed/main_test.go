@@ -151,8 +151,8 @@ func TestSeedMinimalAndRichIdempotentJSONAndLiveAuthPG18(t *testing.T) {
 		if rep1 != rep2 {
 			t.Fatalf("non-idempotent rich seed report:\nfirst=%+v\nsecond=%+v", rep1, rep2)
 		}
-		if rep1.Counts.Users != 4 || rep1.Counts.Teams != 4 || rep1.Counts.Invitations != 3 ||
-			rep1.Counts.WaitlistEntries != 25 || rep1.Counts.StaffUsers != 3 ||
+		if rep1.Counts.Users != 26 || rep1.Counts.Teams != 24 || rep1.Counts.Invitations != 3 ||
+			rep1.Counts.WaitlistEntries != 38 || rep1.Counts.StaffUsers != 3 ||
 			rep1.Counts.TeamAPIKeys != 2 || rep1.Counts.PATs != 2 || rep1.Counts.SecurityEvents < 25 ||
 			rep1.Counts.InboxItems < 25 || rep1.Counts.Preferences < 2 {
 			t.Fatalf("unexpected rich seed counts: %+v", rep1.Counts)

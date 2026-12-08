@@ -70,8 +70,12 @@ const (
 
 	// DevCredentialTTL is the validity duration applied to seeded sessions, PATs, and API keys.
 	DevCredentialTTL = 365 * 24 * time.Hour
+	// RichExtraUserCount is the number of additional rich-profile customer users seeded for pagination testing.
+	RichExtraUserCount = 22
+	// RichExtraTeamCount is the number of additional rich-profile customer teams seeded for pagination testing.
+	RichExtraTeamCount = 20
 	// WaitlistSeedCount is the number of rich-profile waitlist entries seeded.
-	WaitlistSeedCount = 25
+	WaitlistSeedCount = 38
 	// SecurityEventSeedCount is the number of rich-profile IAM auth security events seeded.
 	SecurityEventSeedCount = 28
 
@@ -82,8 +86,10 @@ const (
 	// LocaleZhCN is the Simplified Chinese BCP-47 locale tag used in fixtures.
 	LocaleZhCN = "zh-CN"
 
-	actorCustomer  = "customer"
-	outcomeSuccess = "success"
+	statusSuspended       = "SUSPENDED"
+	statusPendingDeletion = "PENDING_DELETION"
+	actorCustomer         = "customer"
+	outcomeSuccess        = "success"
 )
 
 var (
@@ -224,6 +230,7 @@ type iamUserFixture struct {
 	displayName string
 	status      string
 	locale      string
+	createdAt   time.Time
 }
 
 type iamTeamFixture struct {
@@ -233,12 +240,14 @@ type iamTeamFixture struct {
 	status      string
 	deleteAfter *time.Time
 	createdBy   uuid.UUID
+	createdAt   time.Time
 	members     []iamMemberFixture
 }
 
 type iamMemberFixture struct {
-	userID uuid.UUID
-	role   string
+	userID   uuid.UUID
+	role     string
+	joinedAt time.Time
 }
 
 type iamInvitationFixture struct {
@@ -248,6 +257,16 @@ type iamInvitationFixture struct {
 	status    string
 	expiresAt time.Time
 	tokenSeed string
+}
+
+// RichExtraUserID returns the deterministic UUID for the 1-based extra rich-profile user index.
+func RichExtraUserID(index uint32) uuid.UUID {
+	return DeterministicUUIDv7(0x001, index)
+}
+
+// RichExtraTeamID returns the deterministic UUID for the 1-based extra rich-profile team index.
+func RichExtraTeamID(index uint32) uuid.UUID {
+	return DeterministicUUIDv7(0x002, index)
 }
 
 // SeedIAMFixtures idempotently populates IAM users, teams, credentials, staff sessions, invitations, waitlist, and security events.
@@ -394,56 +413,135 @@ func seedIAMAdminData(
 
 func iamUsersForProfile(profile Profile) []iamUserFixture {
 	users := []iamUserFixture{
-		{id: FounderUserID, email: FounderEmail, displayName: FounderName, status: StatusActive, locale: LocaleEnUS},
+		{id: FounderUserID, email: FounderEmail, displayName: FounderName, status: StatusActive, locale: LocaleEnUS, createdAt: SeedBaseTimestamp},
 	}
 	if profile == ProfileRich {
 		users = append(users,
-			iamUserFixture{id: AdminUserID, email: AdminUserEmail, displayName: AdminUserName, status: StatusActive, locale: LocaleEnUS},
-			iamUserFixture{id: MemberUserID, email: MemberEmail, displayName: MemberName, status: StatusActive, locale: LocaleZhCN},
-			iamUserFixture{id: SuspendedUserID, email: SuspendedEmail, displayName: SuspendedName, status: "SUSPENDED", locale: LocaleEnUS},
+			iamUserFixture{id: AdminUserID, email: AdminUserEmail, displayName: AdminUserName, status: StatusActive, locale: LocaleEnUS, createdAt: SeedBaseTimestamp.Add(-1 * time.Hour)},
+			iamUserFixture{id: MemberUserID, email: MemberEmail, displayName: MemberName, status: StatusActive, locale: LocaleZhCN, createdAt: SeedBaseTimestamp.Add(-2 * time.Hour)},
+			iamUserFixture{id: SuspendedUserID, email: SuspendedEmail, displayName: SuspendedName, status: statusSuspended, locale: LocaleEnUS, createdAt: SeedBaseTimestamp.Add(-3 * time.Hour)},
 		)
+		for i := range RichExtraUserCount {
+			idx := uint32(i + 1)
+			status := StatusActive
+			switch {
+			case i == RichExtraUserCount-1:
+				status = "DELETED_TOMBSTONE"
+			case i >= RichExtraUserCount-4:
+				status = statusSuspended
+			}
+			locale := LocaleEnUS
+			if i%3 == 0 {
+				locale = LocaleZhCN
+			}
+			users = append(users, iamUserFixture{
+				id:          RichExtraUserID(idx),
+				email:       fmt.Sprintf("user-%02d@dev.memoh.ai", idx),
+				displayName: fmt.Sprintf("Dev Member %02d", idx),
+				status:      status,
+				locale:      locale,
+				createdAt:   SeedBaseTimestamp.Add(-time.Duration(i+4) * time.Hour),
+			})
+		}
 	}
 	return users
 }
 
-func iamTeamsForProfile(profile Profile, now time.Time, singleTenant bool) []iamTeamFixture {
-	devMembers := []iamMemberFixture{{userID: FounderUserID, role: string(iampub.RoleOwner)}}
-	if profile == ProfileRich {
-		devMembers = append(devMembers,
-			iamMemberFixture{userID: AdminUserID, role: string(iampub.RoleAdmin)},
-			iamMemberFixture{userID: MemberUserID, role: string(iampub.RoleMember)},
-		)
+func iamDevTeamMembers(profile Profile) []iamMemberFixture {
+	members := []iamMemberFixture{{userID: FounderUserID, role: string(iampub.RoleOwner), joinedAt: SeedBaseTimestamp.Add(-30 * 24 * time.Hour)}}
+	if profile != ProfileRich {
+		return members
 	}
+	members = append(members,
+		iamMemberFixture{userID: AdminUserID, role: string(iampub.RoleAdmin), joinedAt: SeedBaseTimestamp.Add(-29 * 24 * time.Hour)},
+		iamMemberFixture{userID: MemberUserID, role: string(iampub.RoleMember), joinedAt: SeedBaseTimestamp.Add(-28 * 24 * time.Hour)},
+	)
+	// Add 11 extra active members to DevTeam (14 total) so TeamDetailPage member listing paginates.
+	for i := range 11 {
+		role := string(iampub.RoleMember)
+		if i == 0 || i == 1 {
+			role = string(iampub.RoleAdmin)
+		}
+		members = append(members, iamMemberFixture{
+			userID:   RichExtraUserID(uint32(i + 1)),
+			role:     role,
+			joinedAt: SeedBaseTimestamp.Add(-time.Duration(27-i) * 24 * time.Hour),
+		})
+	}
+	return members
+}
+
+func iamRichExtraTeams(deleteAfter time.Time) []iamTeamFixture {
+	extra := make([]iamTeamFixture, 0, RichExtraTeamCount)
+	for i := range RichExtraTeamCount {
+		idx := uint32(i + 1)
+		status := StatusActive
+		var delAfter *time.Time
+		switch {
+		case i >= RichExtraTeamCount-2:
+			status = statusPendingDeletion
+			delAfter = &deleteAfter
+		case i >= RichExtraTeamCount-4:
+			status = statusSuspended
+		}
+		ownerID := RichExtraUserID(idx)
+		members := []iamMemberFixture{
+			{userID: ownerID, role: string(iampub.RoleOwner), joinedAt: SeedBaseTimestamp.Add(-time.Duration(22-i) * 24 * time.Hour)},
+		}
+		// Include FounderUserID on 8 extra teams (12 total teams for Founder) so UserDetailPage Teams paginates.
+		if i < 8 {
+			members = append(members, iamMemberFixture{
+				userID:   FounderUserID,
+				role:     string(iampub.RoleAdmin),
+				joinedAt: SeedBaseTimestamp.Add(-time.Duration(22-i)*24*time.Hour + time.Hour),
+			})
+		}
+		extra = append(extra, iamTeamFixture{
+			id:          RichExtraTeamID(idx),
+			slug:        fmt.Sprintf("workspace-%02d", idx),
+			displayName: fmt.Sprintf("Workspace Team %02d", idx),
+			status:      status,
+			deleteAfter: delAfter,
+			createdBy:   ownerID,
+			createdAt:   SeedBaseTimestamp.Add(-time.Duration(i+4) * time.Hour),
+			members:     members,
+		})
+	}
+	return extra
+}
+
+func iamTeamsForProfile(profile Profile, now time.Time, singleTenant bool) []iamTeamFixture {
 	teams := []iamTeamFixture{
 		{
 			id: DevTeamID, slug: DevTeamSlug, displayName: DevTeamName,
-			status: StatusActive, createdBy: FounderUserID, members: devMembers,
+			status: StatusActive, createdBy: FounderUserID, createdAt: SeedBaseTimestamp, members: iamDevTeamMembers(profile),
 		},
 	}
-	if profile == ProfileRich && !singleTenant {
-		deleteAfter := now.Add(7 * 24 * time.Hour)
-		teams = append(teams,
-			iamTeamFixture{
-				id: FreeTeamID, slug: FreeTeamSlug, displayName: FreeTeamName,
-				status: StatusActive, createdBy: FounderUserID,
-				members: []iamMemberFixture{
-					{userID: FounderUserID, role: string(iampub.RoleOwner)},
-					{userID: MemberUserID, role: string(iampub.RoleMember)},
-				},
-			},
-			iamTeamFixture{
-				id: SuspendedTeamID, slug: SuspendedTeamSlug, displayName: SuspendedTeamName,
-				status: "SUSPENDED", createdBy: FounderUserID,
-				members: []iamMemberFixture{{userID: FounderUserID, role: string(iampub.RoleOwner)}},
-			},
-			iamTeamFixture{
-				id: DeletingTeamID, slug: DeletingTeamSlug, displayName: DeletingTeamName,
-				status: "PENDING_DELETION", deleteAfter: &deleteAfter, createdBy: FounderUserID,
-				members: []iamMemberFixture{{userID: FounderUserID, role: string(iampub.RoleOwner)}},
-			},
-		)
+	if profile != ProfileRich || singleTenant {
+		return teams
 	}
-	return teams
+	deleteAfter := now.Add(7 * 24 * time.Hour)
+	teams = append(teams,
+		iamTeamFixture{
+			id: FreeTeamID, slug: FreeTeamSlug, displayName: FreeTeamName,
+			status: StatusActive, createdBy: FounderUserID, createdAt: SeedBaseTimestamp.Add(-1 * time.Hour),
+			members: []iamMemberFixture{
+				{userID: FounderUserID, role: string(iampub.RoleOwner), joinedAt: SeedBaseTimestamp.Add(-26 * 24 * time.Hour)},
+				{userID: MemberUserID, role: string(iampub.RoleMember), joinedAt: SeedBaseTimestamp.Add(-25 * 24 * time.Hour)},
+			},
+		},
+		iamTeamFixture{
+			id: SuspendedTeamID, slug: SuspendedTeamSlug, displayName: SuspendedTeamName,
+			status: statusSuspended, createdBy: FounderUserID, createdAt: SeedBaseTimestamp.Add(-2 * time.Hour),
+			members: []iamMemberFixture{{userID: FounderUserID, role: string(iampub.RoleOwner), joinedAt: SeedBaseTimestamp.Add(-24 * 24 * time.Hour)}},
+		},
+		iamTeamFixture{
+			id: DeletingTeamID, slug: DeletingTeamSlug, displayName: DeletingTeamName,
+			status: statusPendingDeletion, deleteAfter: &deleteAfter, createdBy: FounderUserID, createdAt: SeedBaseTimestamp.Add(-3 * time.Hour),
+			members: []iamMemberFixture{{userID: FounderUserID, role: string(iampub.RoleOwner), joinedAt: SeedBaseTimestamp.Add(-23 * 24 * time.Hour)}},
+		},
+	)
+	return append(teams, iamRichExtraTeams(deleteAfter)...)
 }
 
 func iamStaffForProfile(profile Profile, extra []StaffFixture) []StaffFixture {
@@ -474,10 +572,10 @@ func iamStaffForProfile(profile Profile, extra []StaffFixture) []StaffFixture {
 
 func insertIAMUser(ctx context.Context, tx pgx.Tx, u iamUserFixture) error {
 	_, err := tx.Exec(ctx, `
-		INSERT INTO iam_users (id, email, email_normalized, display_name, status, locale)
-		VALUES ($1, $2, lower(btrim($2)), $3, $4, $5)
+		INSERT INTO iam_users (id, email, email_normalized, display_name, status, locale, created_at, updated_at)
+		VALUES ($1, $2, lower(btrim($2)), $3, $4, $5, $6, $6)
 		ON CONFLICT DO NOTHING`,
-		u.id, u.email, u.displayName, u.status, u.locale,
+		u.id, u.email, u.displayName, u.status, u.locale, u.createdAt,
 	)
 	if err != nil {
 		return fmt.Errorf("insert iam user %s: %w", u.email, err)
@@ -505,19 +603,19 @@ func insertIAMTeamAndMembers(ctx context.Context, tx pgx.Tx, tm iamTeamFixture) 
 		return fmt.Errorf("set team rls scope %s: %w", tm.slug, err)
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO iam_teams (id, slug, display_name, status, delete_after, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO iam_teams (id, slug, display_name, status, delete_after, created_by, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
 		ON CONFLICT DO NOTHING`,
-		tm.id, tm.slug, tm.displayName, tm.status, tm.deleteAfter, tm.createdBy,
+		tm.id, tm.slug, tm.displayName, tm.status, tm.deleteAfter, tm.createdBy, tm.createdAt,
 	); err != nil {
 		return fmt.Errorf("insert iam team %s: %w", tm.slug, err)
 	}
 	for _, m := range tm.members {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO iam_team_members (team_id, user_id, role)
-			VALUES ($1, $2, $3)
+			INSERT INTO iam_team_members (team_id, user_id, role, joined_at)
+			VALUES ($1, $2, $3, $4)
 			ON CONFLICT (team_id, user_id) DO NOTHING`,
-			tm.id, m.userID, m.role,
+			tm.id, m.userID, m.role, m.joinedAt,
 		); err != nil {
 			return fmt.Errorf("insert team member %s/%s: %w", tm.slug, m.userID, err)
 		}
@@ -722,11 +820,14 @@ func seedIAMWaitlistEntries(ctx context.Context, tx pgx.Tx, now time.Time, useCa
 
 func waitlistRowState(idx int, now time.Time) (string, *uuid.UUID, *time.Time, string) {
 	switch {
-	case idx < 11:
+	case idx < 24:
 		return "WAITING", nil, nil, ""
-	case idx < 19:
+	case idx < 30:
 		staffID := SuperadminStaffID
 		return "APPROVED", &staffID, nil, "Approved for developer preview cohort"
+	case idx < 34:
+		staffID := SuperadminStaffID
+		return "CONVERTED", &staffID, nil, "Converted to active workspace account"
 	default:
 		staffID := SuperadminStaffID
 		cooldown := now.Add(24 * time.Hour)
