@@ -4,7 +4,7 @@
 
 Please **do not** report security vulnerabilities through public GitHub issues, discussions, or pull requests.
 
-Instead, report suspected vulnerabilities privately using **GitHub Security Advisories** ("Report a vulnerability" in the repository's Security tab) or by contacting the maintainers at `security@memoh.io`.
+Instead, report suspected vulnerabilities privately using **GitHub Security Advisories** ("Report a vulnerability" in the repository's Security tab) or by contacting the maintainers at `security@memoh.ai`.
 
 When reporting, please include:
 
