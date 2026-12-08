@@ -27,8 +27,9 @@ const (
 
 var (
 	zeroDecimalCurrencies = map[string]struct{}{
-		"CLP": {}, "HUF": {}, "ISK": {}, "JPY": {}, "KRW": {},
-		"RWF": {}, "UGX": {}, "VND": {}, "XAF": {}, "XOF": {}, "XPF": {},
+		"BIF": {}, "CLP": {}, "DJF": {}, "GNF": {}, "ISK": {}, "JPY": {},
+		"KMF": {}, "KRW": {}, "PYG": {}, "RWF": {}, "UGX": {}, "UYI": {},
+		"VND": {}, "VUV": {}, "XAF": {}, "XOF": {}, "XPF": {},
 	}
 
 	threeDecimalCurrencies = map[string]struct{}{

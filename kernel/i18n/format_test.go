@@ -28,6 +28,9 @@ func TestFormatMoney(t *testing.T) {
 		{name: "en_krw_zero_decimal", locale: "en-US", minor: 5000, currency: "KRW", want: "₩5,000"},
 		{name: "zh_hk_hkd", locale: "zh-HK", minor: 9900, currency: "HKD", want: "HK$99.00"},
 		{name: "en_eur", locale: "en-US", minor: 4250, currency: "EUR", want: "€42.50"},
+		{name: "en_huf_two_decimal", locale: "en-US", minor: 10000, currency: "HUF", want: "HUF100.00"},
+		{name: "en_bif_zero_decimal", locale: "en-US", minor: 5000, currency: "BIF", want: "BIF5,000"},
+		{name: "en_pyg_zero_decimal", locale: "en-US", minor: 7500, currency: "PYG", want: "PYG7,500"},
 		{name: "en_kwd_three_decimal", locale: "en-US", minor: 12345, currency: "KWD", want: "KWD12.345"},
 		{name: "unknown_currency_fallback", locale: "en-US", minor: 1250, currency: "ZZZ", want: "12.50 ZZZ"},
 	}
