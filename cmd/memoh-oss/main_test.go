@@ -86,7 +86,23 @@ func TestOSSConfigAndOfflineAssembly(t *testing.T) {
 	}
 }
 
+// clearMemohEnv isolates tests that load MEMOH_* environment variables from inherited shell state.
+func clearMemohEnv(t *testing.T) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		key, _, ok := strings.Cut(kv, "=")
+		if !ok || !strings.HasPrefix(key, "MEMOH_") {
+			continue
+		}
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatalf("unset %s: %v", key, err)
+		}
+	}
+}
+
 func TestZeroFilePureEnvBootAndStrictExplicitMissingConfig(t *testing.T) {
+	clearMemohEnv(t)
 	t.Setenv("MEMOH_DB__DSN", "postgres://memoh:StrongSelfHostPass#2026@postgres:5432/memoh?sslmode=disable")
 	t.Setenv("MEMOH_SECURITY__SECRET_KEY", "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")
 
@@ -113,6 +129,7 @@ func TestZeroFilePureEnvBootAndStrictExplicitMissingConfig(t *testing.T) {
 }
 
 func TestResetPasswordCommandValidationAndNoSecretLeak(t *testing.T) {
+	clearMemohEnv(t)
 	t.Setenv("MEMOH_DB__DSN", "postgres://memoh:StrongSelfHostPass#2026@postgres:5432/memoh?sslmode=disable")
 	t.Setenv("MEMOH_SECURITY__SECRET_KEY", "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")
 
