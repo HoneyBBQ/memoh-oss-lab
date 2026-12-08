@@ -17,23 +17,60 @@ oauth2:
 enablePasswordDB: true
 
 # Default password for all local dev accounts below is: password
+# Note: cmd/seed pre-seeds superadmin/ops/readonly@dev.memoh.ai under issuer "local-dev".
+# Use oidc-*@dev.memoh.ai when signing in via Mock OIDC against a seeded database so
+# iam_staff_users.email_normalized does not conflict across issuers.
 staticPasswords:
+  - email: "oidc-superadmin@dev.memoh.ai"
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: "oidc-superadmin"
+    userID: "01900000-0000-7000-8000-000000000011"
+    name: "Dev OIDC Superadmin"
+    emailVerified: true
+    groups:
+      - "memoh-superadmin"
+  - email: "oidc-ops@dev.memoh.ai"
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: "oidc-ops"
+    userID: "01900000-0000-7000-8000-000000000012"
+    name: "Dev OIDC Ops"
+    emailVerified: true
+    groups:
+      - "memoh-ops"
+  - email: "oidc-readonly@dev.memoh.ai"
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: "oidc-readonly"
+    userID: "01900000-0000-7000-8000-000000000013"
+    name: "Dev OIDC ReadOnly"
+    emailVerified: true
+    groups:
+      - "memoh-readonly"
   - email: "superadmin@dev.memoh.ai"
     hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
     username: "superadmin"
     userID: "01900000-0000-7000-8000-000000000001"
+    name: "Dev Superadmin"
+    emailVerified: true
+    groups:
+      - "memoh-superadmin"
   - email: "founder@dev.memoh.ai"
     hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
     username: "founder"
     userID: "01900000-0000-7000-8000-000000000002"
+    name: "Founder Dev"
+    emailVerified: true
   - email: "admin@dev.memoh.ai"
     hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
     username: "admin"
     userID: "01900000-0000-7000-8000-000000000003"
+    name: "Team Admin"
+    emailVerified: true
   - email: "member@dev.memoh.ai"
     hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
     username: "member"
     userID: "01900000-0000-7000-8000-000000000004"
+    name: "Team Member"
+    emailVerified: true
 
 staticClients:
   - id: memoh-staff-dev
