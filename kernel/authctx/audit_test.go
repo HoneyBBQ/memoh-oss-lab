@@ -6,6 +6,8 @@ import (
 	"testing"
 	"uuid"
 
+	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/authctx/authctxtest"
 	"github.com/felinics/memoh/v2/kernel/db"
@@ -186,4 +188,24 @@ func TestStaffAuditCommitObserverFiresOnceAfterRetryAndNeverOnCommitFailure(t *t
 	if obsFail.TxCalls() != 1 || obsFail.CommitCalls() != 0 {
 		t.Fatalf("observer must not fire on failed commit: record=%d committed=%+v", obsFail.TxCalls(), obsFail.CommittedReceipts())
 	}
+}
+
+func TestAuditReasonAndInputViolations(t *testing.T) {
+	t.Parallel()
+
+	_, shortErr := authctx.RequireAuditReason("ab")
+	_ = apperrtest.RequireError(t, shortErr, apperr.KindInvalidInput, authctx.CodeInvalidAuditReason)
+	_ = apperrtest.RequireViolationWithParam(t, shortErr, "reason", apperr.ViolationMinLength, "min", "4")
+
+	_, nulErr := authctx.RequireAuditReason("bad\x00reason")
+	_ = apperrtest.RequireViolation(t, nulErr, "reason", apperr.ViolationInvalidCharacters)
+
+	staffCtx := authctxtest.WithStaff(t.Context(), uuid.NewV7(), "ADMIN")
+	missingErr := authctx.NewDefaultAdminAuditor().WithAdminAuditScope(staffCtx, authctx.AdminAuditInput{
+		Reason: "valid reason",
+	}, func(context.Context) error { return nil })
+	_ = apperrtest.RequireViolations(t, missingErr, 3)
+	_ = apperrtest.RequireViolation(t, missingErr, "action", apperr.ViolationRequired)
+	_ = apperrtest.RequireViolation(t, missingErr, "target_type", apperr.ViolationRequired)
+	_ = apperrtest.RequireViolation(t, missingErr, "target_id", apperr.ViolationRequired)
 }

@@ -190,3 +190,77 @@ func nextCallerLine() int {
 	frame, _ := runtime.CallersFrames(pcs[:]).Next()
 	return frame.Line + 1
 }
+
+func TestFieldErrorAndParamsDeepCopy(t *testing.T) {
+	t.Parallel()
+
+	params := map[string]string{"min": "4"}
+	err := apperr.FieldErrorWithParams("auth.invalid_audit_reason", "reason is too short", "reason", apperr.ViolationMinLength, "must be at least 4 characters", params)
+	params["min"] = "999"
+
+	if err.Kind != apperr.KindInvalidInput || err.Code != "auth.invalid_audit_reason" {
+		t.Fatalf("unexpected FieldErrorWithParams: %+v", err)
+	}
+	if len(err.Violations) != 1 || err.Violations[0].Field != "reason" || err.Violations[0].Code != apperr.ViolationMinLength || err.Violations[0].Params["min"] != "4" {
+		t.Fatalf("unexpected violation after mutating caller params: %+v", err.Violations)
+	}
+
+	cloned := err.WithViolationParams("target_id", apperr.ViolationRequired, "target_id is required", map[string]string{"scope": "staff"})
+	cloned.Violations[0].Params["min"] = "777"
+	if err.Violations[0].Params["min"] != "4" {
+		t.Fatalf("WithViolationParams mutated original Params map: %+v", err.Violations)
+	}
+
+	env := apperr.Resolve(err, "req-1", "trace-1")
+	env.FieldViolations[0].Params["min"] = "888"
+	if err.Violations[0].Params["min"] != "4" {
+		t.Fatalf("Resolve mutated original Params map: %+v", err.Violations)
+	}
+
+	cause := errors.New("bad uuid syntax")
+	wrapped := apperr.WrapFieldError(cause, "iam.invalid_input", "valid team_id is required", "team_id", apperr.ViolationInvalidFormat, "must be a valid team ID")
+	if !errors.Is(wrapped, cause) || len(wrapped.Violations) != 1 || wrapped.Violations[0].Field != "team_id" {
+		t.Fatalf("unexpected WrapFieldError: %+v", wrapped)
+	}
+}
+
+func TestValidatorAccumulatesMultipleViolations(t *testing.T) {
+	t.Parallel()
+
+	var nilVal *apperr.Validator
+	if nilVal.HasErrors() || nilVal.Violations() != nil || nilVal.Err() != nil {
+		t.Fatalf("nil Validator must be a safe no-op")
+	}
+
+	empty := apperr.NewValidator("item.invalid_input", "invalid item")
+	if empty.HasErrors() || empty.Err() != nil || empty.Violations() != nil {
+		t.Fatalf("empty Validator must return nil error")
+	}
+
+	params := map[string]string{"max": "120"}
+	v := apperr.NewValidator("item.invalid_input", "invalid item").
+		Add("team_id", apperr.ViolationRequired, "team_id is required").
+		AddWithParams("name", apperr.ViolationMaxLength, "name exceeds maximum length", params)
+	params["max"] = "1"
+
+	if !v.HasErrors() {
+		t.Fatal("expected HasErrors() == true")
+	}
+	snap := v.Violations()
+	if len(snap) != 2 || snap[1].Params["max"] != "120" {
+		t.Fatalf("unexpected Violations() snapshot: %+v", snap)
+	}
+	snap[1].Params["max"] = "0"
+
+	gotErr := v.Err()
+	ae, ok := errors.AsType[*apperr.Error](gotErr)
+	if !ok {
+		t.Fatalf("expected *apperr.Error, got %T", gotErr)
+	}
+	if ae.Kind != apperr.KindInvalidInput || ae.Code != "item.invalid_input" || len(ae.Violations) != 2 {
+		t.Fatalf("unexpected Validator.Err(): %+v", ae)
+	}
+	if ae.Violations[0].Field != "team_id" || ae.Violations[1].Field != "name" || ae.Violations[1].Params["max"] != "120" {
+		t.Fatalf("unexpected Validator violations: %+v", ae.Violations)
+	}
+}

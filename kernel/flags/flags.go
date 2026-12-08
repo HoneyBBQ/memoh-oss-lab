@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"uuid"
+
+	"github.com/felinics/memoh/v2/kernel/apperr"
 )
 
 const (
@@ -19,6 +22,8 @@ const (
 	MaxRolloutBasisPoints uint16 = 10_000
 
 	eventFeatureFlagEvaluation = "feature_flag.evaluation"
+	fieldFlagKey               = "key"
+	fieldRolloutBasisPt        = "rollout_basis_pt"
 )
 
 const (
@@ -54,6 +59,16 @@ type Kind string
 
 // Scope defines the subject dimension hashed for percentage rollouts.
 type Scope string
+
+// ValidationError wraps a sentinel flags validation error with structured field-level violations.
+type ValidationError struct {
+	// Sentinel is the underlying sentinel error (ErrUnknownFlagKey, ErrInvalidFlagRule, or ErrInvalidSegment).
+	Sentinel error
+	// Message is the safe human-readable validation summary.
+	Message string
+	// Violations lists the structured field-level validation failures.
+	Violations []apperr.FieldViolation
+}
 
 // EvalContext supplies explicit team and user subjects for 4-tier flag evaluation.
 type EvalContext struct {
@@ -159,7 +174,15 @@ func NewRegistry() *Registry {
 // ValidateSegment validates segment key and membership fields.
 func ValidateSegment(seg Segment) (Segment, error) {
 	if !reSegmentKey.MatchString(seg.Key) {
-		return Segment{}, fmt.Errorf("%w: invalid segment_key %q", ErrInvalidSegment, seg.Key)
+		return Segment{}, newValidationError(
+			ErrInvalidSegment,
+			fmt.Sprintf("invalid segment_key %q", seg.Key),
+			apperr.FieldViolation{
+				Field:       "segment_key",
+				Code:        apperr.ViolationInvalidFormat,
+				Description: "must start with a lowercase letter and use 2 to 64 lowercase letters, digits, dots, underscores, or hyphens",
+			},
+		)
 	}
 	return cloneSegment(seg), nil
 }
@@ -235,6 +258,25 @@ func (s Scope) Valid() bool {
 	}
 }
 
+// Error implements the standard error interface.
+func (e *ValidationError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Sentinel == nil {
+		return e.Message
+	}
+	return e.Sentinel.Error() + ": " + e.Message
+}
+
+// Unwrap returns the underlying sentinel error for errors.Is checks.
+func (e *ValidationError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Sentinel
+}
+
 // Register validates and adds one or more flag definitions to r.
 func (r *Registry) Register(defs ...Definition) error {
 	if r == nil {
@@ -247,7 +289,15 @@ func (r *Registry) Register(defs ...Definition) error {
 			return err
 		}
 		if _, exists := r.defs[d.Key]; exists {
-			return fmt.Errorf("%w: duplicate flag definition %q", ErrInvalidFlagRule, d.Key)
+			return newValidationError(
+				ErrInvalidFlagRule,
+				fmt.Sprintf("duplicate flag definition %q", d.Key),
+				apperr.FieldViolation{
+					Field:       fieldFlagKey,
+					Code:        apperr.ViolationDuplicate,
+					Description: "flag definition key is already registered",
+				},
+			)
 		}
 		r.defs[d.Key] = d
 	}
@@ -271,7 +321,15 @@ func (r *Registry) SetDefault(key string, enabled bool) error {
 	defer r.mu.Unlock()
 	def, ok := r.defs[key]
 	if !ok {
-		return fmt.Errorf("%w: %q", ErrUnknownFlagKey, key)
+		return newValidationError(
+			ErrUnknownFlagKey,
+			fmt.Sprintf("%q", key),
+			apperr.FieldViolation{
+				Field:       fieldFlagKey,
+				Code:        apperr.ViolationInvalidReference,
+				Description: "feature flag key is not registered",
+			},
+		)
 	}
 	def.DefaultEnabled = enabled
 	r.defs[key] = def
@@ -310,14 +368,38 @@ func (r *Registry) Definitions() []Definition {
 // ValidateRule verifies rule against the registered Definition (rejecting unregistered keys) and DB invariants.
 func (r *Registry) ValidateRule(rule Rule) (Rule, error) {
 	if !reFlagKey.MatchString(rule.Key) {
-		return Rule{}, fmt.Errorf("%w: invalid key %q", ErrInvalidFlagRule, rule.Key)
+		return Rule{}, newValidationError(
+			ErrInvalidFlagRule,
+			fmt.Sprintf("invalid key %q", rule.Key),
+			apperr.FieldViolation{
+				Field:       fieldFlagKey,
+				Code:        apperr.ViolationInvalidFormat,
+				Description: "must start with a lowercase letter and use 3 to 128 lowercase letters, digits, underscores, or dots",
+			},
+		)
 	}
 	if r == nil {
-		return Rule{}, fmt.Errorf("%w: registry required to validate %q", ErrUnknownFlagKey, rule.Key)
+		return Rule{}, newValidationError(
+			ErrUnknownFlagKey,
+			fmt.Sprintf("registry required to validate %q", rule.Key),
+			apperr.FieldViolation{
+				Field:       fieldFlagKey,
+				Code:        apperr.ViolationInvalidReference,
+				Description: "feature flag registry is required to validate key",
+			},
+		)
 	}
 	def, ok := r.Lookup(rule.Key)
 	if !ok {
-		return Rule{}, fmt.Errorf("%w: %q", ErrUnknownFlagKey, rule.Key)
+		return Rule{}, newValidationError(
+			ErrUnknownFlagKey,
+			fmt.Sprintf("%q", rule.Key),
+			apperr.FieldViolation{
+				Field:       fieldFlagKey,
+				Code:        apperr.ViolationInvalidReference,
+				Description: "feature flag key is not registered",
+			},
+		)
 	}
 	normalized := cloneRule(rule)
 	if err := normalizeRuleDefaults(&normalized, def); err != nil {
@@ -329,56 +411,130 @@ func (r *Registry) ValidateRule(rule Rule) (Rule, error) {
 	return normalized, nil
 }
 
+func newValidationError(sentinel error, msg string, violations ...apperr.FieldViolation) *ValidationError {
+	return &ValidationError{
+		Sentinel:   sentinel,
+		Message:    msg,
+		Violations: violations,
+	}
+}
+
 func validateDefinition(d Definition) error {
+	var violations []apperr.FieldViolation
 	if !reFlagKey.MatchString(d.Key) {
-		return fmt.Errorf("%w: invalid key %q", ErrInvalidFlagRule, d.Key)
+		violations = append(violations, apperr.FieldViolation{
+			Field:       fieldFlagKey,
+			Code:        apperr.ViolationInvalidFormat,
+			Description: "must be a valid feature flag key",
+		})
 	}
 	if !d.Kind.Valid() {
-		return fmt.Errorf("%w: key %q has invalid kind %q", ErrInvalidFlagRule, d.Key, d.Kind)
+		violations = append(violations, apperr.FieldViolation{
+			Field:       "kind",
+			Code:        apperr.ViolationInvalidEnum,
+			Description: "must be KILL_SWITCH or RELEASE",
+		})
 	}
 	if !d.Scope.Valid() {
-		return fmt.Errorf("%w: key %q has invalid scope %q", ErrInvalidFlagRule, d.Key, d.Scope)
+		violations = append(violations, apperr.FieldViolation{
+			Field:       "scope",
+			Code:        apperr.ViolationInvalidEnum,
+			Description: "must be GLOBAL, TEAM, or USER",
+		})
 	}
 	if d.DefaultRolloutPt > MaxRolloutBasisPoints {
-		return fmt.Errorf("%w: key %q rollout_basis_pt %d exceeds %d", ErrInvalidFlagRule, d.Key, d.DefaultRolloutPt, MaxRolloutBasisPoints)
+		violations = append(violations, apperr.FieldViolation{
+			Field:       fieldRolloutBasisPt,
+			Code:        apperr.ViolationMaxValue,
+			Description: "exceeds maximum rollout basis points",
+			Params:      map[string]string{"max": strconv.Itoa(int(MaxRolloutBasisPoints))},
+		})
 	}
 	if d.Scope == ScopeGlobal && d.DefaultRolloutPt != 0 && d.DefaultRolloutPt != MaxRolloutBasisPoints {
-		return fmt.Errorf("%w: global flag %q must use rollout_basis_pt 0 or %d", ErrInvalidFlagRule, d.Key, MaxRolloutBasisPoints)
+		violations = append(violations, apperr.FieldViolation{
+			Field:       fieldRolloutBasisPt,
+			Code:        apperr.ViolationNotAllowed,
+			Description: "global flag rollout_basis_pt must be 0 or 10000",
+			Params:      map[string]string{"allowed": "0,10000"},
+		})
 	}
 	if d.Kind == KindRelease && d.DefaultExpiresAfter <= 0 {
-		return fmt.Errorf("%w: release flag %q requires positive DefaultExpiresAfter", ErrInvalidFlagRule, d.Key)
+		violations = append(violations, apperr.FieldViolation{
+			Field:       "default_expires_after",
+			Code:        apperr.ViolationRequired,
+			Description: "release flag requires positive DefaultExpiresAfter",
+		})
+	}
+	if len(violations) > 0 {
+		return newValidationError(ErrInvalidFlagRule, violations[0].Description, violations...)
 	}
 	return nil
 }
 
 func normalizeRuleDefaults(rule *Rule, def Definition) error {
+	var violations []apperr.FieldViolation
 	if rule.Kind == "" {
 		rule.Kind = def.Kind
 	} else if rule.Kind != def.Kind {
-		return fmt.Errorf("%w: flag %q kind %q does not match registered kind %q", ErrInvalidFlagRule, rule.Key, rule.Kind, def.Kind)
+		violations = append(violations, apperr.FieldViolation{
+			Field:       "kind",
+			Code:        apperr.ViolationMismatch,
+			Description: "kind does not match registered flag definition",
+			Params:      map[string]string{"expected": string(def.Kind)},
+		})
 	}
 	if rule.Scope == "" {
 		rule.Scope = def.Scope
 	} else if rule.Scope != def.Scope {
-		return fmt.Errorf("%w: flag %q scope %q does not match registered scope %q", ErrInvalidFlagRule, rule.Key, rule.Scope, def.Scope)
+		violations = append(violations, apperr.FieldViolation{
+			Field:       "scope",
+			Code:        apperr.ViolationMismatch,
+			Description: "scope does not match registered flag definition",
+			Params:      map[string]string{"expected": string(def.Scope)},
+		})
+	}
+	if len(violations) > 0 {
+		return newValidationError(ErrInvalidFlagRule, violations[0].Description, violations...)
 	}
 	return nil
 }
 
 func validateNormalizedRule(rule Rule) error {
+	var violations []apperr.FieldViolation
 	if rule.RolloutBasisPt > MaxRolloutBasisPoints {
-		return fmt.Errorf("%w: rollout_basis_pt %d exceeds %d", ErrInvalidFlagRule, rule.RolloutBasisPt, MaxRolloutBasisPoints)
+		violations = append(violations, apperr.FieldViolation{
+			Field:       fieldRolloutBasisPt,
+			Code:        apperr.ViolationMaxValue,
+			Description: "exceeds maximum rollout basis points",
+			Params:      map[string]string{"max": strconv.Itoa(int(MaxRolloutBasisPoints))},
+		})
 	}
 	if rule.Scope == ScopeGlobal && rule.RolloutBasisPt != 0 && rule.RolloutBasisPt != MaxRolloutBasisPoints {
-		return fmt.Errorf("%w: global flag %q requires rollout_basis_pt 0 or %d", ErrInvalidFlagRule, rule.Key, MaxRolloutBasisPoints)
+		violations = append(violations, apperr.FieldViolation{
+			Field:       fieldRolloutBasisPt,
+			Code:        apperr.ViolationNotAllowed,
+			Description: "global flag rollout_basis_pt must be 0 or 10000",
+			Params:      map[string]string{"allowed": "0,10000"},
+		})
 	}
 	if rule.Kind == KindRelease && (rule.ExpiresAt == nil || rule.ExpiresAt.IsZero()) {
-		return fmt.Errorf("%w: release flag %q requires expires_at", ErrInvalidFlagRule, rule.Key)
+		violations = append(violations, apperr.FieldViolation{
+			Field:       "expires_at",
+			Code:        apperr.ViolationRequired,
+			Description: "release flag requires expires_at",
+		})
 	}
-	for _, seg := range rule.Segments {
+	for i, seg := range rule.Segments {
 		if !reSegmentKey.MatchString(seg) {
-			return fmt.Errorf("%w: invalid segment reference %q", ErrInvalidFlagRule, seg)
+			violations = append(violations, apperr.FieldViolation{
+				Field:       "segments[" + strconv.Itoa(i) + "]",
+				Code:        apperr.ViolationInvalidFormat,
+				Description: "invalid segment reference key",
+			})
 		}
+	}
+	if len(violations) > 0 {
+		return newValidationError(ErrInvalidFlagRule, violations[0].Description, violations...)
 	}
 	return nil
 }

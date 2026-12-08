@@ -10,6 +10,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
@@ -50,7 +51,14 @@ func (s *Service) GetUser(ctx context.Context, in ports.AdminGetUserInput) (publ
 	hasID := in.UserID != nil && !in.UserID.IsZero()
 	rawEmail := strings.TrimSpace(in.Email)
 	if hasID == (rawEmail != "") {
-		return public.User{}, domain.Invalid("exactly one of user_id or email is required")
+		vcode := apperr.ViolationConflict
+		if !hasID {
+			vcode = apperr.ViolationRequired
+		}
+		return public.User{}, apperr.NewValidator(public.CodeInvalidInput, "exactly one of user_id or email is required").
+			Add("user_id", vcode, "exactly one of user_id or email is required").
+			Add("email", vcode, "exactly one of user_id or email is required").
+			Err()
 	}
 	var (
 		email    string
@@ -79,7 +87,7 @@ func (s *Service) ListUserTeams(ctx context.Context, in ports.AdminListUserTeams
 		return ports.AdminListUserTeamsResult{}, shared.NotConfigured("user and team repositories")
 	}
 	if in.UserID.IsZero() {
-		return ports.AdminListUserTeamsResult{}, domain.Invalid("user_id is required")
+		return ports.AdminListUserTeamsResult{}, domain.FieldError("user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	items, next, err := runAdminTimeUUIDList(ctx, s, adminTimeUUIDListSpec[public.Membership, ports.ListUserMembershipsAdminFilter]{
 		limit:      in.Limit,
@@ -116,7 +124,7 @@ func (s *Service) SuspendUser(ctx context.Context, userID public.UserID, reason 
 		return public.User{}, 0, shared.NotConfigured("user and session repositories")
 	}
 	if userID.IsZero() {
-		return public.User{}, 0, domain.Invalid("user_id is required")
+		return public.User{}, 0, domain.FieldError("user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	ac, _ := authctx.FromContext(ctx)
 	var (
@@ -168,7 +176,7 @@ func (s *Service) UnsuspendUser(ctx context.Context, userID public.UserID, reaso
 		return public.User{}, shared.NotConfigured("user repository")
 	}
 	if userID.IsZero() {
-		return public.User{}, domain.Invalid("user_id is required")
+		return public.User{}, domain.FieldError("user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	ac, _ := authctx.FromContext(ctx)
 	var updated public.User
@@ -212,7 +220,7 @@ func (s *Service) RevokeUserSessions(ctx context.Context, userID public.UserID, 
 		return 0, shared.NotConfigured("user and session repositories")
 	}
 	if userID.IsZero() {
-		return 0, domain.Invalid("user_id is required")
+		return 0, domain.FieldError("user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	ac, _ := authctx.FromContext(ctx)
 	var revoked int32
@@ -269,7 +277,7 @@ func normalizeUserStatuses(raw []string) ([]string, error) {
 		case public.UserActive, public.UserSuspended, public.UserDeletedTombstone:
 			return v, nil
 		default:
-			return "", domain.Invalid("invalid user status filter")
+			return "", domain.FieldError("statuses", apperr.ViolationInvalidEnum, "invalid user status filter")
 		}
 	})
 }

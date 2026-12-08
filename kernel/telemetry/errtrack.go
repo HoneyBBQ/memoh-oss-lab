@@ -192,6 +192,8 @@ type JobErrorReport struct {
 	WillRetry bool
 	// Err is the job failure error.
 	Err error
+	// RequestID is the originating req_ correlation identifier propagated via River metadata, when present.
+	RequestID string
 	// Tags holds optional non-PII diagnostic tags (such as events.consumer or events.type).
 	Tags map[string]string
 }
@@ -212,6 +214,8 @@ type JobPanicReport struct {
 	Panic any
 	// PCs holds captured program counters at the panic site before re-panicking.
 	PCs []uintptr
+	// RequestID is the originating req_ correlation identifier propagated via River metadata, when present.
+	RequestID string
 	// Tags holds optional non-PII diagnostic tags.
 	Tags map[string]string
 }

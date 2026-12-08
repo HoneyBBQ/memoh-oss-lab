@@ -10,6 +10,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/pagination"
@@ -49,7 +50,7 @@ func (s *Service) GetTeam(ctx context.Context, teamID public.TeamID) (public.Tea
 		return public.Team{}, shared.NotConfigured("team repository")
 	}
 	if teamID.IsZero() {
-		return public.Team{}, domain.Invalid("team_id is required")
+		return public.Team{}, domain.FieldError("team_id", apperr.ViolationRequired, "team_id is required")
 	}
 	telemetry.RecordAdminReadTarget(ctx, shared.AuditTargetUpperTeam, teamID.String(), teamID.UUID().String())
 	return s.teams.GetTeamByIDGlobal(ctx, s.adminReader, teamID)
@@ -61,7 +62,7 @@ func (s *Service) ListTeamMembers(ctx context.Context, in ports.AdminListTeamMem
 		return ports.AdminListTeamMembersResult{}, shared.NotConfigured("team repository")
 	}
 	if in.TeamID.IsZero() {
-		return ports.AdminListTeamMembersResult{}, domain.Invalid("team_id is required")
+		return ports.AdminListTeamMembersResult{}, domain.FieldError("team_id", apperr.ViolationRequired, "team_id is required")
 	}
 	items, next, err := runAdminTimeUUIDList(ctx, s, adminTimeUUIDListSpec[public.TeamMember, ports.ListTeamMembersFilter]{
 		limit:        in.Limit,
@@ -73,7 +74,7 @@ func (s *Service) ListTeamMembers(ctx context.Context, in ports.AdminListTeamMem
 			roles, err := normalizeFilterList(in.Roles, func(r public.Role) (string, error) {
 				v := public.Role(strings.ToUpper(strings.TrimSpace(string(r))))
 				if !v.Valid() {
-					return "", domain.Invalid("invalid role filter")
+					return "", domain.FieldError("roles", apperr.ViolationInvalidEnum, "invalid role filter")
 				}
 				return string(v), nil
 			})
@@ -115,7 +116,7 @@ func (s *Service) transitionTeamStatus(ctx context.Context, teamID public.TeamID
 		return public.Team{}, shared.NotConfigured("team repository")
 	}
 	if teamID.IsZero() {
-		return public.Team{}, domain.Invalid("team_id is required")
+		return public.Team{}, domain.FieldError("team_id", apperr.ViolationRequired, "team_id is required")
 	}
 	action := shared.AuditStaffTeamUnsuspend
 	if suspend {
@@ -187,7 +188,7 @@ func normalizeTeamStatuses(raw []string) ([]string, error) {
 		case public.TeamActive, public.TeamSuspended, public.TeamPendingDeletion, public.TeamDeleted:
 			return v, nil
 		default:
-			return "", domain.Invalid("invalid team status filter")
+			return "", domain.FieldError("statuses", apperr.ViolationInvalidEnum, "invalid team status filter")
 		}
 	})
 }

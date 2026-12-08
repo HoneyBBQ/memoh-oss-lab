@@ -11,6 +11,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/events"
@@ -108,7 +109,7 @@ func New(d Deps) *Service {
 // GetUserByIDGlobal implements public.DirectoryReader.
 func (s *Service) GetUserByIDGlobal(ctx context.Context, userID public.UserID) (public.User, error) {
 	if userID.IsZero() {
-		return public.User{}, domain.Invalid("user_id is required")
+		return public.User{}, domain.FieldError("user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	if s.users == nil {
 		return public.User{}, shared.NotConfigured("user repository")
@@ -133,7 +134,7 @@ func (s *Service) ListUsersByIDsGlobal(ctx context.Context, userIDs []public.Use
 // GetStaffUserByIDGlobal implements public.DirectoryReader.
 func (s *Service) GetStaffUserByIDGlobal(ctx context.Context, staffID uuid.UUID) (public.StaffUser, error) {
 	if staffID == uuid.Nil() {
-		return public.StaffUser{}, domain.Invalid("staff_user_id is required")
+		return public.StaffUser{}, domain.FieldError("staff_user_id", apperr.ViolationRequired, "staff_user_id is required")
 	}
 	if s.staff == nil {
 		return public.StaffUser{}, shared.NotConfigured("staff repository")

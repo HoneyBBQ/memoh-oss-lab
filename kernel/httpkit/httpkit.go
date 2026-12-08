@@ -75,8 +75,8 @@ const (
 	MediaTypeJSON = "application/json"
 	// MediaTypeJSONUTF8 is the UTF-8 JSON Content-Type header value.
 	MediaTypeJSONUTF8 = "application/json; charset=utf-8"
-	// MediaTypeProblemJSONUTF8 is the RFC 9457 Problem Details Content-Type header value.
-	MediaTypeProblemJSONUTF8 = "application/problem+json; charset=utf-8"
+	// MediaTypeProblemJSON is the RFC 9457 Problem Details Content-Type header value.
+	MediaTypeProblemJSON = "application/problem+json"
 	// MediaTypeConnectPrefix is the streaming ConnectRPC Content-Type prefix.
 	MediaTypeConnectPrefix = "application/connect+"
 	// MediaTypeFormURLEncoded is the HTML form POST media type.
@@ -184,7 +184,12 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if allow := rec.header.Get(HeaderAllow); allow != "" {
 			w.Header().Set(HeaderAllow, allow)
 		}
-		rt.writeMuxError(w, r, apperr.New(apperr.KindInvalidInput, CodeMethodNotAllowed, "method not allowed"), http.StatusMethodNotAllowed)
+		rt.writeMuxError(
+			w,
+			r,
+			apperr.FieldError(CodeMethodNotAllowed, "method not allowed", "http.method", apperr.ViolationNotAllowed, "HTTP method is not allowed"),
+			http.StatusMethodNotAllowed,
+		)
 	default:
 		rec.flushTo(w)
 	}

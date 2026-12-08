@@ -9,6 +9,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/events"
 )
@@ -84,7 +85,7 @@ func (s *Service) republishWaitlistApproved(ctx context.Context, tx db.GlobalTx,
 // so downstream domains (Notifications) can hydrate recipient email from WaitlistApprovedV1.EntryID.
 func (s *Service) GetWaitlistEntryByIDGlobal(ctx context.Context, entryID uuid.UUID) (public.WaitlistEntry, error) {
 	if entryID == uuid.Nil() {
-		return public.WaitlistEntry{}, domain.Invalid("entry_id is required")
+		return public.WaitlistEntry{}, domain.FieldError("entry_id", apperr.ViolationRequired, "entry_id is required")
 	}
 	if s.waitlist == nil {
 		return public.WaitlistEntry{}, shared.NotConfigured("waitlist repository")

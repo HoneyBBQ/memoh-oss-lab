@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file memoh/common/v1/errors.proto.
  */
 export const file_memoh_common_v1_errors: GenFile = /*@__PURE__*/
-  fileDesc("ChxtZW1vaC9jb21tb24vdjEvZXJyb3JzLnByb3RvEg9tZW1vaC5jb21tb24udjEiQgoORmllbGRWaW9sYXRpb24SDQoFZmllbGQYASABKAkSDAoEY29kZRgCIAEoCRITCgtkZXNjcmlwdGlvbhgDIAEoCSK5AgoLRXJyb3JEZXRhaWwSDAoEY29kZRgBIAEoCRIMCgRraW5kGAIgASgJEhMKC2h0dHBfc3RhdHVzGAMgASgFEhEKCXJldHJ5YWJsZRgEIAEoCBIWCg5yZXRyeV9hZnRlcl9tcxgFIAEoAxISCgpyZXF1ZXN0X2lkGAYgASgJEhAKCHRyYWNlX2lkGAcgASgJEjkKEGZpZWxkX3Zpb2xhdGlvbnMYCCADKAsyHy5tZW1vaC5jb21tb24udjEuRmllbGRWaW9sYXRpb24SPAoIbWV0YWRhdGEYCSADKAsyKi5tZW1vaC5jb21tb24udjEuRXJyb3JEZXRhaWwuTWV0YWRhdGFFbnRyeRovCg1NZXRhZGF0YUVudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAFCQlpAZ2l0aHViLmNvbS9mZWxpbmljcy9tZW1vaC92Mi9hcGkvZ2VuL2dvL21lbW9oL2NvbW1vbi92MTtjb21tb252MWIGcHJvdG8z");
+  fileDesc("ChxtZW1vaC9jb21tb24vdjEvZXJyb3JzLnByb3RvEg9tZW1vaC5jb21tb24udjEirgEKDkZpZWxkVmlvbGF0aW9uEg0KBWZpZWxkGAEgASgJEgwKBGNvZGUYAiABKAkSEwoLZGVzY3JpcHRpb24YAyABKAkSOwoGcGFyYW1zGAQgAygLMisubWVtb2guY29tbW9uLnYxLkZpZWxkVmlvbGF0aW9uLlBhcmFtc0VudHJ5Gi0KC1BhcmFtc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiuQIKC0Vycm9yRGV0YWlsEgwKBGNvZGUYASABKAkSDAoEa2luZBgCIAEoCRITCgtodHRwX3N0YXR1cxgDIAEoBRIRCglyZXRyeWFibGUYBCABKAgSFgoOcmV0cnlfYWZ0ZXJfbXMYBSABKAMSEgoKcmVxdWVzdF9pZBgGIAEoCRIQCgh0cmFjZV9pZBgHIAEoCRI5ChBmaWVsZF92aW9sYXRpb25zGAggAygLMh8ubWVtb2guY29tbW9uLnYxLkZpZWxkVmlvbGF0aW9uEjwKCG1ldGFkYXRhGAkgAygLMioubWVtb2guY29tbW9uLnYxLkVycm9yRGV0YWlsLk1ldGFkYXRhRW50cnkaLwoNTWV0YWRhdGFFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBQkJaQGdpdGh1Yi5jb20vZmVsaW5pY3MvbWVtb2gvdjIvYXBpL2dlbi9nby9tZW1vaC9jb21tb24vdjE7Y29tbW9udjFiBnByb3RvMw");
 
 /**
  * FieldViolation describes a single invalid input field on a rejected request.
@@ -19,19 +19,33 @@ export const file_memoh_common_v1_errors: GenFile = /*@__PURE__*/
  */
 export type FieldViolation = Message<"memoh.common.v1.FieldViolation"> & {
   /**
+   * Dot-separated snake_case request field path (for example "email" or "prices[0].unit_amount_minor").
+   *
    * @generated from field: string field = 1;
    */
   field: string;
 
   /**
+   * Stable machine-readable validation failure token (for example "required" or "min_length").
+   *
    * @generated from field: string code = 2;
    */
   code: string;
 
   /**
+   * Safe human-readable English validation summary for diagnostics and developer APIs.
+   *
    * @generated from field: string description = 3;
    */
   description: string;
+
+  /**
+   * Optional safe, low-sensitivity constraint parameters (for example min, max, or target)
+   * for localized client rendering; must never contain raw user input or PII.
+   *
+   * @generated from field: map<string, string> params = 4;
+   */
+  params: { [key: string]: string };
 };
 
 /**

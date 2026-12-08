@@ -705,7 +705,7 @@ func mountIAMTestServers(
 			if rawTeam := strings.TrimSpace(r.Header.Get(httpkit.DefaultTeamHeader)); rawTeam != "" {
 				parsed, parseErr := public.ParseTeamID(rawTeam)
 				if parseErr != nil {
-					return authctx.AuthContext{}, apperr.New(apperr.KindInvalidInput, "auth.invalid_team_header", "invalid team header")
+					return authctx.AuthContext{}, apperr.FieldError("auth.invalid_team_header", "invalid team header", "x_team_id", apperr.ViolationInvalidFormat, "invalid team header")
 				}
 				teamID, teamSupplied = parsed.UUID(), true
 			}

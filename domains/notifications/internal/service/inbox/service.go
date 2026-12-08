@@ -130,11 +130,32 @@ func New(opts Options, deps Dependencies) *Service {
 // RegisterPreferenceHook appends a post-commit PreferenceHook to a registered delivery channel.
 func (s *Service) RegisterPreferenceHook(channel public.Channel, hook notifspi.PreferenceHook) error {
 	if hook == nil {
-		return apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "preference hook must not be nil")
+		return apperr.FieldError(
+			public.CodeInvalidInput,
+			"preference hook must not be nil",
+			"hook",
+			apperr.ViolationRequired,
+			"preference hook must not be nil",
+		)
 	}
 	normCh := public.Channel(strings.ToLower(strings.TrimSpace(string(channel))))
+	if normCh == "" {
+		return apperr.FieldError(
+			public.CodeInvalidInput,
+			"unregistered preference channel",
+			"channel",
+			apperr.ViolationRequired,
+			"channel is required",
+		)
+	}
 	if !s.channels.Valid(normCh) {
-		return apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "unregistered preference channel")
+		return apperr.FieldError(
+			public.CodeInvalidInput,
+			"unregistered preference channel",
+			"channel",
+			apperr.ViolationNotAllowed,
+			"must be a registered preference channel",
+		)
 	}
 	s.hookMu.Lock()
 	s.extraHooks[normCh] = append(s.extraHooks[normCh], hook)

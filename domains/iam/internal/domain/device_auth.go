@@ -66,21 +66,27 @@ func NewDeviceAuthorization(
 	now time.Time,
 ) (*DeviceAuthorization, error) {
 	if id == uuid.Nil() || len(codeHash) == 0 {
-		return nil, Invalid("device authorization id and hash are required")
+		return nil, FieldError("device_code", apperr.ViolationRequired, "device authorization id and hash are required")
 	}
 	name := strings.TrimSpace(clientName)
-	if name == "" || len(DeviceClientLabelPrefix+name+DeviceClientLabelSuffix) > maxDeviceClientLabelBytes || strings.ContainsFunc(name, unicode.IsControl) {
-		return nil, Invalid("invalid client_name")
+	if name == "" {
+		return nil, FieldError("client_name", apperr.ViolationRequired, "client_name is required")
+	}
+	if len(DeviceClientLabelPrefix+name+DeviceClientLabelSuffix) > maxDeviceClientLabelBytes || strings.ContainsFunc(name, unicode.IsControl) {
+		return nil, FieldError("client_name", apperr.ViolationInvalidFormat, "invalid client_name")
 	}
 	if scopedTeamID != nil && scopedTeamID.IsZero() {
-		return nil, Invalid("valid scoped_team_id is required")
+		return nil, FieldError("scoped_team_id", apperr.ViolationInvalidFormat, "valid scoped_team_id is required")
 	}
-	if intervalSeconds <= 0 || lifetime <= 0 {
-		return nil, Invalid("positive poll interval and lifetime are required")
+	if intervalSeconds <= 0 {
+		return nil, FieldError("interval", apperr.ViolationMinValue, "positive poll interval is required")
+	}
+	if lifetime <= 0 {
+		return nil, FieldError("expires_in", apperr.ViolationMinValue, "positive lifetime is required")
 	}
 	for _, s := range scopes {
 		if strings.HasPrefix(s, authctx.StaffPermissionPrefix) {
-			return nil, Invalid("staff scopes cannot be used for a device authorization")
+			return nil, FieldError("scopes", apperr.ViolationNotAllowed, "staff scopes cannot be used for a device authorization")
 		}
 	}
 	return &DeviceAuthorization{
@@ -106,11 +112,14 @@ func RehydrateDeviceAuthorization(record DeviceAuthorizationRecord) *DeviceAutho
 // NormalizeUserCode canonicalizes an 8-character RFC 8628 user code (accepting optional XXXX-XXXX hyphen).
 func NormalizeUserCode(raw string) (string, error) {
 	code := strings.ToUpper(strings.TrimSpace(raw))
+	if code == "" {
+		return "", FieldError("user_code", apperr.ViolationRequired, "user_code is required")
+	}
 	if len(code) == userCodeHyphenatedLen && code[UserCodeGroupLen] == '-' {
 		code = code[:UserCodeGroupLen] + code[UserCodeGroupLen+1:]
 	}
 	if len(code) != UserCodeLen || strings.ContainsFunc(code, func(r rune) bool { return !strings.ContainsRune(UserCodeAlphabet, r) }) {
-		return "", Invalid("invalid user_code")
+		return "", FieldError("user_code", apperr.ViolationInvalidFormat, "invalid user_code")
 	}
 	return code, nil
 }
@@ -119,7 +128,7 @@ func NormalizeUserCode(raw string) (string, error) {
 func ValidateDeviceScopes(scopes []string, allowed []authctx.Permission) ([]string, error) {
 	for _, scope := range scopes {
 		if strings.HasPrefix(scope, authctx.StaffPermissionPrefix) {
-			return nil, Invalid("staff scopes cannot be used for a device authorization")
+			return nil, FieldError("scopes", apperr.ViolationNotAllowed, "staff scopes cannot be used for a device authorization")
 		}
 	}
 	return ValidateScopes(scopes, append(allowed, authctx.SelfRead))
@@ -128,7 +137,7 @@ func ValidateDeviceScopes(scopes []string, allowed []authctx.Permission) ([]stri
 // CanInspect verifies the grant is still pending and unexpired at now.
 func (d *DeviceAuthorization) CanInspect(now time.Time) error {
 	if d.Record.Status != DeviceStatusPending || !d.Record.ExpiresAt.After(now.UTC()) {
-		return DeviceExpired()
+		return DeviceExpired("user_code")
 	}
 	return nil
 }
@@ -136,7 +145,7 @@ func (d *DeviceAuthorization) CanInspect(now time.Time) error {
 // Approve transitions a pending unexpired grant to APPROVED for the approving user and optional scoped team.
 func (d *DeviceAuthorization) Approve(approver public.UserID, scopedTeam *public.TeamID, now time.Time) error {
 	if approver.IsZero() {
-		return Invalid("approver user_id is required")
+		return FieldError("user_id", apperr.ViolationRequired, "approver user_id is required")
 	}
 	if err := d.CanInspect(now); err != nil {
 		return err
@@ -161,7 +170,7 @@ func (d *DeviceAuthorization) Deny(now time.Time) error {
 func (d *DeviceAuthorization) Poll(now time.Time) PollOutcome {
 	ts := now.UTC()
 	if !d.Record.ExpiresAt.After(ts) || d.Record.Status == DeviceStatusExpired {
-		return PollOutcome{Err: DeviceExpired()}
+		return PollOutcome{Err: DeviceExpired("device_code")}
 	}
 	switch d.Record.Status {
 	case DeviceStatusDenied:
@@ -187,7 +196,7 @@ func (d *DeviceAuthorization) Poll(now time.Time) PollOutcome {
 		d.Record.LastPolledAt = &ts
 		return PollOutcome{
 			Action: PollActionPending,
-			Err:    apperr.New(apperr.KindInvalidInput, public.CodeDeviceAuthorizationPending, "device authorization is pending"),
+			Err:    apperr.FieldError(public.CodeDeviceAuthorizationPending, "device authorization is pending", "device_code", apperr.ViolationNotAllowed, "device authorization is pending"),
 		}
 	case DeviceStatusApproved:
 		return PollOutcome{Action: PollActionApproved}
@@ -200,7 +209,7 @@ func (d *DeviceAuthorization) Poll(now time.Time) PollOutcome {
 func (d *DeviceAuthorization) Consume(now time.Time) error {
 	ts := now.UTC()
 	if d.Record.Status != DeviceStatusApproved || d.Record.ApprovedBy == nil || !d.Record.ExpiresAt.After(ts) {
-		return DeviceExpired()
+		return DeviceExpired("device_code")
 	}
 	d.Record.Status = DeviceStatusConsumed
 	return nil

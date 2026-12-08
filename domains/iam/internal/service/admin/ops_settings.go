@@ -10,6 +10,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
@@ -98,20 +99,20 @@ func (s *Service) UpdateAdmissionSettings(ctx context.Context, in public.UpdateA
 func parseAdmissionUpdateInput(actorStaffID uuid.UUID, in public.UpdateAdmissionSettingsInput) (uuid.UUID, string, *public.AdmissionMode, error) {
 	staffID := actorStaffID
 	if in.StaffID != uuid.Nil() && in.StaffID != actorStaffID {
-		return uuid.Nil(), "", nil, domain.Invalid("staff_id must match authenticated staff actor")
+		return uuid.Nil(), "", nil, domain.FieldError("staff_id", apperr.ViolationNotAllowed, "staff_id must match authenticated staff actor")
 	}
 	if staffID == uuid.Nil() {
-		return uuid.Nil(), "", nil, domain.Invalid("staff_id is required")
+		return uuid.Nil(), "", nil, domain.FieldError("staff_id", apperr.ViolationRequired, "staff_id is required")
 	}
 	reason, err := authctx.RequireAuditReason(in.Reason)
 	if err != nil {
 		return uuid.Nil(), "", nil, err
 	}
 	if in.ClearOverride && in.AdmissionMode != "" {
-		return uuid.Nil(), "", nil, domain.Invalid("admission_mode must be unspecified when clear_override is true")
+		return uuid.Nil(), "", nil, domain.FieldError("admission_mode", apperr.ViolationConflict, "admission_mode must be unspecified when clear_override is true")
 	}
 	if !in.ClearOverride && !in.AdmissionMode.Valid() {
-		return uuid.Nil(), "", nil, domain.Invalid("admission_mode must be OPEN, INVITE_ONLY, or WAITLIST")
+		return uuid.Nil(), "", nil, domain.FieldError("admission_mode", apperr.ViolationInvalidEnum, "admission_mode must be OPEN, INVITE_ONLY, or WAITLIST")
 	}
 	if in.ClearOverride {
 		return staffID, reason, nil, nil

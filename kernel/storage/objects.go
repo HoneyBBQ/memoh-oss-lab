@@ -243,7 +243,7 @@ func (c *Client) putObject(ctx context.Context, key, contentType string, body io
 		return err
 	}
 	if body == nil {
-		return apperr.New(apperr.KindInvalidInput, CodeInvalidContentLength, "object body is required")
+		return apperr.FieldError(CodeInvalidContentLength, "object body is required", "body", apperr.ViolationRequired, "object body is required")
 	}
 
 	httpReq, err := c.newSignedRequestWithBody(
@@ -385,22 +385,35 @@ func (c *Client) recordOperation(ctx context.Context, span trace.Span, start tim
 
 func (c *Client) validateUploadMeta(contentType string, contentLength int64) (string, error) {
 	if contentLength <= 0 {
-		return "", apperr.New(apperr.KindInvalidInput, CodeInvalidContentLength, "content_length must be positive")
+		return "", apperr.FieldErrorWithParams(
+			CodeInvalidContentLength,
+			"content_length must be positive",
+			"content_length",
+			apperr.ViolationMinValue,
+			"must be greater than 0",
+			map[string]string{"min": "1"},
+		)
 	}
 	if contentLength > c.cfg.MaxUploadBytes {
-		return "", apperr.New(
-			apperr.KindInvalidInput,
+		return "", apperr.FieldErrorWithParams(
 			CodeUploadTooLarge,
 			fmt.Sprintf("content_length exceeds maximum allowed upload size (%d bytes)", c.cfg.MaxUploadBytes),
+			"content_length",
+			apperr.ViolationMaxValue,
+			"exceeds maximum allowed upload size",
+			map[string]string{"max": strconv.FormatInt(c.cfg.MaxUploadBytes, 10)},
 		)
 	}
 	rawCT := strings.TrimSpace(contentType)
 	normCT := normalizeMediaType(rawCT)
-	if rawCT == "" || normCT == "" || !strings.ContainsRune(normCT, '/') || strings.ContainsAny(rawCT, "\r\n") {
-		return "", apperr.New(apperr.KindInvalidInput, CodeUnsupportedContentType, "content_type is required")
+	if rawCT == "" {
+		return "", apperr.FieldError(CodeUnsupportedContentType, "content_type is required", "content_type", apperr.ViolationRequired, "content_type is required")
+	}
+	if normCT == "" || !strings.ContainsRune(normCT, '/') || strings.ContainsAny(rawCT, "\r\n") {
+		return "", apperr.FieldError(CodeUnsupportedContentType, "content_type is required", "content_type", apperr.ViolationInvalidFormat, "must be a valid media type")
 	}
 	if !c.isContentTypeAllowed(normCT) {
-		return "", apperr.New(apperr.KindInvalidInput, CodeUnsupportedContentType, "content_type is not permitted")
+		return "", apperr.FieldError(CodeUnsupportedContentType, "content_type is not permitted", "content_type", apperr.ViolationNotAllowed, "content_type is not permitted")
 	}
 	return rawCT, nil
 }
@@ -409,8 +422,19 @@ func (c *Client) resolvePresignTTL(ttl time.Duration) (time.Duration, error) {
 	if ttl == 0 {
 		ttl = c.cfg.DefaultPresignTTL
 	}
-	if ttl < time.Second || ttl > c.cfg.MaxPresignTTL || ttl > maxSigV4TTL {
-		return 0, apperr.New(apperr.KindInvalidInput, CodeInvalidPresignTTL, "presign ttl is outside allowed bounds")
+	maxTTL := min(c.cfg.MaxPresignTTL, maxSigV4TTL)
+	if ttl < time.Second || ttl > maxTTL {
+		return 0, apperr.FieldErrorWithParams(
+			CodeInvalidPresignTTL,
+			"presign ttl is outside allowed bounds",
+			"ttl",
+			apperr.ViolationOutOfRange,
+			"must be within allowed presign TTL bounds",
+			map[string]string{
+				"min_seconds": "1",
+				"max_seconds": strconv.FormatInt(int64(maxTTL/time.Second), 10),
+			},
+		)
 	}
 	return ttl.Truncate(time.Second), nil
 }

@@ -2,6 +2,7 @@ package authctx
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -114,8 +115,13 @@ func ValidateAuditText(field, value string) error {
 		if name == "" {
 			name = "audit_text"
 		}
-		return apperr.New(apperr.KindInvalidInput, CodeInvalidAuditReason, name+" contains invalid characters").
-			WithViolation(name, "invalid_characters", "must not contain NUL bytes or invalid UTF-8")
+		return apperr.FieldError(
+			CodeInvalidAuditReason,
+			name+" contains invalid characters",
+			name,
+			apperr.ViolationInvalidCharacters,
+			"must not contain NUL bytes or invalid UTF-8",
+		)
 	}
 	return nil
 }
@@ -128,7 +134,14 @@ func RequireAuditReason(reason string) (string, error) {
 		return "", err
 	}
 	if utf8.RuneCountInString(trimmed) < minAuditReasonLen {
-		return "", apperr.New(apperr.KindInvalidInput, CodeInvalidAuditReason, "reason must be at least 4 characters")
+		return "", apperr.FieldErrorWithParams(
+			CodeInvalidAuditReason,
+			"reason must be at least 4 characters",
+			"reason",
+			apperr.ViolationMinLength,
+			"must be at least 4 characters",
+			map[string]string{"min": strconv.Itoa(minAuditReasonLen)},
+		)
 	}
 	return trimmed, nil
 }
@@ -307,8 +320,18 @@ func validateStaffAuditInput(ctx context.Context, in AdminAuditInput) (AuthConte
 	action := strings.TrimSpace(in.Action)
 	targetType := strings.TrimSpace(in.TargetType)
 	targetID := strings.TrimSpace(in.TargetID)
-	if action == "" || targetType == "" || targetID == "" {
-		return AuthContext{}, "", apperr.New(apperr.KindInvalidInput, CodeInvalidAuditReason, "action, target_type, and target_id are required")
+	v := apperr.NewValidator(CodeInvalidAuditReason, "action, target_type, and target_id are required")
+	if action == "" {
+		v.Add("action", apperr.ViolationRequired, "action is required")
+	}
+	if targetType == "" {
+		v.Add("target_type", apperr.ViolationRequired, "target_type is required")
+	}
+	if targetID == "" {
+		v.Add("target_id", apperr.ViolationRequired, "target_id is required")
+	}
+	if err := v.Err(); err != nil {
+		return AuthContext{}, "", err
 	}
 	if err := ValidateAuditText("action", action); err != nil {
 		return AuthContext{}, "", err

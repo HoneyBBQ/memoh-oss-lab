@@ -141,7 +141,7 @@ func (s *Service) CreateItem(ctx context.Context, in public.CreateItemInput) (pu
 // ListItems reads team-scoped items inside a FORCE RLS read-only transaction.
 func (s *Service) ListItems(ctx context.Context, teamID uuid.UUID, limit int32) ([]public.Item, error) {
 	if teamID == uuid.Nil() {
-		return nil, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "team_id is required")
+		return nil, apperr.FieldError(public.CodeInvalidInput, "team_id is required", "team_id", apperr.ViolationRequired, "team_id is required")
 	}
 	clamped, err := pagination.ValidateLimit(limit, pagination.DefaultLimit, pagination.MaxLimit)
 	if err != nil {
@@ -227,7 +227,7 @@ func (s *Service) HandleItemCreatedTx(ctx context.Context, tx db.Tx, evt events.
 	var payload public.ItemCreatedV1
 	if len(evt.Payload) > 0 {
 		if err := json.Unmarshal(evt.Payload, &payload); err != nil {
-			return apperr.Wrap(err, apperr.KindInvalidInput, public.CodeInvalidInput, "invalid item created event payload")
+			return apperr.WrapFieldError(err, public.CodeInvalidInput, "invalid item created event payload", "payload", apperr.ViolationInvalidSyntax, "must be valid JSON")
 		}
 	}
 	teamID := payload.TeamID
@@ -235,7 +235,7 @@ func (s *Service) HandleItemCreatedTx(ctx context.Context, tx db.Tx, evt events.
 		teamID = evt.TeamID
 	}
 	if teamID == uuid.Nil() {
-		return apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "event team_id is required")
+		return apperr.FieldError(public.CodeInvalidInput, "event team_id is required", "team_id", apperr.ViolationRequired, "team_id is required")
 	}
 	if s.repo == nil {
 		return nil
@@ -313,7 +313,7 @@ func buildAdminListParams(in ports.AdminListItemsInput) (ports.ListAdminItemsPar
 	if trimmedTeamID := strings.TrimSpace(in.TeamID); trimmedTeamID != "" {
 		parsed, err := uuid.Parse(trimmedTeamID)
 		if err != nil || parsed == uuid.Nil() {
-			return ports.ListAdminItemsParams{}, 0, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "invalid team_id")
+			return ports.ListAdminItemsParams{}, 0, apperr.FieldError(public.CodeInvalidInput, "invalid team_id", "team_id", apperr.ViolationInvalidFormat, "must be a valid UUID")
 		}
 		teamIDPtr = &parsed
 	}

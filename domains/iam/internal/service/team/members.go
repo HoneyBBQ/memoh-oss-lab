@@ -10,6 +10,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/events"
 	"github.com/felinics/memoh/v2/kernel/pagination"
@@ -75,8 +76,15 @@ func (s *Service) ListTeamMembers(ctx context.Context, in public.ListTeamMembers
 
 // UpdateMemberRole changes an ordinary member's role via SPI TeamRolePolicy with PAT scope enforcement.
 func (s *Service) UpdateMemberRole(ctx context.Context, in public.UpdateMemberRoleInput) (public.TeamMember, error) {
-	if in.UserID.IsZero() || !s.policy.ValidOrdinaryTeamRole(in.Role) {
-		return public.TeamMember{}, domain.Invalid("user_id and a valid non-OWNER team role are required")
+	v := apperr.NewValidator(public.CodeInvalidInput, "user_id and a valid non-OWNER team role are required")
+	if in.UserID.IsZero() {
+		v.Add("user_id", apperr.ViolationRequired, "user_id is required")
+	}
+	if !s.policy.ValidOrdinaryTeamRole(in.Role) {
+		v.Add("role", apperr.ViolationInvalidEnum, "a valid non-OWNER team role is required")
+	}
+	if err := v.Err(); err != nil {
+		return public.TeamMember{}, err
 	}
 	var changed public.TeamMember
 	err := s.withLockedTeam(ctx, in.TeamActor, func(txCtx context.Context, tx db.Tx, team public.Team) error {
@@ -114,7 +122,7 @@ func (s *Service) UpdateMemberRole(ctx context.Context, in public.UpdateMemberRo
 // RemoveMember removes an ordinary member with current PermMemberManage permission (enforcing PAT scope upper bound).
 func (s *Service) RemoveMember(ctx context.Context, in public.TeamMemberInput) error {
 	if in.UserID.IsZero() {
-		return domain.Invalid("user_id is required")
+		return domain.FieldError("user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	return s.withLockedTeam(ctx, in.TeamActor, func(txCtx context.Context, tx db.Tx, team public.Team) error {
 		teamAgg, err := s.loadTeamAggregate(txCtx, tx, team)
@@ -161,8 +169,11 @@ func (s *Service) RemoveMemberTx(ctx context.Context, tx db.Tx, in public.TeamAc
 
 // TransferOwnership swaps member roles inside the locked team transaction, passing active tx to SPI guards.
 func (s *Service) TransferOwnership(ctx context.Context, in public.TeamMemberInput) (public.TeamMember, error) {
-	if in.UserID.IsZero() || in.UserID == in.ActorID {
-		return public.TeamMember{}, domain.Invalid("a different new owner is required")
+	if in.UserID.IsZero() {
+		return public.TeamMember{}, domain.FieldError("user_id", apperr.ViolationRequired, "new owner user_id is required")
+	}
+	if in.UserID == in.ActorID {
+		return public.TeamMember{}, domain.FieldError("user_id", apperr.ViolationConflict, "a different new owner is required")
 	}
 	if err := s.checkTeamActor(in.TeamActor); err != nil {
 		return public.TeamMember{}, err

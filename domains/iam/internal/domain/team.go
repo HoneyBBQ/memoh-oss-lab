@@ -19,8 +19,15 @@ type Team struct {
 
 // NewTeam constructs an active Team with an initial OWNER membership for founder and emits TeamCreatedV1.
 func NewTeam(id public.TeamID, slug, displayName string, founder public.UserID, now time.Time) (*Team, public.TeamCreatedV1, error) {
-	if id.IsZero() || founder.IsZero() {
-		return nil, public.TeamCreatedV1{}, Invalid("team_id and founder are required")
+	v := apperr.NewValidator(public.CodeInvalidInput, "team_id and founder are required")
+	if id.IsZero() {
+		v.Add("team_id", apperr.ViolationRequired, "team_id is required")
+	}
+	if founder.IsZero() {
+		v.Add("user_id", apperr.ViolationRequired, "founder user_id is required")
+	}
+	if err := v.Err(); err != nil {
+		return nil, public.TeamCreatedV1{}, err
 	}
 	cleanSlug, err := NormalizeSlug(slug)
 	if err != nil {
@@ -28,7 +35,7 @@ func NewTeam(id public.TeamID, slug, displayName string, founder public.UserID, 
 	}
 	cleanName := strings.TrimSpace(displayName)
 	if cleanName == "" {
-		return nil, public.TeamCreatedV1{}, Invalid("display_name is required")
+		return nil, public.TeamCreatedV1{}, FieldError("display_name", apperr.ViolationRequired, "display_name is required")
 	}
 	ts := now.UTC()
 	record := public.Team{
@@ -89,8 +96,11 @@ func (t *Team) UpdateProfile(displayName, slug *string, now time.Time) error {
 	}
 	if displayName != nil {
 		trimmed := strings.TrimSpace(*displayName)
-		if trimmed == "" || len(trimmed) > maxDisplayNameLen || strings.ContainsFunc(trimmed, unicode.IsControl) {
-			return Invalid("valid display_name is required")
+		if trimmed == "" {
+			return FieldError("display_name", apperr.ViolationRequired, "display_name is required")
+		}
+		if len(trimmed) > maxDisplayNameLen || strings.ContainsFunc(trimmed, unicode.IsControl) {
+			return FieldError("display_name", apperr.ViolationInvalidFormat, "valid display_name is required")
 		}
 		t.Record.DisplayName = trimmed
 	}
@@ -129,10 +139,10 @@ func (t *Team) PrimaryOwner() (public.UserID, error) {
 // Direct OWNER assignment is forbidden; ownership changes must go through TransferOwnership.
 func (t *Team) AddMember(target public.UserID, role public.Role, now time.Time) (public.TeamMember, public.TeamMemberAddedV1, error) {
 	if target.IsZero() {
-		return public.TeamMember{}, public.TeamMemberAddedV1{}, Invalid("user_id is required")
+		return public.TeamMember{}, public.TeamMemberAddedV1{}, FieldError("user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	if !OrdinaryRole(role) {
-		return public.TeamMember{}, public.TeamMemberAddedV1{}, Invalid("role must be ADMIN or MEMBER")
+		return public.TeamMember{}, public.TeamMemberAddedV1{}, FieldError("role", apperr.ViolationInvalidEnum, "role must be ADMIN or MEMBER")
 	}
 	if t.Record.Status != public.TeamActive {
 		if !t.IsVisible() {
@@ -163,8 +173,15 @@ func (t *Team) AddMember(target public.UserID, role public.Role, now time.Time) 
 // ChangeMemberRole transitions an ordinary member's role between ADMIN and MEMBER.
 // Ownership cannot be changed via this method (enforces Sole-Owner invariant).
 func (t *Team) ChangeMemberRole(target public.UserID, role public.Role) (public.TeamMember, error) {
-	if target.IsZero() || !OrdinaryRole(role) {
-		return public.TeamMember{}, Invalid("user_id and an ADMIN or MEMBER role are required")
+	v := apperr.NewValidator(public.CodeInvalidInput, "user_id and an ADMIN or MEMBER role are required")
+	if target.IsZero() {
+		v.Add("user_id", apperr.ViolationRequired, "user_id is required")
+	}
+	if !OrdinaryRole(role) {
+		v.Add("role", apperr.ViolationInvalidEnum, "role must be ADMIN or MEMBER")
+	}
+	if err := v.Err(); err != nil {
+		return public.TeamMember{}, err
 	}
 	if !t.IsVisible() {
 		return public.TeamMember{}, TeamNotFound()
@@ -184,7 +201,7 @@ func (t *Team) ChangeMemberRole(target public.UserID, role public.Role) (public.
 // Owners cannot be removed directly (enforces Sole-Owner invariant).
 func (t *Team) RemoveMember(target public.UserID) (public.TeamMember, error) {
 	if target.IsZero() {
-		return public.TeamMember{}, Invalid("user_id is required")
+		return public.TeamMember{}, FieldError("user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	if !t.IsVisible() {
 		return public.TeamMember{}, TeamNotFound()
@@ -204,7 +221,7 @@ func (t *Team) RemoveMember(target public.UserID) (public.TeamMember, error) {
 // Leave removes the caller's own membership from a visible team unless they are the sole OWNER (Sole-Owner invariant).
 func (t *Team) Leave(actor public.UserID) (public.TeamMember, error) {
 	if actor.IsZero() {
-		return public.TeamMember{}, Invalid("actor_id is required")
+		return public.TeamMember{}, FieldError("actor_id", apperr.ViolationRequired, "actor_id is required")
 	}
 	if !t.IsVisible() {
 		return public.TeamMember{}, TeamNotFound()
@@ -218,7 +235,7 @@ func (t *Team) Leave(actor public.UserID) (public.TeamMember, error) {
 // On SUSPENDED teams, the owner is detached so GDPR account erasure is never deadlocked by suspension.
 func (t *Team) DetachOnAccountErasure(actor public.UserID) (public.TeamMember, bool, error) {
 	if actor.IsZero() {
-		return public.TeamMember{}, false, Invalid("actor_id is required")
+		return public.TeamMember{}, false, FieldError("actor_id", apperr.ViolationRequired, "actor_id is required")
 	}
 	if t.Record.Status == public.TeamDeleted {
 		return public.TeamMember{}, false, TeamNotFound()
@@ -249,8 +266,14 @@ func (t *Team) DetachOnAccountErasure(actor public.UserID) (public.TeamMember, b
 
 // TransferOwnership atomically promotes an existing member to OWNER and demotes the current OWNER to ADMIN.
 func (t *Team) TransferOwnership(actor, newOwner public.UserID, now time.Time) (public.TeamMember, public.TeamMember, public.TeamOwnershipTransferredV1, error) {
-	if newOwner.IsZero() || actor.IsZero() || newOwner == actor {
-		return public.TeamMember{}, public.TeamMember{}, public.TeamOwnershipTransferredV1{}, Invalid("a different new owner is required")
+	if newOwner.IsZero() {
+		return public.TeamMember{}, public.TeamMember{}, public.TeamOwnershipTransferredV1{}, FieldError("user_id", apperr.ViolationRequired, "new owner user_id is required")
+	}
+	if actor.IsZero() {
+		return public.TeamMember{}, public.TeamMember{}, public.TeamOwnershipTransferredV1{}, FieldError("actor_id", apperr.ViolationRequired, "actor_id is required")
+	}
+	if newOwner == actor {
+		return public.TeamMember{}, public.TeamMember{}, public.TeamOwnershipTransferredV1{}, FieldError("user_id", apperr.ViolationConflict, "a different new owner is required")
 	}
 	if !t.IsVisible() {
 		return public.TeamMember{}, public.TeamMember{}, public.TeamOwnershipTransferredV1{}, TeamNotFound()
@@ -280,7 +303,7 @@ func (t *Team) TransferOwnership(actor, newOwner public.UserID, now time.Time) (
 // ScheduleDeletion transitions a visible team to PENDING_DELETION with a grace-period deadline.
 func (t *Team) ScheduleDeletion(grace time.Duration, now time.Time) (public.TeamDeletionScheduledV1, error) {
 	if grace <= 0 {
-		return public.TeamDeletionScheduledV1{}, Invalid("positive deletion grace period is required")
+		return public.TeamDeletionScheduledV1{}, FieldError("grace_period", apperr.ViolationMinValue, "positive deletion grace period is required")
 	}
 	if !t.IsVisible() {
 		return public.TeamDeletionScheduledV1{}, TeamNotFound()

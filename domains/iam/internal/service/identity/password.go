@@ -421,9 +421,16 @@ func (s *Service) validateChangePasswordInput(ctx context.Context, in public.Cha
 		return domain.AuthMethodDisabled("local password authentication is disabled")
 	}
 	if in.Actor.UserID.IsZero() || in.Actor.SessionID == uuid.Nil() {
-		return domain.Invalid("authenticated session is required")
+		v := apperr.NewValidator(public.CodeInvalidInput, "authenticated session is required")
+		if in.Actor.UserID.IsZero() {
+			v.Add("user_id", apperr.ViolationRequired, "user_id is required")
+		}
+		if in.Actor.SessionID == uuid.Nil() {
+			v.Add("session_id", apperr.ViolationRequired, "session_id is required")
+		}
+		return v.Err()
 	}
-	if valErr := domain.ValidatePassword(in.NewPassword, s.settings.PasswordMinLength, s.settings.PasswordMaxLength); valErr != nil {
+	if valErr := domain.ValidatePasswordForField("new_password", in.NewPassword, s.settings.PasswordMinLength, s.settings.PasswordMaxLength); valErr != nil {
 		return valErr
 	}
 	if s.passwords == nil || s.sessionRepo == nil {

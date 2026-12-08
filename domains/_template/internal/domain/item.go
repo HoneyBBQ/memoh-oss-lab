@@ -2,6 +2,8 @@
 package domain
 
 import (
+	"errors"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -26,11 +28,24 @@ type Item struct {
 
 // NewItem validates invariants and constructs a new team-scoped Item aggregate.
 func NewItem(teamID, actorID uuid.UUID, rawName string, now time.Time) (Item, error) {
-	if teamID == uuid.Nil() || actorID == uuid.Nil() {
-		return Item{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "team_id and actor_id are required")
+	v := apperr.NewValidator(public.CodeInvalidInput, "invalid template item input")
+	if teamID == uuid.Nil() {
+		v.Add("team_id", apperr.ViolationRequired, "team_id is required")
 	}
-	name, err := ValidateItemName(rawName)
-	if err != nil {
+	if actorID == uuid.Nil() {
+		v.Add("actor_id", apperr.ViolationRequired, "actor_id is required")
+	}
+	name, nameErr := ValidateItemName(rawName)
+	if nameErr != nil {
+		if ae, ok := errors.AsType[*apperr.Error](nameErr); ok {
+			for _, fv := range ae.Violations {
+				v.AddViolation(fv)
+			}
+		} else {
+			return Item{}, nameErr
+		}
+	}
+	if err := v.Err(); err != nil {
 		return Item{}, err
 	}
 	if now.IsZero() {
@@ -49,14 +64,27 @@ func NewItem(teamID, actorID uuid.UUID, rawName string, now time.Time) (Item, er
 func ValidateItemName(raw string) (string, error) {
 	name := strings.TrimSpace(raw)
 	if name == "" {
-		return "", apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "name is required")
+		return "", apperr.FieldError(public.CodeInvalidInput, "name is required", "name", apperr.ViolationRequired, "name is required")
 	}
 	if utf8.RuneCountInString(name) > MaxItemNameLen {
-		return "", apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "name exceeds maximum length")
+		return "", apperr.FieldErrorWithParams(
+			public.CodeInvalidInput,
+			"name exceeds maximum length",
+			"name",
+			apperr.ViolationMaxLength,
+			"must not exceed maximum length",
+			map[string]string{"max": strconv.Itoa(MaxItemNameLen)},
+		)
 	}
 	for _, r := range name {
 		if unicode.IsControl(r) {
-			return "", apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "name must not contain control characters")
+			return "", apperr.FieldError(
+				public.CodeInvalidInput,
+				"name must not contain control characters",
+				"name",
+				apperr.ViolationInvalidCharacters,
+				"must not contain control characters",
+			)
 		}
 	}
 	return name, nil

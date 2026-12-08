@@ -121,7 +121,7 @@ func (s *stubTransportService) VerifyStepUp(_ context.Context, _ public.SessionA
 
 func (s *stubTransportService) Logout(_ context.Context, user public.UserID, sessionID uuid.UUID) error {
 	if user != s.loginResult.User.ID || sessionID != s.loginResult.Session.ID {
-		return apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "incorrect logout principal")
+		return apperr.FieldError(public.CodeInvalidInput, "incorrect logout principal", "session_id", apperr.ViolationInvalidReference, "incorrect logout principal")
 	}
 	return nil
 }
@@ -471,6 +471,7 @@ func (s *stubTransportService) ListAuthSecurityEvents(_ context.Context, in port
 			ID: id, OccurredAt: time.Now().UTC(), ActorType: "STAFF", ActorID: &id,
 			ImpersonatorStaffID: &id, ContextTeamID: &teamUUID,
 			Action: "iam.staff.user.suspend", TargetType: "USER", TargetID: id.String(), Outcome: "success",
+			RequestID: in.RequestID, TraceID: in.TraceID,
 		}},
 		NextCursor: "next-sec",
 	}, nil

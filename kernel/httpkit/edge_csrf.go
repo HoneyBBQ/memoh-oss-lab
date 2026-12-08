@@ -70,7 +70,7 @@ func applyCORSAndHandlePreflight(
 		w.Header().Set(headerCORSAllowMethods, corsAllowedMethods)
 		w.Header().Set(
 			headerCORSAllowHeaders,
-			"Authorization, Content-Type, X-Request-Id, Accept-Language, "+cfg.teamHeader()+", Connect-Protocol-Version, Connect-Timeout-Ms, Connect-Content-Encoding, Connect-Accept-Encoding",
+			"Authorization, Content-Type, Accept-Language, "+cfg.teamHeader()+", Connect-Protocol-Version, Connect-Timeout-Ms, Connect-Content-Encoding, Connect-Accept-Encoding",
 		)
 		w.Header().Set(headerCORSMaxAge, corsMaxAgeSeconds)
 		return true

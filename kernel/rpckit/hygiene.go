@@ -22,9 +22,7 @@ const (
 	maxProtoHygieneDepth   = 64
 	maxViolationMapKeySize = 64
 	invalidStringMessage   = "request contains invalid NUL byte or malformed UTF-8"
-	violationInvalidString = "invalid_string"
 	violationInvalidDesc   = "must not contain NUL bytes or malformed UTF-8"
-	violationMaxDepth      = "max_depth"
 	violationMaxDepthDesc  = "nested message depth exceeds limit"
 )
 
@@ -62,14 +60,20 @@ func classifyReceiveTransportError(ctx context.Context, spec connect.Spec, err e
 	if shouldDeferReceiveErrorToPreInterceptor(ctx, spec, ce) {
 		return &preInterceptorReceiveError{err: ce}
 	}
-	if ce.Code() == connect.CodeUnknown {
+	switch ce.Code() {
+	case connect.CodeInvalidArgument:
+		return buildProtoJSONDecodeError(ce, ce.Message())
+	case connect.CodeResourceExhausted:
+		return apperr.Wrap(ce, apperr.KindResourceExhausted, apperr.CodePayloadTooLarge, payloadTooLargeMessage)
+	case connect.CodeUnknown:
 		cause := ce.Unwrap()
 		if cause == nil {
 			cause = ce
 		}
 		return apperr.Wrap(cause, apperr.KindInternal, apperr.CodeInternalError, sanitizedInternalMsg)
+	default:
+		return err
 	}
-	return err
 }
 
 func validateInboundMessage(anyMsg any) error {
@@ -89,8 +93,14 @@ func validateReflectMessage(m protoreflect.Message, prefix string, depth int) er
 		if field == "" {
 			field = "request"
 		}
-		return apperr.New(apperr.KindInvalidInput, CodeInvalidString, invalidStringMessage).
-			WithViolation(field, violationMaxDepth, violationMaxDepthDesc)
+		return apperr.FieldErrorWithParams(
+			CodeInvalidString,
+			invalidStringMessage,
+			field,
+			apperr.ViolationMaxDepth,
+			violationMaxDepthDesc,
+			map[string]string{"max": strconv.Itoa(maxProtoHygieneDepth)},
+		)
 	}
 	var firstErr error
 	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
@@ -170,8 +180,13 @@ func validateProtoString(s, path string) error {
 	if strings.IndexByte(s, 0) < 0 && utf8.ValidString(s) {
 		return nil
 	}
-	return apperr.New(apperr.KindInvalidInput, CodeInvalidString, invalidStringMessage).
-		WithViolation(path, violationInvalidString, violationInvalidDesc)
+	return apperr.FieldError(
+		CodeInvalidString,
+		invalidStringMessage,
+		path,
+		apperr.ViolationInvalidCharacters,
+		violationInvalidDesc,
+	)
 }
 
 func joinFieldPath(prefix, name string) string {

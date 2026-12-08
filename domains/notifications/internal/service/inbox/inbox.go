@@ -46,7 +46,13 @@ func (s *Service) CreateInboxItem(ctx context.Context, in public.CreateInboxItem
 // using actor-scoped FORCE RLS while enforcing effective in_app preference per CategoryRegistry OptOutPolicy.
 func (s *Service) CreateTemplatedInboxItem(ctx context.Context, in public.CreateTemplatedInboxItemInput) (public.CreateInboxItemResult, error) {
 	if in.RecipientUserID == uuid.Nil() {
-		return public.CreateInboxItemResult{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "recipient_user_id is required")
+		return public.CreateInboxItemResult{}, apperr.FieldError(
+			public.CodeInvalidInput,
+			"recipient_user_id is required",
+			"recipient_user_id",
+			apperr.ViolationRequired,
+			"recipient_user_id is required",
+		)
 	}
 	var out public.CreateInboxItemResult
 	err := s.withActorTx(ctx, in.RecipientUserID, func(txCtx context.Context, tx db.GlobalTx) error {
@@ -85,7 +91,7 @@ func (s *Service) CreateTemplatedInboxItemInTx(
 // GetUnreadCount returns the unread personal inbox badge count for userID.
 func (s *Service) GetUnreadCount(ctx context.Context, userID uuid.UUID, scopeTeamID *uuid.UUID) (int64, error) {
 	if userID == uuid.Nil() {
-		return 0, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "user_id is required")
+		return 0, apperr.FieldError(public.CodeInvalidInput, "user_id is required", "user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	normTeam := domain.NormalizeOptionalUUID(scopeTeamID)
 	var count int64
@@ -129,8 +135,8 @@ func (s *Service) ListInboxItems(ctx context.Context, params public.ListInboxIte
 
 // MarkInboxItemRead transitions one personal inbox item to read for userID.
 func (s *Service) MarkInboxItemRead(ctx context.Context, userID uuid.UUID, itemID public.InboxItemID) (public.InboxItem, error) {
-	if userID == uuid.Nil() || itemID.IsZero() {
-		return public.InboxItem{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "user_id and item_id are required")
+	if err := validateUserAndItemID(userID, itemID); err != nil {
+		return public.InboxItem{}, err
 	}
 	var stored ports.StoredInboxItem
 	err := s.withActorTx(ctx, userID, func(txCtx context.Context, tx db.GlobalTx) error {
@@ -152,7 +158,7 @@ func (s *Service) MarkInboxItemRead(ctx context.Context, userID uuid.UUID, itemI
 // MarkAllInboxRead transitions all unread personal inbox items for userID to read.
 func (s *Service) MarkAllInboxRead(ctx context.Context, userID uuid.UUID, scopeTeamID *uuid.UUID) (int64, error) {
 	if userID == uuid.Nil() {
-		return 0, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "user_id is required")
+		return 0, apperr.FieldError(public.CodeInvalidInput, "user_id is required", "user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	normTeam := domain.NormalizeOptionalUUID(scopeTeamID)
 	var n int64
@@ -173,8 +179,8 @@ func (s *Service) MarkAllInboxRead(ctx context.Context, userID uuid.UUID, scopeT
 
 // DeleteInboxItem deletes one personal inbox item owned by userID using actor-scoped FORCE RLS.
 func (s *Service) DeleteInboxItem(ctx context.Context, userID uuid.UUID, itemID public.InboxItemID) error {
-	if userID == uuid.Nil() || itemID.IsZero() {
-		return apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "user_id and item_id are required")
+	if err := validateUserAndItemID(userID, itemID); err != nil {
+		return err
 	}
 	if err := s.withActorTx(ctx, userID, func(txCtx context.Context, tx db.GlobalTx) error {
 		deleted, err := s.store.DeleteInboxItem(txCtx, tx, userID, itemID)
@@ -197,7 +203,13 @@ func (s *Service) DeleteInboxItem(ctx context.Context, userID uuid.UUID, itemID 
 
 func (s *Service) buildInboxListQuery(params public.ListInboxItemsParams) (ports.InboxListQuery, int32, error) {
 	if params.RecipientUserID == uuid.Nil() {
-		return ports.InboxListQuery{}, 0, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "recipient_user_id is required")
+		return ports.InboxListQuery{}, 0, apperr.FieldError(
+			public.CodeInvalidInput,
+			"recipient_user_id is required",
+			"recipient_user_id",
+			apperr.ViolationRequired,
+			"recipient_user_id is required",
+		)
 	}
 	readState, err := domain.NormalizeReadStateFilter(params.ReadState)
 	if err != nil {
@@ -238,7 +250,13 @@ func (s *Service) prepareInboxItem(in public.CreateInboxItemInput) (public.Inbox
 	}
 	spec, ok := s.categories.Lookup(item.Category)
 	if !ok {
-		return public.InboxItem{}, notifspi.CategorySpec{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "unregistered inbox category")
+		return public.InboxItem{}, notifspi.CategorySpec{}, apperr.FieldError(
+			public.CodeInvalidInput,
+			"unregistered inbox category",
+			"category",
+			apperr.ViolationNotAllowed,
+			"must be a registered inbox category",
+		)
 	}
 	return item, spec, nil
 }
@@ -250,31 +268,9 @@ func (s *Service) prepareTemplatedInboxItem(
 	if s.templates == nil {
 		return ports.StoredInboxItem{}, notifspi.CategorySpec{}, apperr.New(apperr.KindInternal, public.CodeStoreFailed, "template engine is not configured")
 	}
-	if in.Payload == nil {
-		return ports.StoredInboxItem{}, notifspi.CategorySpec{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "inbox template payload is required")
-	}
-	templateID := strings.TrimSpace(in.Payload.InboxTemplateID())
-	if !notifspi.ValidTemplateID(templateID) {
-		return ports.StoredInboxItem{}, notifspi.CategorySpec{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "invalid inbox template id")
-	}
-	rawParams, err := notifspi.MarshalInboxParams(in.Payload)
+	templateID, rawParams, loc, rendered, err := s.renderTemplatedPayload(ctx, in)
 	if err != nil {
-		s.logger.WarnContext(ctx, "notifications_inbox_template_params_marshal_failed",
-			slog.String("recipient_user_id", in.RecipientUserID.String()),
-			slog.String("template_id", templateID),
-			slog.String("error", err.Error()),
-		)
-		return ports.StoredInboxItem{}, notifspi.CategorySpec{}, apperr.Wrap(err, apperr.KindInvalidInput, public.CodeInvalidInput, "invalid inbox template payload")
-	}
-	loc, rendered, err := s.templates.RenderInbox(in.Locale, in.Payload)
-	if err != nil {
-		s.logger.WarnContext(ctx, "notifications_inbox_template_render_failed",
-			slog.String("recipient_user_id", in.RecipientUserID.String()),
-			slog.String("category", string(in.Category)),
-			slog.String("template_id", templateID),
-			slog.String("error", err.Error()),
-		)
-		return ports.StoredInboxItem{}, notifspi.CategorySpec{}, apperr.Wrap(err, apperr.KindInvalidInput, public.CodeInvalidInput, "invalid inbox template payload")
+		return ports.StoredInboxItem{}, notifspi.CategorySpec{}, err
 	}
 	item, spec, err := s.prepareInboxItem(public.CreateInboxItemInput{
 		RecipientUserID: in.RecipientUserID,
@@ -295,6 +291,47 @@ func (s *Service) prepareTemplatedInboxItem(
 		TemplateID:     templateID,
 		TemplateParams: rawParams,
 	}, spec, nil
+}
+
+func (s *Service) renderTemplatedPayload(
+	ctx context.Context,
+	in public.CreateTemplatedInboxItemInput,
+) (string, []byte, string, notifspi.RenderedInboxItem, error) {
+	if in.Payload == nil {
+		return "", nil, "", notifspi.RenderedInboxItem{}, apperr.FieldError(
+			public.CodeInvalidInput, "inbox template payload is required", "payload", apperr.ViolationRequired, "inbox template payload is required",
+		)
+	}
+	templateID := strings.TrimSpace(in.Payload.InboxTemplateID())
+	if !notifspi.ValidTemplateID(templateID) {
+		return "", nil, "", notifspi.RenderedInboxItem{}, apperr.FieldError(
+			public.CodeInvalidInput, "invalid inbox template id", "template_id", apperr.ViolationInvalidFormat, "must be a valid template identifier",
+		)
+	}
+	rawParams, err := notifspi.MarshalInboxParams(in.Payload)
+	if err != nil {
+		s.logger.WarnContext(ctx, "notifications_inbox_template_params_marshal_failed",
+			slog.String("recipient_user_id", in.RecipientUserID.String()),
+			slog.String("template_id", templateID),
+			slog.String("error", err.Error()),
+		)
+		return "", nil, "", notifspi.RenderedInboxItem{}, apperr.WrapFieldError(
+			err, public.CodeInvalidInput, "invalid inbox template payload", "payload", apperr.ViolationInvalidSyntax, "must be a serializable inbox template payload",
+		)
+	}
+	loc, rendered, err := s.templates.RenderInbox(in.Locale, in.Payload)
+	if err != nil {
+		s.logger.WarnContext(ctx, "notifications_inbox_template_render_failed",
+			slog.String("recipient_user_id", in.RecipientUserID.String()),
+			slog.String("category", string(in.Category)),
+			slog.String("template_id", templateID),
+			slog.String("error", err.Error()),
+		)
+		return "", nil, "", notifspi.RenderedInboxItem{}, apperr.WrapFieldError(
+			err, public.CodeInvalidInput, "invalid inbox template payload", "payload", apperr.ViolationInvalidFormat, "failed to render inbox template payload",
+		)
+	}
+	return templateID, rawParams, loc, rendered, nil
 }
 
 func (s *Service) insertIfInAppAllowed(
@@ -429,4 +466,15 @@ func (s *Service) renderStoredItem(ctx context.Context, row ports.StoredInboxIte
 	projected.Title = rendered.Title
 	projected.Body = rendered.Body
 	return projected
+}
+
+func validateUserAndItemID(userID uuid.UUID, itemID public.InboxItemID) error {
+	v := apperr.NewValidator(public.CodeInvalidInput, "user_id and item_id are required")
+	if userID == uuid.Nil() {
+		v.Add("user_id", apperr.ViolationRequired, "user_id is required")
+	}
+	if itemID.IsZero() {
+		v.Add("item_id", apperr.ViolationRequired, "item_id is required")
+	}
+	return v.Err()
 }

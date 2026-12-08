@@ -156,7 +156,7 @@ func (s *Service) UnlinkOAuthIdentity(ctx context.Context, actor public.SessionA
 	}
 	normalized := strings.ToLower(strings.TrimSpace(providerName))
 	if normalized == "" {
-		return domain.Invalid("provider is required")
+		return domain.FieldError("provider", apperr.ViolationRequired, "provider is required")
 	}
 	return s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, session public.Session) error {
 		now := s.clock.Now()
@@ -529,7 +529,7 @@ func normalizeExternalIdentity(ext iamspi.ExternalAuthIdentity, fallbackDisplayN
 }
 
 func oauthUnavailable() error {
-	return apperr.New(apperr.KindInvalidInput, public.CodeOAuthUnavailable, "identity provider is not configured")
+	return apperr.FieldError(public.CodeOAuthUnavailable, "identity provider is not configured", "provider", apperr.ViolationNotAllowed, "identity provider is not configured")
 }
 
 func oauthInvalidState() error {

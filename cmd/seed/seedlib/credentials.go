@@ -13,6 +13,8 @@ import (
 
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/crypto"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
+	"github.com/felinics/memoh/v2/kernel/typeid"
 )
 
 const (
@@ -46,9 +48,24 @@ type SessionSecret struct {
 	SHA256Digest [sha256.Size]byte
 }
 
+type seedRequestPrefix struct{}
+
+// Prefix returns the canonical req TypeID prefix for deterministic seed request IDs.
+func (seedRequestPrefix) Prefix() string { return telemetry.RequestIDPrefix }
+
 // DeterministicUUIDv7 returns a stable UUIDv7-shaped identifier for the given fixture group and sequence number.
 func DeterministicUUIDv7(group uint16, seq uint32) uuid.UUID {
 	return uuid.MustParse(fmt.Sprintf("01900000-0000-7%03x-8000-%012x", group&0x0FFF, seq))
+}
+
+// DeterministicRequestID returns a canonical req_ TypeID derived from DeterministicUUIDv7.
+func DeterministicRequestID(group uint16, seq uint32) string {
+	return typeid.FromUUID[seedRequestPrefix](DeterministicUUIDv7(group, seq)).String()
+}
+
+// DeterministicTraceID returns a canonical 32-lowercase-hex W3C TraceID derived from DeterministicUUIDv7.
+func DeterministicTraceID(group uint16, seq uint32) string {
+	return strings.ReplaceAll(DeterministicUUIDv7(group, seq).String(), "-", "")
 }
 
 // DeriveDevSessionSecret derives a deterministic session secret for the given logical label.

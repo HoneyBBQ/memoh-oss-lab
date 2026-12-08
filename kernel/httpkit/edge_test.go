@@ -460,6 +460,13 @@ func TestEdgeMiddlewareRequestMetaAndTeamCORSHeader(t *testing.T) {
 	if hasHeaderToken(optRec.Header().Get("Access-Control-Allow-Headers"), "Idempotency-Key") {
 		t.Fatalf("Access-Control-Allow-Headers must not advertise dead Idempotency-Key header, got %q", optRec.Header().Get("Access-Control-Allow-Headers"))
 	}
+	if hasHeaderToken(optRec.Header().Get("Access-Control-Allow-Headers"), "X-Request-Id") {
+		t.Fatalf("Access-Control-Allow-Headers must not advertise client-supplied X-Request-Id header, got %q", optRec.Header().Get("Access-Control-Allow-Headers"))
+	}
+	if !hasHeaderToken(optRec.Header().Get("Access-Control-Expose-Headers"), "X-Request-Id") ||
+		!hasHeaderToken(optRec.Header().Get("Access-Control-Expose-Headers"), "X-Trace-Id") {
+		t.Fatalf("Access-Control-Expose-Headers must expose X-Request-Id and X-Trace-Id, got %q", optRec.Header().Get("Access-Control-Expose-Headers"))
+	}
 
 	getReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://localhost:18080/v1/meta", nil)
 	getReq.Host = "localhost:18080"
@@ -474,8 +481,8 @@ func TestEdgeMiddlewareRequestMetaAndTeamCORSHeader(t *testing.T) {
 	if gotHandlerMeta.ClientIP != "203.0.113.42" || len(gotHandlerMeta.UserAgent) != 256 || gotHandlerMeta.LocalPlainHTTP {
 		t.Fatalf("unexpected non-loopback RequestMeta (spoofed Host: localhost must not enable LocalPlainHTTP): %+v", gotHandlerMeta)
 	}
-	if gotHandlerMeta.RequestID == "" {
-		t.Fatal("expected RequestMeta.RequestID to be populated")
+	if _, err := telemetry.ParseRequestID(gotHandlerMeta.RequestID); err != nil {
+		t.Fatalf("expected valid req_ RequestMeta.RequestID, got %q: %v", gotHandlerMeta.RequestID, err)
 	}
 	if gotHandlerMeta.AcceptLanguage != "zh-TW,zh;q=0.9,en;q=0.8" {
 		t.Fatalf("AcceptLanguage = %q", gotHandlerMeta.AcceptLanguage)
@@ -739,13 +746,19 @@ func TestEdgeMiddlewareStampsSpanCorrelationAndInternalEdgeLogsWideEvent(t *test
 	logger := telemetry.NewLogger(&logBuf, slog.LevelInfo)
 	edge := httpkit.EdgeMiddleware(rt, httpkit.DefaultEdgeConfig(), authn, logger, otelhttp.WithTracerProvider(prov.TracerProvider))
 
+	// Untrusted direct client X-Request-Id is ignored and replaced by a server-minted req_ TypeID.
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://localhost:18080/ping", nil)
+	req.RemoteAddr = "203.0.113.10:50000"
 	req.Header.Set("Authorization", "Bearer tok_cust")
-	req.Header.Set("X-Request-ID", "req-correlation-123")
+	req.Header.Set(httpkit.HeaderRequestID, "spoofed-client-req-123")
 	rec := httptest.NewRecorder()
 	edge.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /ping status = %d, want 200", rec.Code)
+	}
+	gotUntrustedReqID := rec.Header().Get(httpkit.HeaderRequestID)
+	if _, err := telemetry.ParseRequestID(gotUntrustedReqID); err != nil || gotUntrustedReqID == "spoofed-client-req-123" {
+		t.Fatalf("untrusted X-Request-Id must be replaced with valid req_ TypeID, got %q (err=%v)", gotUntrustedReqID, err)
 	}
 
 	spans := prov.Spans()
@@ -758,33 +771,129 @@ func TestEdgeMiddlewareStampsSpanCorrelationAndInternalEdgeLogsWideEvent(t *test
 			attrs[string(kv.Key)] = kv.Value.AsString()
 		}
 	}
-	if attrs["request.id"] != "req-correlation-123" ||
+	if attrs["request.id"] != gotUntrustedReqID ||
+		attrs["upstream.request.id"] != "" ||
 		attrs["auth.plane"] != "customer" ||
 		attrs["actor.id"] != actorID.String() ||
 		attrs["tenant.id"] != teamID.String() {
-		t.Fatalf("missing correlation attributes on root span: %+v", attrs)
+		t.Fatalf("unexpected correlation attributes on root span: %+v", attrs)
 	}
 
-	// InternalEdgeMiddleware emits canonical WideEvent logs and propagates X-Request-Id without creating extra spans.
+	// Trusted proxy sending a non-req_ Envoy UUID mints authoritative req_ AND preserves upstream_request_id.
+	proxyCfg := httpkit.DefaultEdgeConfig()
+	proxyCfg.TrustedProxyCIDRs = []string{"10.0.0.0/8"}
+	var proxyLogBuf bytes.Buffer
+	proxyLogger := telemetry.NewLogger(&proxyLogBuf, slog.LevelInfo)
+	var gotProxyMeta httpkit.RequestMeta
+	var gotProxyCtxReqID string
+	proxyRT := httpkit.NewRouter()
+	proxyRT.RegisterRawHTTP(
+		httpkit.RawRouteSpec{OperationID: "proxy_ping", Method: http.MethodGet, Path: "/proxy-ping"},
+		"iam:team:read",
+		func(w http.ResponseWriter, r *http.Request) {
+			gotProxyMeta = httpkit.RequestMetaFromContext(r.Context())
+			gotProxyCtxReqID = telemetry.RequestIDFromContext(r.Context())
+			httpkit.WriteJSON(w, http.StatusOK, map[string]string{"ok": "1"})
+		},
+	)
+	proxyEdge := httpkit.EdgeMiddleware(proxyRT, proxyCfg, authn, proxyLogger, otelhttp.WithTracerProvider(prov.TracerProvider))
+
+	const envoyUUID = "550e8400-e29b-41d4-a716-446655440000"
+	proxyReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://localhost:18080/proxy-ping", nil)
+	proxyReq.RemoteAddr = "10.0.0.5:443"
+	proxyReq.Header.Set("Authorization", "Bearer tok_cust")
+	proxyReq.Header.Set(httpkit.HeaderRequestID, envoyUUID)
+	proxyRec := httptest.NewRecorder()
+	proxyEdge.ServeHTTP(proxyRec, proxyReq)
+	if proxyRec.Code != http.StatusOK {
+		t.Fatalf("trusted proxy GET /proxy-ping status = %d, want 200", proxyRec.Code)
+	}
+	mintedProxyReqID := proxyRec.Header().Get(httpkit.HeaderRequestID)
+	if _, err := telemetry.ParseRequestID(mintedProxyReqID); err != nil {
+		t.Fatalf("expected valid req_ TypeID on trusted proxy non-req_ input, got %q: %v", mintedProxyReqID, err)
+	}
+	if gotProxyMeta.RequestID != mintedProxyReqID || gotProxyCtxReqID != mintedProxyReqID || gotProxyMeta.UpstreamRequestID != envoyUUID {
+		t.Fatalf("unexpected trusted proxy meta: meta=%+v ctxReqID=%q", gotProxyMeta, gotProxyCtxReqID)
+	}
+	if !strings.Contains(proxyLogBuf.String(), `"upstream_request_id":"`+envoyUUID+`"`) {
+		t.Fatalf("expected upstream_request_id in trusted proxy WideEvent log, got: %s", proxyLogBuf.String())
+	}
+	spans = prov.Spans()
+	if len(spans) != 2 {
+		t.Fatalf("expected 2 edge spans, got %d", len(spans))
+	}
+	proxySpanAttrs := make(map[string]string, len(spans[1].Attributes))
+	for _, kv := range spans[1].Attributes {
+		if kv.Value.Type() == attribute.STRING {
+			proxySpanAttrs[string(kv.Key)] = kv.Value.AsString()
+		}
+	}
+	if proxySpanAttrs[telemetry.AttrRequestID] != mintedProxyReqID || proxySpanAttrs[telemetry.AttrUpstreamRequestID] != envoyUUID {
+		t.Fatalf("unexpected trusted proxy span attributes: %+v", proxySpanAttrs)
+	}
+
+	// Trusted proxy sending a valid req_ TypeID adopts it verbatim with empty UpstreamRequestID.
+	adoptID := telemetry.NewRequestID().String()
+	adoptReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://localhost:18080/proxy-ping", nil)
+	adoptReq.RemoteAddr = "10.0.0.5:443"
+	adoptReq.Header.Set("Authorization", "Bearer tok_cust")
+	adoptReq.Header.Set(httpkit.HeaderRequestID, adoptID)
+	adoptRec := httptest.NewRecorder()
+	proxyEdge.ServeHTTP(adoptRec, adoptReq)
+	if adoptRec.Header().Get(httpkit.HeaderRequestID) != adoptID || gotProxyMeta.RequestID != adoptID || gotProxyMeta.UpstreamRequestID != "" {
+		t.Fatalf("trusted proxy valid req_ must be adopted verbatim: hdr=%q meta=%+v", adoptRec.Header().Get(httpkit.HeaderRequestID), gotProxyMeta)
+	}
+
+	// Trusted proxy sending a malformed or all-zero req_ value must mint a fresh req_ and drop it from UpstreamRequestID.
+	for _, badReqID := range []string{"req_00000000000000000000000000", "req_invalid", "REQ_bad"} {
+		badReq := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://localhost:18080/proxy-ping", nil)
+		badReq.RemoteAddr = "10.0.0.5:443"
+		badReq.Header.Set("Authorization", "Bearer tok_cust")
+		badReq.Header.Set(httpkit.HeaderRequestID, badReqID)
+		badRec := httptest.NewRecorder()
+		proxyEdge.ServeHTTP(badRec, badReq)
+		minted := badRec.Header().Get(httpkit.HeaderRequestID)
+		if _, parseErr := telemetry.ParseRequestID(minted); parseErr != nil || minted == badReqID || gotProxyMeta.UpstreamRequestID != "" {
+			t.Fatalf("trusted proxy malformed %q must mint fresh req_ with empty UpstreamRequestID: hdr=%q meta=%+v err=%v", badReqID, minted, gotProxyMeta, parseErr)
+		}
+	}
+
+	// InternalEdgeMiddleware adopts valid req_ TypeID, mints req_ + preserves UpstreamRequestID on non-req_,
+	// and emits canonical WideEvent logs without creating extra spans.
+	beforeInternalSpans := len(prov.Spans())
 	var intBuf bytes.Buffer
 	intLogger := telemetry.NewLogger(&intBuf, slog.LevelInfo)
+	var gotIntMeta httpkit.RequestMeta
+	var gotIntCtxReqID string
 	intHandler := httpkit.InternalEdgeMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotIntMeta = httpkit.RequestMetaFromContext(r.Context())
+		gotIntCtxReqID = telemetry.RequestIDFromContext(r.Context())
 		httpkit.RecordRoute(r.Context(), r.Method, "/iam.v1.InternalIAMService/ResolveAccess")
 		w.WriteHeader(http.StatusOK)
 	}), intLogger)
 
+	validIntReqID := telemetry.NewRequestID().String()
 	intReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://localhost:19090/iam.v1.InternalIAMService/ResolveAccess", nil)
-	intReq.Header.Set("X-Request-ID", "int-req-456")
+	intReq.Header.Set(httpkit.HeaderRequestID, validIntReqID)
 	intRec := httptest.NewRecorder()
 	intHandler.ServeHTTP(intRec, intReq)
-	if intRec.Code != http.StatusOK || intRec.Header().Get("X-Request-ID") != "int-req-456" {
-		t.Fatalf("unexpected internal edge response: code=%d req_id=%q", intRec.Code, intRec.Header().Get("X-Request-ID"))
+	if intRec.Code != http.StatusOK || intRec.Header().Get(httpkit.HeaderRequestID) != validIntReqID || gotIntCtxReqID != validIntReqID || gotIntMeta.UpstreamRequestID != "" {
+		t.Fatalf("unexpected internal edge response on valid req_: code=%d hdr=%q ctx=%q meta=%+v", intRec.Code, intRec.Header().Get(httpkit.HeaderRequestID), gotIntCtxReqID, gotIntMeta)
 	}
-	if len(prov.Spans()) != 1 {
-		t.Fatalf("InternalEdgeMiddleware must not create extra spans, got %d", len(prov.Spans()))
+
+	nonReqInt := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://localhost:19090/iam.v1.InternalIAMService/ResolveAccess", nil)
+	nonReqInt.Header.Set(httpkit.HeaderRequestID, "legacy-worker-456")
+	nonReqRec := httptest.NewRecorder()
+	intHandler.ServeHTTP(nonReqRec, nonReqInt)
+	mintedIntID := nonReqRec.Header().Get(httpkit.HeaderRequestID)
+	if _, err := telemetry.ParseRequestID(mintedIntID); err != nil || gotIntMeta.UpstreamRequestID != "legacy-worker-456" {
+		t.Fatalf("internal edge non-req_ must mint req_ and record upstream: hdr=%q meta=%+v err=%v", mintedIntID, gotIntMeta, err)
+	}
+	if len(prov.Spans()) != beforeInternalSpans {
+		t.Fatalf("InternalEdgeMiddleware must not create extra spans, got %d (before=%d)", len(prov.Spans()), beforeInternalSpans)
 	}
 	logs := readRequestLogs(t, intBuf.String())
-	if len(logs) != 1 || logs[0].Route != "/iam.v1.InternalIAMService/ResolveAccess" || logs[0].Status != http.StatusOK {
+	if len(logs) != 2 || logs[0].Route != "/iam.v1.InternalIAMService/ResolveAccess" || logs[0].Status != http.StatusOK {
 		t.Fatalf("unexpected internal edge wide event logs: %+v", logs)
 	}
 }

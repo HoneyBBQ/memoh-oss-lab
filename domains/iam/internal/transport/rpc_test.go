@@ -443,13 +443,15 @@ func TestAdminAndInternalIAMTransportRoundTrip(t *testing.T) {
 
 	// memoh.iam.admin.v1.AuthService security events & waitlist canonical TypeIDs.
 	secEvts, err := adminAuthClient.ListAuthSecurityEvents(t.Context(), &iamadminv1.ListAuthSecurityEventsRequest{
-		ActorId: public.FormatStaffID(staffID), Limit: 10,
+		ActorId: public.FormatStaffID(staffID), RequestId: "req_01jabcdef", TraceId: "0123456789abcdef0123456789abcdef", Limit: 10,
 	})
 	if err != nil || len(secEvts.GetItems()) != 1 || secEvts.GetNextPageToken() != "next-sec" ||
 		!strings.HasPrefix(secEvts.GetItems()[0].GetActorId(), "stf_") ||
 		!strings.HasPrefix(secEvts.GetItems()[0].GetImpersonatorStaffId(), "stf_") ||
 		!strings.HasPrefix(secEvts.GetItems()[0].GetContextTeamId(), "tm_") ||
-		!strings.HasPrefix(secEvts.GetItems()[0].GetTargetId(), "usr_") {
+		!strings.HasPrefix(secEvts.GetItems()[0].GetTargetId(), "usr_") ||
+		secEvts.GetItems()[0].GetRequestId() != "req_01jabcdef" ||
+		secEvts.GetItems()[0].GetTraceId() != "0123456789abcdef0123456789abcdef" {
 		t.Fatalf("ListAuthSecurityEvents failed: resp=%+v err=%v", secEvts, err)
 	}
 	wlResp, err := adminAuthClient.ListWaitlistEntries(t.Context(), &iamadminv1.ListWaitlistEntriesRequest{Limit: 10})

@@ -87,7 +87,7 @@ func (s *Service) ListTeamAPIKeys(ctx context.Context, in public.ListTeamAPIKeys
 	}
 	env := strings.TrimSpace(in.Environment)
 	if env != "" && !public.ValidEnvironment(env) {
-		return public.ListTeamAPIKeysResult{}, domain.Invalid("invalid environment filter")
+		return public.ListTeamAPIKeysResult{}, domain.FieldError("environment", apperr.ViolationInvalidFormat, "invalid environment filter")
 	}
 	cursorTs, cursorID, err := pagination.DecodeTimeUUID(in.PageToken)
 	if err != nil {
@@ -131,7 +131,7 @@ func (s *Service) RotateTeamAPIKey(ctx context.Context, actor public.TeamActor, 
 		return public.IssuedTeamAPIKey{}, shared.NotConfigured("team API key store")
 	}
 	if in.ID == uuid.Nil() {
-		return public.IssuedTeamAPIKey{}, domain.Invalid("credential id is required")
+		return public.IssuedTeamAPIKey{}, domain.FieldError("key_id", apperr.ViolationRequired, "key_id is required")
 	}
 	now := s.clock.Now()
 	graceEnd, err := domain.ComputeRotationGrace(in.Grace, s.settings.PATRotationGraceOrDefault(), s.settings.PATMaxRotationGraceOrDefault(), now)
@@ -190,7 +190,7 @@ func (s *Service) RevokeTeamAPIKey(ctx context.Context, actor public.TeamActor, 
 		return shared.NotConfigured("team API key store")
 	}
 	if id == uuid.Nil() {
-		return domain.Invalid("key_id is required")
+		return domain.FieldError("key_id", apperr.ViolationRequired, "key_id is required")
 	}
 	var digest []byte
 	err := s.withLockedTeam(ctx, actor, func(txCtx context.Context, tx db.Tx, _ public.Team) error {
@@ -234,7 +234,7 @@ func (s *Service) CreatePersonalAccessToken(ctx context.Context, in public.Creat
 		return public.IssuedPersonalAccessToken{}, shared.NotConfigured("personal access token store")
 	}
 	if in.UserID.IsZero() {
-		return public.IssuedPersonalAccessToken{}, domain.Invalid("user_id is required")
+		return public.IssuedPersonalAccessToken{}, domain.FieldError("user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	now := s.clock.Now()
 	_, env, err := domain.ValidateCredentialMetadata(in.CreateCredentialInput, now)
@@ -297,7 +297,7 @@ func (s *Service) patGrantable(ctx context.Context, in public.CreatePersonalAcce
 	role := public.RoleOwner
 	if in.ScopedTeamID != nil {
 		if in.ScopedTeamID.IsZero() {
-			return nil, domain.Invalid("valid scoped_team_id is required")
+			return nil, domain.FieldError("scoped_team_id", apperr.ViolationInvalidFormat, "valid scoped_team_id is required")
 		}
 		var err error
 		role, err = s.currentTeamRole(ctx, in.UserID, *in.ScopedTeamID)
@@ -323,7 +323,7 @@ func (s *Service) ListPersonalAccessTokens(ctx context.Context, in public.ListPe
 		return public.ListPersonalAccessTokensResult{}, shared.NotConfigured("personal access token store")
 	}
 	if in.UserID.IsZero() {
-		return public.ListPersonalAccessTokensResult{}, domain.Invalid("user_id is required")
+		return public.ListPersonalAccessTokensResult{}, domain.FieldError("user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	limit, err := pagination.ValidateLimit(in.Limit, defaultCredListLimit, maxCredListLimit)
 	if err != nil {
@@ -360,7 +360,7 @@ func (s *Service) RotatePersonalAccessToken(ctx context.Context, user public.Use
 		return public.IssuedPersonalAccessToken{}, shared.NotConfigured("personal access token store")
 	}
 	if in.ID == uuid.Nil() {
-		return public.IssuedPersonalAccessToken{}, domain.Invalid("credential id is required")
+		return public.IssuedPersonalAccessToken{}, domain.FieldError("token_id", apperr.ViolationRequired, "token_id is required")
 	}
 	now := s.clock.Now()
 	graceEnd, err := domain.ComputeRotationGrace(in.Grace, s.settings.PATRotationGraceOrDefault(), s.settings.PATMaxRotationGraceOrDefault(), now)
@@ -411,8 +411,11 @@ func (s *Service) RevokePersonalAccessToken(ctx context.Context, user public.Use
 	if s.pats == nil {
 		return shared.NotConfigured("personal access token store")
 	}
-	if user.IsZero() || id == uuid.Nil() {
-		return domain.Invalid("user_id and token_id are required")
+	if user.IsZero() {
+		return domain.FieldError("user_id", apperr.ViolationRequired, "user_id is required")
+	}
+	if id == uuid.Nil() {
+		return domain.FieldError("token_id", apperr.ViolationRequired, "token_id is required")
 	}
 	var digest []byte
 	err := s.sessions.WithinGlobal(ctx, func(txCtx context.Context, tx db.GlobalTx) error {
@@ -441,8 +444,11 @@ func (s *Service) recordPAT(ctx context.Context, tx db.GlobalTx, user public.Use
 }
 
 func (s *Service) checkTeamActor(in public.TeamActor) error {
-	if in.TeamID.IsZero() || in.ActorID.IsZero() {
-		return domain.Invalid("team_id and actor_id are required")
+	if in.TeamID.IsZero() {
+		return domain.FieldError("team_id", apperr.ViolationRequired, "team_id is required")
+	}
+	if in.ActorID.IsZero() {
+		return domain.FieldError("actor_id", apperr.ViolationRequired, "actor_id is required")
 	}
 	if s.tx == nil || s.teams == nil || s.teamMembers == nil {
 		return shared.NotConfigured("team database ports")
@@ -530,7 +536,7 @@ func normalizeCredentialStatusFilter(statuses []string) ([]string, error) {
 				out = append(out, val)
 			}
 		default:
-			return nil, domain.Invalid("invalid credential status filter")
+			return nil, domain.FieldError("statuses", apperr.ViolationInvalidEnum, "invalid credential status filter")
 		}
 	}
 	return out, nil
@@ -543,12 +549,12 @@ func (s *Service) buildPATListFilter(in public.ListPersonalAccessTokensInput, li
 	}
 	env := strings.TrimSpace(in.Environment)
 	if env != "" && !public.ValidEnvironment(env) {
-		return ports.ListPATsFilter{}, domain.Invalid("invalid environment filter")
+		return ports.ListPATsFilter{}, domain.FieldError("environment", apperr.ViolationInvalidFormat, "invalid environment filter")
 	}
 	var scopedTeam *uuid.UUID
 	if in.ScopedTeamID != nil {
 		if in.ScopedTeamID.IsZero() {
-			return ports.ListPATsFilter{}, domain.Invalid("valid scoped_team_id is required")
+			return ports.ListPATsFilter{}, domain.FieldError("scoped_team_id", apperr.ViolationInvalidFormat, "valid scoped_team_id is required")
 		}
 		scopedTeam = new(in.ScopedTeamID.UUID())
 	}

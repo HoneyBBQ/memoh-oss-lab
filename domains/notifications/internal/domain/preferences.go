@@ -4,6 +4,7 @@ package domain
 
 import (
 	"maps"
+	"strconv"
 	"strings"
 	"time"
 	"uuid"
@@ -126,7 +127,7 @@ func NewUserPreferences(
 	persisted []public.ChannelPreferenceEntry,
 ) (*UserPreferences, error) {
 	if userID == uuid.Nil() {
-		return nil, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "user_id is required")
+		return nil, apperr.FieldError(public.CodeInvalidInput, "user_id is required", "user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	if categories == nil {
 		categories = MustDefaultCategoryRegistry()
@@ -179,7 +180,14 @@ func (p *UserPreferences) EffectiveChannel(catSpec notifspi.CategorySpec, chSpec
 // ApplyPatches validates and applies atomic 4NF per-(category, channel) patches without touching sibling channels.
 func (p *UserPreferences) ApplyPatches(patches []public.ChannelPreferencePatch, now time.Time) (PreferencePatchPlan, error) {
 	if len(patches) > MaxPreferencePatches {
-		return PreferencePatchPlan{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "too many preference patches")
+		return PreferencePatchPlan{}, apperr.FieldErrorWithParams(
+			public.CodeInvalidInput,
+			"too many preference patches",
+			"patches",
+			apperr.ViolationMaxItems,
+			"must not exceed maximum number of preference patches",
+			map[string]string{"max": strconv.Itoa(MaxPreferencePatches)},
+		)
 	}
 	validated, err := p.validatePatches(patches)
 	if err != nil {
@@ -271,14 +279,20 @@ func (p *UserPreferences) ComputeResetChanges(category *public.Category) []notif
 func (p *UserPreferences) validatePatches(patches []public.ChannelPreferencePatch) ([]validatedPatch, error) {
 	seen := make(map[PreferenceCell]struct{}, len(patches))
 	out := make([]validatedPatch, 0, len(patches))
-	for _, raw := range patches {
-		vp, err := p.validateSinglePatch(raw)
+	for i, raw := range patches {
+		vp, err := p.validateSinglePatch(i, raw)
 		if err != nil {
 			return nil, err
 		}
 		cell := PreferenceCell{Category: vp.catSpec.Category, Channel: vp.chSpec.Channel}
 		if _, dup := seen[cell]; dup {
-			return nil, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "duplicate category and channel in preference patches")
+			return nil, apperr.FieldError(
+				public.CodeInvalidInput,
+				"duplicate category and channel in preference patches",
+				"patches["+strconv.Itoa(i)+"]",
+				apperr.ViolationDuplicate,
+				"duplicate category and channel in preference patches",
+			)
 		}
 		seen[cell] = struct{}{}
 		out = append(out, vp)
@@ -286,22 +300,28 @@ func (p *UserPreferences) validatePatches(patches []public.ChannelPreferencePatc
 	return out, nil
 }
 
-func (p *UserPreferences) validateSinglePatch(patch public.ChannelPreferencePatch) (validatedPatch, error) {
-	cat := public.Category(strings.ToUpper(strings.TrimSpace(string(patch.Category))))
-	catSpec, ok := p.Categories.Lookup(cat)
-	if !ok {
-		return validatedPatch{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "unsupported notification preference category")
+func (p *UserPreferences) validateSinglePatch(idx int, patch public.ChannelPreferencePatch) (validatedPatch, error) {
+	prefix := "patches[" + strconv.Itoa(idx) + "]"
+	catSpec, err := p.validatePatchCategory(prefix, patch.Category)
+	if err != nil {
+		return validatedPatch{}, err
 	}
-	if catSpec.OptOutPolicy == public.OptOutRequired {
-		return validatedPatch{}, apperr.New(apperr.KindInvalidInput, public.CodeMandatoryCategory, "required notification categories cannot be modified")
-	}
-	ch := public.Channel(strings.ToLower(strings.TrimSpace(string(patch.Channel))))
-	chSpec, ok := p.Channels.Lookup(ch)
-	if !ok {
-		return validatedPatch{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "unsupported notification preference channel")
+	chSpec, err := p.validatePatchChannel(prefix, patch.Channel)
+	if err != nil {
+		return validatedPatch{}, err
 	}
 	if (patch.Enabled == nil) == (!patch.ResetToDefault) {
-		return validatedPatch{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "preference patch must specify either enabled or reset_to_default")
+		code := apperr.ViolationRequired
+		if patch.Enabled != nil && patch.ResetToDefault {
+			code = apperr.ViolationConflict
+		}
+		return validatedPatch{}, apperr.FieldError(
+			public.CodeInvalidInput,
+			"preference patch must specify either enabled or reset_to_default",
+			prefix+".action",
+			code,
+			"must specify either enabled or reset_to_default",
+		)
 	}
 	vp := validatedPatch{
 		catSpec:        catSpec,
@@ -312,6 +332,53 @@ func (p *UserPreferences) validateSinglePatch(patch public.ChannelPreferencePatc
 		vp.enabled = *patch.Enabled
 	}
 	return vp, nil
+}
+
+func (p *UserPreferences) validatePatchCategory(prefix string, raw public.Category) (notifspi.CategorySpec, error) {
+	cat := public.Category(strings.ToUpper(strings.TrimSpace(string(raw))))
+	catSpec, ok := p.Categories.Lookup(cat)
+	if !ok {
+		code := apperr.ViolationNotAllowed
+		if cat == "" {
+			code = apperr.ViolationRequired
+		}
+		return notifspi.CategorySpec{}, apperr.FieldError(
+			public.CodeInvalidInput,
+			"unsupported notification preference category",
+			prefix+".category",
+			code,
+			"must be a supported notification preference category",
+		)
+	}
+	if catSpec.OptOutPolicy == public.OptOutRequired {
+		return notifspi.CategorySpec{}, apperr.FieldError(
+			public.CodeMandatoryCategory,
+			"required notification categories cannot be modified",
+			prefix+".category",
+			apperr.ViolationNotAllowed,
+			"required notification categories cannot be modified",
+		)
+	}
+	return catSpec, nil
+}
+
+func (p *UserPreferences) validatePatchChannel(prefix string, raw public.Channel) (notifspi.PreferenceChannel, error) {
+	ch := public.Channel(strings.ToLower(strings.TrimSpace(string(raw))))
+	chSpec, ok := p.Channels.Lookup(ch)
+	if !ok {
+		code := apperr.ViolationNotAllowed
+		if ch == "" {
+			code = apperr.ViolationRequired
+		}
+		return notifspi.PreferenceChannel{}, apperr.FieldError(
+			public.CodeInvalidInput,
+			"unsupported notification preference channel",
+			prefix+".channel",
+			code,
+			"must be a supported notification preference channel",
+		)
+	}
+	return chSpec, nil
 }
 
 func (p *UserPreferences) resolveChannelView(catSpec notifspi.CategorySpec, chSpec notifspi.PreferenceChannel) public.ChannelPreferenceView {

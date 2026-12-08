@@ -146,23 +146,40 @@ func authorizeProcedure(ctx context.Context, reg *ServiceRegistrar, procedure st
 
 func recordProcedureTelemetry(ctx context.Context, procedure string, plane commonv1.Plane) {
 	httpkit.RecordRoute(ctx, "", procedure)
-	we := telemetry.WideEventFromContext(ctx)
-	if we == nil {
-		return
+	if we := telemetry.WideEventFromContext(ctx); we != nil {
+		we.Set("rpc_procedure", procedure)
+		we.Set("rpc_plane", plane.String())
 	}
-	we.Set("rpc_procedure", procedure)
-	we.Set("rpc_plane", plane.String())
-	if plane != commonv1.Plane_PLANE_INTERNAL {
-		return
+	if plane == commonv1.Plane_PLANE_INTERNAL {
+		bindInternalSpanTelemetry(ctx)
 	}
+}
+
+func bindInternalSpanTelemetry(ctx context.Context) {
 	span := trace.SpanFromContext(ctx)
+	sc := span.SpanContext()
+	if sc.IsValid() {
+		if we := telemetry.WideEventFromContext(ctx); we != nil {
+			we.SetRootSpan(span)
+		}
+		if info, ok := connect.CallInfoForServerContext(ctx); ok {
+			info.ResponseHeader().Set(httpkit.HeaderTraceID, sc.TraceID().String())
+		}
+	}
 	if !span.IsRecording() {
 		return
 	}
-	we.SetRootSpan(span)
 	attrs := []attribute.KeyValue{attribute.String(telemetry.AttrAuthPlane, planeInternal)}
-	if reqID := httpkit.RequestMetaFromContext(ctx).RequestID; reqID != "" {
+	meta := httpkit.RequestMetaFromContext(ctx)
+	reqID := telemetry.RequestIDFromContext(ctx)
+	if reqID == "" {
+		reqID = meta.RequestID
+	}
+	if reqID != "" {
 		attrs = append(attrs, attribute.String(telemetry.AttrRequestID, reqID))
+	}
+	if meta.UpstreamRequestID != "" {
+		attrs = append(attrs, attribute.String(telemetry.AttrUpstreamRequestID, meta.UpstreamRequestID))
 	}
 	span.SetAttributes(attrs...)
 }
@@ -213,8 +230,9 @@ func authorizeInternalProcedure(ctx context.Context) error {
 }
 
 func verifyInternalCall(ctx context.Context, expected []byte) (context.Context, error) {
+	bindInternalSpanTelemetry(ctx)
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		return ctx, ToConnectError(ctx, apperr.New(apperr.KindInvalidInput, codeDeadlineRequired, "explicit deadline required on internal RPC"))
+		return ctx, ToConnectError(ctx, apperr.FieldError(codeDeadlineRequired, "explicit deadline required on internal RPC", "grpc.deadline", apperr.ViolationRequired, "explicit deadline is required on internal RPC"))
 	}
 	if len(expected) == 0 {
 		return ctx, ToConnectError(ctx, apperr.New(apperr.KindUnauthenticated, authctx.CodeInvalidInternalToken, "internal workload secret is not configured"))
@@ -251,17 +269,22 @@ func wrapPreserveRecordingSpan(inner connect.ServerInterceptor) connect.ServerIn
 }
 
 func stashRecordingSpan(ctx context.Context) context.Context {
-	if parentSpan := trace.SpanFromContext(ctx); parentSpan.IsRecording() {
+	if parentSpan := trace.SpanFromContext(ctx); parentSpan.SpanContext().IsValid() {
 		return context.WithValue(ctx, preservedSpanKey{}, parentSpan)
 	}
 	return ctx
 }
 
 func restorePreservedSpan(ctx context.Context) context.Context {
-	if trace.SpanFromContext(ctx).IsRecording() {
+	cur := trace.SpanFromContext(ctx)
+	if cur.IsRecording() {
 		return ctx
 	}
-	if parentSpan, ok := ctx.Value(preservedSpanKey{}).(trace.Span); ok && parentSpan != nil && parentSpan.IsRecording() {
+	parentSpan, ok := ctx.Value(preservedSpanKey{}).(trace.Span)
+	if !ok || parentSpan == nil || !parentSpan.SpanContext().IsValid() {
+		return ctx
+	}
+	if parentSpan.IsRecording() || !cur.SpanContext().IsValid() {
 		return trace.ContextWithSpan(ctx, parentSpan)
 	}
 	return ctx

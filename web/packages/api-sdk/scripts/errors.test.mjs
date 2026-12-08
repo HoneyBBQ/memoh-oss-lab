@@ -27,6 +27,7 @@ test("normalizes ConnectError with rich ErrorDetail fields", () => {
         field: "email",
         code: "throttled",
         description: "wait before requesting another code",
+        params: { window_seconds: "60" },
       }),
     ],
     metadata: { bucket: "ip" },
@@ -50,7 +51,12 @@ test("normalizes ConnectError with rich ErrorDetail fields", () => {
   assert.equal(parsed.requestId, "req-123");
   assert.equal(parsed.traceId, "trace-456");
   assert.deepEqual(parsed.fieldViolations, [
-    { field: "email", code: "throttled", description: "wait before requesting another code" },
+    {
+      field: "email",
+      code: "throttled",
+      description: "wait before requesting another code",
+      params: { window_seconds: "60" },
+    },
   ]);
   assert.deepEqual(parsed.metadata, { bucket: "ip" });
   assert.equal(parseApiError(parsed), parsed);
@@ -73,13 +79,14 @@ test("normalizes ConnectError without ErrorDetail using Connect metadata headers
   assert.equal(parsed.traceId, "trace-hdr");
 });
 
-test("normalizes ProblemDetail JSON (402 soft_locked, 403 CSRF, 404, Retry-After)", async () => {
+test("normalizes ProblemDetail JSON (402 soft_locked, 403 CSRF, 400 field violations with params, Retry-After)", async () => {
   const problemResp = new Response(
     JSON.stringify({
-      type: "about:blank",
-      title: "Forbidden",
+      type: "tag:memoh.io,2026:error/http.csrf_rejected",
+      title: "Permission Denied",
       status: 403,
       detail: "cross-origin request rejected",
+      instance: "tag:memoh.io,2026:request/req-csrf",
       code: "http.csrf_rejected",
       kind: "permission_denied",
       request_id: "req-csrf",
@@ -96,10 +103,46 @@ test("normalizes ProblemDetail JSON (402 soft_locked, 403 CSRF, 404, Retry-After
   assert.equal(csrfErr.status, 403);
   assert.equal(csrfErr.requestId, "req-csrf");
 
+  const validationResp = new Response(
+    JSON.stringify({
+      type: "tag:memoh.io,2026:error/auth.invalid_audit_reason",
+      title: "Invalid Input",
+      status: 400,
+      detail: "reason must be at least 4 characters",
+      instance: "tag:memoh.io,2026:request/req-val",
+      code: "auth.invalid_audit_reason",
+      kind: "invalid_input",
+      field_violations: [
+        {
+          field: "reason",
+          code: "min_length",
+          description: "must be at least 4 characters",
+          params: { min: "4" },
+        },
+      ],
+    }),
+    {
+      status: 400,
+      headers: { "Content-Type": "application/problem+json" },
+    },
+  );
+  const valErr = await parseHttpResponseError(validationResp);
+  assert.equal(valErr.code, "auth.invalid_audit_reason");
+  assert.equal(valErr.kind, "invalid_input");
+  assert.equal(valErr.requestId, "req-val");
+  assert.deepEqual(valErr.fieldViolations, [
+    {
+      field: "reason",
+      code: "min_length",
+      description: "must be at least 4 characters",
+      params: { min: "4" },
+    },
+  ]);
+
   const softResp = new Response(
     JSON.stringify({
-      type: "about:blank",
-      title: "Payment Required",
+      type: "tag:memoh.io,2026:error/tenant.write_restricted",
+      title: "Account Restricted",
       status: 402,
       detail: "tenant is temporarily write restricted",
       code: "tenant.write_restricted",
@@ -129,6 +172,14 @@ test("normalizes Connect unary JSON error response with embedded ErrorDetail", a
     httpStatus: 404,
     requestId: "req-404",
     traceId: "trace-404",
+    fieldViolations: [
+      create(FieldViolationSchema, {
+        field: "ends_at",
+        code: "must_be_after",
+        description: "must be after starts_at",
+        params: { target: "starts_at" },
+      }),
+    ],
   });
   const encoded = Buffer.from(toBinary(ErrorDetailSchema, detail)).toString("base64").replace(/=+$/, "");
   assert.equal(ErrorDetailSchema.typeName, "memoh.common.v1.ErrorDetail");
@@ -147,6 +198,14 @@ test("normalizes Connect unary JSON error response with embedded ErrorDetail", a
   assert.equal(parsed.status, 404);
   assert.equal(parsed.requestId, "req-404");
   assert.equal(parsed.traceId, "trace-404");
+  assert.deepEqual(parsed.fieldViolations, [
+    {
+      field: "ends_at",
+      code: "must_be_after",
+      description: "must be after starts_at",
+      params: { target: "starts_at" },
+    },
+  ]);
 });
 
 test("normalizes AbortError, fetch TypeError, and Connect interceptor rejections", async () => {
@@ -202,4 +261,25 @@ test("normalizes AbortError, fetch TypeError, and Connect interceptor rejections
       return true;
     },
   );
+
+  // Connect client run-call wraps non-ConnectError thrown by interceptors into ConnectError(Code.Unknown, cause: MemohApiError).
+  const innerApiErr = new MemohApiError({
+    code: "item.invalid_input",
+    kind: "invalid_input",
+    status: 400,
+    message: "invalid item",
+    retryable: false,
+    retryAfterMs: null,
+    requestId: "req_01hxyz",
+    traceId: "trace-xyz",
+    fieldViolations: [{ field: "name", code: "required", description: "name is required", params: {} }],
+    metadata: {},
+    cause: null,
+  });
+  const doubleWrapped = new ConnectError(innerApiErr.message, Code.Unknown, undefined, undefined, innerApiErr);
+  const unwrapped = parseApiError(doubleWrapped);
+  assert.equal(unwrapped, innerApiErr);
+  assert.equal(unwrapped.kind, "invalid_input");
+  assert.equal(unwrapped.requestId, "req_01hxyz");
+  assert.equal(unwrapped.fieldViolations[0]?.field, "name");
 });

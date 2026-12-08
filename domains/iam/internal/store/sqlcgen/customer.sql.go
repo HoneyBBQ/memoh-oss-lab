@@ -315,10 +315,12 @@ func (q *Queries) GetWaitlistEntryByEmailForUpdate(ctx context.Context, db DBTX,
 
 const insertAuthSecurityEvent = `-- name: InsertAuthSecurityEvent :exec
 INSERT INTO iam_auth_security_events (id, occurred_at, actor_type, actor_id, impersonator_staff_id, context_team_id,
-                                      action, target_type, target_id, outcome, ip_masked, user_agent_summary, reason, metadata)
+                                      action, target_type, target_id, outcome, ip_masked, user_agent_summary, reason,
+                                      request_id, trace_id, metadata)
 VALUES ($1, $2, $3, $4, $5,
         $6, $7, $8, $9, $10,
-        $11, $12, $13, coalesce($14::jsonb, '{}'::jsonb))
+        $11, $12, $13,
+        $14, $15, coalesce($16::jsonb, '{}'::jsonb))
 `
 
 type InsertAuthSecurityEventParams struct {
@@ -335,6 +337,8 @@ type InsertAuthSecurityEventParams struct {
 	IpMasked            string
 	UserAgentSummary    string
 	Reason              string
+	RequestID           string
+	TraceID             string
 	Metadata            []byte
 }
 
@@ -353,6 +357,8 @@ func (q *Queries) InsertAuthSecurityEvent(ctx context.Context, db DBTX, arg Inse
 		arg.IpMasked,
 		arg.UserAgentSummary,
 		arg.Reason,
+		arg.RequestID,
+		arg.TraceID,
 		arg.Metadata,
 	)
 	return err
@@ -360,7 +366,8 @@ func (q *Queries) InsertAuthSecurityEvent(ctx context.Context, db DBTX, arg Inse
 
 const listAuthSecurityEvents = `-- name: ListAuthSecurityEvents :many
 SELECT id, occurred_at, actor_type, actor_id, impersonator_staff_id, context_team_id,
-       action, target_type, target_id, outcome, ip_masked, user_agent_summary, reason, metadata
+       action, target_type, target_id, outcome, ip_masked, user_agent_summary, reason,
+       request_id, trace_id, metadata
 FROM iam_auth_security_events
 WHERE ($1::text = '' OR actor_type = $1::text)
   AND ($2::uuid IS NULL OR actor_id = $2::uuid)
@@ -369,14 +376,16 @@ WHERE ($1::text = '' OR actor_type = $1::text)
   AND (COALESCE(cardinality($5::text[]), 0) = 0 OR outcome = ANY($5::text[]))
   AND ($6::text = '' OR lower(target_type) = lower($6::text))
   AND (COALESCE(cardinality($7::text[]), 0) = 0 OR target_id = ANY($7::text[]))
-  AND ($8::timestamptz IS NULL OR occurred_at >= $8::timestamptz)
-  AND ($9::timestamptz IS NULL OR occurred_at < $9::timestamptz)
+  AND ($8::text = '' OR request_id = $8::text)
+  AND ($9::text = '' OR trace_id = $9::text)
+  AND ($10::timestamptz IS NULL OR occurred_at >= $10::timestamptz)
+  AND ($11::timestamptz IS NULL OR occurred_at < $11::timestamptz)
   AND (
-    $10::timestamptz IS NULL
-    OR (occurred_at, id) < ($10::timestamptz, $11::uuid)
+    $12::timestamptz IS NULL
+    OR (occurred_at, id) < ($12::timestamptz, $13::uuid)
   )
 ORDER BY occurred_at DESC, id DESC
-LIMIT $12
+LIMIT $14
 `
 
 type ListAuthSecurityEventsParams struct {
@@ -387,6 +396,8 @@ type ListAuthSecurityEventsParams struct {
 	Outcomes      []string
 	TargetType    string
 	TargetIds     []string
+	RequestID     string
+	TraceID       string
 	OccurredFrom  *time.Time
 	OccurredTo    *time.Time
 	CursorTs      *time.Time
@@ -403,6 +414,8 @@ func (q *Queries) ListAuthSecurityEvents(ctx context.Context, db DBTX, arg ListA
 		arg.Outcomes,
 		arg.TargetType,
 		arg.TargetIds,
+		arg.RequestID,
+		arg.TraceID,
 		arg.OccurredFrom,
 		arg.OccurredTo,
 		arg.CursorTs,
@@ -430,6 +443,8 @@ func (q *Queries) ListAuthSecurityEvents(ctx context.Context, db DBTX, arg ListA
 			&i.IpMasked,
 			&i.UserAgentSummary,
 			&i.Reason,
+			&i.RequestID,
+			&i.TraceID,
 			&i.Metadata,
 		); err != nil {
 			return nil, err

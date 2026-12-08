@@ -63,6 +63,8 @@ type StoredEvent struct {
 	OccurredAt time.Time
 	// TraceParent carries the W3C traceparent context for span linking.
 	TraceParent string
+	// RequestID carries the originating req_ request correlation identifier.
+	RequestID string
 	// Payload holds the raw JSON-encoded event data.
 	Payload []byte
 }
@@ -243,15 +245,22 @@ func dispatchSubscriberWithTelemetry(
 		return false, errors.New("events: valid Subscriber Name and exactly one of HandleTx, HandleGlobalTx, or HandleEffect are required")
 	}
 
+	if evt.RequestID != "" && telemetry.RequestIDFromContext(ctx) == "" {
+		ctx = telemetry.WithRequestID(ctx, evt.RequestID)
+	}
+	spanAttrs := []attribute.KeyValue{
+		attribute.String(attrSpanConsumer, name),
+		attribute.String(attrSpanEventType, evt.Type),
+		attribute.String(attrSpanEventID, evt.ID.String()),
+		attribute.String(attrSpanEventSource, evt.Source),
+	}
+	if reqID := telemetry.RequestIDFromContext(ctx); reqID != "" {
+		spanAttrs = append(spanAttrs, attribute.String(telemetry.AttrRequestID, reqID))
+	}
 	spanCtx, span := tel.tracer.Start(
 		ctx,
 		"events.consume/"+name,
-		trace.WithAttributes(
-			attribute.String(attrSpanConsumer, name),
-			attribute.String(attrSpanEventType, evt.Type),
-			attribute.String(attrSpanEventID, evt.ID.String()),
-			attribute.String(attrSpanEventSource, evt.Source),
-		),
+		trace.WithAttributes(spanAttrs...),
 	)
 	defer span.End()
 
@@ -338,7 +347,8 @@ func DeliverSubscriberEvent(
 			TeamID:      args.TeamID,
 			Subject:     args.Subject,
 			OccurredAt:  args.OccurredAt,
-			TraceParent: CaptureTraceParent(ctx, ""),
+			TraceParent: strings.TrimSpace(args.TraceParent),
+			RequestID:   captureRequestID(ctx, args.RequestID),
 			Payload:     slices.Clone(args.Payload),
 		}
 	} else {
@@ -485,7 +495,7 @@ func scanStoredEvent(txCtx context.Context, dbtx raw.DBTX, eventID, teamID uuid.
 	var payload []byte
 	scanErr := dbtx.QueryRow(
 		txCtx,
-		`SELECT id, source, event_type, team_id, subject, occurred_at, traceparent, payload
+		`SELECT id, source, event_type, team_id, subject, occurred_at, traceparent, request_id, payload
 		 FROM sys_domain_events
 		 WHERE id = $1 AND team_id = $2`,
 		eventID,
@@ -498,6 +508,7 @@ func scanStoredEvent(txCtx context.Context, dbtx raw.DBTX, eventID, teamID uuid.
 		&out.Subject,
 		&out.OccurredAt,
 		&out.TraceParent,
+		&out.RequestID,
 		&payload,
 	)
 	if scanErr != nil {

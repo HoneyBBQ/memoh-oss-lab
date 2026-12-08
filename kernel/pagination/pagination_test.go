@@ -10,6 +10,7 @@ import (
 	"uuid"
 
 	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/pagination"
 )
 
@@ -72,6 +73,7 @@ func TestValidateLimit(t *testing.T) {
 				if !ok || ae.Kind != apperr.KindInvalidInput || ae.Code != pagination.CodeInvalidLimit {
 					t.Fatalf("ValidateLimit(%d, %d, %d) err = %v, want KindInvalidInput/%s", tc.limit, tc.defaultLimit, tc.maxLimit, err, pagination.CodeInvalidLimit)
 				}
+				_ = apperrtest.RequireViolationWithParam(t, err, "limit", apperr.ViolationMinValue, "min", "0")
 				if got != 0 {
 					t.Fatalf("ValidateLimit error returned non-zero limit %d", got)
 				}
@@ -132,6 +134,7 @@ func TestValidateTimeRange(t *testing.T) {
 		if !ok || ae.Kind != apperr.KindInvalidInput || ae.Code != pagination.CodeInvalidTimeRange {
 			t.Fatalf("ValidateTimeRange(%v, %v) = %v, want KindInvalidInput/%s", from, to, err, pagination.CodeInvalidTimeRange)
 		}
+		_ = apperrtest.RequireViolationWithParam(t, err, "to", apperr.ViolationMustBeAfter, "target", "from")
 	}
 }
 
@@ -386,4 +389,5 @@ func assertInvalidPageToken(t *testing.T, err error) {
 	if !ok || ae.Kind != apperr.KindInvalidInput || ae.Code != pagination.CodeInvalidPageToken {
 		t.Fatalf("got error %v, want *apperr.Error{Kind: KindInvalidInput, Code: %q}", err, pagination.CodeInvalidPageToken)
 	}
+	_ = apperrtest.RequireViolation(t, err, "page_token", "")
 }

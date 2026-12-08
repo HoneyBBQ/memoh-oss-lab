@@ -22,6 +22,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/events"
 	"github.com/felinics/memoh/v2/kernel/jobs"
 	"github.com/felinics/memoh/v2/kernel/jobs/jobstest"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
 type recordingPgxTx struct {
@@ -77,7 +78,8 @@ func TestTxPublisherCapturesTraceparentAndInlinePayload(t *testing.T) {
 	tp := sdktrace.NewTracerProvider()
 	t.Cleanup(func() { _ = tp.Shutdown(t.Context()) })
 
-	spanCtx, span := tp.Tracer("iam").Start(t.Context(), "create_team")
+	wantReqID := telemetry.NewRequestID().String()
+	spanCtx, span := tp.Tracer("iam").Start(telemetry.WithRequestID(t.Context(), wantReqID), "create_team")
 	defer span.End()
 
 	recTx := &recordingPgxTx{}
@@ -110,15 +112,19 @@ func TestTxPublisherCapturesTraceparentAndInlinePayload(t *testing.T) {
 		t.Fatalf("PublishTx failed: %v", err)
 	}
 
-	if !strings.Contains(recTx.lastSQL, "traceparent") {
-		t.Fatalf("expected INSERT SQL to persist traceparent column, got: %s", recTx.lastSQL)
+	if !strings.Contains(recTx.lastSQL, "traceparent") || !strings.Contains(recTx.lastSQL, "request_id") {
+		t.Fatalf("expected INSERT SQL to persist traceparent and request_id columns, got: %s", recTx.lastSQL)
 	}
-	if len(recTx.lastArgs) != 8 {
-		t.Fatalf("expected 8 SQL parameters, got %d", len(recTx.lastArgs))
+	if len(recTx.lastArgs) != 9 {
+		t.Fatalf("expected 9 SQL parameters, got %d", len(recTx.lastArgs))
 	}
 	persistedTP, _ := recTx.lastArgs[6].(string)
 	if !strings.Contains(persistedTP, span.SpanContext().TraceID().String()) {
 		t.Fatalf("persisted traceparent %q missing active TraceID %s", persistedTP, span.SpanContext().TraceID())
+	}
+	persistedReqID, _ := recTx.lastArgs[7].(string)
+	if persistedReqID != wantReqID {
+		t.Fatalf("persisted request_id = %q, want %q", persistedReqID, wantReqID)
 	}
 
 	if len(enq.Items) != 2 {
@@ -135,7 +141,7 @@ func TestTxPublisherCapturesTraceparentAndInlinePayload(t *testing.T) {
 	if deliver1.ConsumerName != "billing.sync" || string(deliver1.Payload) != `{"slug":"acme"}` {
 		t.Fatalf("unexpected deliver1 job args: %+v", deliver1)
 	}
-	if deliver0.Source != "domains/iam" || deliver0.Subject != teamID.String() || deliver0.OccurredAt.IsZero() {
+	if deliver0.Source != "domains/iam" || deliver0.Subject != teamID.String() || deliver0.OccurredAt.IsZero() || deliver0.TraceParent != persistedTP || deliver0.RequestID != wantReqID {
 		t.Fatalf("unexpected event metadata in DeliverEventJobArgs: %+v", deliver0)
 	}
 	if string(deliver0.Payload) != `{"slug":"acme"}` {
@@ -182,7 +188,7 @@ func TestTxPublisherLargePayloadOmitsInlinePayload(t *testing.T) {
 	if len(deliver.Payload) != 0 {
 		t.Fatalf("expected large payload (> %d bytes) to omit inline Payload, got %d bytes", events.MaxInlinePayloadBytes, len(deliver.Payload))
 	}
-	persistedPayload, _ := recTx.lastArgs[7].([]byte)
+	persistedPayload, _ := recTx.lastArgs[8].([]byte)
 	if len(persistedPayload) <= events.MaxInlinePayloadBytes {
 		t.Fatalf("expected full payload in sys_domain_events, got %d bytes", len(persistedPayload))
 	}

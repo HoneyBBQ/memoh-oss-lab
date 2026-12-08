@@ -1,13 +1,22 @@
 package simlib
 
 import (
+	"encoding/json/v2"
 	"errors"
+	"net/http"
 	"net/http/cookiejar"
 	"net/url"
 	"strings"
 	"testing"
 
+	"connectrpc.com/connect/v2"
+	"go.opentelemetry.io/otel/trace"
+
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/httpkit"
+	"github.com/felinics/memoh/v2/kernel/rpckit"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
 func TestValidateTargetSafety(t *testing.T) {
@@ -95,5 +104,149 @@ func TestAttachSessionCookie(t *testing.T) {
 
 	if err := AttachSessionCookie(jar, "http://127.0.0.1:18080", ""); err == nil {
 		t.Fatal("expected error for empty session token")
+	}
+}
+
+func TestProtocolCorrelationAndProblemDetailHelpers(t *testing.T) {
+	t.Parallel()
+
+	reqID := telemetry.NewRequestID().String()
+	const traceHex = "0123456789abcdef0123456789abcdef"
+
+	if err := RequireCanonicalRequestID(reqID, SpoofedRequestID, "canonical"); err != nil {
+		t.Fatalf("RequireCanonicalRequestID(valid) failed: %v", err)
+	}
+	if err := RequireCanonicalRequestID(SpoofedRequestID, SpoofedRequestID, "spoof"); err == nil {
+		t.Fatal("expected RequireCanonicalRequestID to reject non-req_ spoofed ID")
+	}
+	if err := RequireCanonicalRequestID(reqID, reqID, "echoed"); err == nil {
+		t.Fatal("expected RequireCanonicalRequestID to reject echoed spoofed ID")
+	}
+
+	if err := RequireValidTraceID(traceHex, "valid-trace"); err != nil {
+		t.Fatalf("RequireValidTraceID(valid) failed: %v", err)
+	}
+	for _, bad := range []string{"", "00000000000000000000000000000000", "0123456789ABCDEF0123456789ABCDEF", "not-a-trace"} {
+		if err := RequireValidTraceID(bad, "bad-trace"); err == nil {
+			t.Fatalf("expected RequireValidTraceID(%q) to fail", bad)
+		}
+	}
+
+	hdr := http.Header{}
+	hdr.Set(httpkit.HeaderContentType, httpkit.MediaTypeProblemJSON)
+	hdr.Set(httpkit.HeaderRequestID, reqID)
+	hdr.Set(httpkit.HeaderTraceID, traceHex)
+	body, err := json.Marshal(httpkit.ProblemDetail{
+		Type:      ProblemTypePrefix + httpkit.CodeRouteNotFound,
+		Title:     "Not Found",
+		Status:    http.StatusNotFound,
+		Detail:    "route not found",
+		Instance:  ProblemInstancePrefix + reqID,
+		Code:      httpkit.CodeRouteNotFound,
+		Kind:      "not_found",
+		RequestID: reqID,
+		TraceID:   traceHex,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := &http.Response{StatusCode: http.StatusNotFound, Header: hdr}
+	problem, err := RequireProblemDetail(resp, body, ProblemDetailCheck{
+		Label:            "route-404",
+		Status:           http.StatusNotFound,
+		Code:             httpkit.CodeRouteNotFound,
+		SpoofedRequestID: SpoofedRequestID,
+	})
+	if err != nil || problem.Code != httpkit.CodeRouteNotFound || problem.Instance != ProblemInstancePrefix+reqID {
+		t.Fatalf("RequireProblemDetail(valid) = (%+v, %v)", problem, err)
+	}
+
+	charsetHdr := hdr.Clone()
+	charsetHdr.Set(httpkit.HeaderContentType, "application/problem+json; charset=utf-8")
+	if _, checkErr := RequireProblemDetail(&http.Response{StatusCode: http.StatusNotFound, Header: charsetHdr}, body, ProblemDetailCheck{
+		Label:  "charset-param",
+		Status: http.StatusNotFound,
+		Code:   httpkit.CodeRouteNotFound,
+	}); checkErr == nil {
+		t.Fatal("expected RequireProblemDetail to reject non-bare application/problem+json; charset=utf-8")
+	}
+
+	badBody, _ := json.Marshal(httpkit.ProblemDetail{
+		Type:      "about:blank",
+		Title:     "Not Found",
+		Status:    http.StatusNotFound,
+		Instance:  ProblemInstancePrefix + reqID,
+		Code:      httpkit.CodeRouteNotFound,
+		RequestID: reqID,
+		TraceID:   traceHex,
+	})
+	if _, checkErr := RequireProblemDetail(resp, badBody, ProblemDetailCheck{
+		Label:  "about-blank",
+		Status: http.StatusNotFound,
+		Code:   httpkit.CodeRouteNotFound,
+	}); checkErr == nil {
+		t.Fatal("expected RequireProblemDetail to reject about:blank problem type")
+	}
+
+	missingInstBody, _ := json.Marshal(httpkit.ProblemDetail{
+		Type:      ProblemTypePrefix + httpkit.CodeRouteNotFound,
+		Title:     "Not Found",
+		Status:    http.StatusNotFound,
+		Code:      httpkit.CodeRouteNotFound,
+		RequestID: reqID,
+		TraceID:   traceHex,
+	})
+	if _, checkErr := RequireProblemDetail(resp, missingInstBody, ProblemDetailCheck{
+		Label:  "missing-instance",
+		Status: http.StatusNotFound,
+		Code:   httpkit.CodeRouteNotFound,
+	}); checkErr == nil {
+		t.Fatal("expected RequireProblemDetail to reject missing RFC 9457 instance URI")
+	}
+
+	tid, err := trace.TraceIDFromHex(traceHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, err := trace.SpanIDFromHex("0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := httpkit.WithRequestMeta(
+		telemetry.WithRequestID(
+			trace.ContextWithSpanContext(t.Context(), trace.NewSpanContext(trace.SpanContextConfig{
+				TraceID: tid,
+				SpanID:  sid,
+			})),
+			reqID,
+		),
+		httpkit.RequestMeta{RequestID: reqID},
+	)
+	connectErr := rpckit.ToConnectError(ctx, apperr.FieldError(
+		"pagination.invalid_limit",
+		"limit must not be negative",
+		"limit",
+		apperr.ViolationMinValue,
+		"must be >= 0",
+	))
+	detail, err := RequireConnectViolation(connectErr, hdr, ConnectViolationCheck{
+		Label:            "neg-limit",
+		Code:             connect.CodeInvalidArgument,
+		DetailCode:       "pagination.invalid_limit",
+		Field:            "limit",
+		ViolationCode:    apperr.ViolationMinValue,
+		SpoofedRequestID: SpoofedRequestID,
+	})
+	if err != nil || len(detail.GetFieldViolations()) != 1 {
+		t.Fatalf("RequireConnectViolation(valid) = (%+v, %v)", detail, err)
+	}
+	if _, err := RequireConnectViolation(connectErr, hdr, ConnectViolationCheck{
+		Label:         "wrong-field",
+		Code:          connect.CodeInvalidArgument,
+		DetailCode:    "pagination.invalid_limit",
+		Field:         "other_field",
+		ViolationCode: apperr.ViolationMinValue,
+	}); err == nil {
+		t.Fatal("expected RequireConnectViolation to fail on mismatched field")
 	}
 }

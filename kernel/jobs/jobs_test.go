@@ -159,7 +159,10 @@ func TestOTelWorkerMiddlewareLinksMetadataTraceAndRecordsMetricsAndErrors(t *tes
 		Handle:   func(context.Context, Job[sampleJobArgs]) error { return nil },
 	})
 
-	riverCfg, err := buildRiverConfig(reg, DefaultWorkerConfig())
+	var logBuf bytes.Buffer
+	cfg := DefaultWorkerConfig()
+	cfg.Logger = telemetry.NewLogger(&logBuf, slog.LevelInfo)
+	riverCfg, err := buildRiverConfig(reg, cfg)
 	if err != nil {
 		t.Fatalf("buildRiverConfig failed: %v", err)
 	}
@@ -168,9 +171,10 @@ func TestOTelWorkerMiddlewareLinksMetadataTraceAndRecordsMetricsAndErrors(t *tes
 		t.Fatalf("expected rivertype.WorkerMiddleware, got %T", riverCfg.Middleware[0])
 	}
 
-	// Capture an upstream producer traceparent + tracestate automatically into River Metadata (never EncodedArgs)
+	// Capture an upstream producer traceparent + tracestate + request_id automatically into River Metadata (never EncodedArgs)
 	// and apply InsertPolicy() automatically with ZERO registry attached to Client.
-	prodCtx, prodSpan := prov.TracerProvider.Tracer("producer").Start(t.Context(), "publish_event")
+	wantReqID := telemetry.NewRequestID().String()
+	prodCtx, prodSpan := prov.TracerProvider.Tracer("producer").Start(telemetry.WithRequestID(t.Context(), wantReqID), "publish_event")
 	tsState, err := trace.ParseTraceState("vendor=val1")
 	if err != nil {
 		t.Fatalf("ParseTraceState: %v", err)
@@ -183,6 +187,9 @@ func TestOTelWorkerMiddlewareLinksMetadataTraceAndRecordsMetricsAndErrors(t *tes
 
 	if rOpts == nil || len(rOpts.Metadata) == 0 {
 		t.Fatalf("expected automatic trace Metadata on River InsertOpts, got %+v", rOpts)
+	}
+	if !strings.Contains(string(rOpts.Metadata), `"request_id":"`+wantReqID+`"`) {
+		t.Fatalf("expected request_id %q in River Metadata, got %s", wantReqID, rOpts.Metadata)
 	}
 	if rOpts.Queue != QueueDomainEvents || rOpts.MaxAttempts != 5 || len(rOpts.Tags) != 1 || rOpts.Tags[0] != "traced" || !rOpts.UniqueOpts.ByArgs || rOpts.UniqueOpts.ByPeriod != time.Minute || !rOpts.UniqueOpts.ByQueue || len(rOpts.UniqueOpts.ByState) != 4 {
 		t.Fatalf("expected InsertPolicy defaults propagated into river.InsertOpts without registry, got %+v", rOpts)
@@ -205,8 +212,10 @@ func TestOTelWorkerMiddlewareLinksMetadataTraceAndRecordsMetricsAndErrors(t *tes
 	ambientTraceID := ambientSpan.SpanContext().TraceID()
 
 	var innerSawValidSpan bool
+	var innerReqID string
 	if err := mw.Work(ambientCtx, jobRow, func(innerCtx context.Context) error {
 		innerSawValidSpan = trace.SpanFromContext(innerCtx).SpanContext().IsValid()
+		innerReqID = telemetry.RequestIDFromContext(innerCtx)
 		return nil
 	}); err != nil {
 		t.Fatalf("mw.Work(success) unexpected error: %v", err)
@@ -214,6 +223,14 @@ func TestOTelWorkerMiddlewareLinksMetadataTraceAndRecordsMetricsAndErrors(t *tes
 	ambientSpan.End()
 	if !innerSawValidSpan {
 		t.Fatal("expected doInner to receive active consumer span on ctx")
+	}
+	if innerReqID != wantReqID {
+		t.Fatalf("doInner RequestIDFromContext = %q, want %q", innerReqID, wantReqID)
+	}
+	logged := logBuf.String()
+	if !strings.Contains(logged, `"request_id":"`+wantReqID+`"`) ||
+		!strings.Contains(logged, `"linked_trace_id":"`+prodSpan.SpanContext().TraceID().String()+`"`) {
+		t.Fatalf("expected request_id and linked_trace_id in river_job_executed log, got: %s", logged)
 	}
 
 	boom := errors.New("downstream timeout")
@@ -262,7 +279,8 @@ func TestOTelWorkerMiddlewareLinksMetadataTraceAndRecordsMetricsAndErrors(t *tes
 	}
 	if attrs["messaging.system.name"] != "river" ||
 		attrs["messaging.destination.name"] != QueueDomainEvents ||
-		attrs["messaging.operation.name"] != "process" {
+		attrs["messaging.operation.name"] != "process" ||
+		attrs[telemetry.AttrRequestID] != wantReqID {
 		t.Fatalf("unexpected messaging attributes: %v", attrs)
 	}
 

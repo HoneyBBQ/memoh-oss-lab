@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
 func FuzzEdgeOriginAndForwardedHeaders(f *testing.F) {
@@ -108,18 +110,15 @@ func assertOriginInvariants(t *testing.T, rawOrigin string) {
 func assertRequestIDInvariants(t *testing.T, rawID string) {
 	t.Helper()
 
-	reqID := sanitizeRequestID(rawID)
-	if reqID == "" || len(reqID) > maxRequestIDBytes {
-		t.Fatalf("sanitizeRequestID(%q) = %q has invalid length %d", rawID, reqID, len(reqID))
+	reqID, upstreamID := resolveTrustedRequestID(rawID)
+	if _, err := telemetry.ParseRequestID(reqID); err != nil {
+		t.Fatalf("resolveTrustedRequestID(%q) minted invalid req_ ID %q: %v", rawID, reqID, err)
 	}
-	for i := range len(reqID) {
-		b := reqID[i]
-		if b < asciiPrintableMin || b > asciiPrintableMax {
-			t.Fatalf("sanitizeRequestID(%q) = %q contains out-of-range byte 0x%02x", rawID, reqID, b)
-		}
+	if upstreamID != "" && !isValidUpstreamRequestID(upstreamID) {
+		t.Fatalf("resolveTrustedRequestID(%q) accepted invalid upstream ID %q", rawID, upstreamID)
 	}
-	if again := sanitizeRequestID(reqID); again != reqID {
-		t.Fatalf("sanitizeRequestID not idempotent: %q -> %q", reqID, again)
+	if again, againUpstream := resolveTrustedRequestID(reqID); again != reqID || againUpstream != "" {
+		t.Fatalf("resolveTrustedRequestID not idempotent on valid req_ ID: %q -> (%q, %q)", reqID, again, againUpstream)
 	}
 }
 
@@ -139,6 +138,7 @@ func assertForwardedMetaInvariants(
 	if rawProto != "" {
 		hdr.Set(HeaderForwardedProto, rawProto)
 	}
+	hdr.Set(HeaderRequestID, rawPath)
 	hdr.Set(HeaderUserAgent, rawOrigin+rawXFF)
 	hdr.Set(HeaderAcceptLanguage, rawProto+","+rawHost)
 
@@ -150,10 +150,10 @@ func assertForwardedMetaInvariants(
 		Header:     hdr,
 	}
 
-	reqID := sanitizeRequestID(rawPath)
-	metaProd := extractRequestMeta(req, reqID, trustedProxies, false)
-	metaDev := extractRequestMeta(req, reqID, trustedProxies, true)
-	metaNoProxy := extractRequestMeta(req, reqID, nil, true)
+	reqID, upstreamReqID := resolveEdgeRequestID(req, trustedProxies)
+	metaProd := extractRequestMeta(req, reqID, upstreamReqID, trustedProxies, false)
+	metaDev := extractRequestMeta(req, reqID, upstreamReqID, trustedProxies, true)
+	metaNoProxy := extractRequestMeta(req, reqID, "", nil, true)
 
 	if metaProd.LocalPlainHTTP {
 		t.Fatalf("AllowLocalPlainHTTP=false unexpectedly yielded LocalPlainHTTP=true: %+v", metaProd)
@@ -170,7 +170,7 @@ func assertForwardedMetaInvariants(
 
 	tlsReq := req.Clone(t.Context())
 	tlsReq.TLS = &tls.ConnectionState{}
-	if metaTLS := extractRequestMeta(tlsReq, reqID, trustedProxies, true); metaTLS.LocalPlainHTTP {
+	if metaTLS := extractRequestMeta(tlsReq, reqID, upstreamReqID, trustedProxies, true); metaTLS.LocalPlainHTTP {
 		t.Fatalf("TLS request must never yield LocalPlainHTTP=true: %+v", metaTLS)
 	}
 

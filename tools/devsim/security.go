@@ -22,10 +22,11 @@ import (
 )
 
 const (
-	secEvilOrigin        = "https://evil.example"
-	secUnregisteredPath  = "/memoh.nonexistent.v1.FakeService/Nope"
-	secStaffAuditReason  = "devsim security verification"
-	secMaxProbeBodyBytes = 16 << 10
+	secEvilOrigin           = "https://evil.example"
+	secUnregisteredPath     = "/memoh.nonexistent.v1.FakeService/Nope"
+	secUnregisteredHTTPPath = "/unregistered-devsim-http-probe"
+	secStaffAuditReason     = "devsim security verification"
+	secMaxProbeBodyBytes    = 16 << 10
 )
 
 type securityReport struct {
@@ -199,9 +200,14 @@ func stepVerifyCurrentTeamAndMembers(
 	start := time.Now()
 	teamCtx, teamInfo := connect.NewClientContext(ctx)
 	teamInfo.RequestHeader().Set(httpkit.DefaultTeamHeader, teamID)
+	teamInfo.RequestHeader().Set(httpkit.HeaderRequestID, simlib.SpoofedRequestID)
 	teamResp, err := teamClient.GetCurrentTeam(teamCtx, &iamv1.GetCurrentTeamRequest{})
 	if err != nil {
 		return stepTrace{}, fmt.Errorf("security GetCurrentTeam: %w", err)
+	}
+	reqID, traceID, corrErr := simlib.RequireResponseCorrelation(teamInfo.ResponseHeader(), simlib.SpoofedRequestID, "GetCurrentTeam")
+	if corrErr != nil {
+		return stepTrace{}, corrErr
 	}
 	if valErr := validateCurrentTeamResponse(teamResp, teamID); valErr != nil {
 		return stepTrace{}, valErr
@@ -219,8 +225,8 @@ func stepVerifyCurrentTeamAndMembers(
 	return stepTrace{
 		Name:       "TeamAndMemberHydration",
 		DurationMS: time.Since(start).Milliseconds(),
-		TraceID:    teamInfo.ResponseHeader().Get(httpkit.HeaderTraceID),
-		Note:       fmt.Sprintf("role=%s perms=%d", teamResp.GetMyRole(), len(teamResp.GetPermissions())),
+		TraceID:    traceID,
+		Note:       fmt.Sprintf("role=%s perms=%d req=%s", teamResp.GetMyRole(), len(teamResp.GetPermissions()), reqID),
 	}, nil
 }
 

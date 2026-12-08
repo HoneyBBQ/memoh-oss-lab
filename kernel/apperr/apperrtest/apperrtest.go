@@ -61,3 +61,51 @@ func RequireKind(tb testing.TB, err error, wantKind apperr.Kind) *apperr.Error {
 	}
 	return ae
 }
+
+// RequireViolation asserts that err unwraps to *apperr.Error containing a FieldViolation matching wantField
+// and (when non-empty) wantViolationCode, returning the matched FieldViolation for further inspection.
+func RequireViolation(tb testing.TB, err error, wantField, wantViolationCode string) apperr.FieldViolation {
+	tb.Helper()
+	ae := requireAppErr(tb, err)
+	for _, v := range ae.Violations {
+		if v.Field == wantField && (wantViolationCode == "" || v.Code == wantViolationCode) {
+			return v
+		}
+	}
+	tb.Fatalf("apperrtest: expected FieldViolation (field=%q code=%q), got %+v (err=%q)", wantField, wantViolationCode, ae.Violations, ae.Code)
+	return apperr.FieldViolation{}
+}
+
+// RequireViolationWithParam asserts that err unwraps to *apperr.Error containing a FieldViolation matching
+// wantField, wantViolationCode, and Params[paramKey] == wantVal.
+func RequireViolationWithParam(tb testing.TB, err error, wantField, wantViolationCode, paramKey, wantVal string) apperr.FieldViolation {
+	tb.Helper()
+	v := RequireViolation(tb, err, wantField, wantViolationCode)
+	if got, ok := v.Params[paramKey]; !ok || got != wantVal {
+		tb.Fatalf("apperrtest: FieldViolation(%q, %q) param %q = %q (ok=%v), want %q", wantField, wantViolationCode, paramKey, got, ok, wantVal)
+	}
+	return v
+}
+
+// RequireViolations asserts that err unwraps to *apperr.Error carrying at least wantCount FieldViolations,
+// returning the full slice for inspection.
+func RequireViolations(tb testing.TB, err error, wantCount int) []apperr.FieldViolation {
+	tb.Helper()
+	ae := requireAppErr(tb, err)
+	if len(ae.Violations) < wantCount {
+		tb.Fatalf("apperrtest: expected at least %d FieldViolation(s), got %d (%+v)", wantCount, len(ae.Violations), ae.Violations)
+	}
+	return ae.Violations
+}
+
+func requireAppErr(tb testing.TB, err error) *apperr.Error {
+	tb.Helper()
+	if err == nil {
+		tb.Fatalf("apperrtest: expected *apperr.Error, got nil")
+	}
+	ae, ok := errors.AsType[*apperr.Error](err)
+	if !ok {
+		tb.Fatalf("apperrtest: expected *apperr.Error, got %T (%v)", err, err)
+	}
+	return ae
+}

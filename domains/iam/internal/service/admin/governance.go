@@ -110,11 +110,11 @@ func (s *Service) UpdateStaffUserStatus(ctx context.Context, staffID uuid.UUID, 
 		return public.StaffUser{}, err
 	}
 	if staffID == uuid.Nil() {
-		return public.StaffUser{}, domain.Invalid("staff_user_id is required")
+		return public.StaffUser{}, domain.FieldError("staff_user_id", apperr.ViolationRequired, "staff_user_id is required")
 	}
 	status := strings.ToUpper(strings.TrimSpace(rawStatus))
 	if status != public.StaffStatusActive && status != public.StaffStatusDisabled {
-		return public.StaffUser{}, domain.Invalid("status must be ACTIVE or DISABLED")
+		return public.StaffUser{}, domain.FieldError("status", apperr.ViolationInvalidEnum, "status must be ACTIVE or DISABLED")
 	}
 	if status == public.StaffStatusDisabled && ac.ActorID == staffID {
 		return public.StaffUser{}, apperr.New(apperr.KindPrecondition, public.CodeStaffSelfMutationForbidden, "cannot disable your own staff account")
@@ -142,7 +142,7 @@ func (s *Service) UpdateStaffUserRole(ctx context.Context, staffID uuid.UUID, ra
 		return public.StaffUser{}, err
 	}
 	if staffID == uuid.Nil() {
-		return public.StaffUser{}, domain.Invalid("staff_user_id is required")
+		return public.StaffUser{}, domain.FieldError("staff_user_id", apperr.ViolationRequired, "staff_user_id is required")
 	}
 	role, newRank, err := s.validateAssignableStaffRole(rawRole, callerRank)
 	if err != nil {
@@ -171,7 +171,7 @@ func (s *Service) RevokeStaffSessions(ctx context.Context, staffID uuid.UUID, re
 		return 0, err
 	}
 	if staffID == uuid.Nil() {
-		return 0, domain.Invalid("staff_user_id is required")
+		return 0, domain.FieldError("staff_user_id", apperr.ViolationRequired, "staff_user_id is required")
 	}
 	var revoked int32
 	err = s.withinAuditedAdminWrite(ctx, authctx.AdminAuditInput{
@@ -226,7 +226,7 @@ func (s *Service) validateCreateStaffInput(in ports.AdminCreateStaffUserInput, c
 		displayName = email
 	}
 	if len(displayName) > maxStaffDisplayName || strings.ContainsFunc(displayName, unicode.IsControl) {
-		return validatedStaffCreate{}, domain.Invalid("valid display_name is required")
+		return validatedStaffCreate{}, domain.FieldError("display_name", apperr.ViolationInvalidFormat, "valid display_name is required")
 	}
 	role, _, err := s.validateAssignableStaffRole(in.Role, callerRank)
 	if err != nil {
@@ -235,7 +235,11 @@ func (s *Service) validateCreateStaffInput(in ports.AdminCreateStaffUserInput, c
 	issuer := strings.TrimSpace(in.OIDCIssuer)
 	subject := strings.TrimSpace(in.OIDCSubject)
 	if (issuer == "") != (subject == "") {
-		return validatedStaffCreate{}, domain.Invalid("oidc_issuer and oidc_subject must either both be set or both be omitted")
+		missingField := "oidc_subject"
+		if issuer == "" {
+			missingField = "oidc_issuer"
+		}
+		return validatedStaffCreate{}, domain.FieldError(missingField, apperr.ViolationRequired, "oidc_issuer and oidc_subject must either both be set or both be omitted")
 	}
 	staffID := uuid.NewV7()
 	if issuer == "" {
@@ -259,7 +263,7 @@ func (s *Service) validateAssignableStaffRole(rawRole string, callerRank int) (s
 	role := strings.ToUpper(strings.TrimSpace(rawRole))
 	rank, ok := s.policy.StaffRoleRank(role)
 	if !ok {
-		return "", 0, domain.Invalid("invalid staff role")
+		return "", 0, domain.FieldError("role", apperr.ViolationInvalidEnum, "invalid staff role")
 	}
 	if rank > callerRank {
 		return "", 0, apperr.New(apperr.KindPermissionDenied, public.CodeStaffRoleDominance, "cannot assign a staff role higher than your own")
@@ -391,7 +395,7 @@ func (s *Service) normalizeStaffRoles(raw []string) ([]string, error) {
 	return normalizeFilterList(raw, func(r string) (string, error) {
 		v := strings.ToUpper(strings.TrimSpace(r))
 		if !s.policy.ValidStaffRole(v) {
-			return "", domain.Invalid("invalid staff role filter")
+			return "", domain.FieldError("roles", apperr.ViolationInvalidEnum, "invalid staff role filter")
 		}
 		return v, nil
 	})
@@ -401,7 +405,7 @@ func normalizeStaffStatuses(raw []string) ([]string, error) {
 	return normalizeFilterList(raw, func(s string) (string, error) {
 		v := strings.ToUpper(strings.TrimSpace(s))
 		if v != public.StaffStatusActive && v != public.StaffStatusDisabled {
-			return "", domain.Invalid("invalid staff status filter")
+			return "", domain.FieldError("statuses", apperr.ViolationInvalidEnum, "invalid staff status filter")
 		}
 		return v, nil
 	})

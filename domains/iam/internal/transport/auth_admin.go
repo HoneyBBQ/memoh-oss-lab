@@ -97,6 +97,8 @@ func (h *AdminAuthHandler) ListAuthSecurityEvents(
 		Outcomes:      req.GetOutcomes(),
 		TargetType:    req.GetTargetType(),
 		TargetID:      req.GetTargetId(),
+		RequestID:     req.GetRequestId(),
+		TraceID:       req.GetTraceId(),
 		OccurredFrom:  occurredFrom,
 		OccurredTo:    occurredTo,
 		Limit:         req.GetLimit(),

@@ -30,11 +30,27 @@ func NewOTPChallenge(
 	ipMasked, locale string,
 	now time.Time,
 ) (*OTPChallenge, error) {
-	if id == uuid.Nil() || emailNormalized == "" || purpose == "" || len(codeHMAC) == 0 {
-		return nil, Invalid("otp challenge id, email, purpose, and hmac are required")
+	v := apperr.NewValidator(public.CodeInvalidInput, "otp challenge parameters are invalid")
+	if id == uuid.Nil() {
+		v.Add("challenge_id", apperr.ViolationRequired, "challenge_id is required")
 	}
-	if maxAttempts <= 0 || ttl <= 0 {
-		return nil, Invalid("positive max_attempts and ttl are required")
+	if emailNormalized == "" {
+		v.Add("email", apperr.ViolationRequired, "email is required")
+	}
+	if purpose == "" {
+		v.Add("purpose", apperr.ViolationRequired, "purpose is required")
+	}
+	if len(codeHMAC) == 0 {
+		v.Add("code", apperr.ViolationRequired, "verification code hmac is required")
+	}
+	if maxAttempts <= 0 {
+		v.Add("max_attempts", apperr.ViolationMinValue, "max_attempts must be positive")
+	}
+	if ttl <= 0 {
+		v.Add("ttl", apperr.ViolationMinValue, "ttl must be positive")
+	}
+	if err := v.Err(); err != nil {
+		return nil, err
 	}
 	ts := now.UTC()
 	return &OTPChallenge{
@@ -94,8 +110,21 @@ func NewMFAChallenge(
 	ipMasked, userAgentSummary string,
 	now time.Time,
 ) (*MFAChallenge, error) {
-	if id == uuid.Nil() || userID.IsZero() || primaryMethod == "" || ttl <= 0 {
-		return nil, Invalid("mfa challenge parameters are invalid")
+	v := apperr.NewValidator(public.CodeInvalidInput, "mfa challenge parameters are invalid")
+	if id == uuid.Nil() {
+		v.Add("mfa_ticket", apperr.ViolationRequired, "mfa_ticket is required")
+	}
+	if userID.IsZero() {
+		v.Add("user_id", apperr.ViolationRequired, "user_id is required")
+	}
+	if primaryMethod == "" {
+		v.Add("primary_method", apperr.ViolationRequired, "primary_method is required")
+	}
+	if ttl <= 0 {
+		v.Add("ttl", apperr.ViolationMinValue, "ttl must be positive")
+	}
+	if err := v.Err(); err != nil {
+		return nil, err
 	}
 	ts := now.UTC()
 	return &MFAChallenge{

@@ -411,6 +411,8 @@ type AuthSecurityEvent struct {
 	UserAgentSummary    string                 `protobuf:"bytes,12,opt,name=user_agent_summary,json=userAgentSummary,proto3" json:"user_agent_summary,omitempty"`
 	Reason              string                 `protobuf:"bytes,13,opt,name=reason,proto3" json:"reason,omitempty"`
 	MetadataJson        []byte                 `protobuf:"bytes,14,opt,name=metadata_json,json=metadataJson,proto3" json:"metadata_json,omitempty"`
+	RequestId           string                 `protobuf:"bytes,15,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	TraceId             string                 `protobuf:"bytes,16,opt,name=trace_id,json=traceId,proto3" json:"trace_id,omitempty"`
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -543,6 +545,20 @@ func (x *AuthSecurityEvent) GetMetadataJson() []byte {
 	return nil
 }
 
+func (x *AuthSecurityEvent) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *AuthSecurityEvent) GetTraceId() string {
+	if x != nil {
+		return x.TraceId
+	}
+	return ""
+}
+
 var File_memoh_iam_admin_v1_types_proto protoreflect.FileDescriptor
 
 const file_memoh_iam_admin_v1_types_proto_rawDesc = "" +
@@ -584,7 +600,7 @@ const file_memoh_iam_admin_v1_types_proto_rawDesc = "" +
 	"\n" +
 	"created_at\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x129\n" +
 	"\n" +
-	"updated_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\xee\x03\n" +
+	"updated_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\tupdatedAt\"\xa8\x04\n" +
 	"\x11AuthSecurityEvent\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12;\n" +
 	"\voccurred_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
@@ -603,7 +619,10 @@ const file_memoh_iam_admin_v1_types_proto_rawDesc = "" +
 	"\tip_masked\x18\v \x01(\tR\bipMasked\x12,\n" +
 	"\x12user_agent_summary\x18\f \x01(\tR\x10userAgentSummary\x12\x16\n" +
 	"\x06reason\x18\r \x01(\tR\x06reason\x12#\n" +
-	"\rmetadata_json\x18\x0e \x01(\fR\fmetadataJson*\x85\x01\n" +
+	"\rmetadata_json\x18\x0e \x01(\fR\fmetadataJson\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x0f \x01(\tR\trequestId\x12\x19\n" +
+	"\btrace_id\x18\x10 \x01(\tR\atraceId*\x85\x01\n" +
 	"\rAdmissionMode\x12\x1e\n" +
 	"\x1aADMISSION_MODE_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13ADMISSION_MODE_OPEN\x10\x01\x12\x1e\n" +

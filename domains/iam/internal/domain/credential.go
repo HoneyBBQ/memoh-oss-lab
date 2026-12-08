@@ -2,6 +2,7 @@ package domain
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"uuid"
@@ -38,14 +39,19 @@ func ValidateCredentialMetadata(in public.CreateCredentialInput, now time.Time) 
 	if env == "" {
 		env = CredEnvLive
 	}
-	if name == "" || len(name) > maxCredentialNameBytes {
-		return "", "", Invalid("credential name must be 1–128 bytes")
+	if name == "" {
+		return "", "", FieldError("name", apperr.ViolationRequired, "credential name is required")
+	}
+	if len(name) > maxCredentialNameBytes {
+		return "", "", FieldErrorWithParams("name", apperr.ViolationMaxLength, "credential name must be 1 to 128 bytes", map[string]string{
+			paramMax: strconv.Itoa(maxCredentialNameBytes),
+		})
 	}
 	if !public.ValidEnvironment(env) {
-		return "", "", Invalid("invalid credential environment")
+		return "", "", FieldError("environment", apperr.ViolationInvalidFormat, "invalid credential environment")
 	}
 	if in.ExpiresAt != nil && !in.ExpiresAt.After(now.UTC()) {
-		return "", "", Invalid("expires_at must be in the future")
+		return "", "", FieldError("expires_at", apperr.ViolationMustBeAfter, "expires_at must be in the future")
 	}
 	return name, env, nil
 }
@@ -53,7 +59,7 @@ func ValidateCredentialMetadata(in public.CreateCredentialInput, now time.Time) 
 // ValidateAllowedEnvironment enforces that a credential environment matches the deployment's active environment.
 func ValidateAllowedEnvironment(env, allowedEnv string) error {
 	if allowedEnv != "" && env != allowedEnv {
-		return Invalid("credential environment is not enabled for this deployment")
+		return FieldError("environment", apperr.ViolationNotAllowed, "credential environment is not enabled for this deployment")
 	}
 	return nil
 }
@@ -75,13 +81,18 @@ func MachineCredentialEnvironment(token string) string {
 
 // ValidateScopes verifies explicit non-wildcard scopes are a subset of allowed permissions.
 func ValidateScopes(scopes []string, allowed []authctx.Permission) ([]string, error) {
-	if len(scopes) == 0 || len(scopes) > len(allowed) {
-		return nil, Invalid("explicit credential scopes are required")
+	if len(scopes) == 0 {
+		return nil, FieldError("scopes", apperr.ViolationMinItems, "explicit credential scopes are required")
+	}
+	if len(scopes) > len(allowed) {
+		return nil, FieldErrorWithParams("scopes", apperr.ViolationMaxItems, "explicit credential scopes exceed allowed permissions", map[string]string{
+			paramMax: strconv.Itoa(len(allowed)),
+		})
 	}
 	out := make([]string, 0, len(scopes))
 	for _, scope := range scopes {
 		if strings.Contains(scope, wildcardScope) || !slices.Contains(allowed, authctx.Permission(scope)) {
-			return nil, Invalid("credential scope is not grantable")
+			return nil, FieldError("scopes", apperr.ViolationNotAllowed, "credential scope is not grantable")
 		}
 		if !slices.Contains(out, scope) {
 			out = append(out, scope)
@@ -97,7 +108,10 @@ func ComputeRotationGrace(requested *time.Duration, defaultGrace, maxGrace time.
 		grace = *requested
 	}
 	if grace < 0 || grace > maxGrace {
-		return time.Time{}, Invalid("rotation grace must be between 0 and max_rotation_grace")
+		return time.Time{}, FieldErrorWithParams("grace_seconds", apperr.ViolationOutOfRange, "rotation grace must be between 0 and max_rotation_grace", map[string]string{
+			paramMin: "0",
+			paramMax: strconv.Itoa(int(maxGrace / time.Second)),
+		})
 	}
 	return now.UTC().Add(grace), nil
 }
@@ -112,7 +126,9 @@ func ComputePATExpiry(requested *time.Time, defaultTTL, maxTTL time.Duration, no
 		return ts.Add(defaultTTL), nil
 	}
 	if requested.After(ts.Add(maxTTL)) {
-		return time.Time{}, Invalid("expires_at exceeds the maximum PAT lifetime")
+		return time.Time{}, FieldErrorWithParams("expires_at", apperr.ViolationOutOfRange, "expires_at exceeds the maximum PAT lifetime", map[string]string{
+			"max_seconds": strconv.Itoa(int(maxTTL / time.Second)),
+		})
 	}
 	return requested.UTC(), nil
 }
@@ -127,8 +143,18 @@ func NewTeamAPIKey(
 	grantable []authctx.Permission,
 	now time.Time,
 ) (*TeamAPIKey, error) {
-	if id == uuid.Nil() || teamID.IsZero() || createdBy.IsZero() {
-		return nil, Invalid("key id, team_id, and creator are required")
+	v := apperr.NewValidator(public.CodeInvalidInput, "key id, team_id, and creator are required")
+	if id == uuid.Nil() {
+		v.Add("key_id", apperr.ViolationRequired, "key_id is required")
+	}
+	if teamID.IsZero() {
+		v.Add("team_id", apperr.ViolationRequired, "team_id is required")
+	}
+	if createdBy.IsZero() {
+		v.Add("created_by_user_id", apperr.ViolationRequired, "created_by_user_id is required")
+	}
+	if err := v.Err(); err != nil {
+		return nil, err
 	}
 	name, env, err := ValidateCredentialMetadata(in.CreateCredentialInput, now)
 	if err != nil {
@@ -200,8 +226,15 @@ func NewPersonalAccessToken(
 	defaultTTL, maxTTL time.Duration,
 	now time.Time,
 ) (*PersonalAccessToken, error) {
-	if id == uuid.Nil() || userID.IsZero() {
-		return nil, Invalid("pat id and user_id are required")
+	v := apperr.NewValidator(public.CodeInvalidInput, "pat id and user_id are required")
+	if id == uuid.Nil() {
+		v.Add("token_id", apperr.ViolationRequired, "token_id is required")
+	}
+	if userID.IsZero() {
+		v.Add("user_id", apperr.ViolationRequired, "user_id is required")
+	}
+	if err := v.Err(); err != nil {
+		return nil, err
 	}
 	name, env, err := ValidateCredentialMetadata(in.CreateCredentialInput, now)
 	if err != nil {

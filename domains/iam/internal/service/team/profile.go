@@ -22,7 +22,7 @@ func (s *Service) CreateTeam(ctx context.Context, in public.CreateTeamInput) (pu
 		return public.Membership{}, err
 	}
 	if in.OwnerID.IsZero() {
-		return public.Membership{}, domain.Invalid("owner and display_name are required")
+		return public.Membership{}, domain.FieldError("user_id", apperr.ViolationRequired, "owner user_id is required")
 	}
 	if s.flags != nil && s.flags.Bool(ctx, public.FlagTeamCreationPaused, uuid.Nil(), false) {
 		s.metrics.RecordTeamLifecycle(ctx, metricTeamActionCreate, metrics.OutcomeDenied)
@@ -113,7 +113,7 @@ func (s *Service) PersistNewTeam(ctx context.Context, tx db.Tx, teamAgg *domain.
 // GetCurrentTeam retrieves the active or suspended Team and caller's team role inside a FORCE RLS read-only transaction.
 func (s *Service) GetCurrentTeam(ctx context.Context, teamID public.TeamID) (public.Team, public.Role, error) {
 	if teamID.IsZero() {
-		return public.Team{}, "", domain.Invalid("team_id is required")
+		return public.Team{}, "", domain.FieldError("team_id", apperr.ViolationRequired, "team_id is required")
 	}
 	if s.tx == nil || s.teams == nil {
 		return public.Team{}, "", shared.NotConfigured("database transactor")
@@ -152,7 +152,7 @@ func (s *Service) GetCurrentTeam(ctx context.Context, teamID public.TeamID) (pub
 // GetTeamByIDGlobal reads any team by ID (preferring team-scoped read tx when available).
 func (s *Service) GetTeamByIDGlobal(ctx context.Context, teamID public.TeamID) (public.Team, error) {
 	if teamID.IsZero() {
-		return public.Team{}, domain.Invalid("team_id is required")
+		return public.Team{}, domain.FieldError("team_id", apperr.ViolationRequired, "team_id is required")
 	}
 	if s.teams == nil {
 		return public.Team{}, shared.NotConfigured("team repository")
@@ -201,7 +201,7 @@ func (s *Service) ListTeamsByIDsGlobal(ctx context.Context, teamIDs []public.Tea
 // GetTeamSummary reads both the team record and its primary OWNER inside a single team-scoped FORCE RLS read tx.
 func (s *Service) GetTeamSummary(ctx context.Context, teamID public.TeamID) (public.TeamSummary, error) {
 	if teamID.IsZero() {
-		return public.TeamSummary{}, domain.Invalid("team_id is required")
+		return public.TeamSummary{}, domain.FieldError("team_id", apperr.ViolationRequired, "team_id is required")
 	}
 	if s.tx == nil || s.teams == nil || s.teamMembers == nil {
 		return public.TeamSummary{}, shared.NotConfigured("team database transactor")
@@ -240,8 +240,15 @@ func (s *Service) GetTeamPrimaryOwner(ctx context.Context, teamID public.TeamID)
 
 // IsTeamMember reports whether userID is an active member of an ACTIVE teamID inside a single team-scoped FORCE RLS read tx.
 func (s *Service) IsTeamMember(ctx context.Context, teamID public.TeamID, userID public.UserID) (bool, error) {
-	if teamID.IsZero() || userID.IsZero() {
-		return false, domain.Invalid("team_id and user_id are required")
+	v := apperr.NewValidator(public.CodeInvalidInput, "team_id and user_id are required")
+	if teamID.IsZero() {
+		v.Add("team_id", apperr.ViolationRequired, "team_id is required")
+	}
+	if userID.IsZero() {
+		v.Add("user_id", apperr.ViolationRequired, "user_id is required")
+	}
+	if err := v.Err(); err != nil {
+		return false, err
 	}
 	if s.tx == nil || s.teams == nil || s.teamMembers == nil {
 		return false, shared.NotConfigured("team database transactor")
@@ -279,7 +286,7 @@ func (s *Service) IsTeamMember(ctx context.Context, teamID public.TeamID, userID
 // the team is ACTIVE with no scheduled deletion timestamp.
 func (s *Service) IsTeamActiveTx(ctx context.Context, r db.Reader, teamID public.TeamID) (bool, error) {
 	if teamID.IsZero() {
-		return false, domain.Invalid("team_id is required")
+		return false, domain.FieldError("team_id", apperr.ViolationRequired, "team_id is required")
 	}
 	if s.teams == nil {
 		return false, shared.NotConfigured("team repository")
@@ -297,7 +304,7 @@ func (s *Service) IsTeamActiveTx(ctx context.Context, r db.Reader, teamID public
 // ListOwnedActiveTeams returns all non-deleted teams owned by ownerUserID using actor-scoped RLS.
 func (s *Service) ListOwnedActiveTeams(ctx context.Context, ownerUserID public.UserID) ([]public.Team, error) {
 	if ownerUserID.IsZero() {
-		return nil, domain.Invalid("owner_user_id is required")
+		return nil, domain.FieldError("owner_user_id", apperr.ViolationRequired, "owner_user_id is required")
 	}
 	if s.teamMembers == nil {
 		return nil, shared.NotConfigured("team member repository")
@@ -325,7 +332,7 @@ func (s *Service) ListOwnedActiveTeams(ctx context.Context, ownerUserID public.U
 // ListMyTeams lists the customer's own visible/restorable team memberships, optionally filtered by team statuses.
 func (s *Service) ListMyTeams(ctx context.Context, actor public.UserID, statuses []public.TeamStatus) ([]public.Membership, error) {
 	if actor.IsZero() {
-		return nil, domain.Invalid("user_id is required")
+		return nil, domain.FieldError("user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	if s.teamMembers == nil {
 		return nil, shared.NotConfigured("team member repository")

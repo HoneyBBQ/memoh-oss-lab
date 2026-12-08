@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"uuid"
@@ -13,6 +14,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/events"
@@ -209,10 +211,17 @@ func (s *Service) decideWaitlistEntryTx(
 func parseWaitlistDecisionInput(actorStaffID uuid.UUID, in public.DecideWaitlistInput) (uuid.UUID, string, waitlistRejectionPolicy, error) {
 	staffID := actorStaffID
 	if in.StaffID != uuid.Nil() && in.StaffID != actorStaffID {
-		return uuid.Nil(), "", waitlistRejectionPolicy{}, domain.Invalid("staff_id must match authenticated staff actor")
+		return uuid.Nil(), "", waitlistRejectionPolicy{}, domain.FieldError("staff_id", apperr.ViolationNotAllowed, "staff_id must match authenticated staff actor")
 	}
-	if in.EntryID == uuid.Nil() || staffID == uuid.Nil() {
-		return uuid.Nil(), "", waitlistRejectionPolicy{}, domain.Invalid("entry_id and staff_id are required")
+	v := apperr.NewValidator(public.CodeInvalidInput, "entry_id and staff_id are required")
+	if in.EntryID == uuid.Nil() {
+		v.Add("entry_id", apperr.ViolationRequired, "entry_id is required")
+	}
+	if staffID == uuid.Nil() {
+		v.Add("staff_id", apperr.ViolationRequired, "staff_id is required")
+	}
+	if err := v.Err(); err != nil {
+		return uuid.Nil(), "", waitlistRejectionPolicy{}, err
 	}
 	reason, err := authctx.RequireAuditReason(in.Reason)
 	if err != nil {
@@ -227,14 +236,18 @@ func parseWaitlistDecisionInput(actorStaffID uuid.UUID, in public.DecideWaitlist
 
 func parseWaitlistRejectionPolicy(in public.DecideWaitlistInput) (waitlistRejectionPolicy, error) {
 	if in.Approved {
-		if in.Permanent || in.CooldownHours != nil {
-			return waitlistRejectionPolicy{}, domain.Invalid("cooldown_hours and permanent are only valid when rejecting a waitlist entry")
+		v := apperr.NewValidator(public.CodeInvalidInput, "cooldown_hours and permanent are only valid when rejecting a waitlist entry")
+		if in.Permanent {
+			v.Add("permanent", apperr.ViolationNotAllowed, "permanent is only valid when rejecting a waitlist entry")
 		}
-		return waitlistRejectionPolicy{}, nil
+		if in.CooldownHours != nil {
+			v.Add("cooldown_hours", apperr.ViolationNotAllowed, "cooldown_hours is only valid when rejecting a waitlist entry")
+		}
+		return waitlistRejectionPolicy{}, v.Err()
 	}
 	if in.Permanent {
 		if in.CooldownHours != nil {
-			return waitlistRejectionPolicy{}, domain.Invalid("cooldown_hours must not be set when permanent is true")
+			return waitlistRejectionPolicy{}, domain.FieldError("cooldown_hours", apperr.ViolationConflict, "cooldown_hours must not be set when permanent is true")
 		}
 		return waitlistRejectionPolicy{permanent: true}, nil
 	}
@@ -243,7 +256,10 @@ func parseWaitlistRejectionPolicy(in public.DecideWaitlistInput) (waitlistReject
 	}
 	hours := *in.CooldownHours
 	if hours < 0 || hours > public.MaxWaitlistCooldownHours {
-		return waitlistRejectionPolicy{}, domain.Invalid("cooldown_hours must be between 0 and 8760")
+		return waitlistRejectionPolicy{}, domain.FieldErrorWithParams("cooldown_hours", apperr.ViolationOutOfRange, "cooldown_hours must be between 0 and 8760", map[string]string{
+			"min": "0",
+			"max": strconv.Itoa(int(public.MaxWaitlistCooldownHours)),
+		})
 	}
 	return waitlistRejectionPolicy{cooldownHours: hours}, nil
 }
@@ -280,7 +296,7 @@ func buildAuthSecurityEventsFilter(in ports.AdminListAuthSecurityEventsInput, pa
 	if err != nil {
 		return ports.ListAuthSecurityEventsFilter{}, err
 	}
-	actions, err := normalizeRequiredTrimmedList(in.Actions, "invalid action filter")
+	actions, err := normalizeRequiredTrimmedList(in.Actions, "actions", "invalid action filter")
 	if err != nil {
 		return ports.ListAuthSecurityEventsFilter{}, err
 	}
@@ -296,6 +312,8 @@ func buildAuthSecurityEventsFilter(in ports.AdminListAuthSecurityEventsInput, pa
 		Outcomes:      outcomes,
 		TargetType:    strings.TrimSpace(in.TargetType),
 		TargetIDs:     expandSecurityEventTargetIDs(in.TargetID),
+		RequestID:     strings.TrimSpace(in.RequestID),
+		TraceID:       strings.TrimSpace(in.TraceID),
 		OccurredFrom:  in.OccurredFrom,
 		OccurredTo:    in.OccurredTo,
 		CursorTs:      page.cursorTs,
@@ -343,7 +361,7 @@ func normalizeWaitlistStatuses(list []public.WaitlistStatus) ([]string, error) {
 		case public.WaitlistWaiting, public.WaitlistApproved, public.WaitlistConverted, public.WaitlistRejected:
 			return v, nil
 		default:
-			return "", domain.Invalid("invalid waitlist status filter")
+			return "", domain.FieldError("statuses", apperr.ViolationInvalidEnum, "invalid waitlist status filter")
 		}
 	})
 }
@@ -354,7 +372,7 @@ func normalizeActorType(raw string) (string, error) {
 	case "", shared.SecurityActorCustomer, shared.SecurityActorStaff, shared.SecurityActorAnonymous:
 		return v, nil
 	default:
-		return "", domain.Invalid("invalid actor_type filter")
+		return "", domain.FieldError("actor_type", apperr.ViolationInvalidEnum, "invalid actor_type filter")
 	}
 }
 
@@ -365,7 +383,7 @@ func normalizeOutcomes(raw []string) ([]string, error) {
 		case shared.SecurityOutcomeSuccess, shared.SecurityOutcomeFailure, shared.SecurityOutcomeDenied:
 			return v, nil
 		default:
-			return "", domain.Invalid("invalid outcome filter")
+			return "", domain.FieldError("outcomes", apperr.ViolationInvalidEnum, "invalid outcome filter")
 		}
 	})
 }

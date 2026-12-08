@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -180,6 +181,54 @@ func TestRecordErrorTelemetryRecordsSQLStateOnWideEventAndSpan(t *testing.T) {
 	}
 	if !sawSQLState {
 		t.Fatalf("expected pgx.sql_state=55P03 on root span, got %+v", spans[0].Attributes)
+	}
+}
+
+func TestWriteConnectErrorAppliesOverrideStatusBeforeTelemetryAndReadsTelemetryRequestID(t *testing.T) {
+	sink := telemetrytest.SetupErrorSink(t)
+	prov := telemetrytest.NewProviders(t)
+
+	wantReqID := telemetry.NewRequestID().String()
+	spanCtx, span := prov.TracerProvider.Tracer("test").Start(telemetry.WithRequestID(t.Context(), wantReqID), "POST /rpc")
+	ctx, we := telemetry.NewWideEvent(spanCtx)
+
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/memoh.demo.v1.DemoService/Upload", nil)
+	req.Header.Set(httpkit.HeaderContentType, httpkit.MediaTypeJSON)
+	req.Header.Set(httpkit.HeaderConnectProtocolVersion, "1")
+	rec := httptest.NewRecorder()
+
+	httpkit.WriteConnectError(
+		ctx,
+		rec,
+		req,
+		apperr.New(apperr.KindResourceExhausted, apperr.CodePayloadTooLarge, "request body exceeds size limit"),
+		http.StatusRequestEntityTooLarge,
+	)
+	span.End()
+
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("HTTP status = %d, want 413", rec.Code)
+	}
+	var weBuf bytes.Buffer
+	we.Emit(ctx, telemetry.NewLogger(&weBuf, slog.LevelInfo), "http_request", http.StatusOK, time.Millisecond)
+	var emitted map[string]any
+	if err := json.Unmarshal(weBuf.Bytes(), &emitted); err != nil {
+		t.Fatalf("unmarshal WideEvent: %v (%s)", err, weBuf.String())
+	}
+	if emitted["error_http_status"] != float64(http.StatusRequestEntityTooLarge) {
+		t.Fatalf("WideEvent error_http_status = %v, want 413 (log=%s)", emitted["error_http_status"], weBuf.String())
+	}
+
+	// ResolveAndRecordError should read telemetry.RequestIDFromContext even when RequestMeta is absent,
+	// and forward it to error tracking on 5xx errors.
+	internalCtx := telemetry.WithRequestID(t.Context(), wantReqID)
+	env := httpkit.ResolveAndRecordError(internalCtx, apperr.New(apperr.KindInternal, apperr.CodeInternalError, "boom"))
+	if env.RequestID != wantReqID {
+		t.Fatalf("ResolveAndRecordError RequestID = %q, want %q", env.RequestID, wantReqID)
+	}
+	events := sink.Events()
+	if len(events) != 1 || events[0].Tags[telemetry.AttrRequestID] != wantReqID {
+		t.Fatalf("expected error tracking capture with %s=%q, got %+v", telemetry.AttrRequestID, wantReqID, events)
 	}
 }
 

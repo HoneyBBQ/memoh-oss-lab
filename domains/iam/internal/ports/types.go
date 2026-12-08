@@ -27,6 +27,8 @@ type AuthSecurityEvent struct {
 	IPMasked            string
 	UserAgentSummary    string
 	Reason              string
+	RequestID           string
+	TraceID             string
 	Metadata            jsontext.Value
 }
 
@@ -263,6 +265,8 @@ type ListAuthSecurityEventsFilter struct {
 	Outcomes      []string
 	TargetType    string
 	TargetIDs     []string
+	RequestID     string
+	TraceID       string
 	OccurredFrom  *time.Time
 	OccurredTo    *time.Time
 	CursorTs      *time.Time
@@ -406,6 +410,8 @@ type AdminListAuthSecurityEventsInput struct {
 	Outcomes      []string
 	TargetType    string
 	TargetID      string
+	RequestID     string
+	TraceID       string
 	OccurredFrom  *time.Time
 	OccurredTo    *time.Time
 	Limit         int32

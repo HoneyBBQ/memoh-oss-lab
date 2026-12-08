@@ -5,6 +5,7 @@ import (
 	"uuid"
 
 	"github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
 )
 
 // Invitation is the aggregate root governing team invitation issuance, eligibility, acceptance, decline, and revocation.
@@ -22,18 +23,28 @@ func NewInvitation(
 	ttl time.Duration,
 	now time.Time,
 ) (*Invitation, error) {
-	if id == uuid.Nil() || teamID.IsZero() || invitedBy.IsZero() {
-		return nil, Invalid("invitation id, team_id, and invited_by are required")
+	v := apperr.NewValidator(public.CodeInvalidInput, "invitation id, team_id, and invited_by are required")
+	if id == uuid.Nil() {
+		v.Add("invitation_id", apperr.ViolationRequired, "invitation_id is required")
+	}
+	if teamID.IsZero() {
+		v.Add("team_id", apperr.ViolationRequired, "team_id is required")
+	}
+	if invitedBy.IsZero() {
+		v.Add("invited_by_user_id", apperr.ViolationRequired, "invited_by_user_id is required")
+	}
+	if err := v.Err(); err != nil {
+		return nil, err
 	}
 	email, err := NormalizeIdentityEmail(rawEmail)
 	if err != nil {
 		return nil, err
 	}
 	if !OrdinaryRole(role) {
-		return nil, Invalid("role must be ADMIN or MEMBER")
+		return nil, FieldError("role", apperr.ViolationInvalidEnum, "role must be ADMIN or MEMBER")
 	}
 	if ttl <= 0 {
-		return nil, Invalid("positive invitation ttl is required")
+		return nil, FieldError("ttl", apperr.ViolationMinValue, "positive invitation ttl is required")
 	}
 	ts := now.UTC()
 	return &Invitation{

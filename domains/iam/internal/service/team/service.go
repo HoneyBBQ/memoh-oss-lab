@@ -13,6 +13,7 @@ import (
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	iamspi "github.com/felinics/memoh/v2/domains/iam/spi"
+	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/events"
@@ -153,8 +154,15 @@ func (s *Service) requireMultiTenant(ctx context.Context, op string) error {
 }
 
 func (s *Service) checkTeamActor(in public.TeamActor) error {
-	if in.TeamID.IsZero() || in.ActorID.IsZero() {
-		return domain.Invalid("team_id and actor_id are required")
+	v := apperr.NewValidator(public.CodeInvalidInput, "team_id and actor_id are required")
+	if in.TeamID.IsZero() {
+		v.Add("team_id", apperr.ViolationRequired, "team_id is required")
+	}
+	if in.ActorID.IsZero() {
+		v.Add("actor_id", apperr.ViolationRequired, "actor_id is required")
+	}
+	if err := v.Err(); err != nil {
+		return err
 	}
 	if s.tx == nil || s.teams == nil || s.teamMembers == nil {
 		return shared.NotConfigured("team database ports")
@@ -262,7 +270,7 @@ func normalizeTeamStatusFilter(statuses []public.TeamStatus) ([]string, error) {
 				out = append(out, string(val))
 			}
 		default:
-			return nil, domain.Invalid("invalid team status filter")
+			return nil, domain.FieldError("statuses", apperr.ViolationInvalidEnum, "invalid team status filter")
 		}
 	}
 	return out, nil
@@ -276,7 +284,7 @@ func normalizeRoleFilter(roles []public.Role) ([]string, error) {
 	for _, r := range roles {
 		val := public.Role(strings.ToUpper(strings.TrimSpace(string(r))))
 		if !val.Valid() {
-			return nil, domain.Invalid("invalid role filter")
+			return nil, domain.FieldError("roles", apperr.ViolationInvalidEnum, "invalid role filter")
 		}
 		if !slices.Contains(out, string(val)) {
 			out = append(out, string(val))

@@ -16,11 +16,13 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"connectrpc.com/connect/v2/connectproto"
 	"connectrpc.com/otelconnect"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
@@ -1406,5 +1408,276 @@ func TestReadMaxBytesRegistrarDefaultsAndLargeClientResponse(t *testing.T) {
 	overrideCli := rpckit.NewClient(srvOverride.Client(), srvOverride.URL)
 	if _, ovErr := callUnaryString(t.Context(), overrideCli, proc, strings.Repeat("b", 128)); connect.CodeOf(ovErr) != connect.CodeResourceExhausted {
 		t.Fatalf("per-mount ReadMaxBytes override code = %v, want resource_exhausted (%v)", connect.CodeOf(ovErr), ovErr)
+	}
+}
+
+func TestInternalClientRequestIDAndServerTraceIDCorrelation(t *testing.T) {
+	t.Parallel()
+
+	sd := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+		Package: "internalrpc.v1",
+		Name:    "CorrelationService",
+		Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_INTERNAL},
+		Methods: []rpckittest.MethodSpec{
+			{Name: "Ping", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_REQUIRED}},
+		},
+	})
+	const proc = "/internalrpc.v1.CorrelationService/Ping"
+
+	// Exercise export-free NeverSample local TracerProvider to verify non-recording valid spans
+	// still propagate W3C TraceID into X-Trace-Id response headers and WideEvent logs (including early rejects).
+	localTP := sdktrace.NewTracerProvider(sdktrace.WithSampler(telemetry.NewSuppressionSampler(sdktrace.NeverSample())))
+	t.Cleanup(func() { _ = localTP.Shutdown(context.WithoutCancel(t.Context())) })
+
+	otelSrv, err := rpckit.NewOTelInterceptor(
+		true,
+		otelconnect.WithTracerProvider(localTP),
+		otelconnect.WithPropagator(propagation.TraceContext{}),
+	)
+	if err != nil {
+		t.Fatalf("NewOTelInterceptor: %v", err)
+	}
+
+	secret := config.NewSecret("internal-corr-secret")
+	var gotServerReqID string
+	var gotServerTraceID string
+	reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_INTERNAL, otelSrv, rpckit.NewInternalServerInterceptor(secret))
+	router := httpkit.NewRouter()
+	reg.MountRouter(router, sd, func(srv *connect.Server) {
+		registerUnaryString(srv, proc, func(ctx context.Context, req *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+			gotServerReqID = telemetry.RequestIDFromContext(ctx)
+			gotServerTraceID = trace.SpanContextFromContext(ctx).TraceID().String()
+			return wrapperspb.String("pong:" + req.GetValue()), nil
+		})
+	})
+
+	var logBuf bytes.Buffer
+	logger := telemetry.NewLogger(&logBuf, slog.LevelInfo)
+	srv := httptest.NewTestServer(t, httpkit.InternalEdgeMiddleware(router, logger))
+	srv.Start()
+
+	cliCfg := rpckit.DefaultClientConfig(srv.URL)
+	cliCfg.SharedSecret = secret
+	cliInt := rpckit.NewClientInterceptor(
+		cliCfg,
+		otelconnect.WithTracerProvider(localTP),
+		otelconnect.WithPropagator(propagation.TraceContext{}),
+	)
+	cli := rpckit.NewClientWithInterceptors(srv.Client(), srv.URL, []connect.ClientInterceptor{cliInt})
+
+	wantReqID := telemetry.NewRequestID().String()
+	parentCtx, parentSpan := localTP.Tracer("caller").Start(telemetry.WithRequestID(t.Context(), wantReqID), "edge_call")
+	wantTraceID := parentSpan.SpanContext().TraceID().String()
+	callCtx, callInfo := connect.NewClientContext(parentCtx)
+	resp, callErr := callUnaryString(callCtx, cli, proc, "hello")
+	parentSpan.End()
+	if callErr != nil || resp.GetValue() != "pong:hello" {
+		t.Fatalf("Ping = (%v, %v), want pong:hello", resp, callErr)
+	}
+	if gotServerReqID != wantReqID {
+		t.Fatalf("server RequestID = %q, want propagated %q", gotServerReqID, wantReqID)
+	}
+	if gotServerTraceID != wantTraceID {
+		t.Fatalf("server TraceID = %q, want inherited %q", gotServerTraceID, wantTraceID)
+	}
+	if gotHdr := callInfo.ResponseHeader().Get(httpkit.HeaderTraceID); gotHdr != wantTraceID {
+		t.Fatalf("internal response X-Trace-Id = %q, want %q", gotHdr, wantTraceID)
+	}
+
+	// Verify early rejection (bad internal token) still emits X-Trace-Id header and WideEvent trace_id/span_id.
+	logBuf.Reset()
+	badCfg := cliCfg
+	badCfg.SharedSecret = config.NewSecret("wrong-secret")
+	badCli := rpckit.NewClientWithInterceptors(srv.Client(), srv.URL, []connect.ClientInterceptor{
+		rpckit.NewClientInterceptor(
+			badCfg,
+			otelconnect.WithTracerProvider(localTP),
+			otelconnect.WithPropagator(propagation.TraceContext{}),
+		),
+	})
+	rejCtx, rejInfo := connect.NewClientContext(telemetry.WithRequestID(t.Context(), wantReqID))
+	if _, rejErr := callUnaryString(rejCtx, badCli, proc, "blocked"); connect.CodeOf(rejErr) != connect.CodeUnauthenticated {
+		t.Fatalf("bad token code = %v, want unauthenticated", connect.CodeOf(rejErr))
+	}
+	rejTraceHdr := rejInfo.ResponseHeader().Get(httpkit.HeaderTraceID)
+	if len(rejTraceHdr) != 32 {
+		t.Fatalf("early-rejected internal response X-Trace-Id = %q, want valid 32-hex trace ID", rejTraceHdr)
+	}
+	if !strings.Contains(logBuf.String(), `"trace_id":"`+rejTraceHdr+`"`) || !strings.Contains(logBuf.String(), `"span_id":"`) {
+		t.Fatalf("early-rejected internal WideEvent missing trace_id/span_id: %s", logBuf.String())
+	}
+}
+
+func TestMetricsOnlyOTelInterceptorPreservesNeverSampledValidSpanContext(t *testing.T) {
+	t.Parallel()
+
+	sd := rpckittest.BuildServiceDescriptor(t, rpckittest.ServiceSpec{
+		Package: "testrpc.v1",
+		Name:    "OffModeSpanService",
+		Auth:    &commonv1.ServiceAuthRule{Plane: commonv1.Plane_PLANE_CUSTOMER},
+		Methods: []rpckittest.MethodSpec{
+			{Name: "Fail", Auth: &commonv1.MethodAuthRule{Auth: commonv1.AuthRequirement_AUTH_REQUIREMENT_PUBLIC}},
+		},
+	})
+	const proc = "/testrpc.v1.OffModeSpanService/Fail"
+
+	localTP := sdktrace.NewTracerProvider(sdktrace.WithSampler(telemetry.NewSuppressionSampler(sdktrace.NeverSample())))
+	t.Cleanup(func() { _ = localTP.Shutdown(context.WithoutCancel(t.Context())) })
+
+	otelInt, err := rpckit.NewMetricsOnlyOTelInterceptor()
+	if err != nil {
+		t.Fatalf("NewMetricsOnlyOTelInterceptor: %v", err)
+	}
+
+	var handlerTraceID string
+	reg := rpckit.NewRegistrar(commonv1.Plane_PLANE_CUSTOMER, otelInt)
+	rt := httpkit.NewRouter()
+	reg.MountRouter(rt, sd, func(srv *connect.Server) {
+		registerUnaryString(srv, proc, func(ctx context.Context, _ *wrapperspb.StringValue) (*wrapperspb.StringValue, error) {
+			sc := trace.SpanContextFromContext(ctx)
+			if !sc.IsValid() {
+				return nil, errors.New("expected valid non-recording SpanContext in off-mode")
+			}
+			handlerTraceID = sc.TraceID().String()
+			return nil, apperr.New(apperr.KindInvalidInput, "test.bad_input", "bad input")
+		})
+	})
+
+	srv := httptest.NewTestServer(t, httpkit.EdgeMiddleware(
+		rt,
+		httpkit.DefaultEdgeConfig(),
+		nil,
+		nil,
+		otelhttp.WithTracerProvider(localTP),
+	))
+	srv.Start()
+
+	cli := rpckit.NewClient(srv.Client(), srv.URL)
+	callCtx, callInfo := connect.NewClientContext(t.Context())
+	_, callErr := callUnaryString(callCtx, cli, proc, "x")
+	if connect.CodeOf(callErr) != connect.CodeInvalidArgument {
+		t.Fatalf("Fail code = %v, want invalid_argument (%v)", connect.CodeOf(callErr), callErr)
+	}
+	hdrTraceID := callInfo.ResponseHeader().Get(httpkit.HeaderTraceID)
+	ed, ok := rpckit.ExtractErrorDetail(callErr)
+	if !ok || len(hdrTraceID) != 32 || handlerTraceID != hdrTraceID || ed.GetTraceId() != hdrTraceID {
+		t.Fatalf("expected NeverSample off-mode TraceID consistency: hdr=%q handler=%q detail=%q ok=%v", hdrTraceID, handlerTraceID, ed.GetTraceId(), ok)
+	}
+}
+
+func TestToConnectErrorEnrichesAndRewritesExistingErrorDetailOnWire(t *testing.T) {
+	t.Parallel()
+
+	localTP := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample()))
+	t.Cleanup(func() { _ = localTP.Shutdown(context.WithoutCancel(t.Context())) })
+
+	wantReqID := telemetry.NewRequestID().String()
+	spanCtx, span := localTP.Tracer("test").Start(telemetry.WithRequestID(t.Context(), wantReqID), "enrich_test")
+	defer span.End()
+	wantTraceID := span.SpanContext().TraceID().String()
+
+	partialDetail, err := connectproto.NewErrorDetail(&commonv1.ErrorDetail{
+		Code:      "iam.partial_error",
+		Retryable: true,
+	})
+	if err != nil {
+		t.Fatalf("NewErrorDetail(partial): %v", err)
+	}
+	extraDetail, err := connectproto.NewErrorDetail(wrapperspb.String("preserve-me"))
+	if err != nil {
+		t.Fatalf("NewErrorDetail(extra): %v", err)
+	}
+	cause := errors.New("root cause")
+	orig := connect.NewError(connect.CodeFailedPrecondition, "precondition failed").
+		WithCause(cause).
+		WithDetail(partialDetail).
+		WithDetail(extraDetail)
+
+	enriched := rpckit.ToConnectError(spanCtx, orig)
+	ed, ok := rpckit.ExtractErrorDetail(enriched)
+	if !ok {
+		t.Fatal("expected ErrorDetail on enriched connect error")
+	}
+	if ed.GetCode() != "iam.partial_error" ||
+		!ed.GetRetryable() ||
+		ed.GetRequestId() != wantReqID ||
+		ed.GetTraceId() != wantTraceID ||
+		ed.GetKind() != apperr.KindPrecondition.String() ||
+		ed.GetHttpStatus() != int32(apperr.KindPrecondition.HTTPStatus()) {
+		t.Fatalf("enriched ErrorDetail mismatch: %+v (want req=%s trace=%s)", ed, wantReqID, wantTraceID)
+	}
+	if !errors.Is(enriched, cause) {
+		t.Fatalf("expected enriched connect error to preserve cause %v", cause)
+	}
+	ce, ok := errors.AsType[*connect.Error](enriched)
+	if !ok || len(ce.Details()) != 2 {
+		t.Fatalf("expected 2 details preserved (enriched ErrorDetail + extra detail), got %d", len(ce.Details()))
+	}
+}
+
+func TestToConnectErrorSanitizesBareInternalErrorAndPreservesExistingDetailKind(t *testing.T) {
+	sink := telemetrytest.SetupErrorSink(t)
+	prov := telemetrytest.NewProviders(t)
+
+	wantReqID := telemetry.NewRequestID().String()
+	spanCtx, span := prov.TracerProvider.Tracer("test").Start(telemetry.WithRequestID(t.Context(), wantReqID), "bare_internal")
+	weCtx, we := telemetry.NewWideEvent(spanCtx)
+
+	// 1. Bare CodeInternal *connect.Error without Unwrap() must sanitize client message and capture telemetry.
+	rawInternal := connect.NewError(connect.CodeInternal, "pq: sensitive db password leaked")
+	sanitized := rpckit.ToConnectError(weCtx, rawInternal)
+	span.End()
+
+	ce, ok := errors.AsType[*connect.Error](sanitized)
+	if !ok {
+		t.Fatalf("expected *connect.Error, got %T", sanitized)
+	}
+	if ce.Message() != "internal server error" || strings.Contains(ce.Message(), "sensitive") {
+		t.Fatalf("bare CodeInternal connect error leaked message: %q", ce.Message())
+	}
+	ed, ok := rpckit.ExtractErrorDetail(sanitized)
+	if !ok || ed.GetCode() != "rpc.internal" || ed.GetRequestId() != wantReqID {
+		t.Fatalf("unexpected bare CodeInternal ErrorDetail: ok=%v detail=%+v", ok, ed)
+	}
+	attrs, _ := we.Snapshot()
+	internalVal, _ := attrs["internal_error"].(string)
+	if attrs["error_kind"] != apperr.KindInternal.String() || !strings.Contains(internalVal, "sensitive db password") {
+		t.Fatalf("WideEvent missing internal telemetry: %+v", attrs)
+	}
+	events := sink.Events()
+	if len(events) != 1 || events[0].Tags[telemetry.AttrRequestID] != wantReqID || !strings.Contains(events[0].Message, "sensitive db password") {
+		t.Fatalf("expected non-empty error tracking capture for bare CodeInternal, got %+v", events)
+	}
+
+	// 2. Existing ErrorDetail with KindSoftLocked / KindRateLimited preserves its specific Kind on telemetry.
+	for _, tc := range []struct {
+		name string
+		code connect.Code
+		kind apperr.Kind
+		errC string
+	}{
+		{name: "soft_locked", code: connect.CodePermissionDenied, kind: apperr.KindSoftLocked, errC: "tenant.soft_locked"},
+		{name: "rate_limited", code: connect.CodeResourceExhausted, kind: apperr.KindRateLimited, errC: "iam.rate_limited"},
+	} {
+		ctx2, we2 := telemetry.NewWideEvent(telemetry.WithRequestID(t.Context(), wantReqID))
+		det, err := connectproto.NewErrorDetail(&commonv1.ErrorDetail{
+			Code:       tc.errC,
+			Kind:       tc.kind.String(),
+			HttpStatus: int32(tc.kind.HTTPStatus()),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		orig := connect.NewError(tc.code, "restricted").WithDetail(det)
+		_ = rpckit.ToConnectError(ctx2, orig)
+		var buf bytes.Buffer
+		we2.Emit(ctx2, telemetry.NewLogger(&buf, slog.LevelInfo), "http_request", http.StatusOK, time.Millisecond)
+		var emitted map[string]any
+		if uErr := json.Unmarshal(buf.Bytes(), &emitted); uErr != nil {
+			t.Fatalf("%s: unmarshal WideEvent: %v (%s)", tc.name, uErr, buf.String())
+		}
+		if emitted["error_kind"] != tc.kind.String() || emitted["error_http_status"] != float64(tc.kind.HTTPStatus()) {
+			t.Fatalf("%s: WideEvent overwrote existing ErrorDetail kind/status: %s", tc.name, buf.String())
+		}
 	}
 }

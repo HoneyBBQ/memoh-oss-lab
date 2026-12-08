@@ -127,3 +127,43 @@ func TestRequireKind(t *testing.T) {
 		_ = apperrtest.RequireKind(spy, wrapped, apperr.KindConflict)
 	}, "error Kind = invalid_input, want conflict")
 }
+
+func TestRequireViolationHelpers(t *testing.T) {
+	t.Parallel()
+
+	err := apperr.NewValidator("item.invalid_input", "invalid item").
+		Add("team_id", apperr.ViolationRequired, "team_id is required").
+		AddWithParams("name", apperr.ViolationMaxLength, "name exceeds maximum length", map[string]string{"max": "120"}).
+		Err()
+	wrapped := fmt.Errorf("svc: %w", err)
+
+	v1 := apperrtest.RequireViolation(t, wrapped, "team_id", apperr.ViolationRequired)
+	if v1.Description != "team_id is required" {
+		t.Fatalf("unexpected violation: %+v", v1)
+	}
+	vAny := apperrtest.RequireViolation(t, wrapped, "name", "")
+	if vAny.Code != apperr.ViolationMaxLength {
+		t.Fatalf("unexpected violation: %+v", vAny)
+	}
+	vParam := apperrtest.RequireViolationWithParam(t, wrapped, "name", apperr.ViolationMaxLength, "max", "120")
+	if vParam.Field != "name" {
+		t.Fatalf("unexpected violation: %+v", vParam)
+	}
+	all := apperrtest.RequireViolations(t, wrapped, 2)
+	if len(all) != 2 {
+		t.Fatalf("len(all) = %d, want 2", len(all))
+	}
+
+	expectFatal(t, func(spy *spyTB) {
+		_ = apperrtest.RequireViolation(spy, nil, "team_id", apperr.ViolationRequired)
+	}, "got nil")
+	expectFatal(t, func(spy *spyTB) {
+		_ = apperrtest.RequireViolation(spy, wrapped, "missing_field", apperr.ViolationRequired)
+	}, `expected FieldViolation (field="missing_field"`)
+	expectFatal(t, func(spy *spyTB) {
+		_ = apperrtest.RequireViolationWithParam(spy, wrapped, "name", apperr.ViolationMaxLength, "max", "99")
+	}, `param "max" = "120"`)
+	expectFatal(t, func(spy *spyTB) {
+		_ = apperrtest.RequireViolations(spy, wrapped, 3)
+	}, "expected at least 3 FieldViolation(s), got 2")
+}

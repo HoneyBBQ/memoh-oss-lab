@@ -6,6 +6,7 @@ import (
 	"uuid"
 
 	"github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
 )
 
 // WaitlistEntry is the aggregate root governing customer admission requests, rejection cooldowns,
@@ -34,7 +35,7 @@ func SubmitWaitlist(
 	ts := now.UTC()
 	if existing == nil || existing.Record.ID == uuid.Nil() {
 		if id == uuid.Nil() {
-			return nil, false, Invalid("waitlist entry id is required")
+			return nil, false, FieldError("entry_id", apperr.ViolationRequired, "waitlist entry id is required")
 		}
 		return &WaitlistEntry{
 			Record: public.WaitlistEntry{

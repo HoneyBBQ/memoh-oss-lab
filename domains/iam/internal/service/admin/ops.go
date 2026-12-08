@@ -9,6 +9,7 @@ import (
 
 	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
+	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/pagination"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
@@ -152,11 +153,11 @@ func normalizeFilterList[In any](raw []In, normalize func(In) (string, error)) (
 	return out, nil
 }
 
-func normalizeRequiredTrimmedList(raw []string, errMsg string) ([]string, error) {
+func normalizeRequiredTrimmedList(raw []string, field, errMsg string) ([]string, error) {
 	return normalizeFilterList(raw, func(item string) (string, error) {
 		trimmed := strings.TrimSpace(item)
 		if trimmed == "" {
-			return "", domain.Invalid(errMsg)
+			return "", domain.FieldError(field, apperr.ViolationRequired, errMsg)
 		}
 		return trimmed, nil
 	})

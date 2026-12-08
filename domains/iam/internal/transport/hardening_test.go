@@ -290,7 +290,7 @@ func TestEmailChangeCancelGetIsNonMutatingAndPostCancels(t *testing.T) {
 	}
 
 	// 6. POST form with invalid/failing service redirects to ?status=invalid; POST JSON returns error status.
-	stub.cancelErr = apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "invalid email change cancel token")
+	stub.cancelErr = apperr.FieldError(public.CodeInvalidInput, "invalid email change cancel token", "token", apperr.ViolationInvalidFormat, "invalid email change cancel token")
 	req, _ = http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL()+public.EmailChangeCancelPath, strings.NewReader(url.Values{"token": {"bad"}}.Encode()))
 	req.Header.Set("Content-Type", httpkit.MediaTypeFormURLEncoded)
 	res, err = noRedirect.Do(req)

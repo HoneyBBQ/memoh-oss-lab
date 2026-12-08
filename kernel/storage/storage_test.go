@@ -26,6 +26,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/httpclient"
 	"github.com/felinics/memoh/v2/kernel/storage"
@@ -126,6 +127,7 @@ func TestConfigValidatePresignGuardrailsAndPublicEndpointOverride(t *testing.T) 
 			ContentLength: 128,
 		})
 		assertAppErrCode(t, putErr, apperr.KindInvalidInput, storage.CodeInvalidKey)
+		_ = apperrtest.RequireViolation(t, putErr, "key", "")
 	}
 
 	_, zeroLenErr := client.PresignPut(t.Context(), storage.PresignPutInput{
@@ -134,6 +136,7 @@ func TestConfigValidatePresignGuardrailsAndPublicEndpointOverride(t *testing.T) 
 		ContentLength: 0,
 	})
 	assertAppErrCode(t, zeroLenErr, apperr.KindInvalidInput, storage.CodeInvalidContentLength)
+	_ = apperrtest.RequireViolationWithParam(t, zeroLenErr, "content_length", apperr.ViolationMinValue, "min", "1")
 
 	_, oversizeErr := client.PresignPut(t.Context(), storage.PresignPutInput{
 		Key:           "teams/t1/avatar.png",
@@ -141,6 +144,7 @@ func TestConfigValidatePresignGuardrailsAndPublicEndpointOverride(t *testing.T) 
 		ContentLength: 1025,
 	})
 	assertAppErrCode(t, oversizeErr, apperr.KindInvalidInput, storage.CodeUploadTooLarge)
+	_ = apperrtest.RequireViolationWithParam(t, oversizeErr, "content_length", apperr.ViolationMaxValue, "max", "1024")
 
 	_, badCTErr := client.PresignPut(t.Context(), storage.PresignPutInput{
 		Key:           "teams/t1/xss.html",
@@ -148,6 +152,7 @@ func TestConfigValidatePresignGuardrailsAndPublicEndpointOverride(t *testing.T) 
 		ContentLength: 256,
 	})
 	assertAppErrCode(t, badCTErr, apperr.KindInvalidInput, storage.CodeUnsupportedContentType)
+	_ = apperrtest.RequireViolation(t, badCTErr, "content_type", apperr.ViolationNotAllowed)
 
 	_, badTTLErr := client.PresignPut(t.Context(), storage.PresignPutInput{
 		Key:           "teams/t1/avatar.png",
@@ -156,6 +161,7 @@ func TestConfigValidatePresignGuardrailsAndPublicEndpointOverride(t *testing.T) 
 		TTL:           time.Hour,
 	})
 	assertAppErrCode(t, badTTLErr, apperr.KindInvalidInput, storage.CodeInvalidPresignTTL)
+	_ = apperrtest.RequireViolation(t, badTTLErr, "ttl", apperr.ViolationOutOfRange)
 
 	// The SigV4 canonical URI encodes spaces as %20; form encoding would invalidate the signature.
 	putReq, err := client.PresignPut(t.Context(), storage.PresignPutInput{

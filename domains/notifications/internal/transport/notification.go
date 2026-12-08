@@ -53,8 +53,8 @@ func (h *Handler) ListInboxItems(
 		categories = append(categories, public.Category(raw))
 	}
 	severities := make([]public.Severity, 0, len(req.GetSeverities()))
-	for _, raw := range req.GetSeverities() {
-		sev, sevErr := fromProtoSeverity(raw)
+	for i, raw := range req.GetSeverities() {
+		sev, sevErr := fromProtoSeverity(raw, i)
 		if sevErr != nil {
 			return nil, sevErr
 		}
@@ -188,8 +188,8 @@ func (h *Handler) UpdatePreferences(
 		return nil, err
 	}
 	patches := make([]public.ChannelPreferencePatch, 0, len(req.GetPatches()))
-	for _, rawPatch := range req.GetPatches() {
-		patch, parseErr := fromProtoPreferencePatch(rawPatch)
+	for i, rawPatch := range req.GetPatches() {
+		patch, parseErr := fromProtoPreferencePatch(rawPatch, i)
 		if parseErr != nil {
 			return nil, parseErr
 		}

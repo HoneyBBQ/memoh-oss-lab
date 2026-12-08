@@ -64,7 +64,7 @@ func (r fakeEventRow) Scan(dest ...any) error {
 		if p, ok := dest[1].(*string); ok {
 			*p = r.evt.TraceParent
 		}
-	case 8:
+	case 9:
 		if p, ok := dest[0].(*uuid.UUID); ok {
 			*p = r.evt.ID
 		}
@@ -86,7 +86,10 @@ func (r fakeEventRow) Scan(dest ...any) error {
 		if p, ok := dest[6].(*string); ok {
 			*p = r.evt.TraceParent
 		}
-		if p, ok := dest[7].(*[]byte); ok {
+		if p, ok := dest[7].(*string); ok {
+			*p = r.evt.RequestID
+		}
+		if p, ok := dest[8].(*[]byte); ok {
 			*p = r.evt.Payload
 		}
 	default:
@@ -510,11 +513,16 @@ func TestDirectInTxPublishAndInlinePayloadDeliverSubscriberEvent(t *testing.T) {
 	callsBravo := 0
 	failBravoOnce := true
 
+	wantReqID := telemetry.NewRequestID().String()
+	var alphaTraceParent, alphaEventReqID, alphaCtxReqID string
 	reg.Register(events.Subscriber{
 		Name:       "sub.alpha_tx",
 		EventTypes: []string{"iam.team.created.v1"},
 		HandleTx: func(txCtx context.Context, tx db.Tx, got events.StoredEvent) error {
 			callsAlpha++
+			alphaTraceParent = got.TraceParent
+			alphaEventReqID = got.RequestID
+			alphaCtxReqID = telemetry.RequestIDFromContext(txCtx)
 			if string(got.Payload) != `{"slug":"acme"}` {
 				t.Fatalf("alpha payload = %q, want %q", got.Payload, `{"slug":"acme"}`)
 			}
@@ -540,7 +548,7 @@ func TestDirectInTxPublishAndInlinePayloadDeliverSubscriberEvent(t *testing.T) {
 	})
 
 	pub := events.NewTxPublisher(enq, reg)
-	if err := pub.PublishTx(t.Context(), raw.NewTx(stub), events.Envelope{
+	if err := pub.PublishTx(telemetry.WithRequestID(t.Context(), wantReqID), raw.NewTx(stub), events.Envelope{
 		ID:          eventID,
 		Source:      "domains/iam",
 		Type:        "iam.team.created.v1",
@@ -560,17 +568,28 @@ func TestDirectInTxPublishAndInlinePayloadDeliverSubscriberEvent(t *testing.T) {
 	if !okA || !okB {
 		t.Fatalf("expected DeliverEventJobArgs items, got %T and %T", enq.Items[0].Args, enq.Items[1].Args)
 	}
-	if jobAlpha.ConsumerName != "sub.alpha_tx" || enq.Items[0].Opts.Queue != events.DefaultQueue {
+	if jobAlpha.ConsumerName != "sub.alpha_tx" || enq.Items[0].Opts.Queue != events.DefaultQueue || jobAlpha.TraceParent != traceParent || jobAlpha.RequestID != wantReqID {
 		t.Fatalf("unexpected alpha job: args=%+v opts=%+v", jobAlpha, enq.Items[0].Opts)
 	}
 	if jobBravo.ConsumerName != "sub.bravo_tx" || enq.Items[1].Opts.Queue != "webhook_events" {
 		t.Fatalf("unexpected bravo job: args=%+v opts=%+v", jobBravo, enq.Items[1].Opts)
 	}
 
-	// Inline payload skips LoadStoredEvent completely (0 WithinTeamRead calls and 0 sys_domain_events SELECTs).
-	ranAlpha, err := events.DeliverSubscriberEvent(t.Context(), runner, reg, jobAlpha)
+	// Inline payload skips LoadStoredEvent completely (0 WithinTeamRead calls and 0 sys_domain_events SELECTs),
+	// AND preserves original publisher TraceParent + RequestID even when the consumer runs under a distinct active span.
+	consumerTP := sdktrace.NewTracerProvider()
+	t.Cleanup(func() { _ = consumerTP.Shutdown(context.WithoutCancel(t.Context())) })
+	consumerCtx, consumerSpan := consumerTP.Tracer("worker").Start(t.Context(), "river.work/deliver")
+	ranAlpha, err := events.DeliverSubscriberEvent(consumerCtx, runner, reg, jobAlpha)
+	consumerSpan.End()
 	if err != nil || !ranAlpha {
 		t.Fatalf("DeliverSubscriberEvent(alpha) failed: ran=%v err=%v", ranAlpha, err)
+	}
+	if alphaTraceParent != traceParent {
+		t.Fatalf("inline delivery overwrote publisher TraceParent: got %q, want %q", alphaTraceParent, traceParent)
+	}
+	if alphaEventReqID != wantReqID || alphaCtxReqID != wantReqID {
+		t.Fatalf("inline delivery RequestID mismatch: evt=%q ctx=%q, want %q", alphaEventReqID, alphaCtxReqID, wantReqID)
 	}
 	ranBravo, err := events.DeliverSubscriberEvent(t.Context(), runner, reg, jobBravo)
 	if err == nil || ranBravo {
@@ -606,6 +625,8 @@ func TestDeliverSubscriberEventLargePayloadFallsBackToLoadStoredEvent(t *testing
 	teamID := uuid.NewV7()
 	eventID := uuid.NewV7()
 	largePayload := []byte(`{"blob":"` + strings.Repeat("a", 5000) + `"}`)
+	largeReqID := telemetry.NewRequestID().String()
+	const largeTraceParent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
 	stub := newInboxPgxStub(events.StoredEvent{
 		ID:          eventID,
 		Source:      "domains/iam",
@@ -613,7 +634,8 @@ func TestDeliverSubscriberEventLargePayloadFallsBackToLoadStoredEvent(t *testing
 		TeamID:      teamID,
 		Subject:     teamID.String(),
 		OccurredAt:  time.Now().UTC(),
-		TraceParent: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+		TraceParent: largeTraceParent,
+		RequestID:   largeReqID,
 		Payload:     largePayload,
 	})
 	runner := &stubTransactor{pgxStub: stub}
@@ -621,23 +643,28 @@ func TestDeliverSubscriberEventLargePayloadFallsBackToLoadStoredEvent(t *testing
 
 	reg := events.NewSubscriberRegistry()
 	var gotPayload []byte
+	var gotLargeTP, gotLargeReqID, gotLargeCtxReqID string
 	reg.Register(events.Subscriber{
 		Name:       "sub.large",
 		EventTypes: []string{"iam.team.created.v1"},
-		HandleTx: func(_ context.Context, _ db.Tx, evt events.StoredEvent) error {
+		HandleTx: func(txCtx context.Context, _ db.Tx, evt events.StoredEvent) error {
 			gotPayload = evt.Payload
+			gotLargeTP = evt.TraceParent
+			gotLargeReqID = evt.RequestID
+			gotLargeCtxReqID = telemetry.RequestIDFromContext(txCtx)
 			return nil
 		},
 	})
 
 	pub := events.NewTxPublisher(enq, reg)
-	if err := pub.PublishTx(t.Context(), raw.NewTx(stub), events.Envelope{
-		ID:      eventID,
-		Source:  "domains/iam",
-		Type:    "iam.team.created.v1",
-		TeamID:  teamID,
-		Subject: teamID.String(),
-		Data:    map[string]string{"blob": strings.Repeat("a", 5000)},
+	if err := pub.PublishTx(telemetry.WithRequestID(t.Context(), largeReqID), raw.NewTx(stub), events.Envelope{
+		ID:          eventID,
+		Source:      "domains/iam",
+		Type:        "iam.team.created.v1",
+		TeamID:      teamID,
+		Subject:     teamID.String(),
+		TraceParent: largeTraceParent,
+		Data:        map[string]string{"blob": strings.Repeat("a", 5000)},
 	}); err != nil {
 		t.Fatalf("PublishTx failed: %v", err)
 	}
@@ -653,6 +680,9 @@ func TestDeliverSubscriberEventLargePayloadFallsBackToLoadStoredEvent(t *testing
 	}
 
 	ran, err := events.DeliverSubscriberEvent(t.Context(), runner, reg, job)
+	if gotLargeTP != largeTraceParent || gotLargeReqID != largeReqID || gotLargeCtxReqID != largeReqID {
+		t.Fatalf("large payload LoadStoredEvent correlation mismatch: tp=%q evtReq=%q ctxReq=%q", gotLargeTP, gotLargeReqID, gotLargeCtxReqID)
+	}
 	if err != nil || !ran {
 		t.Fatalf("DeliverSubscriberEvent(large) failed: ran=%v err=%v", ran, err)
 	}

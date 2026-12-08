@@ -19,6 +19,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/raw"
 	"github.com/felinics/memoh/v2/kernel/jobs"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
 const (
@@ -57,6 +58,8 @@ type Envelope struct {
 	Time time.Time
 	// TraceParent carries the W3C traceparent context for asynchronous span linking.
 	TraceParent string
+	// RequestID carries the originating req_ request correlation identifier.
+	RequestID string
 	// Data holds the JSON-serializable event payload.
 	Data any
 }
@@ -77,6 +80,10 @@ type DeliverEventJobArgs struct {
 	Subject string `json:"subject,omitzero"`
 	// OccurredAt is the UTC timestamp of the original domain event.
 	OccurredAt time.Time `json:"occurred_at"`
+	// TraceParent carries the original publisher W3C traceparent for inline delivery parity.
+	TraceParent string `json:"traceparent,omitzero"`
+	// RequestID carries the originating req_ request correlation identifier for inline delivery parity.
+	RequestID string `json:"request_id,omitzero"`
 	// Payload carries optional inline JSON bytes when within MaxInlinePayloadBytes.
 	Payload jsontext.Value `json:"payload,omitempty" jobs:"opaque" reason:"zero-PII CloudEvent payload inline cache"`
 }
@@ -267,6 +274,8 @@ func (p *TxPublisher) archiveAndPrepareBatch(ctx context.Context, dbtx raw.DBTX,
 				TeamID:       evt.TeamID,
 				Subject:      evt.Subject,
 				OccurredAt:   evt.Time,
+				TraceParent:  evt.TraceParent,
+				RequestID:    evt.RequestID,
 				Payload:      inlinePayload,
 			},
 			Opts: &jobs.InsertOpts{Queue: queue},
@@ -287,15 +296,23 @@ func prepareEnvelope(ctx context.Context, evt Envelope, nowFn func() time.Time) 
 		}
 	}
 	evt.TraceParent = CaptureTraceParent(ctx, evt.TraceParent)
+	evt.RequestID = captureRequestID(ctx, evt.RequestID)
 	return evt
+}
+
+func captureRequestID(ctx context.Context, explicit string) string {
+	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
+		return trimmed
+	}
+	return strings.TrimSpace(telemetry.RequestIDFromContext(ctx))
 }
 
 func insertArchiveRow(ctx context.Context, tx raw.DBTX, evt Envelope, payload []byte) error {
 	_, err := tx.Exec(
 		ctx,
-		`INSERT INTO sys_domain_events (id, source, event_type, team_id, subject, occurred_at, traceparent, payload)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-		evt.ID, evt.Source, evt.Type, evt.TeamID, evt.Subject, evt.Time, evt.TraceParent, payload,
+		`INSERT INTO sys_domain_events (id, source, event_type, team_id, subject, occurred_at, traceparent, request_id, payload)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		evt.ID, evt.Source, evt.Type, evt.TeamID, evt.Subject, evt.Time, evt.TraceParent, evt.RequestID, payload,
 	)
 	if err != nil {
 		return fmt.Errorf("events: insert sys_domain_events (%s): %w", evt.Type, err)

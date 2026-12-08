@@ -6,8 +6,10 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync/atomic"
+	"unicode"
 
 	"connectrpc.com/connect/v2"
 
@@ -16,11 +18,23 @@ import (
 )
 
 const (
-	maxInterceptErrorBytes   = 64 << 10
-	codeUnsupportedMediaType = "http.unsupported_media_type"
-	codeVersionNotSupported  = "http.version_not_supported"
-	codeProcedureNotFound    = "rpc.procedure_not_found"
-	codeInvalidArgument      = "rpc.invalid_argument"
+	maxInterceptErrorBytes     = 64 << 10
+	maxExtractedFieldNameBytes = 64
+	codeUnsupportedMediaType   = "http.unsupported_media_type"
+	codeVersionNotSupported    = "http.version_not_supported"
+	codeProcedureNotFound      = "rpc.procedure_not_found"
+	codeInvalidArgument        = "rpc.invalid_argument"
+	defaultBodyField           = "body"
+	payloadTooLargeMessage     = "request body exceeds maximum allowed size"
+)
+
+var (
+	reProtoJSONInvalidFieldValue = regexp.MustCompile(`invalid value for ([a-z0-9_]+) field ([A-Za-z0-9_]+):`)
+	reProtoJSONDuplicateField    = regexp.MustCompile(`duplicate field "([A-Za-z0-9_]+)"`)
+	reProtoJSONUnknownField      = regexp.MustCompile(`unknown field "([A-Za-z0-9_]+)"`)
+	reProtoJSONOneofConflict     = regexp.MustCompile(`error parsing "([A-Za-z0-9_]+)", oneof\b`)
+	reProtoJSONWellKnownInvalid  = regexp.MustCompile(`invalid google\.protobuf\.(Timestamp|Duration) value`)
+	reProtoJSONWellKnownRange    = regexp.MustCompile(`google\.protobuf\.(Timestamp|Duration) value out of range`)
 )
 
 type (
@@ -170,29 +184,139 @@ func classifyPreInterceptorRejection(status int, body []byte) (int, error) {
 	}
 	switch status {
 	case http.StatusMethodNotAllowed:
-		return http.StatusMethodNotAllowed, apperr.New(apperr.KindInvalidInput, httpkit.CodeMethodNotAllowed, "method not allowed")
+		return http.StatusMethodNotAllowed, apperr.FieldError(httpkit.CodeMethodNotAllowed, "method not allowed", "http.method", apperr.ViolationNotAllowed, "HTTP method is not allowed")
 	case http.StatusUnsupportedMediaType:
-		return http.StatusUnsupportedMediaType, apperr.New(apperr.KindInvalidInput, codeUnsupportedMediaType, "unsupported media type")
+		return http.StatusUnsupportedMediaType, apperr.FieldError(codeUnsupportedMediaType, "unsupported media type", "http.content_type", apperr.ViolationNotAllowed, "media type is not supported")
 	case http.StatusHTTPVersionNotSupported:
-		return http.StatusHTTPVersionNotSupported, apperr.New(apperr.KindInvalidInput, codeVersionNotSupported, "HTTP version not supported")
+		return http.StatusHTTPVersionNotSupported, apperr.FieldError(codeVersionNotSupported, "HTTP version not supported", "http.version", apperr.ViolationNotAllowed, "HTTP version is not supported")
 	case http.StatusNotFound:
 		return http.StatusNotFound, apperr.New(apperr.KindNotFound, codeProcedureNotFound, "procedure not found")
 	case http.StatusRequestEntityTooLarge:
-		return http.StatusRequestEntityTooLarge, apperr.New(apperr.KindResourceExhausted, apperr.CodePayloadTooLarge, "request body exceeds maximum allowed size")
+		return http.StatusRequestEntityTooLarge, apperr.New(apperr.KindResourceExhausted, apperr.CodePayloadTooLarge, payloadTooLargeMessage)
 	default:
 		if raw.Code == connect.CodeResourceExhausted.String() || strings.Contains(strings.ToLower(raw.Message), "max_bytes") {
-			return http.StatusRequestEntityTooLarge, apperr.New(apperr.KindResourceExhausted, apperr.CodePayloadTooLarge, "request body exceeds maximum allowed size")
+			return http.StatusRequestEntityTooLarge, apperr.New(apperr.KindResourceExhausted, apperr.CodePayloadTooLarge, payloadTooLargeMessage)
 		}
 		if raw.Code == connect.CodeInvalidArgument.String() || status == http.StatusBadRequest {
-			msg := strings.TrimSpace(raw.Message)
-			if msg == "" {
-				msg = "invalid request payload"
-			}
-			return http.StatusBadRequest, apperr.New(apperr.KindInvalidInput, codeInvalidArgument, msg)
+			return http.StatusBadRequest, buildProtoJSONDecodeError(nil, raw.Message)
 		}
 		if raw.Code == connect.CodeUnimplemented.String() {
 			return http.StatusNotFound, apperr.New(apperr.KindNotFound, codeProcedureNotFound, "procedure not found")
 		}
 		return status, apperr.New(apperr.KindInternal, apperr.CodeInternalError, "internal server error")
 	}
+}
+
+func buildProtoJSONDecodeError(cause error, rawMsg string) error {
+	v := parseProtoJSONDecodeViolation(rawMsg)
+	msg := "invalid request payload"
+	if v.Field != defaultBodyField {
+		msg = "invalid value for field " + v.Field
+	}
+	if cause != nil {
+		return apperr.WrapInvalidInput(cause, codeInvalidArgument, msg, v)
+	}
+	return apperr.InvalidInput(codeInvalidArgument, msg, v)
+}
+
+func parseProtoJSONDecodeViolation(rawMsg string) apperr.FieldViolation {
+	if m := reProtoJSONInvalidFieldValue.FindStringSubmatch(rawMsg); len(m) == 3 {
+		kind := m[1]
+		field := sanitizeExtractedField(m[2])
+		vcode := apperr.ViolationInvalidType
+		if kind == "enum" {
+			vcode = apperr.ViolationInvalidEnum
+		}
+		return apperr.FieldViolation{
+			Field:       field,
+			Code:        vcode,
+			Description: "invalid value for " + kind + " field",
+			Params:      map[string]string{"expected_type": kind},
+		}
+	}
+	if m := reProtoJSONDuplicateField.FindStringSubmatch(rawMsg); len(m) == 2 {
+		return apperr.FieldViolation{
+			Field:       sanitizeExtractedField(m[1]),
+			Code:        apperr.ViolationDuplicate,
+			Description: "duplicate field in request",
+		}
+	}
+	if m := reProtoJSONUnknownField.FindStringSubmatch(rawMsg); len(m) == 2 {
+		return apperr.FieldViolation{
+			Field:       sanitizeExtractedField(m[1]),
+			Code:        apperr.ViolationUnknownField,
+			Description: "unknown field in request",
+		}
+	}
+	if m := reProtoJSONOneofConflict.FindStringSubmatch(rawMsg); len(m) == 2 {
+		return apperr.FieldViolation{
+			Field:       sanitizeExtractedField(m[1]),
+			Code:        apperr.ViolationConflict,
+			Description: "conflicting oneof field",
+		}
+	}
+	return parseProtoJSONWellKnownOrSyntaxViolation(rawMsg)
+}
+
+func sanitizeExtractedField(raw string) string {
+	if raw == "" || len(raw) > maxExtractedFieldNameBytes {
+		return defaultBodyField
+	}
+	snake := camelToSnake(raw)
+	if snake == "" || len(snake) > maxExtractedFieldNameBytes {
+		return defaultBodyField
+	}
+	for i := range len(snake) {
+		c := snake[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
+			return defaultBodyField
+		}
+	}
+	return snake
+}
+
+func parseProtoJSONWellKnownOrSyntaxViolation(rawMsg string) apperr.FieldViolation {
+	if m := reProtoJSONWellKnownRange.FindStringSubmatch(rawMsg); len(m) == 2 {
+		return apperr.FieldViolation{
+			Field:       defaultBodyField,
+			Code:        apperr.ViolationOutOfRange,
+			Description: strings.ToLower(m[1]) + " value is out of range",
+		}
+	}
+	if m := reProtoJSONWellKnownInvalid.FindStringSubmatch(rawMsg); len(m) == 2 {
+		return apperr.FieldViolation{
+			Field:       defaultBodyField,
+			Code:        apperr.ViolationInvalidFormat,
+			Description: "invalid " + strings.ToLower(m[1]) + " value",
+		}
+	}
+	return apperr.FieldViolation{
+		Field:       defaultBodyField,
+		Code:        apperr.ViolationInvalidSyntax,
+		Description: "malformed request payload",
+	}
+}
+
+func camelToSnake(s string) string {
+	if s == "" {
+		return defaultBodyField
+	}
+	runes := []rune(s)
+	var b strings.Builder
+	b.Grow(len(s) + 4)
+	for i, r := range runes {
+		if unicode.IsUpper(r) {
+			if i > 0 {
+				prev := runes[i-1]
+				nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+				if unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && nextLower) {
+					b.WriteByte('_')
+				}
+			}
+			b.WriteRune(unicode.ToLower(r))
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }

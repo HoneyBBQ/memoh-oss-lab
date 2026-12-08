@@ -123,6 +123,14 @@ func TestNotificationServiceRPCsEndToEnd(t *testing.T) {
 		Severities: []notificationsv1.Severity{notificationsv1.Severity_SEVERITY_UNSPECIFIED},
 	})
 	_ = apperrtest.RequireError(t, badSevErr, apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireViolation(t, badSevErr, "severities[0]", apperr.ViolationRequired)
+
+	badScope := "not-a-team-id"
+	_, badScopeErr := h.GetUnreadCount(ctx, &notificationsv1.GetUnreadCountRequest{ScopeTeamId: &badScope})
+	_ = apperrtest.RequireViolation(t, badScopeErr, "scope_team_id", apperr.ViolationInvalidFormat)
+
+	_, badItemErr := h.MarkInboxItemRead(ctx, &notificationsv1.MarkInboxItemReadRequest{ItemId: ""})
+	_ = apperrtest.RequireViolation(t, badItemErr, "item_id", apperr.ViolationRequired)
 
 	listResp, err := h.ListInboxItems(ctx, &notificationsv1.ListInboxItemsRequest{
 		ReadState:  notificationsv1.ReadStateFilter_READ_STATE_FILTER_UNREAD,
@@ -174,6 +182,7 @@ func TestNotificationServiceRPCsEndToEnd(t *testing.T) {
 		}},
 	})
 	_ = apperrtest.RequireError(t, badPatchErr, apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireViolation(t, badPatchErr, "patches[0].action", apperr.ViolationRequired)
 
 	_, badResetFlagErr := h.UpdatePreferences(ctx, &notificationsv1.UpdatePreferencesRequest{
 		Patches: []*notificationsv1.ChannelPreferencePatch{{
@@ -183,6 +192,7 @@ func TestNotificationServiceRPCsEndToEnd(t *testing.T) {
 		}},
 	})
 	_ = apperrtest.RequireError(t, badResetFlagErr, apperr.KindInvalidInput, public.CodeInvalidInput)
+	_ = apperrtest.RequireViolation(t, badResetFlagErr, "patches[0].reset_to_default", apperr.ViolationNotAllowed)
 
 	// Valid single-channel update leaves sibling channel inherited.
 	updResp, err := h.UpdatePreferences(ctx, &notificationsv1.UpdatePreferencesRequest{

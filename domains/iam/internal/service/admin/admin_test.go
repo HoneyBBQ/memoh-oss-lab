@@ -536,6 +536,7 @@ func TestAdminPaginationAndFilterHardening(t *testing.T) {
 	st.Waitlist.Seed(public.WaitlistEntry{ID: uuid.NewV7(), EmailNormalized: "w@example.com", DisplayName: "Waiter", Status: public.WaitlistWaiting, CreatedAt: now, UpdatedAt: now})
 	_ = st.SecurityEvents.InsertAuthSecurityEvent(t.Context(), nil, ports.AuthSecurityEvent{
 		ID: uuid.NewV7(), OccurredAt: now, ActorType: "customer", Action: "iam.user.login", TargetType: "user", TargetID: u1.ID.UUID().String(), Outcome: "denied",
+		RequestID: "req_sec_test_1", TraceID: "00112233445566778899aabbccddeeff",
 	})
 
 	svc := admin.New(admin.Deps{
@@ -573,19 +574,22 @@ func TestAdminPaginationAndFilterHardening(t *testing.T) {
 	_, err = svc.ListUserTeams(staffCtx, ports.AdminListUserTeamsInput{UserID: public.NewUserID(), Limit: 10})
 	_ = apperrtest.RequireCode(t, err, public.CodeUserNotFound)
 
-	// ListAuthSecurityEvents accepts "denied", matches bare UUID rows via usr_* TargetID, and rejects blank actions / whitespace cursor.
+	// ListAuthSecurityEvents accepts "denied", matches bare UUID rows via usr_* TargetID, filters by request_id/trace_id, and rejects blank actions / whitespace cursor.
 	secRes, err := svc.ListAuthSecurityEvents(staffCtx, ports.AdminListAuthSecurityEventsInput{
 		Outcomes:   []string{"denied"},
 		TargetType: "USER",
 		TargetID:   u1.ID.String(),
+		RequestID:  "  req_sec_test_1  ",
+		TraceID:    " 00112233445566778899aabbccddeeff ",
 	})
-	if err != nil || len(secRes.Events) != 1 || secRes.Events[0].Outcome != "denied" {
-		t.Fatalf("ListAuthSecurityEvents(denied + usr_ target_id) = (%+v, %v)", secRes, err)
+	if err != nil || len(secRes.Events) != 1 || secRes.Events[0].Outcome != "denied" ||
+		secRes.Events[0].RequestID != "req_sec_test_1" || secRes.Events[0].TraceID != "00112233445566778899aabbccddeeff" {
+		t.Fatalf("ListAuthSecurityEvents(denied + usr_ target_id + request/trace) = (%+v, %v)", secRes, err)
 	}
 	_, err = svc.ListAuthSecurityEvents(staffCtx, ports.AdminListAuthSecurityEventsInput{Actions: []string{""}})
-	_ = apperrtest.RequireKind(t, err, apperr.KindInvalidInput)
+	_ = apperrtest.RequireViolation(t, err, "actions", apperr.ViolationRequired)
 	_, err = svc.ListAuthSecurityEvents(staffCtx, ports.AdminListAuthSecurityEventsInput{Cursor: "   "})
-	_ = apperrtest.RequireKind(t, err, apperr.KindInvalidInput)
+	_ = apperrtest.RequireViolation(t, err, "page_token", apperr.ViolationInvalidFormat)
 
 	// ListWaitlistEntries trims whitespace-only query.
 	wlRes, err := svc.ListWaitlistEntries(staffCtx, public.ListWaitlistInput{Query: "   "})

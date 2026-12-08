@@ -124,14 +124,17 @@ WHERE id = sqlc.arg(id) AND user_id = sqlc.arg(user_id) AND revoked_at IS NULL
 
 -- name: InsertAuthSecurityEvent :exec
 INSERT INTO iam_auth_security_events (id, occurred_at, actor_type, actor_id, impersonator_staff_id, context_team_id,
-                                      action, target_type, target_id, outcome, ip_masked, user_agent_summary, reason, metadata)
+                                      action, target_type, target_id, outcome, ip_masked, user_agent_summary, reason,
+                                      request_id, trace_id, metadata)
 VALUES (sqlc.arg(id), sqlc.arg(occurred_at), sqlc.arg(actor_type), sqlc.narg(actor_id), sqlc.narg(impersonator_staff_id),
         sqlc.narg(context_team_id), sqlc.arg(action), sqlc.arg(target_type), sqlc.arg(target_id), sqlc.arg(outcome),
-        sqlc.arg(ip_masked), sqlc.arg(user_agent_summary), sqlc.arg(reason), coalesce(sqlc.narg(metadata)::jsonb, '{}'::jsonb));
+        sqlc.arg(ip_masked), sqlc.arg(user_agent_summary), sqlc.arg(reason),
+        sqlc.arg(request_id), sqlc.arg(trace_id), coalesce(sqlc.narg(metadata)::jsonb, '{}'::jsonb));
 
 -- name: ListAuthSecurityEvents :many
 SELECT id, occurred_at, actor_type, actor_id, impersonator_staff_id, context_team_id,
-       action, target_type, target_id, outcome, ip_masked, user_agent_summary, reason, metadata
+       action, target_type, target_id, outcome, ip_masked, user_agent_summary, reason,
+       request_id, trace_id, metadata
 FROM iam_auth_security_events
 WHERE (sqlc.arg(actor_type)::text = '' OR actor_type = sqlc.arg(actor_type)::text)
   AND (sqlc.narg(actor_id)::uuid IS NULL OR actor_id = sqlc.narg(actor_id)::uuid)
@@ -140,6 +143,8 @@ WHERE (sqlc.arg(actor_type)::text = '' OR actor_type = sqlc.arg(actor_type)::tex
   AND (COALESCE(cardinality(sqlc.arg(outcomes)::text[]), 0) = 0 OR outcome = ANY(sqlc.arg(outcomes)::text[]))
   AND (sqlc.arg(target_type)::text = '' OR lower(target_type) = lower(sqlc.arg(target_type)::text))
   AND (COALESCE(cardinality(sqlc.arg(target_ids)::text[]), 0) = 0 OR target_id = ANY(sqlc.arg(target_ids)::text[]))
+  AND (sqlc.arg(request_id)::text = '' OR request_id = sqlc.arg(request_id)::text)
+  AND (sqlc.arg(trace_id)::text = '' OR trace_id = sqlc.arg(trace_id)::text)
   AND (sqlc.narg(occurred_from)::timestamptz IS NULL OR occurred_at >= sqlc.narg(occurred_from)::timestamptz)
   AND (sqlc.narg(occurred_to)::timestamptz IS NULL OR occurred_at < sqlc.narg(occurred_to)::timestamptz)
   AND (

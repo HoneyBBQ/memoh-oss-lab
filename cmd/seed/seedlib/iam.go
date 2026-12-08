@@ -868,12 +868,14 @@ func seedIAMSecurityEvents(ctx context.Context, tx pgx.Tx) (int, error) {
 		targetID := fmt.Sprintf("target-%02d", i+1)
 		occurredAt := SeedBaseTimestamp.Add(-time.Duration(SecurityEventSeedCount-i) * 20 * time.Minute)
 		metaJSON := fmt.Sprintf(`{"seed_index":%d}`, i+1)
+		requestID := DeterministicRequestID(0x401, uint32(i+1))
+		traceID := DeterministicTraceID(0x402, uint32(i+1))
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO iam_auth_security_events
-				(id, occurred_at, actor_type, actor_id, context_team_id, action, target_type, target_id, outcome, ip_masked, user_agent_summary, reason, metadata)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, '127.0.0.1', 'Memoh Dev Seed', $10, $11::jsonb)
+				(id, occurred_at, actor_type, actor_id, context_team_id, action, target_type, target_id, outcome, ip_masked, user_agent_summary, reason, request_id, trace_id, metadata)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, '127.0.0.1', 'Memoh Dev Seed', $10, $11, $12, $13::jsonb)
 			ON CONFLICT (id) DO NOTHING`,
-			id, occurredAt, spec.actorType, actorPtr, spec.teamID, spec.action, spec.targetType, targetID, spec.outcome, spec.reason, metaJSON,
+			id, occurredAt, spec.actorType, actorPtr, spec.teamID, spec.action, spec.targetType, targetID, spec.outcome, spec.reason, requestID, traceID, metaJSON,
 		); err != nil {
 			return 0, fmt.Errorf("insert security event %d: %w", i+1, err)
 		}

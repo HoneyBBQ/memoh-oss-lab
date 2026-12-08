@@ -6,12 +6,15 @@ import (
 	"time"
 	"uuid"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/felinics/memoh/v2/domains/iam/internal/metrics"
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/public"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/events"
 	"github.com/felinics/memoh/v2/kernel/i18n"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
 // Audit tokens persisted in iam_auth_security_events and team audit trails.
@@ -141,6 +144,12 @@ func (r *SecurityRecorder) RecordEvent(ctx context.Context, exec db.GlobalExec, 
 	if r == nil || r.eventsRepo == nil {
 		return nil
 	}
+	if evt.RequestID == "" {
+		evt.RequestID = telemetry.RequestIDFromContext(ctx)
+	}
+	if evt.TraceID == "" {
+		evt.TraceID = traceIDFromContext(ctx)
+	}
 	if err := r.eventsRepo.InsertAuthSecurityEvent(ctx, exec, evt); err != nil {
 		return err
 	}
@@ -159,9 +168,20 @@ func (r *SecurityRecorder) RecordTeamAudit(ctx context.Context, tx db.Tx, team p
 		TeamID: team.UUID(), Subject: team.String(), Time: now,
 		Data: public.TeamAuditRecordedV1{
 			TeamID: team.UUID(), ActorType: SecurityActorCustomer, ActorID: actor.UUID(),
-			Action: action, TargetType: targetType, TargetID: targetID, Metadata: metadata, OccurredAt: now,
+			Action: action, TargetType: targetType, TargetID: targetID, Metadata: metadata,
+			RequestID: telemetry.RequestIDFromContext(ctx), TraceID: traceIDFromContext(ctx), OccurredAt: now,
 		},
 	})
+}
+
+func traceIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+		return sc.TraceID().String()
+	}
+	return ""
 }
 
 // EmitFactorAlert records a customer security event and publishes a zero-PII SecurityAlertV1 outbox event.

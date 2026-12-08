@@ -109,24 +109,24 @@ func FormatStaffID(u uuid.UUID) string {
 func parseTypedOrUUID[P typeid.Prefix](raw, field string) (uuid.UUID, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return uuid.Nil(), apperr.New(apperr.KindInvalidInput, CodeInvalidInput, "valid "+field+" is required")
+		return uuid.Nil(), apperr.FieldError(CodeInvalidInput, "valid "+field+" is required", field, apperr.ViolationRequired, field+" is required")
 	}
 	if strings.ContainsRune(trimmed, '_') {
 		id, err := typeid.Parse[P](trimmed)
 		if err != nil {
-			return uuid.Nil(), apperr.Wrap(err, apperr.KindInvalidInput, CodeInvalidInput, "valid "+field+" is required")
+			return uuid.Nil(), apperr.WrapFieldError(err, CodeInvalidInput, "valid "+field+" is required", field, apperr.ViolationInvalidFormat, "must be a valid "+field)
 		}
 		if id.IsZero() {
-			return uuid.Nil(), apperr.New(apperr.KindInvalidInput, CodeInvalidInput, "valid "+field+" is required")
+			return uuid.Nil(), apperr.FieldError(CodeInvalidInput, "valid "+field+" is required", field, apperr.ViolationInvalidFormat, field+" must not be zero")
 		}
 		return id.UUID(), nil
 	}
 	u, err := uuid.Parse(trimmed)
 	if err != nil {
-		return uuid.Nil(), apperr.Wrap(err, apperr.KindInvalidInput, CodeInvalidInput, "valid "+field+" is required")
+		return uuid.Nil(), apperr.WrapFieldError(err, CodeInvalidInput, "valid "+field+" is required", field, apperr.ViolationInvalidFormat, "must be a valid "+field)
 	}
 	if u == uuid.Nil() {
-		return uuid.Nil(), apperr.New(apperr.KindInvalidInput, CodeInvalidInput, "valid "+field+" is required")
+		return uuid.Nil(), apperr.FieldError(CodeInvalidInput, "valid "+field+" is required", field, apperr.ViolationInvalidFormat, field+" must not be zero")
 	}
 	return u, nil
 }

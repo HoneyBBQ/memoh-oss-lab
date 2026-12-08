@@ -350,21 +350,34 @@ func parseBaseEndpoint(field, raw string) (*url.URL, error) {
 }
 
 func validateObjectKey(key string) error {
-	if key == "" || len(key) > maxObjectKeyLen || !utf8.ValidString(key) {
-		return apperr.New(apperr.KindInvalidInput, CodeInvalidKey, "object key must be valid non-empty UTF-8 <= 1024 bytes")
+	if key == "" {
+		return apperr.FieldError(CodeInvalidKey, "object key is required", "key", apperr.ViolationRequired, "object key is required")
+	}
+	if len(key) > maxObjectKeyLen {
+		return apperr.FieldErrorWithParams(
+			CodeInvalidKey,
+			"object key must be valid non-empty UTF-8 <= 1024 bytes",
+			"key",
+			apperr.ViolationMaxLength,
+			"must not exceed 1024 bytes",
+			map[string]string{"max": strconv.Itoa(maxObjectKeyLen)},
+		)
+	}
+	if !utf8.ValidString(key) {
+		return apperr.FieldError(CodeInvalidKey, "object key must be valid non-empty UTF-8 <= 1024 bytes", "key", apperr.ViolationInvalidCharacters, "must be valid UTF-8")
 	}
 	if strings.HasPrefix(key, "/") || strings.HasPrefix(key, `\`) || strings.HasSuffix(key, "/") {
-		return apperr.New(apperr.KindInvalidInput, CodeInvalidKey, "object key must not start or end with a slash")
+		return apperr.FieldError(CodeInvalidKey, "object key must not start or end with a slash", "key", apperr.ViolationInvalidFormat, "must not start or end with a slash")
 	}
 	for i := range len(key) {
 		b := key[i]
 		if b < asciiControlMax || b == asciiDEL || b == '\\' {
-			return apperr.New(apperr.KindInvalidInput, CodeInvalidKey, "object key contains forbidden control or backslash characters")
+			return apperr.FieldError(CodeInvalidKey, "object key contains forbidden control or backslash characters", "key", apperr.ViolationInvalidCharacters, "must not contain control or backslash characters")
 		}
 	}
 	for seg := range strings.SplitSeq(key, "/") {
 		if seg == "" || seg == "." || seg == ".." {
-			return apperr.New(apperr.KindInvalidInput, CodeInvalidKey, "object key must not contain empty or traversal path segments")
+			return apperr.FieldError(CodeInvalidKey, "object key must not contain empty or traversal path segments", "key", apperr.ViolationInvalidFormat, "must not contain empty or traversal path segments")
 		}
 	}
 	return nil

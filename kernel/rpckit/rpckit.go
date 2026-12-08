@@ -5,6 +5,7 @@ package rpckit
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
 const (
@@ -24,6 +26,22 @@ const (
 	retryAfterBitSize = 64
 	millisPerSecond   = 1000
 )
+
+var envelopeKindsByName = map[string]apperr.Kind{
+	apperr.KindInternal.String():          apperr.KindInternal,
+	apperr.KindInvalidInput.String():      apperr.KindInvalidInput,
+	apperr.KindUnauthenticated.String():   apperr.KindUnauthenticated,
+	apperr.KindPermissionDenied.String():  apperr.KindPermissionDenied,
+	apperr.KindNotFound.String():          apperr.KindNotFound,
+	apperr.KindConflict.String():          apperr.KindConflict,
+	apperr.KindPrecondition.String():      apperr.KindPrecondition,
+	apperr.KindRateLimited.String():       apperr.KindRateLimited,
+	apperr.KindResourceExhausted.String(): apperr.KindResourceExhausted,
+	apperr.KindSoftLocked.String():        apperr.KindSoftLocked,
+	apperr.KindDependency.String():        apperr.KindDependency,
+	apperr.KindCanceled.String():          apperr.KindCanceled,
+	apperr.KindTimeout.String():           apperr.KindTimeout,
+}
 
 // ServerConfig configures an optional internal ConnectRPC H2C listener and shared workload secret.
 type ServerConfig struct {
@@ -98,49 +116,151 @@ func enrichConnectError(ctx context.Context, ce *connect.Error) *connect.Error {
 	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
 		traceID = sc.TraceID().String()
 	}
-	reqID := httpkit.RequestMetaFromContext(ctx).RequestID
-
-	kind := kindFromConnectCode(ce.Code())
-	if existing, ok := ExtractErrorDetail(ce); ok {
-		if existing.GetRequestId() == "" {
-			existing.RequestId = reqID
-		}
-		if existing.GetTraceId() == "" {
-			existing.TraceId = traceID
-		}
-		if existing.GetKind() == "" {
-			existing.Kind = kind.String()
-		}
-		if existing.GetHttpStatus() == 0 {
-			existing.HttpStatus = int32(kind.HTTPStatus()) //nolint:gosec // G115: HTTP status codes are bounded in 100..599
-		}
-		httpkit.RecordErrorTelemetry(ctx, apperr.Envelope{
-			Code:       existing.GetCode(),
-			Kind:       kind,
-			HTTPStatus: int(existing.GetHttpStatus()),
-			Message:    ce.Message(),
-			Retryable:  existing.GetRetryable(),
-			RequestID:  existing.GetRequestId(),
-			TraceID:    existing.GetTraceId(),
-		}, ce.Unwrap())
-		return ce
+	reqID := telemetry.RequestIDFromContext(ctx)
+	if reqID == "" {
+		reqID = httpkit.RequestMetaFromContext(ctx).RequestID
 	}
 
+	fallbackKind := kindFromConnectCode(ce.Code())
+	if existing, ok := ExtractErrorDetail(ce); ok {
+		return enrichExistingConnectError(ctx, ce, existing, reqID, traceID, fallbackKind)
+	}
+	return enrichBareConnectError(ctx, ce, reqID, traceID, fallbackKind)
+}
+
+func enrichExistingConnectError(
+	ctx context.Context,
+	ce *connect.Error,
+	existing *commonv1.ErrorDetail,
+	reqID, traceID string,
+	fallbackKind apperr.Kind,
+) *connect.Error {
+	kind := parseEnvelopeKind(existing.GetKind(), fallbackKind)
+	mutated := backfillErrorDetail(existing, reqID, traceID, kind)
+	httpStatus := int(existing.GetHttpStatus())
+	if httpStatus <= 0 {
+		httpStatus = kind.HTTPStatus()
+	}
+	cause := ce.Unwrap()
+	safeMsg := ce.Message()
+	var internalErr string
+	if kind == apperr.KindInternal || httpStatus >= http.StatusInternalServerError {
+		if cause == nil {
+			cause = ce
+		}
+		internalErr = cause.Error()
+		if kind == apperr.KindInternal {
+			safeMsg = sanitizedInternalMsg
+		}
+	}
+	httpkit.RecordErrorTelemetry(ctx, apperr.Envelope{
+		Code:          existing.GetCode(),
+		Kind:          kind,
+		HTTPStatus:    httpStatus,
+		Message:       safeMsg,
+		InternalError: internalErr,
+		Retryable:     existing.GetRetryable(),
+		RequestID:     existing.GetRequestId(),
+		TraceID:       existing.GetTraceId(),
+	}, cause)
+	if mutated || safeMsg != ce.Message() {
+		return rebuildConnectErrorWithDetail(ce, safeMsg, ce.Unwrap(), existing)
+	}
+	return ce
+}
+
+func enrichBareConnectError(
+	ctx context.Context,
+	ce *connect.Error,
+	reqID, traceID string,
+	kind apperr.Kind,
+) *connect.Error {
 	code := rpcCodePrefix + ce.Code().String()
+	safeMsg := ce.Message()
+	cause := ce.Unwrap()
+	var internalErr string
+	if kind == apperr.KindInternal {
+		if cause == nil {
+			cause = ce
+		}
+		internalErr = cause.Error()
+		safeMsg = sanitizedInternalMsg
+	}
 	env := apperr.Envelope{
-		Code:       code,
-		Kind:       kind,
-		HTTPStatus: kind.HTTPStatus(),
-		Message:    ce.Message(),
-		RequestID:  reqID,
-		TraceID:    traceID,
+		Code:          code,
+		Kind:          kind,
+		HTTPStatus:    kind.HTTPStatus(),
+		Message:       safeMsg,
+		InternalError: internalErr,
+		RequestID:     reqID,
+		TraceID:       traceID,
 	}
 	applyServerRetryAfterHeader(ctx, &env)
-	httpkit.RecordErrorTelemetry(ctx, env, ce.Unwrap())
-	if detail, detailErr := connectproto.NewErrorDetail(httpkit.ToCommonErrorDetail(env)); detailErr == nil {
+	httpkit.RecordErrorTelemetry(ctx, env, cause)
+	ed := httpkit.ToCommonErrorDetail(env)
+	if safeMsg != ce.Message() {
+		return rebuildConnectErrorWithDetail(ce, safeMsg, cause, ed)
+	}
+	if detail, detailErr := connectproto.NewErrorDetail(ed); detailErr == nil {
 		ce = ce.WithDetail(detail)
 	}
 	return ce
+}
+
+func parseEnvelopeKind(raw string, fallback apperr.Kind) apperr.Kind {
+	if kind, ok := envelopeKindsByName[strings.TrimSpace(raw)]; ok {
+		return kind
+	}
+	return fallback
+}
+
+func backfillErrorDetail(ed *commonv1.ErrorDetail, reqID, traceID string, kind apperr.Kind) bool {
+	mutated := false
+	if ed.GetRequestId() == "" && reqID != "" {
+		ed.RequestId = reqID
+		mutated = true
+	}
+	if ed.GetTraceId() == "" && traceID != "" {
+		ed.TraceId = traceID
+		mutated = true
+	}
+	if ed.GetKind() == "" {
+		ed.Kind = kind.String()
+		mutated = true
+	}
+	if ed.GetHttpStatus() == 0 {
+		ed.HttpStatus = int32(kind.HTTPStatus()) //nolint:gosec // G115: HTTP status codes are bounded in 100..599
+		mutated = true
+	}
+	return mutated
+}
+
+func rebuildConnectErrorWithDetail(ce *connect.Error, msg string, cause error, updated *commonv1.ErrorDetail) *connect.Error {
+	newDetail, err := connectproto.NewErrorDetail(updated)
+	if err != nil {
+		return ce
+	}
+	rebuilt := connect.NewError(ce.Code(), msg)
+	if cause != nil {
+		rebuilt = rebuilt.WithCause(cause)
+	}
+	replaced := false
+	for _, detail := range ce.Details() {
+		if !replaced {
+			if unmarshaled, uErr := connectproto.UnmarshalErrorDetail(detail); uErr == nil {
+				if _, isED := unmarshaled.(*commonv1.ErrorDetail); isED {
+					rebuilt = rebuilt.WithDetail(newDetail)
+					replaced = true
+					continue
+				}
+			}
+		}
+		rebuilt = rebuilt.WithDetail(detail)
+	}
+	if !replaced {
+		rebuilt = rebuilt.WithDetail(newDetail)
+	}
+	return rebuilt
 }
 
 func applyServerRetryAfterHeader(ctx context.Context, env *apperr.Envelope) {

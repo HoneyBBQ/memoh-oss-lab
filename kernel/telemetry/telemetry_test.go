@@ -470,17 +470,28 @@ func TestZeroCostOffModeAndOTELSDKDisabled(t *testing.T) {
 	t.Cleanup(func() { _ = rt.Shutdown(context.WithoutCancel(t.Context())) })
 
 	tp, mp := rt.TracerProvider(), rt.MeterProvider()
-	if rt.Enabled() || tp != nil || mp != nil {
-		t.Fatalf("expected noop off-mode (untyped nil interface providers) when OTLPEndpoint is empty, got Enabled=%v tp=%T mp=%T", rt.Enabled(), tp, mp)
+	if rt.Enabled() || tp == nil || mp != nil {
+		t.Fatalf("expected export-free local trace off-mode when OTLPEndpoint is empty, got Enabled=%v tp=%T mp=%T", rt.Enabled(), tp, mp)
 	}
-	_, noopSpan := otel.Tracer("test").Start(t.Context(), "noop_op")
-	if noopSpan.IsRecording() {
-		t.Fatal("expected noop non-recording span in zero-cost off-mode")
+	rootCtx, localSpan := otel.Tracer("test").Start(t.Context(), "local_off_mode_op")
+	if localSpan.IsRecording() {
+		t.Fatal("expected non-recording NeverSample span in export-free off-mode")
 	}
-	noopSpan.End()
+	rootSC := localSpan.SpanContext()
+	if !rootSC.IsValid() || rootSC.IsSampled() {
+		t.Fatalf("expected valid unsampled W3C SpanContext in off-mode, got valid=%v sampled=%v trace_id=%s", rootSC.IsValid(), rootSC.IsSampled(), rootSC.TraceID())
+	}
+	rootCarrier := propagation.MapCarrier{}
+	otel.GetTextMapPropagator().Inject(rootCtx, rootCarrier)
+	wantRootTP := "00-" + rootSC.TraceID().String() + "-" + rootSC.SpanID().String() + "-00"
+	if rootCarrier.Get("traceparent") != wantRootTP {
+		t.Fatalf("expected W3C traceparent %q in off-mode, got %q", wantRootTP, rootCarrier.Get("traceparent"))
+	}
+	localSpan.End()
 
-	// Verify incoming W3C traceparent is still extracted and forwarded across hops even in off-mode!
-	const upstreamTP = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	// Verify incoming W3C traceparent preserves TraceID across hops and strips baggage in off-mode.
+	const upstreamTraceID = "4bf92f3577b34da6a3ce929d0e0e4736"
+	const upstreamTP = "00-" + upstreamTraceID + "-00f067aa0ba902b7-01"
 	inCtx := otel.GetTextMapPropagator().Extract(t.Context(), propagation.MapCarrier{
 		"traceparent": upstreamTP,
 		"baggage":     "secret=1",
@@ -488,14 +499,34 @@ func TestZeroCostOffModeAndOTELSDKDisabled(t *testing.T) {
 	childCtx, childSpan := otel.Tracer("test").Start(inCtx, "forwarded_op")
 	outCarrier := propagation.MapCarrier{}
 	otel.GetTextMapPropagator().Inject(childCtx, outCarrier)
+	childSC := childSpan.SpanContext()
 	childSpan.End()
 
-	if outCarrier.Get("traceparent") != upstreamTP {
-		t.Fatalf("expected W3C traceparent %q to propagate in off-mode, got %q", upstreamTP, outCarrier.Get("traceparent"))
+	if childSC.TraceID().String() != upstreamTraceID || !childSC.SpanID().IsValid() || childSC.IsSampled() {
+		t.Fatalf("expected child span to preserve upstream TraceID %s unsampled, got trace=%s span=%s sampled=%v", upstreamTraceID, childSC.TraceID(), childSC.SpanID(), childSC.IsSampled())
+	}
+	wantChildTP := "00-" + upstreamTraceID + "-" + childSC.SpanID().String() + "-00"
+	if outCarrier.Get("traceparent") != wantChildTP {
+		t.Fatalf("expected W3C traceparent %q to propagate in off-mode, got %q", wantChildTP, outCarrier.Get("traceparent"))
 	}
 	if outCarrier.Get("baggage") != "" {
 		t.Fatalf("expected baggage to remain stripped in off-mode, got %q", outCarrier.Get("baggage"))
 	}
+
+	// Verify metrics-only mode also installs export-free local NeverSample TracerProvider.
+	metricsRT, err := telemetry.Setup(t.Context(), cfg, telemetry.WithMetricReader(sdkmetric.NewManualReader()))
+	if err != nil {
+		t.Fatalf("Setup(metrics-only) failed: %v", err)
+	}
+	t.Cleanup(func() { _ = metricsRT.Shutdown(context.WithoutCancel(t.Context())) })
+	if !metricsRT.Enabled() || metricsRT.TracerProvider() == nil || metricsRT.MeterProvider() == nil {
+		t.Fatalf("expected metrics-only mode to keep local TracerProvider and active MeterProvider, got Enabled=%v tp=%T mp=%T", metricsRT.Enabled(), metricsRT.TracerProvider(), metricsRT.MeterProvider())
+	}
+	_, metricsOnlySpan := metricsRT.TracerProvider().Tracer("test").Start(t.Context(), "metrics_only_op")
+	if metricsOnlySpan.IsRecording() || !metricsOnlySpan.SpanContext().IsValid() {
+		t.Fatalf("expected valid non-recording span in metrics-only mode, got recording=%v valid=%v", metricsOnlySpan.IsRecording(), metricsOnlySpan.SpanContext().IsValid())
+	}
+	metricsOnlySpan.End()
 
 	t.Setenv("OTEL_SDK_DISABLED", "true")
 	memExp := tracetest.NewInMemoryExporter()
@@ -508,9 +539,12 @@ func TestZeroCostOffModeAndOTELSDKDisabled(t *testing.T) {
 		t.Fatalf("Setup(OTEL_SDK_DISABLED=true) failed: %v", err)
 	}
 	if disabledRT.Enabled() || disabledRT.TracerProvider() != nil || disabledRT.MeterProvider() != nil || disabledRT.OTLPURL() != "" {
-		t.Fatalf("expected OTEL_SDK_DISABLED=true to force off-mode, got Enabled=%v OTLPURL=%q", disabledRT.Enabled(), disabledRT.OTLPURL())
+		t.Fatalf("expected OTEL_SDK_DISABLED=true to force noop off-mode, got Enabled=%v OTLPURL=%q", disabledRT.Enabled(), disabledRT.OTLPURL())
 	}
 	_, dropped := otel.Tracer("test").Start(t.Context(), "disabled_op")
+	if dropped.SpanContext().IsValid() {
+		t.Fatalf("expected invalid noop SpanContext when OTEL_SDK_DISABLED=true, got %s", dropped.SpanContext().TraceID())
+	}
 	dropped.End()
 	if len(memExp.GetSpans()) != 0 {
 		t.Fatalf("expected 0 spans when OTEL_SDK_DISABLED=true, got %d", len(memExp.GetSpans()))
@@ -804,9 +838,6 @@ func TestConfigValidateAndNewLoggerFromConfig(t *testing.T) {
 	if rt.OTLPURL() != "http://127.0.0.1:4318" {
 		t.Fatalf("OTLPURL = %q, want http://127.0.0.1:4318", rt.OTLPURL())
 	}
-	if !rt.ShouldSample("req-123") {
-		t.Fatal("expected sample ratio 1.0 to sample request")
-	}
 
 	var buf bytes.Buffer
 	cfg.InstanceID = "inst-01"
@@ -833,27 +864,6 @@ func TestConfigValidateAndNewLoggerFromConfig(t *testing.T) {
 	badInsecure.OTLPInsecure = true
 	if err := badInsecure.Validate(); err == nil {
 		t.Fatal("expected Validate to reject otlp_insecure without otlp_endpoint")
-	}
-}
-
-func TestShouldSampleNearOneNoUint64Overflow(t *testing.T) {
-	t.Parallel()
-
-	cfg := telemetry.DefaultConfig("edge-api")
-	cfg.TraceSampleRatio = 0.9999999999999999
-	rt, err := telemetry.Setup(t.Context(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = rt.Shutdown(context.WithoutCancel(t.Context())) })
-	sampled := 0
-	for i := range 200 {
-		if rt.ShouldSample("req-" + string(rune('a'+i%26)) + "-" + string(rune('0'+i%10))) {
-			sampled++
-		}
-	}
-	if sampled < 195 {
-		t.Fatalf("near-1.0 TraceSampleRatio dropped too many requests due to overflow: sampled=%d/200", sampled)
 	}
 }
 

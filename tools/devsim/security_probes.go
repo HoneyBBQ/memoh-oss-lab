@@ -27,6 +27,7 @@ import (
 	"github.com/felinics/memoh/v2/cmd/seed/seedlib"
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	notifpub "github.com/felinics/memoh/v2/domains/notifications/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/pagination"
@@ -104,6 +105,7 @@ func stepVerifyCSRFRejected(ctx context.Context, c securityClients) (stepTrace, 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Connect-Protocol-Version", "1")
 	req.Header.Set(httpkit.HeaderOrigin, secEvilOrigin)
+	req.Header.Set(httpkit.HeaderRequestID, simlib.SpoofedRequestID)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -114,16 +116,36 @@ func stepVerifyCSRFRejected(ctx context.Context, c securityClients) (stepTrace, 
 	if resp.StatusCode != http.StatusForbidden {
 		return stepTrace{}, fmt.Errorf("security CSRF probe status = %d, want 403 (body=%s)", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
+	_, traceID, corrErr := simlib.RequireResponseCorrelation(resp.Header, simlib.SpoofedRequestID, "CSRF evil origin")
+	if corrErr != nil {
+		return stepTrace{}, corrErr
+	}
 	return stepTrace{
 		Name:       "CSRFEvilOrigin",
 		DurationMS: time.Since(start).Milliseconds(),
-		TraceID:    resp.Header.Get(httpkit.HeaderTraceID),
+		TraceID:    traceID,
 		Note:       "status=403",
 	}, nil
 }
 
 func stepVerifyUnregisteredRoute404(ctx context.Context, c securityClients) (stepTrace, error) {
 	start := time.Now()
+	if err := probeUnregisteredConnect404(ctx, c); err != nil {
+		return stepTrace{}, err
+	}
+	problem, err := probeUnregisteredHTTPProblem404(ctx, c)
+	if err != nil {
+		return stepTrace{}, err
+	}
+	return stepTrace{
+		Name:       "RouteBeforeAuthn404",
+		DurationMS: time.Since(start).Milliseconds(),
+		TraceID:    problem.TraceID,
+		Note:       "connect=404 http_problem=" + problem.Type,
+	}, nil
+}
+
+func probeUnregisteredConnect404(ctx context.Context, c securityClients) error {
 	req, err := http.NewRequestWithContext(
 		ctx,
 		http.MethodPost,
@@ -131,40 +153,69 @@ func stepVerifyUnregisteredRoute404(ctx context.Context, c securityClients) (ste
 		bytes.NewBufferString(`{}`),
 	)
 	if err != nil {
-		return stepTrace{}, fmt.Errorf("security build unregistered route request: %w", err)
+		return fmt.Errorf("security build unregistered route request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Connect-Protocol-Version", "1")
 	req.Header.Set(httpkit.HeaderAuthorization, "Bearer bad")
+	req.Header.Set(httpkit.HeaderRequestID, simlib.SpoofedRequestID)
 
 	resp, err := c.rawHTTP.Do(req)
 	if err != nil {
-		return stepTrace{}, fmt.Errorf("security unregistered route probe: %w", err)
+		return fmt.Errorf("security unregistered route probe: %w", err)
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, secMaxProbeBodyBytes))
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
-		return stepTrace{}, fmt.Errorf("security unregistered path with invalid Bearer: HTTP %d, want 404 (body=%s)", resp.StatusCode, strings.TrimSpace(string(body)))
+		return fmt.Errorf("security unregistered path with invalid Bearer: HTTP %d, want 404 (body=%s)", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	return stepTrace{
-		Name:       "RouteBeforeAuthn404",
-		DurationMS: time.Since(start).Milliseconds(),
-		TraceID:    resp.Header.Get(httpkit.HeaderTraceID),
-		Note:       "status=404",
-	}, nil
+	_, _, err = simlib.RequireResponseCorrelation(resp.Header, simlib.SpoofedRequestID, "unregistered Connect route 404")
+	return err
+}
+
+func probeUnregisteredHTTPProblem404(ctx context.Context, c securityClients) (httpkit.ProblemDetail, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+secUnregisteredHTTPPath, nil)
+	if err != nil {
+		return httpkit.ProblemDetail{}, fmt.Errorf("security build unregistered HTTP 404 request: %w", err)
+	}
+	req.Header.Set(httpkit.HeaderAuthorization, "Bearer bad")
+	req.Header.Set(httpkit.HeaderRequestID, simlib.SpoofedRequestID)
+
+	resp, err := c.rawHTTP.Do(req)
+	if err != nil {
+		return httpkit.ProblemDetail{}, fmt.Errorf("security unregistered HTTP 404 probe: %w", err)
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, secMaxProbeBodyBytes))
+	_ = resp.Body.Close()
+	return simlib.RequireProblemDetail(resp, body, simlib.ProblemDetailCheck{
+		Label:            "unregistered HTTP route 404",
+		Status:           http.StatusNotFound,
+		Code:             httpkit.CodeRouteNotFound,
+		SpoofedRequestID: simlib.SpoofedRequestID,
+	})
 }
 
 func stepVerifyNULByteRejected(ctx context.Context, acct iamv1connect.AccountServiceClient) (stepTrace, error) {
 	start := time.Now()
 	callCtx, info := connect.NewClientContext(ctx)
 	info.RequestHeader().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
+	info.RequestHeader().Set(httpkit.HeaderRequestID, simlib.SpoofedRequestID)
 	_, err := acct.UpdateMyProfile(callCtx, &iamv1.UpdateMyProfileRequest{DisplayName: new("sim\x00evil")})
-	if checkErr := simlib.RequireConnectCode(err, connect.CodeInvalidArgument, rpckit.CodeInvalidString, "NUL byte wire hygiene"); checkErr != nil {
+	detail, checkErr := simlib.RequireConnectViolation(err, info.ResponseHeader(), simlib.ConnectViolationCheck{
+		Label:            "NUL byte wire hygiene",
+		Code:             connect.CodeInvalidArgument,
+		DetailCode:       rpckit.CodeInvalidString,
+		Field:            "display_name",
+		ViolationCode:    apperr.ViolationInvalidCharacters,
+		SpoofedRequestID: simlib.SpoofedRequestID,
+	})
+	if checkErr != nil {
 		return stepTrace{}, checkErr
 	}
 	return stepTrace{
 		Name:       "NULByteWireHygiene",
 		DurationMS: time.Since(start).Milliseconds(),
+		TraceID:    detail.GetTraceId(),
 		Note:       "code=400 detail=" + rpckit.CodeInvalidString,
 	}, nil
 }
@@ -177,13 +228,23 @@ func stepVerifyNegativeLimitRejected(
 	start := time.Now()
 	callCtx, info := connect.NewClientContext(ctx)
 	info.RequestHeader().Set(httpkit.DefaultTeamHeader, teamID)
+	info.RequestHeader().Set(httpkit.HeaderRequestID, simlib.SpoofedRequestID)
 	_, err := teamClient.ListTeamMembers(callCtx, &iamv1.ListTeamMembersRequest{Limit: -1})
-	if checkErr := simlib.RequireConnectCode(err, connect.CodeInvalidArgument, pagination.CodeInvalidLimit, "negative pagination limit"); checkErr != nil {
+	detail, checkErr := simlib.RequireConnectViolation(err, info.ResponseHeader(), simlib.ConnectViolationCheck{
+		Label:            "negative pagination limit",
+		Code:             connect.CodeInvalidArgument,
+		DetailCode:       pagination.CodeInvalidLimit,
+		Field:            "limit",
+		ViolationCode:    apperr.ViolationMinValue,
+		SpoofedRequestID: simlib.SpoofedRequestID,
+	})
+	if checkErr != nil {
 		return stepTrace{}, checkErr
 	}
 	return stepTrace{
 		Name:       "NegativeLimitRejected",
 		DurationMS: time.Since(start).Milliseconds(),
+		TraceID:    detail.GetTraceId(),
 		Note:       "code=400 detail=" + pagination.CodeInvalidLimit,
 	}, nil
 }
@@ -195,6 +256,7 @@ func stepVerifyFabricatedChannelRejected(
 	start := time.Now()
 	callCtx, info := connect.NewClientContext(ctx)
 	info.RequestHeader().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
+	info.RequestHeader().Set(httpkit.HeaderRequestID, simlib.SpoofedRequestID)
 	_, err := notifClient.UpdatePreferences(callCtx, &notifv1.UpdatePreferencesRequest{
 		Patches: []*notifv1.ChannelPreferencePatch{
 			{
@@ -204,12 +266,21 @@ func stepVerifyFabricatedChannelRejected(
 			},
 		},
 	})
-	if checkErr := simlib.RequireConnectCode(err, connect.CodeInvalidArgument, notifpub.CodeInvalidInput, "fabricated notification channel key"); checkErr != nil {
+	detail, checkErr := simlib.RequireConnectViolation(err, info.ResponseHeader(), simlib.ConnectViolationCheck{
+		Label:            "fabricated notification channel key",
+		Code:             connect.CodeInvalidArgument,
+		DetailCode:       notifpub.CodeInvalidInput,
+		Field:            "patches[0].channel",
+		ViolationCode:    apperr.ViolationNotAllowed,
+		SpoofedRequestID: simlib.SpoofedRequestID,
+	})
+	if checkErr != nil {
 		return stepTrace{}, checkErr
 	}
 	return stepTrace{
 		Name:       "NotifFabricatedChannel",
 		DurationMS: time.Since(start).Milliseconds(),
+		TraceID:    detail.GetTraceId(),
 		Note:       "code=400 detail=" + notifpub.CodeInvalidInput,
 	}, nil
 }
@@ -221,6 +292,7 @@ func stepVerifyMandatoryCategoryProtected(
 	start := time.Now()
 	callCtx, info := connect.NewClientContext(ctx)
 	info.RequestHeader().Set(httpkit.HeaderOrigin, simlib.DefaultOrigin)
+	info.RequestHeader().Set(httpkit.HeaderRequestID, simlib.SpoofedRequestID)
 	_, err := notifClient.UpdatePreferences(callCtx, &notifv1.UpdatePreferencesRequest{
 		Patches: []*notifv1.ChannelPreferencePatch{
 			{
@@ -230,12 +302,21 @@ func stepVerifyMandatoryCategoryProtected(
 			},
 		},
 	})
-	if checkErr := simlib.RequireConnectCode(err, connect.CodeInvalidArgument, notifpub.CodeMandatoryCategory, "mandatory notification category disable"); checkErr != nil {
+	detail, checkErr := simlib.RequireConnectViolation(err, info.ResponseHeader(), simlib.ConnectViolationCheck{
+		Label:            "mandatory notification category disable",
+		Code:             connect.CodeInvalidArgument,
+		DetailCode:       notifpub.CodeMandatoryCategory,
+		Field:            "patches[0].category",
+		ViolationCode:    apperr.ViolationNotAllowed,
+		SpoofedRequestID: simlib.SpoofedRequestID,
+	})
+	if checkErr != nil {
 		return stepTrace{}, checkErr
 	}
 	return stepTrace{
 		Name:       "NotifMandatoryCategory",
 		DurationMS: time.Since(start).Milliseconds(),
+		TraceID:    detail.GetTraceId(),
 		Note:       "code=400 detail=" + notifpub.CodeMandatoryCategory,
 	}, nil
 }

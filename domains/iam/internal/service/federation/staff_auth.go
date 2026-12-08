@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -303,12 +304,19 @@ func validateBreakGlassReason(raw string) (string, error) {
 	}
 	for _, r := range reason {
 		if unicode.IsControl(r) {
-			return "", apperr.New(apperr.KindInvalidInput, authctx.CodeInvalidAuditReason, "break-glass reason must not contain control characters")
+			return "", apperr.FieldError(authctx.CodeInvalidAuditReason, "break-glass reason must not contain control characters", "reason", apperr.ViolationInvalidCharacters, "break-glass reason must not contain control characters")
 		}
 	}
 	n := utf8.RuneCountInString(reason)
 	if n < minBreakGlassReasonRunes || n > maxBreakGlassReasonRunes {
-		return "", apperr.New(apperr.KindInvalidInput, authctx.CodeInvalidAuditReason, "break-glass reason must be between 10 and 500 characters")
+		vcode := apperr.ViolationMinLength
+		if n > maxBreakGlassReasonRunes {
+			vcode = apperr.ViolationMaxLength
+		}
+		return "", apperr.FieldErrorWithParams(authctx.CodeInvalidAuditReason, "break-glass reason must be between 10 and 500 characters", "reason", vcode, "break-glass reason must be between 10 and 500 characters", map[string]string{
+			"min": strconv.Itoa(minBreakGlassReasonRunes),
+			"max": strconv.Itoa(maxBreakGlassReasonRunes),
+		})
 	}
 	return reason, nil
 }

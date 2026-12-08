@@ -19,11 +19,13 @@ import (
 
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/raw"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
 const (
 	traceParentHeader         = "traceparent"
 	traceStateHeader          = "tracestate"
+	requestIDMetadataKey      = "request_id"
 	riverMigrateUnlockTimeout = 10 * time.Second
 	migratorPoolMaxConns      = int32(2)
 	migratorPoolName          = "migrator"
@@ -402,12 +404,19 @@ func traceMetadataFromContext(ctx context.Context) []byte {
 	carrier := propagation.MapCarrier{}
 	propagation.TraceContext{}.Inject(ctx, carrier)
 	tp := strings.TrimSpace(carrier.Get(traceParentHeader))
-	if tp == "" {
+	reqID := strings.TrimSpace(telemetry.RequestIDFromContext(ctx))
+	if tp == "" && reqID == "" {
 		return nil
 	}
-	meta := map[string]string{traceParentHeader: tp}
-	if ts := strings.TrimSpace(carrier.Get(traceStateHeader)); ts != "" {
-		meta[traceStateHeader] = ts
+	meta := make(map[string]string, 3)
+	if tp != "" {
+		meta[traceParentHeader] = tp
+		if ts := strings.TrimSpace(carrier.Get(traceStateHeader)); ts != "" {
+			meta[traceStateHeader] = ts
+		}
+	}
+	if reqID != "" {
+		meta[requestIDMetadataKey] = reqID
 	}
 	encoded, err := json.Marshal(meta)
 	if err != nil {

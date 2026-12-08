@@ -50,7 +50,7 @@ type User struct {
 // NewUser constructs a new active User aggregate root and its UserCreatedV1 domain event.
 func NewUser(id public.UserID, email, displayName, canonicalLocale string, now time.Time) (*User, public.UserCreatedV1, error) {
 	if id.IsZero() {
-		return nil, public.UserCreatedV1{}, Invalid("user_id is required")
+		return nil, public.UserCreatedV1{}, FieldError("user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	normEmail, err := NormalizeIdentityEmail(email)
 	if err != nil {
@@ -58,7 +58,7 @@ func NewUser(id public.UserID, email, displayName, canonicalLocale string, now t
 	}
 	trimmedName := strings.TrimSpace(displayName)
 	if trimmedName != "" && (len(trimmedName) > maxDisplayNameLen || strings.ContainsFunc(trimmedName, unicode.IsControl)) {
-		return nil, public.UserCreatedV1{}, Invalid("valid display_name is required")
+		return nil, public.UserCreatedV1{}, FieldError("display_name", apperr.ViolationInvalidFormat, "valid display_name is required")
 	}
 	createdAt := now.UTC()
 	record := public.User{
@@ -101,8 +101,11 @@ func (u *User) UpdateProfile(displayName, canonicalLocale *string, now time.Time
 	}
 	if displayName != nil {
 		trimmed := strings.TrimSpace(*displayName)
-		if trimmed == "" || len(trimmed) > maxDisplayNameLen || strings.ContainsFunc(trimmed, unicode.IsControl) {
-			return Invalid("valid display_name is required")
+		if trimmed == "" {
+			return FieldError("display_name", apperr.ViolationRequired, "display_name is required")
+		}
+		if len(trimmed) > maxDisplayNameLen || strings.ContainsFunc(trimmed, unicode.IsControl) {
+			return FieldError("display_name", apperr.ViolationInvalidFormat, "valid display_name is required")
 		}
 		u.Record.DisplayName = trimmed
 	}
@@ -192,7 +195,7 @@ func (u *User) remainingFactorsAfter(removing FactorRef) (int, bool, int, error)
 			remainingOAuth = countRemainingProviders(u.Factors.OAuthProviders, removing.Provider)
 		}
 	default:
-		return 0, false, 0, Invalid("unsupported factor kind")
+		return 0, false, 0, FieldError("factor_kind", apperr.ViolationInvalidEnum, "unsupported factor kind")
 	}
 	return remainingPasskeys, hasVerifiedTOTP, remainingOAuth, nil
 }

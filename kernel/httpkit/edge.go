@@ -47,8 +47,10 @@ var _ routeMatcher = (*Router)(nil)
 
 // RequestMeta captures sanitized edge client network and transport metadata for the active HTTP request.
 type RequestMeta struct {
-	// RequestID is the sanitized inbound or generated request correlation identifier.
+	// RequestID is the authoritative req_ TypeID request correlation identifier.
 	RequestID string
+	// UpstreamRequestID records a validated non-req_ request identifier from a trusted hop, when present.
+	UpstreamRequestID string
 	// ClientIP is the parsed remote peer IP address without port.
 	ClientIP string
 	// UserAgent is the bounded inbound User-Agent header value.
@@ -248,19 +250,23 @@ func InternalEdgeMiddleware(next http.Handler, logger *slog.Logger) http.Handler
 		start := time.Now()
 		probe := isProbeRequest(r)
 
-		reqID := sanitizeRequestID(r.Header.Get(HeaderRequestID))
+		reqID, upstreamReqID := resolveInternalRequestID(r)
 		w.Header().Set(HeaderRequestID, reqID)
 
 		ctx, we := telemetry.NewWideEvent(r.Context())
+		ctx = telemetry.WithRequestID(ctx, reqID)
 		if probe {
 			ctx = telemetry.SuppressTracing(ctx)
 		}
 		ctx = context.WithValue(ctx, edgeStateKey{}, &edgeState{
 			method: strings.ToUpper(strings.TrimSpace(r.Method)),
 		})
-		ctx = WithRequestMeta(ctx, extractRequestMeta(r, reqID, nil, false))
+		ctx = WithRequestMeta(ctx, extractRequestMeta(r, reqID, upstreamReqID, nil, false))
 
 		we.Set("request_id", reqID)
+		if upstreamReqID != "" {
+			we.Set("upstream_request_id", upstreamReqID)
+		}
 		we.Set("method", r.Method)
 		we.Set("path", r.URL.Path)
 
@@ -485,8 +491,9 @@ func initEdgeContext(
 	allowPrivateNetworkPlainHTTP bool,
 	localeMatcher *i18n.Matcher,
 ) context.Context {
-	reqID := sanitizeRequestID(r.Header.Get(HeaderRequestID))
+	reqID, upstreamReqID := resolveEdgeRequestID(r, trustedProxies)
 	w.Header().Set(HeaderRequestID, reqID)
+	ctx = telemetry.WithRequestID(ctx, reqID)
 
 	if probe {
 		// Suppress downstream child spans (e.g. /readyz DB & Redis pings) at the OTel Sampler layer.
@@ -495,19 +502,26 @@ func initEdgeContext(
 	rootSpan := trace.SpanFromContext(ctx)
 	we.SetRootSpan(rootSpan)
 	if rootSpan.IsRecording() {
-		rootSpan.SetAttributes(attribute.String(telemetry.AttrRequestID, reqID))
+		spanAttrs := []attribute.KeyValue{attribute.String(telemetry.AttrRequestID, reqID)}
+		if upstreamReqID != "" {
+			spanAttrs = append(spanAttrs, attribute.String(telemetry.AttrUpstreamRequestID, upstreamReqID))
+		}
+		rootSpan.SetAttributes(spanAttrs...)
 	}
 	ctx = context.WithValue(ctx, edgeStateKey{}, &edgeState{
 		span:   rootSpan,
 		method: strings.ToUpper(strings.TrimSpace(r.Method)),
 	})
-	meta := extractRequestMetaWithPolicy(r, reqID, trustedProxies, allowLocalPlainHTTP, allowPrivateNetworkPlainHTTP)
+	meta := extractRequestMetaWithPolicy(r, reqID, upstreamReqID, trustedProxies, allowLocalPlainHTTP, allowPrivateNetworkPlainHTTP)
 	ctx = WithRequestMeta(ctx, meta)
 	if loc, ok := localeMatcher.MatchAcceptLanguage(meta.AcceptLanguage); ok {
 		ctx = i18n.WithLocale(ctx, loc)
 	}
 
 	we.Set("request_id", reqID)
+	if upstreamReqID != "" {
+		we.Set("upstream_request_id", upstreamReqID)
+	}
 	we.Set("method", r.Method)
 	we.Set("path", r.URL.Path)
 

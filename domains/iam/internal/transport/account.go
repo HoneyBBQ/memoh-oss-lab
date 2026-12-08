@@ -538,7 +538,7 @@ func (h *AccountHandler) handleEmailChangeCancelGet(w http.ResponseWriter, r *ht
 		return
 	}
 	if !public.IsEmailChangeCancelTokenShape(token) {
-		httpkit.WriteError(r.Context(), w, invalid("invalid email change cancel token"))
+		httpkit.WriteError(r.Context(), w, apperr.FieldError(public.CodeInvalidInput, "invalid email change cancel token", "token", apperr.ViolationInvalidFormat, "invalid email change cancel token"))
 		return
 	}
 	w.Header().Set(httpkit.HeaderContentType, mediaTypeHTMLUTF8)
@@ -553,7 +553,7 @@ func (h *AccountHandler) handleEmailChangeCancelPost(w http.ResponseWriter, r *h
 
 	media, _, mediaErr := mime.ParseMediaType(r.Header.Get(httpkit.HeaderContentType))
 	if mediaErr != nil {
-		httpkit.WriteError(ctx, w, invalid("unsupported content type"))
+		httpkit.WriteError(ctx, w, apperr.FieldError(public.CodeInvalidInput, "unsupported content type", "content_type", apperr.ViolationNotAllowed, "unsupported content type"))
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxFormPostBodyBytes)
@@ -563,7 +563,7 @@ func (h *AccountHandler) handleEmailChangeCancelPost(w http.ResponseWriter, r *h
 	case httpkit.MediaTypeJSON:
 		h.handleEmailChangeCancelJSONPost(ctx, w, r)
 	default:
-		httpkit.WriteError(ctx, w, invalid("unsupported content type"))
+		httpkit.WriteError(ctx, w, apperr.FieldError(public.CodeInvalidInput, "unsupported content type", "content_type", apperr.ViolationNotAllowed, "unsupported content type"))
 	}
 }
 
@@ -573,7 +573,7 @@ func (h *AccountHandler) handleEmailChangeCancelFormPost(ctx context.Context, w 
 			httpkit.WriteError(ctx, w, err)
 			return
 		}
-		httpkit.WriteError(ctx, w, invalid("invalid form body"))
+		httpkit.WriteError(ctx, w, apperr.FieldError(public.CodeInvalidInput, "invalid form body", "body", apperr.ViolationInvalidSyntax, "invalid form body"))
 		return
 	}
 	status := emailChangeStatusCanceled
@@ -605,7 +605,7 @@ func parseEmailChangeCancelJSON(body io.Reader) (string, error) {
 		if _, isMax := errors.AsType[*http.MaxBytesError](err); isMax {
 			return "", err
 		}
-		return "", apperr.Wrap(err, apperr.KindInvalidInput, public.CodeInvalidInput, "invalid JSON body")
+		return "", apperr.WrapFieldError(err, public.CodeInvalidInput, "invalid JSON body", "body", apperr.ViolationInvalidSyntax, "invalid JSON body")
 	}
 	return strings.TrimSpace(payload.Token), nil
 }

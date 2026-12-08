@@ -227,6 +227,9 @@ func (t *errorTracker) CaptureJobError(ctx context.Context, report JobErrorRepor
 
 	ev.Tags[tagAppErrCode] = code
 	ev.Tags[tagAppErrKind] = kind.String()
+	if report.RequestID != "" {
+		ev.Tags[tagRequestID] = report.RequestID
+	}
 	applyJobTags(ev.Tags, report.JobID, report.JobKind, report.Queue, report.Attempt, report.WillRetry, report.Tags)
 	ev.Fingerprint = []string{defaultFingerprint, report.JobKind, code}
 	attachException(ev, report.Err, "", mechanismRiver, true, CaptureCallers(errorCallerSkip))
@@ -242,6 +245,9 @@ func (t *errorTracker) CaptureJobPanic(ctx context.Context, report JobPanicRepor
 	ev.Fingerprint = []string{defaultFingerprint}
 	ev.Tags[tagAppErrCode] = apperr.CodeInternalError
 	ev.Tags[tagAppErrKind] = apperr.KindInternal.String()
+	if report.RequestID != "" {
+		ev.Tags[tagRequestID] = report.RequestID
+	}
 	applyJobTags(ev.Tags, report.JobID, report.JobKind, report.Queue, report.Attempt, false, report.Tags)
 
 	panicErr := panicToError(report.Panic)
@@ -273,6 +279,9 @@ func (t *errorTracker) newBaseEvent(ctx context.Context, op, desc string) *sentr
 		ev.Tags[tagTraceID] = sc.TraceID().String()
 	}
 
+	if reqID := RequestIDFromContext(ctx); reqID != "" {
+		ev.Tags[tagRequestID] = reqID
+	}
 	attachPrincipalContext(ctx, ev)
 	return ev
 }

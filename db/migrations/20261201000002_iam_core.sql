@@ -275,6 +275,8 @@ CREATE TABLE iam_auth_security_events (
     ip_masked TEXT NOT NULL DEFAULT '',
     user_agent_summary TEXT NOT NULL DEFAULT '',
     reason TEXT NOT NULL DEFAULT '',
+    request_id TEXT NOT NULL DEFAULT '',
+    trace_id TEXT NOT NULL DEFAULT '',
     metadata JSONB NOT NULL DEFAULT '{}'::jsonb
 );
 
@@ -288,6 +290,12 @@ CREATE INDEX idx_iam_auth_security_events_team
     WHERE context_team_id IS NOT NULL;
 CREATE INDEX idx_iam_auth_security_events_action
     ON iam_auth_security_events (action, occurred_at DESC, id DESC);
+CREATE INDEX idx_iam_auth_security_events_request_id
+    ON iam_auth_security_events (request_id, occurred_at DESC, id DESC)
+    WHERE request_id <> '';
+CREATE INDEX idx_iam_auth_security_events_trace_id
+    ON iam_auth_security_events (trace_id, occurred_at DESC, id DESC)
+    WHERE trace_id <> '';
 
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION iam_forbid_mutation() RETURNS trigger

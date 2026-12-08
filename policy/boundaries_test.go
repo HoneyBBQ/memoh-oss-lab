@@ -227,7 +227,7 @@ func checkLimit(cause error, limit int) error {
 	if cause != nil {
 		return apperr.Wrap(cause, apperr.KindInternal, "iam.db_failed", "unable to load team")
 	}
-	return apperr.New(apperr.KindInvalidInput, "iam.limit", fmt.Sprintf("exceeded max seats (%d)", limit))
+	return apperr.FieldError("iam.limit", fmt.Sprintf("exceeded max seats (%d)", limit), "seats", apperr.ViolationMaxValue, "exceeded max seats")
 }
 `,
 			},

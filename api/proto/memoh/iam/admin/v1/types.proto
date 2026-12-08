@@ -68,4 +68,6 @@ message AuthSecurityEvent {
   string user_agent_summary = 12;
   string reason = 13;
   bytes metadata_json = 14;
+  string request_id = 15;
+  string trace_id = 16;
 }

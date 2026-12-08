@@ -3,8 +3,6 @@ package telemetry
 import (
 	"context"
 	"fmt"
-	"hash/fnv"
-	"math"
 	"net/url"
 	"regexp"
 	"slices"
@@ -26,8 +24,10 @@ const (
 	AttrActorID = "actor.id"
 	// AttrAuthPlane records the physical authentication plane on spans.
 	AttrAuthPlane = "auth.plane"
-	// AttrRequestID records the inbound request correlation identifier on spans.
+	// AttrRequestID records the authoritative req_ request correlation identifier on spans.
 	AttrRequestID = "request.id"
+	// AttrUpstreamRequestID records a trusted reverse-proxy request identifier when distinct from the minted req_ ID.
+	AttrUpstreamRequestID = "upstream.request.id"
 	// AttrWebhookProvider records the upstream webhook provider name on spans.
 	AttrWebhookProvider = "webhook.provider"
 
@@ -184,19 +184,6 @@ func NewAllowlistExporter(next sdktrace.SpanExporter, opts ...AllowlistOption) s
 	}
 }
 
-// ShouldSample deterministically decides whether requestID/traceID is sampled under TraceSampleRatio.
-func (r *Runtime) ShouldSample(key string) bool {
-	if r == nil || r.sampleRatio <= 0 {
-		return false
-	}
-	if r.sampleRatio >= 1 {
-		return true
-	}
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(key))
-	return float64(h.Sum64()) < r.sampleRatio*math.Ldexp(1, 64)
-}
-
 func (s suppressionSampler) ShouldSample(p sdktrace.SamplingParameters) sdktrace.SamplingResult {
 	if IsTracingSuppressed(p.ParentContext) {
 		return sdktrace.SamplingResult{
@@ -286,7 +273,7 @@ func (p *allowlistPolicy) effectiveRedactors() []PathRedactor {
 func isAllowlistedAttrKey(key attribute.Key, prefixes []string) bool {
 	k := string(key)
 	switch k {
-	case AttrTenantID, AttrActorID, AttrAuthPlane, AttrRequestID, AttrWebhookProvider, attrKeyPgxSQLState, attrKeyPgxRowsAff:
+	case AttrTenantID, AttrActorID, AttrAuthPlane, AttrRequestID, AttrUpstreamRequestID, AttrWebhookProvider, attrKeyPgxSQLState, attrKeyPgxRowsAff:
 		return true
 	}
 	for _, pfx := range prefixes {

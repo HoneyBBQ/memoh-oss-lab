@@ -273,10 +273,20 @@ func matchesSecurityEventFilter(evt ports.AuthSecurityEvent, filter ports.ListAu
 	if len(filter.Outcomes) > 0 && !slices.Contains(filter.Outcomes, evt.Outcome) {
 		return false
 	}
+	return matchesSecurityEventTargetAndTrace(evt, filter)
+}
+
+func matchesSecurityEventTargetAndTrace(evt ports.AuthSecurityEvent, filter ports.ListAuthSecurityEventsFilter) bool {
 	if filter.TargetType != "" && !strings.EqualFold(evt.TargetType, filter.TargetType) {
 		return false
 	}
 	if len(filter.TargetIDs) > 0 && !slices.Contains(filter.TargetIDs, evt.TargetID) {
+		return false
+	}
+	if filter.RequestID != "" && evt.RequestID != filter.RequestID {
+		return false
+	}
+	if filter.TraceID != "" && evt.TraceID != filter.TraceID {
 		return false
 	}
 	return filter.CursorTs == nil || evt.OccurredAt.Before(*filter.CursorTs)

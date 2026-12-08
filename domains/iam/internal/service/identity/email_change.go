@@ -178,7 +178,7 @@ func (s *Service) prepareOldEmailChangeNotice(
 // GetPendingEmailChange returns the authenticated customer's active, unexpired email change request.
 func (s *Service) GetPendingEmailChange(ctx context.Context, userID public.UserID) (public.PendingEmailChange, bool, error) {
 	if userID.IsZero() {
-		return public.PendingEmailChange{}, false, domain.Invalid("user_id is required")
+		return public.PendingEmailChange{}, false, domain.FieldError("user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	if s.emailChanges == nil {
 		return public.PendingEmailChange{}, false, shared.NotConfigured("email change")
@@ -320,7 +320,7 @@ func (s *Service) CancelEmailChange(ctx context.Context, token, clientIP string)
 		return err
 	}
 	if !public.IsEmailChangeCancelTokenShape(token) {
-		return domain.Invalid("invalid email change cancel token")
+		return domain.FieldError("cancel_token", apperr.ViolationInvalidFormat, "invalid email change cancel token")
 	}
 	if s.emailChanges == nil || s.users == nil {
 		return shared.NotConfigured("email change")

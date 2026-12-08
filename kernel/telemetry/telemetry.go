@@ -89,7 +89,7 @@ type SetupOption func(*setupOptions)
 type Runtime struct {
 	logger         *slog.Logger
 	otlpURL        string
-	sampleRatio    float64
+	exportEnabled  bool
 	tracerProvider *sdktrace.TracerProvider
 	meterProvider  *sdkmetric.MeterProvider
 	errSlot        *errorReporterSlot
@@ -285,10 +285,11 @@ func SetupWithWriter(ctx context.Context, w io.Writer, cfg Config, opts ...Setup
 	enableTraces := otlpURL != "" || len(sOpts.spanExporters) > 0
 	enableMetrics := !metricsDisabledByEnv && (otlpURL != "" || len(sOpts.metricReaders) > 0)
 
-	// True zero-cost off-mode: when no collector endpoint and no custom test exporters/readers are configured,
-	// install noop providers so local/dev runs incur zero SDK span or metric allocation overhead.
+	// Local-only off-mode: when no collector endpoint and no custom test exporters/readers are configured,
+	// install an export-free NeverSample SDK TracerProvider so every request still mints valid W3C trace/span IDs
+	// with zero recording or export overhead, while metrics stay noop.
 	if !enableTraces && !enableMetrics {
-		return noopRuntime(w, effectiveCfg, errSlot), nil
+		return localTraceRuntime(w, effectiveCfg, errSlot), nil
 	}
 
 	rt, err := activeRuntime(ctx, w, effectiveCfg, otlpURL, sOpts, enableTraces, enableMetrics, errSlot)
@@ -314,9 +315,9 @@ func (r *Runtime) OTLPURL() string {
 	return r.otlpURL
 }
 
-// Enabled reports whether an active SDK TracerProvider or MeterProvider is installed (false in noop off-mode).
+// Enabled reports whether telemetry export (OTLP or custom exporters/readers) is active on Runtime.
 func (r *Runtime) Enabled() bool {
-	return r != nil && (r.tracerProvider != nil || r.meterProvider != nil)
+	return r != nil && r.exportEnabled
 }
 
 // ErrorTrackingEnabled reports whether backend error tracking is initialized and active on Runtime.
@@ -332,7 +333,7 @@ func (r *Runtime) CaptureFatalError(ctx context.Context, err error) {
 	r.errSlot.reporter.CaptureFatalError(ctx, err)
 }
 
-// TracerProvider returns the managed OpenTelemetry TracerProvider, or an untyped nil when off-mode noop is active.
+// TracerProvider returns the managed OpenTelemetry TracerProvider, or an untyped nil when OTEL_SDK_DISABLED=true.
 func (r *Runtime) TracerProvider() trace.TracerProvider {
 	if r == nil || r.tracerProvider == nil {
 		return nil
@@ -466,6 +467,9 @@ func collectContextLogAttrs(ctx context.Context) []slog.Attr {
 			slog.String(logFieldSpanID, sc.SpanID().String()),
 		)
 	}
+	if reqID := RequestIDFromContext(ctx); reqID != "" {
+		out = append(out, slog.String(logFieldRequestID, reqID))
+	}
 	if we := WideEventFromContext(ctx); we != nil {
 		out = append(out, we.logCorrelationAttrs()...)
 	}
@@ -538,20 +542,27 @@ func disabledRuntime(w io.Writer, cfg Config, errSlot *errorReporterSlot) *Runti
 	disabledLogCfg.OTLPEndpoint = ""
 	disabledLogCfg.OTLPInsecure = false
 	return &Runtime{
-		logger:      NewLoggerFromConfig(w, disabledLogCfg),
-		sampleRatio: cfg.TraceSampleRatio,
-		errSlot:     errSlot,
+		logger:  NewLoggerFromConfig(w, disabledLogCfg),
+		errSlot: errSlot,
 	}
 }
 
-func noopRuntime(w io.Writer, cfg Config, errSlot *errorReporterSlot) *Runtime {
-	otel.SetTracerProvider(noop.NewTracerProvider())
+func localTraceRuntime(w io.Writer, cfg Config, errSlot *errorReporterSlot) *Runtime {
+	tp := newLocalTracerProvider()
 	otel.SetMeterProvider(metricnoop.NewMeterProvider())
 	return &Runtime{
-		logger:      NewLoggerFromConfig(w, cfg),
-		sampleRatio: cfg.TraceSampleRatio,
-		errSlot:     errSlot,
+		logger:         NewLoggerFromConfig(w, cfg),
+		tracerProvider: tp,
+		errSlot:        errSlot,
 	}
+}
+
+func newLocalTracerProvider() *sdktrace.TracerProvider {
+	tp := sdktrace.NewTracerProvider(
+		sdktrace.WithSampler(NewSuppressionSampler(sdktrace.NeverSample())),
+	)
+	otel.SetTracerProvider(tp)
+	return tp
 }
 
 func resolveOptionalOTLPURL(cfg Config) (string, error) {
@@ -596,7 +607,7 @@ func activeRuntime(
 			return nil, err
 		}
 	} else {
-		otel.SetTracerProvider(noop.NewTracerProvider())
+		tp = newLocalTracerProvider()
 	}
 
 	if enableMetrics {
@@ -611,7 +622,7 @@ func activeRuntime(
 	return &Runtime{
 		logger:         NewLoggerFromConfig(w, cfg),
 		otlpURL:        otlpURL,
-		sampleRatio:    cfg.TraceSampleRatio,
+		exportEnabled:  enableTraces || enableMetrics,
 		tracerProvider: tp,
 		meterProvider:  mp,
 		errSlot:        errSlot,

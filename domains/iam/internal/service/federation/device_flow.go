@@ -112,7 +112,7 @@ func (s *Service) ApproveDeviceAuthorization(ctx context.Context, actor public.S
 		return err
 	}
 	if overrideTeam != nil && overrideTeam.IsZero() {
-		return domain.Invalid("valid scoped_team_id is required")
+		return domain.FieldError("scoped_team_id", apperr.ViolationInvalidFormat, "valid scoped_team_id is required")
 	}
 	if s.deviceAuth == nil {
 		return shared.NotConfigured("device auth repository")
@@ -188,7 +188,7 @@ func (s *Service) PollDeviceToken(ctx context.Context, rawDeviceCode, clientIP s
 		return public.IssuedPersonalAccessToken{}, err
 	}
 	if prefix, ok := crypto.VerifyStructuredTokenCRC32(rawDeviceCode); !ok || prefix != deviceCodePrefix {
-		return public.IssuedPersonalAccessToken{}, domain.DeviceExpired()
+		return public.IssuedPersonalAccessToken{}, domain.DeviceExpired("device_code")
 	}
 	digest := crypto.SHA256Sum(rawDeviceCode)
 	if err := s.rates.AllowRate(ctx, rateLimitDevicePollCode, crypto.SHA256Hex(rawDeviceCode), s.rates.PublicIPLimit(), devicePollRateWindow); err != nil {

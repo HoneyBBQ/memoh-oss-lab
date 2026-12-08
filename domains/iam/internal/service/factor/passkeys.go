@@ -389,7 +389,7 @@ func (s *Service) RenamePasskey(ctx context.Context, actor public.SessionActor, 
 func (s *Service) passkeyNickname(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if len(name) > maxPasskeyNicknameLen || !utf8.ValidString(name) || strings.ContainsRune(name, 0) {
-		return "", domain.Invalid("invalid passkey nickname")
+		return "", domain.FieldError("nickname", apperr.ViolationInvalidFormat, "invalid passkey nickname")
 	}
 	if name == "" {
 		name = s.settings.PasskeyNicknameOrDefault()

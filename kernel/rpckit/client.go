@@ -16,6 +16,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/httpclient"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
 const (
@@ -96,13 +97,7 @@ func NewClientInterceptor(cfg ClientConfig, otelOpts ...otelconnect.Option) conn
 			if _, hasDeadline := ctx.Deadline(); !hasDeadline && defaultTimeout > 0 {
 				ctx, cancel = context.WithTimeout(ctx, defaultTimeout)
 			}
-			if token != "" {
-				info, ok := connect.CallInfoForClientContext(ctx)
-				if !ok {
-					ctx, info = connect.NewClientContext(ctx)
-				}
-				info.RequestHeader().Set(internalTokenHeader, token)
-			}
+			ctx = injectClientCallHeaders(ctx, token)
 			stream, callErr := next(ctx, spec)
 			if callErr != nil {
 				if cancel != nil {
@@ -119,6 +114,27 @@ func NewClientInterceptor(cfg ClientConfig, otelOpts ...otelconnect.Option) conn
 			}, nil
 		}
 	}
+}
+
+func injectClientCallHeaders(ctx context.Context, token string) context.Context {
+	reqID := telemetry.RequestIDFromContext(ctx)
+	if reqID == "" {
+		reqID = httpkit.RequestMetaFromContext(ctx).RequestID
+	}
+	if token == "" && reqID == "" {
+		return ctx
+	}
+	info, ok := connect.CallInfoForClientContext(ctx)
+	if !ok {
+		ctx, info = connect.NewClientContext(ctx)
+	}
+	if token != "" {
+		info.RequestHeader().Set(internalTokenHeader, token)
+	}
+	if reqID != "" && info.RequestHeader().Get(httpkit.HeaderRequestID) == "" {
+		info.RequestHeader().Set(httpkit.HeaderRequestID, reqID)
+	}
+	return ctx
 }
 
 // Validate enforces target URL, default call deadline, and outbound HTTP transport bounds.

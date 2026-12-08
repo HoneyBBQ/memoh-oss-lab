@@ -18,6 +18,7 @@ import (
 	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 	"github.com/felinics/memoh/v2/kernel/telemetry/telemetrytest"
 )
 
@@ -61,7 +62,7 @@ func TestEdgeAndRouterWireParityZeroPlainTextLeaks(t *testing.T) {
 	rt.RegisterRawHTTP(httpkit.RawRouteSpec{OperationID: "rateLimited", Method: http.MethodGet, Path: "/v1/rate-limited"}, authctx.Public, func(w http.ResponseWriter, r *http.Request) {
 		err := apperr.New(apperr.KindRateLimited, "iam.rate_limited", "slow down").
 			WithRetryAfter(2500*time.Millisecond).
-			WithViolation("email", "throttled", "try again later")
+			WithViolationParams("email", "throttled", "try again later", map[string]string{"window_seconds": "60"})
 		httpkit.WriteError(r.Context(), w, err)
 	})
 	rt.RegisterRawHTTP(httpkit.RawRouteSpec{OperationID: "softLocked", Method: http.MethodGet, Path: "/v1/soft-locked"}, authctx.Public, func(w http.ResponseWriter, r *http.Request) {
@@ -75,19 +76,25 @@ func TestEdgeAndRouterWireParityZeroPlainTextLeaks(t *testing.T) {
 	authn := &stubAuthenticator{byToken: map[string]authctx.AuthContext{}}
 	handler := httpkit.EdgeMiddleware(rt, httpkit.EdgeConfig{TrustedOrigins: []string{"https://app.example.com"}}, authn, nil, otelhttp.WithTracerProvider(prov.TracerProvider))
 
-	// 1. Unmatched 404 emits canonical ProblemDetail JSON, never text/plain.
+	// 1. Unmatched 404 emits canonical ProblemDetail JSON with RFC 4151 tag URI, instance, bare media type, and server-minted req_ TypeID.
 	rec404 := httptest.NewRecorder()
 	req404 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/does-not-exist", nil)
-	req404.Header.Set("X-Request-ID", "req-parity-404")
+	req404.Header.Set(httpkit.HeaderRequestID, "req-parity-404")
 	handler.ServeHTTP(rec404, req404)
-	if rec404.Code != http.StatusNotFound || !strings.Contains(rec404.Header().Get("Content-Type"), "application/problem+json") {
+	if rec404.Code != http.StatusNotFound || rec404.Header().Get("Content-Type") != httpkit.MediaTypeProblemJSON {
 		t.Fatalf("404 response = (%d, %q, %s)", rec404.Code, rec404.Header().Get("Content-Type"), rec404.Body.String())
 	}
 	var p404 httpkit.ProblemDetail
 	if err := json.Unmarshal(rec404.Body.Bytes(), &p404); err != nil {
 		t.Fatal(err)
 	}
-	if p404.Code != "http.route_not_found" || p404.Kind != "not_found" || p404.RequestID != "req-parity-404" || p404.TraceID == "" {
+	if _, parseErr := telemetry.ParseRequestID(p404.RequestID); parseErr != nil {
+		t.Fatalf("expected server-minted req_ TypeID in 404 ProblemDetail, got %q (%v)", p404.RequestID, parseErr)
+	}
+	if p404.Type != "tag:memoh.io,2026:error/http.route_not_found" ||
+		p404.Title != "Not Found" ||
+		p404.Instance != "tag:memoh.io,2026:request/"+p404.RequestID ||
+		p404.Code != "http.route_not_found" || p404.Kind != "not_found" || p404.TraceID == "" {
 		t.Fatalf("unexpected 404 ProblemDetail: %+v", p404)
 	}
 
@@ -95,21 +102,27 @@ func TestEdgeAndRouterWireParityZeroPlainTextLeaks(t *testing.T) {
 	rec405 := httptest.NewRecorder()
 	req405 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/only-post", nil)
 	handler.ServeHTTP(rec405, req405)
-	if rec405.Code != http.StatusMethodNotAllowed || rec405.Header().Get("Allow") == "" {
-		t.Fatalf("405 response = (%d, Allow=%q, %s)", rec405.Code, rec405.Header().Get("Allow"), rec405.Body.String())
+	if rec405.Code != http.StatusMethodNotAllowed || rec405.Header().Get("Allow") == "" || rec405.Header().Get("Content-Type") != httpkit.MediaTypeProblemJSON {
+		t.Fatalf("405 response = (%d, Content-Type=%q, Allow=%q, %s)", rec405.Code, rec405.Header().Get("Content-Type"), rec405.Header().Get("Allow"), rec405.Body.String())
 	}
 	var p405 httpkit.ProblemDetail
-	if err := json.Unmarshal(rec405.Body.Bytes(), &p405); err != nil || p405.Code != "http.method_not_allowed" || p405.Kind != "invalid_input" {
+	if err := json.Unmarshal(rec405.Body.Bytes(), &p405); err != nil ||
+		p405.Type != "tag:memoh.io,2026:error/http.method_not_allowed" ||
+		p405.Title != "Invalid Input" ||
+		p405.Instance != "tag:memoh.io,2026:request/"+p405.RequestID ||
+		p405.Code != "http.method_not_allowed" || p405.Kind != "invalid_input" {
 		t.Fatalf("unexpected 405 ProblemDetail: %+v (%v)", p405, err)
 	}
 
-	// 3. Sanitize malformed X-Request-Id (spaces/newlines rejected).
+	// 3. Reject malformed X-Request-Id and emit canonical req_ TypeID.
 	recBadReqID := httptest.NewRecorder()
 	reqBadID := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/does-not-exist", nil)
-	reqBadID.Header.Set("X-Request-ID", "bad req id\r\ninjected")
+	reqBadID.Header.Set(httpkit.HeaderRequestID, "bad req id\r\ninjected")
 	handler.ServeHTTP(recBadReqID, reqBadID)
-	if gotID := recBadReqID.Header().Get("X-Request-ID"); gotID == "" || strings.ContainsAny(gotID, " \r\n") {
+	if gotID := recBadReqID.Header().Get(httpkit.HeaderRequestID); gotID == "" || strings.ContainsAny(gotID, " \r\n") {
 		t.Fatalf("expected sanitized generated X-Request-Id, got %q", gotID)
+	} else if _, parseErr := telemetry.ParseRequestID(gotID); parseErr != nil {
+		t.Fatalf("expected canonical req_ TypeID, got %q (%v)", gotID, parseErr)
 	}
 
 	// 4. CSRF rejection emits ProblemDetail on HTTP and Connect error JSON on Connect path.
@@ -154,9 +167,14 @@ func TestEdgeAndRouterWireParityZeroPlainTextLeaks(t *testing.T) {
 	handler.ServeHTTP(recRate, reqRate)
 	var pRate httpkit.ProblemDetail
 	if recRate.Code != http.StatusTooManyRequests || recRate.Header().Get("Retry-After") != "3" ||
+		recRate.Header().Get("Content-Type") != httpkit.MediaTypeProblemJSON ||
 		!hasHeaderToken(recRate.Header().Get("Access-Control-Expose-Headers"), "Retry-After") ||
 		json.Unmarshal(recRate.Body.Bytes(), &pRate) != nil ||
-		!pRate.Retryable || pRate.RetryAfterMs != 2500 || len(pRate.FieldViolations) != 1 {
+		pRate.Type != "tag:memoh.io,2026:error/iam.rate_limited" ||
+		pRate.Title != "Rate Limited" ||
+		pRate.Instance != "tag:memoh.io,2026:request/"+pRate.RequestID ||
+		!pRate.Retryable || pRate.RetryAfterMs != 2500 ||
+		len(pRate.FieldViolations) != 1 || pRate.FieldViolations[0].Params["window_seconds"] != "60" {
 		t.Fatalf("unexpected rate limited response: code=%d headers=%v body=%s", recRate.Code, recRate.Header(), recRate.Body.String())
 	}
 
@@ -164,8 +182,58 @@ func TestEdgeAndRouterWireParityZeroPlainTextLeaks(t *testing.T) {
 	handler.ServeHTTP(recSoft, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/soft-locked", nil))
 	var pSoft httpkit.ProblemDetail
 	if recSoft.Code != http.StatusPaymentRequired || json.Unmarshal(recSoft.Body.Bytes(), &pSoft) != nil ||
+		pSoft.Type != "tag:memoh.io,2026:error/billing.soft_locked" ||
+		pSoft.Title != "Account Restricted" ||
+		pSoft.Instance != "tag:memoh.io,2026:request/"+pSoft.RequestID ||
 		pSoft.Kind != "soft_locked" || pSoft.Status != http.StatusPaymentRequired {
 		t.Fatalf("unexpected soft_locked response: (%d, %s)", recSoft.Code, recSoft.Body.String())
+	}
+}
+
+func TestWireParityTagURIAndFieldViolationParams(t *testing.T) {
+	t.Parallel()
+
+	reqID := telemetry.NewRequestID().String()
+	ctx := httpkit.WithRequestMeta(t.Context(), httpkit.RequestMeta{RequestID: reqID})
+	valErr := apperr.NewValidator("item.invalid_input", "invalid item input").
+		AddWithParams("reason", apperr.ViolationMinLength, "must be at least 4 characters", map[string]string{"min": "4"}).
+		AddWithParams("ends_at", apperr.ViolationMustBeAfter, "must be after starts_at", map[string]string{"target": "starts_at"}).
+		Err()
+
+	recHTTP := httptest.NewRecorder()
+	httpkit.WriteError(ctx, recHTTP, valErr)
+	var problem httpkit.ProblemDetail
+	if recHTTP.Code != http.StatusBadRequest || recHTTP.Header().Get("Content-Type") != httpkit.MediaTypeProblemJSON || json.Unmarshal(recHTTP.Body.Bytes(), &problem) != nil {
+		t.Fatalf("unexpected HTTP error response: status=%d ct=%q body=%s", recHTTP.Code, recHTTP.Header().Get("Content-Type"), recHTTP.Body.String())
+	}
+	if problem.Type != "tag:memoh.io,2026:error/item.invalid_input" ||
+		problem.Title != "Invalid Input" ||
+		problem.Instance != "tag:memoh.io,2026:request/"+reqID ||
+		problem.Code != "item.invalid_input" || problem.RequestID != reqID {
+		t.Fatalf("unexpected ProblemDetail header fields: %+v", problem)
+	}
+	if len(problem.FieldViolations) != 2 ||
+		problem.FieldViolations[0].Field != "reason" || problem.FieldViolations[0].Code != apperr.ViolationMinLength || problem.FieldViolations[0].Params["min"] != "4" ||
+		problem.FieldViolations[1].Field != "ends_at" || problem.FieldViolations[1].Code != apperr.ViolationMustBeAfter || problem.FieldViolations[1].Params["target"] != "starts_at" {
+		t.Fatalf("unexpected HTTP FieldViolations: %+v", problem.FieldViolations)
+	}
+
+	recConnect := httptest.NewRecorder()
+	reqConnect := httptest.NewRequestWithContext(ctx, http.MethodPost, "/demo.v1.DemoService/Create", strings.NewReader("{}"))
+	reqConnect.Header.Set("Content-Type", "application/json")
+	httpkit.WriteConnectError(ctx, recConnect, reqConnect, valErr, 0)
+	code, msg, ed := decodeConnectJSONDetail(t, recConnect.Body.Bytes())
+	if recConnect.Code != http.StatusBadRequest || code != connect.CodeInvalidArgument.String() || msg != "invalid item input" {
+		t.Fatalf("unexpected Connect error: status=%d code=%q msg=%q", recConnect.Code, code, msg)
+	}
+	if ed.GetCode() != problem.Code || ed.GetKind() != problem.Kind || ed.GetRequestId() != reqID {
+		t.Fatalf("Connect ErrorDetail diverged from ProblemDetail: ed=%+v problem=%+v", ed, problem)
+	}
+	fvs := ed.GetFieldViolations()
+	if len(fvs) != 2 ||
+		fvs[0].GetField() != "reason" || fvs[0].GetCode() != apperr.ViolationMinLength || fvs[0].GetParams()["min"] != "4" ||
+		fvs[1].GetField() != "ends_at" || fvs[1].GetCode() != apperr.ViolationMustBeAfter || fvs[1].GetParams()["target"] != "starts_at" {
+		t.Fatalf("unexpected Connect FieldViolations: %+v", fvs)
 	}
 }
 
@@ -181,13 +249,18 @@ func TestKindPreconditionHTTPAndConnectMapping(t *testing.T) {
 
 	preErr := apperr.New(apperr.KindPrecondition, "resource.invalid_state", "resource state does not permit action")
 
-	// HTTP ProblemDetail returns 409 Conflict with kind="failed_precondition".
+	// HTTP ProblemDetail returns 409 Conflict with kind="failed_precondition" and stable title; omits instance when RequestID is absent.
 	recHTTP := httptest.NewRecorder()
 	httpkit.WriteError(t.Context(), recHTTP, preErr)
 	var problem httpkit.ProblemDetail
-	if recHTTP.Code != http.StatusConflict || json.Unmarshal(recHTTP.Body.Bytes(), &problem) != nil ||
-		problem.Status != http.StatusConflict || problem.Kind != "failed_precondition" || problem.Code != "resource.invalid_state" {
-		t.Fatalf("unexpected KindPrecondition ProblemDetail: status=%d body=%s", recHTTP.Code, recHTTP.Body.String())
+	if recHTTP.Code != http.StatusConflict || recHTTP.Header().Get("Content-Type") != httpkit.MediaTypeProblemJSON || json.Unmarshal(recHTTP.Body.Bytes(), &problem) != nil ||
+		problem.Status != http.StatusConflict || problem.Title != "Precondition Failed" || problem.Instance != "" ||
+		problem.Type != "tag:memoh.io,2026:error/resource.invalid_state" ||
+		problem.Kind != "failed_precondition" || problem.Code != "resource.invalid_state" {
+		t.Fatalf("unexpected KindPrecondition ProblemDetail: status=%d ct=%q body=%s", recHTTP.Code, recHTTP.Header().Get("Content-Type"), recHTTP.Body.String())
+	}
+	if strings.Contains(recHTTP.Body.String(), `"instance"`) {
+		t.Fatalf("expected instance to be omitted when RequestID is empty: %s", recHTTP.Body.String())
 	}
 
 	// Connect Error returns CodeFailedPrecondition with ErrorDetail.kind="failed_precondition" and http_status=409.
@@ -312,5 +385,55 @@ func TestEdgeSkipsAuthnForUnregisteredRoutesAndPreserves404(t *testing.T) {
 	}
 	if authCalls != 2 {
 		t.Fatalf("expected 2 Authenticator calls for registered routes, got %d", authCalls)
+	}
+}
+
+func TestProblemDetailTitlesByKind(t *testing.T) {
+	t.Parallel()
+
+	reqID := telemetry.NewRequestID().String()
+	ctx := httpkit.WithRequestMeta(t.Context(), httpkit.RequestMeta{RequestID: reqID})
+	cases := []struct {
+		kind      apperr.Kind
+		wantTitle string
+	}{
+		{kind: apperr.KindInvalidInput, wantTitle: "Invalid Input"},
+		{kind: apperr.KindUnauthenticated, wantTitle: "Unauthenticated"},
+		{kind: apperr.KindPermissionDenied, wantTitle: "Permission Denied"},
+		{kind: apperr.KindSoftLocked, wantTitle: "Account Restricted"},
+		{kind: apperr.KindNotFound, wantTitle: "Not Found"},
+		{kind: apperr.KindConflict, wantTitle: "Conflict"},
+		{kind: apperr.KindPrecondition, wantTitle: "Precondition Failed"},
+		{kind: apperr.KindRateLimited, wantTitle: "Rate Limited"},
+		{kind: apperr.KindResourceExhausted, wantTitle: "Resource Exhausted"},
+		{kind: apperr.KindDependency, wantTitle: "Dependency Unavailable"},
+		{kind: apperr.KindCanceled, wantTitle: "Request Canceled"},
+		{kind: apperr.KindTimeout, wantTitle: "Request Timeout"},
+		{kind: apperr.KindInternal, wantTitle: "Internal Error"},
+	}
+
+	for _, tc := range cases {
+		rec := httptest.NewRecorder()
+		err := apperr.New(tc.kind, "demo."+tc.kind.String(), "safe detail")
+		if tc.kind == apperr.KindInvalidInput {
+			err = apperr.FieldError("demo.invalid_input", "safe detail", "name", apperr.ViolationRequired, "name is required")
+		}
+		httpkit.WriteError(ctx, rec, err)
+		if rec.Header().Get("Content-Type") != httpkit.MediaTypeProblemJSON {
+			t.Fatalf("kind=%s Content-Type = %q, want %q", tc.kind, rec.Header().Get("Content-Type"), httpkit.MediaTypeProblemJSON)
+		}
+		var pd httpkit.ProblemDetail
+		if unmarshalErr := json.Unmarshal(rec.Body.Bytes(), &pd); unmarshalErr != nil {
+			t.Fatalf("kind=%s unmarshal: %v", tc.kind, unmarshalErr)
+		}
+		if pd.Title != tc.wantTitle {
+			t.Errorf("kind=%s Title = %q, want %q", tc.kind, pd.Title, tc.wantTitle)
+		}
+		if pd.Type != "tag:memoh.io,2026:error/demo."+tc.kind.String() {
+			t.Errorf("kind=%s Type = %q", tc.kind, pd.Type)
+		}
+		if pd.Instance != "tag:memoh.io,2026:request/"+reqID {
+			t.Errorf("kind=%s Instance = %q, want %q", tc.kind, pd.Instance, "tag:memoh.io,2026:request/"+reqID)
+		}
 	}
 }

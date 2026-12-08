@@ -24,6 +24,8 @@ type IamAuthSecurityEvent struct {
 	IpMasked            string
 	UserAgentSummary    string
 	Reason              string
+	RequestID           string
+	TraceID             string
 	Metadata            []byte
 }
 

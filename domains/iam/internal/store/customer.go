@@ -271,7 +271,8 @@ func (s *Store) InsertAuthSecurityEvent(ctx context.Context, exec db.GlobalExec,
 		ID: event.ID, OccurredAt: event.OccurredAt, ActorType: event.ActorType, ActorID: event.ActorID,
 		ImpersonatorStaffID: event.ImpersonatorStaffID, ContextTeamID: event.ContextTeamID, Action: event.Action,
 		TargetType: event.TargetType, TargetID: event.TargetID, Outcome: event.Outcome, IpMasked: event.IPMasked,
-		UserAgentSummary: event.UserAgentSummary, Reason: event.Reason, Metadata: event.Metadata,
+		UserAgentSummary: event.UserAgentSummary, Reason: event.Reason,
+		RequestID: event.RequestID, TraceID: event.TraceID, Metadata: event.Metadata,
 	})
 	return storeError(err, "failed to record authentication security event")
 }
@@ -286,6 +287,8 @@ func (s *Store) ListAuthSecurityEvents(ctx context.Context, r db.GlobalReader, f
 		Outcomes:      filter.Outcomes,
 		TargetType:    filter.TargetType,
 		TargetIds:     filter.TargetIDs,
+		RequestID:     filter.RequestID,
+		TraceID:       filter.TraceID,
 		OccurredFrom:  filter.OccurredFrom,
 		OccurredTo:    filter.OccurredTo,
 		CursorTs:      filter.CursorTs,
@@ -311,6 +314,8 @@ func (s *Store) ListAuthSecurityEvents(ctx context.Context, r db.GlobalReader, f
 			IPMasked:            row.IpMasked,
 			UserAgentSummary:    row.UserAgentSummary,
 			Reason:              row.Reason,
+			RequestID:           row.RequestID,
+			TraceID:             row.TraceID,
 			Metadata:            row.Metadata,
 		})
 	}

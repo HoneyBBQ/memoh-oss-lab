@@ -5,17 +5,24 @@ import (
 	"time"
 	"uuid"
 
-	"github.com/felinics/memoh/v2/domains/iam/internal/domain"
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/internal/service/shared"
 	"github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/db"
 )
 
 // ListSessions shows only live sessions owned by the authenticated customer.
 func (s *Service) ListSessions(ctx context.Context, userID public.UserID, currentID uuid.UUID) ([]public.SessionView, error) {
-	if userID.IsZero() || currentID == uuid.Nil() {
-		return nil, domain.Invalid("user and current session are required")
+	v := apperr.NewValidator(public.CodeInvalidInput, "user and current session are required")
+	if userID.IsZero() {
+		v.Add("user_id", apperr.ViolationRequired, "user_id is required")
+	}
+	if currentID == uuid.Nil() {
+		v.Add("session_id", apperr.ViolationRequired, "session_id is required")
+	}
+	if err := v.Err(); err != nil {
+		return nil, err
 	}
 	if s.sessionRepo == nil {
 		return nil, shared.NotConfigured("session repository")
@@ -54,8 +61,15 @@ func (s *Service) Logout(ctx context.Context, userID public.UserID, currentID uu
 }
 
 func (s *Service) revokeSessions(ctx context.Context, userID public.UserID, id uuid.UUID, others, logout bool) error {
-	if userID.IsZero() || id == uuid.Nil() {
-		return domain.Invalid("user and session are required")
+	v := apperr.NewValidator(public.CodeInvalidInput, "user and session are required")
+	if userID.IsZero() {
+		v.Add("user_id", apperr.ViolationRequired, "user_id is required")
+	}
+	if id == uuid.Nil() {
+		v.Add("session_id", apperr.ViolationRequired, "session_id is required")
+	}
+	if err := v.Err(); err != nil {
+		return err
 	}
 	if s.sessionRepo == nil {
 		return shared.NotConfigured("session repository")

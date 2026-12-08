@@ -28,12 +28,25 @@ func (s *Service) HandleUserDeletedTx(ctx context.Context, tx db.GlobalTx, evt k
 				slog.String("event_id", evt.ID.String()),
 				slog.String("error", err.Error()),
 			)
-			return apperr.Wrap(err, apperr.KindInvalidInput, public.CodeInvalidInput, "invalid iam.user.deleted.v1 payload")
+			return apperr.WrapFieldError(
+				err,
+				public.CodeInvalidInput,
+				"invalid iam.user.deleted.v1 payload",
+				"payload",
+				apperr.ViolationInvalidSyntax,
+				"must be valid JSON",
+			)
 		}
 	}
 	userID := resolveUserID(payload.UserID, evt.Subject)
 	if userID == uuid.Nil() {
-		return apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "user_deleted event missing user_id")
+		return apperr.FieldError(
+			public.CodeInvalidInput,
+			"user_deleted event missing user_id",
+			"user_id",
+			apperr.ViolationRequired,
+			"user_id is required",
+		)
 	}
 	if s.store == nil {
 		return apperr.New(apperr.KindInternal, public.CodeStoreFailed, "notification persistence is not configured")
@@ -62,7 +75,7 @@ func (s *Service) HandleSecurityAlert(ctx context.Context, evt kernelevents.Stor
 			slog.String("event_id", evt.ID.String()),
 			slog.String("error", err.Error()),
 		)
-		return apperr.Wrap(err, apperr.KindInvalidInput, public.CodeInvalidInput, "invalid iam.security.alert.v1 payload")
+		return apperr.WrapFieldError(err, public.CodeInvalidInput, "invalid iam.security.alert.v1 payload", "payload", apperr.ViolationInvalidSyntax, "must be valid JSON")
 	}
 	if payload.UserID == uuid.Nil() || s.inbox == nil {
 		s.logger.WarnContext(ctx, "notifications_security_alert_skipped",

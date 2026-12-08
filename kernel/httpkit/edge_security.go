@@ -2,7 +2,6 @@ package httpkit
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -22,12 +21,9 @@ import (
 )
 
 const (
-	maxUserAgentBytes      = 256
-	maxAcceptLanguageBytes = 256
-	maxRequestIDBytes      = 128
-
-	asciiPrintableMin = 0x21
-	asciiPrintableMax = 0x7E
+	maxUserAgentBytes         = 256
+	maxAcceptLanguageBytes    = 256
+	maxUpstreamRequestIDBytes = 64
 )
 
 // Authenticator resolves an incoming HTTP request's credential into an AuthContext before header scrubbing.
@@ -181,19 +177,23 @@ func shouldRejectAuthAtEdge(r *http.Request, err error) bool {
 	return ae.Kind != apperr.KindUnauthenticated
 }
 
-func extractRequestMeta(r *http.Request, requestID string, trustedProxies []netip.Prefix, allowLocalPlainHTTP bool) RequestMeta {
-	return extractRequestMetaWithPolicy(r, requestID, trustedProxies, allowLocalPlainHTTP, false)
+func extractRequestMeta(r *http.Request, requestID, upstreamRequestID string, trustedProxies []netip.Prefix, allowLocalPlainHTTP bool) RequestMeta {
+	return extractRequestMetaWithPolicy(r, requestID, upstreamRequestID, trustedProxies, allowLocalPlainHTTP, false)
 }
 
 func extractRequestMetaWithPolicy(
 	r *http.Request,
 	requestID string,
+	upstreamRequestID string,
 	trustedProxies []netip.Prefix,
 	allowLocalPlainHTTP bool,
 	allowPrivateNetworkPlainHTTP bool,
 ) RequestMeta {
 	if r == nil {
-		return RequestMeta{RequestID: requestID}
+		return RequestMeta{
+			RequestID:         requestID,
+			UpstreamRequestID: upstreamRequestID,
+		}
 	}
 	clientIP, clientAddr, clientValid := resolveClientIP(r, trustedProxies)
 	ua := strings.TrimSpace(r.Header.Get(HeaderUserAgent))
@@ -207,11 +207,12 @@ func extractRequestMetaWithPolicy(
 	localPlain := (allowLocalPlainHTTP && isLocalPlainHTTP(r) && (!clientValid || clientAddr.IsLoopback())) ||
 		(allowPrivateNetworkPlainHTTP && isPrivateNetworkPlainHTTP(r, clientAddr, clientValid))
 	return RequestMeta{
-		RequestID:      requestID,
-		ClientIP:       clientIP,
-		UserAgent:      ua,
-		AcceptLanguage: al,
-		LocalPlainHTTP: localPlain,
+		RequestID:         requestID,
+		UpstreamRequestID: upstreamRequestID,
+		ClientIP:          clientIP,
+		UserAgent:         ua,
+		AcceptLanguage:    al,
+		LocalPlainHTTP:    localPlain,
 	}
 }
 
@@ -300,18 +301,51 @@ func parseForwardedIP(raw string) (netip.Addr, bool) {
 	return addr.Unmap(), true
 }
 
-func sanitizeRequestID(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || len(trimmed) > maxRequestIDBytes {
-		return rand.Text()
+func resolveEdgeRequestID(r *http.Request, trustedProxies []netip.Prefix) (string, string) {
+	if r == nil {
+		return telemetry.NewRequestID().String(), ""
 	}
-	for i := range len(trimmed) {
-		b := trimmed[i]
-		if b < asciiPrintableMin || b > asciiPrintableMax {
-			return rand.Text()
+	_, peerAddr, peerValid := parsePeerAddr(r.RemoteAddr)
+	if !peerValid || !isTrustedProxy(peerAddr, trustedProxies) {
+		return telemetry.NewRequestID().String(), ""
+	}
+	return resolveTrustedRequestID(r.Header.Get(HeaderRequestID))
+}
+
+func resolveInternalRequestID(r *http.Request) (string, string) {
+	if r == nil {
+		return telemetry.NewRequestID().String(), ""
+	}
+	return resolveTrustedRequestID(r.Header.Get(HeaderRequestID))
+}
+
+func resolveTrustedRequestID(raw string) (string, string) {
+	if id, err := telemetry.ParseRequestID(raw); err == nil {
+		return id.String(), ""
+	}
+	reqID := telemetry.NewRequestID().String()
+	if strings.HasPrefix(strings.ToLower(raw), telemetry.RequestIDPrefix+"_") {
+		return reqID, ""
+	}
+	if isValidUpstreamRequestID(raw) {
+		return reqID, raw
+	}
+	return reqID, ""
+}
+
+func isValidUpstreamRequestID(raw string) bool {
+	if len(raw) == 0 || len(raw) > maxUpstreamRequestIDBytes {
+		return false
+	}
+	for i := range len(raw) {
+		b := raw[i]
+		isAlpha := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+		isDigit := b >= '0' && b <= '9'
+		if !isAlpha && !isDigit && b != '.' && b != '_' && b != '-' {
+			return false
 		}
 	}
-	return trimmed
+	return true
 }
 
 func isLocalPlainHTTP(r *http.Request) bool {

@@ -23,10 +23,16 @@ const (
 
 // FieldViolation describes a single invalid input field on a rejected request.
 type FieldViolation struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Field         string                 `protobuf:"bytes,1,opt,name=field,proto3" json:"field,omitempty"`
-	Code          string                 `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
-	Description   string                 `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Dot-separated snake_case request field path (for example "email" or "prices[0].unit_amount_minor").
+	Field string `protobuf:"bytes,1,opt,name=field,proto3" json:"field,omitempty"`
+	// Stable machine-readable validation failure token (for example "required" or "min_length").
+	Code string `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
+	// Safe human-readable English validation summary for diagnostics and developer APIs.
+	Description string `protobuf:"bytes,3,opt,name=description,proto3" json:"description,omitempty"`
+	// Optional safe, low-sensitivity constraint parameters (for example min, max, or target)
+	// for localized client rendering; must never contain raw user input or PII.
+	Params        map[string]string `protobuf:"bytes,4,rep,name=params,proto3" json:"params,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -80,6 +86,13 @@ func (x *FieldViolation) GetDescription() string {
 		return x.Description
 	}
 	return ""
+}
+
+func (x *FieldViolation) GetParams() map[string]string {
+	if x != nil {
+		return x.Params
+	}
+	return nil
 }
 
 // ErrorDetail carries machine-readable domain error metadata inside connect.Error details.
@@ -195,11 +208,15 @@ var File_memoh_common_v1_errors_proto protoreflect.FileDescriptor
 
 const file_memoh_common_v1_errors_proto_rawDesc = "" +
 	"\n" +
-	"\x1cmemoh/common/v1/errors.proto\x12\x0fmemoh.common.v1\"\\\n" +
+	"\x1cmemoh/common/v1/errors.proto\x12\x0fmemoh.common.v1\"\xdc\x01\n" +
 	"\x0eFieldViolation\x12\x14\n" +
 	"\x05field\x18\x01 \x01(\tR\x05field\x12\x12\n" +
 	"\x04code\x18\x02 \x01(\tR\x04code\x12 \n" +
-	"\vdescription\x18\x03 \x01(\tR\vdescription\"\xa5\x03\n" +
+	"\vdescription\x18\x03 \x01(\tR\vdescription\x12C\n" +
+	"\x06params\x18\x04 \x03(\v2+.memoh.common.v1.FieldViolation.ParamsEntryR\x06params\x1a9\n" +
+	"\vParamsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa5\x03\n" +
 	"\vErrorDetail\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\tR\x04code\x12\x12\n" +
 	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x1f\n" +
@@ -228,20 +245,22 @@ func file_memoh_common_v1_errors_proto_rawDescGZIP() []byte {
 	return file_memoh_common_v1_errors_proto_rawDescData
 }
 
-var file_memoh_common_v1_errors_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_memoh_common_v1_errors_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_memoh_common_v1_errors_proto_goTypes = []any{
 	(*FieldViolation)(nil), // 0: memoh.common.v1.FieldViolation
 	(*ErrorDetail)(nil),    // 1: memoh.common.v1.ErrorDetail
-	nil,                    // 2: memoh.common.v1.ErrorDetail.MetadataEntry
+	nil,                    // 2: memoh.common.v1.FieldViolation.ParamsEntry
+	nil,                    // 3: memoh.common.v1.ErrorDetail.MetadataEntry
 }
 var file_memoh_common_v1_errors_proto_depIdxs = []int32{
-	0, // 0: memoh.common.v1.ErrorDetail.field_violations:type_name -> memoh.common.v1.FieldViolation
-	2, // 1: memoh.common.v1.ErrorDetail.metadata:type_name -> memoh.common.v1.ErrorDetail.MetadataEntry
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	2, // 0: memoh.common.v1.FieldViolation.params:type_name -> memoh.common.v1.FieldViolation.ParamsEntry
+	0, // 1: memoh.common.v1.ErrorDetail.field_violations:type_name -> memoh.common.v1.FieldViolation
+	3, // 2: memoh.common.v1.ErrorDetail.metadata:type_name -> memoh.common.v1.ErrorDetail.MetadataEntry
+	3, // [3:3] is the sub-list for method output_type
+	3, // [3:3] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_memoh_common_v1_errors_proto_init() }
@@ -255,7 +274,7 @@ func file_memoh_common_v1_errors_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_memoh_common_v1_errors_proto_rawDesc), len(file_memoh_common_v1_errors_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   3,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

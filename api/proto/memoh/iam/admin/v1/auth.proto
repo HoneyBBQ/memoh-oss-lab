@@ -57,6 +57,8 @@ message ListAuthSecurityEventsRequest {
   google.protobuf.Timestamp occurred_to = 9;
   int32 limit = 10;
   string page_token = 11;
+  string request_id = 12;
+  string trace_id = 13;
 }
 
 message ListAuthSecurityEventsResponse {

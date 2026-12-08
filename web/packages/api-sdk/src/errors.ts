@@ -22,6 +22,7 @@ export interface FieldViolation {
   readonly field: string;
   readonly code: string;
   readonly description: string;
+  readonly params: Readonly<Record<string, string>>;
 }
 
 export interface ApiError {
@@ -79,7 +80,16 @@ export class MemohApiError extends Error implements ApiError {
     this.retryAfterMs = init.retryAfterMs;
     this.requestId = init.requestId;
     this.traceId = init.traceId;
-    this.fieldViolations = Object.freeze(init.fieldViolations.map((v) => Object.freeze({ ...v })));
+    this.fieldViolations = Object.freeze(
+      init.fieldViolations.map((v) =>
+        Object.freeze({
+          field: v.field,
+          code: v.code,
+          description: v.description,
+          params: Object.freeze({ ...v.params }),
+        }),
+      ),
+    );
     this.metadata = Object.freeze({ ...init.metadata });
     this.cause = init.cause;
   }
@@ -111,6 +121,9 @@ export interface ParseApiErrorInit {
 export function parseApiError(err: unknown, init?: ParseApiErrorInit): MemohApiError {
   if (isApiError(err)) {
     return err;
+  }
+  if (err instanceof Error && isApiError(err.cause)) {
+    return err.cause;
   }
 
   const headers = init?.headers;
@@ -256,6 +269,7 @@ function fromConnectError(err: ConnectError, statusOverride?: number, headers?: 
     field: v.field,
     code: v.code,
     description: v.description,
+    params: v.params ? { ...v.params } : {},
   }));
 
   return new MemohApiError({
@@ -271,6 +285,16 @@ function fromConnectError(err: ConnectError, statusOverride?: number, headers?: 
     metadata: detail?.metadata ? { ...detail.metadata } : {},
     cause: err,
   });
+}
+
+const PROBLEM_INSTANCE_PREFIX = "tag:memoh.io,2026:request/";
+
+function requestIdFromProblemInstance(instance: unknown): string | null {
+  const s = nonEmptyString(instance);
+  if (!s || !s.startsWith(PROBLEM_INSTANCE_PREFIX)) {
+    return null;
+  }
+  return nonEmpty(s.slice(PROBLEM_INSTANCE_PREFIX.length));
 }
 
 function fromHttpPayload(
@@ -303,6 +327,7 @@ function fromHttpPayload(
         field: v.field,
         code: v.code,
         description: v.description,
+        params: v.params ? { ...v.params } : {},
       })),
       metadata: { ...embeddedDetail.metadata },
       cause,
@@ -337,7 +362,10 @@ function fromHttpPayload(
     message,
     retryable: Boolean(payload.retryable) || (retryAfterMs !== null && retryAfterMs > 0),
     retryAfterMs,
-    requestId: nonEmptyString(payload.request_id) ?? headerValue(headers, "x-request-id"),
+    requestId:
+      nonEmptyString(payload.request_id) ??
+      requestIdFromProblemInstance(payload.instance) ??
+      headerValue(headers, "x-request-id"),
     traceId: nonEmptyString(payload.trace_id) ?? headerValue(headers, "x-trace-id"),
     fieldViolations,
     metadata,
@@ -589,6 +617,7 @@ function normalizeFieldViolations(raw: unknown): FieldViolation[] {
       field: typeof item.field === "string" ? item.field : "",
       code: typeof item.code === "string" ? item.code : "",
       description: typeof item.description === "string" ? item.description : "",
+      params: normalizeStringMap(item.params),
     });
   }
   return out;

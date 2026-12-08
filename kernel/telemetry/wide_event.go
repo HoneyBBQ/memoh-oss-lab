@@ -231,6 +231,26 @@ func (w *WideEvent) Emit(ctx context.Context, logger *slog.Logger, msg string, s
 		logAttrs = append(logAttrs, slog.Int(logFieldErrorHTTPStatus, errHTTPStatus))
 	}
 
+	logAttrs = appendWideEventCorrelationAttrs(ctx, rootSpan, attrs, logAttrs)
+	for k, v := range attrs {
+		logAttrs = append(logAttrs, slog.Any(k, v))
+	}
+	if len(flags) > 0 {
+		logAttrs = append(logAttrs, slog.Any(logFieldFlags, flags))
+	}
+	lvl := slog.LevelInfo
+	if max(status, errHTTPStatus) >= http.StatusInternalServerError {
+		lvl = slog.LevelError
+	}
+	logger.LogAttrs(ctx, lvl, msg, logAttrs...) //nolint:sloglint // Emit forwards the caller's static wide-event name (e.g. "http_request", "river_job_executed").
+}
+
+func appendWideEventCorrelationAttrs(
+	ctx context.Context,
+	rootSpan trace.Span,
+	attrs map[string]any,
+	logAttrs []slog.Attr,
+) []slog.Attr {
 	var sc trace.SpanContext
 	if rootSpan != nil {
 		sc = rootSpan.SpanContext()
@@ -246,17 +266,12 @@ func (w *WideEvent) Emit(ctx context.Context, logger *slog.Logger, msg string, s
 			logAttrs = append(logAttrs, slog.String(logFieldSpanID, sc.SpanID().String()))
 		}
 	}
-	for k, v := range attrs {
-		logAttrs = append(logAttrs, slog.Any(k, v))
+	if _, ok := attrs[logFieldRequestID]; !ok {
+		if reqID := RequestIDFromContext(ctx); reqID != "" {
+			logAttrs = append(logAttrs, slog.String(logFieldRequestID, reqID))
+		}
 	}
-	if len(flags) > 0 {
-		logAttrs = append(logAttrs, slog.Any(logFieldFlags, flags))
-	}
-	lvl := slog.LevelInfo
-	if max(status, errHTTPStatus) >= http.StatusInternalServerError {
-		lvl = slog.LevelError
-	}
-	logger.LogAttrs(ctx, lvl, msg, logAttrs...) //nolint:sloglint // Emit forwards the caller's static wide-event name (e.g. "http_request", "river_job_executed").
+	return logAttrs
 }
 
 func (w *WideEvent) spanContext() trace.SpanContext {

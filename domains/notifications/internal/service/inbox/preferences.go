@@ -22,7 +22,7 @@ import (
 // Nil scopeTeamID targets the user's account-global defaults.
 func (s *Service) GetPreferences(ctx context.Context, userID uuid.UUID, scopeTeamID *uuid.UUID) ([]public.CategoryPreferenceView, error) {
 	if userID == uuid.Nil() {
-		return nil, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "user_id is required")
+		return nil, apperr.FieldError(public.CodeInvalidInput, "user_id is required", "user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	normTeam := domain.NormalizeOptionalUUID(scopeTeamID)
 	if err := s.verifyScopeTeamMembership(ctx, userID, normTeam); err != nil {
@@ -54,7 +54,7 @@ func (s *Service) UpdatePreferences(
 	patches []public.ChannelPreferencePatch,
 ) ([]public.CategoryPreferenceView, error) {
 	if userID == uuid.Nil() {
-		return nil, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "user_id is required")
+		return nil, apperr.FieldError(public.CodeInvalidInput, "user_id is required", "user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	normTeam := domain.NormalizeOptionalUUID(scopeTeamID)
 	if err := s.verifyScopeTeamMembership(ctx, userID, normTeam); err != nil {
@@ -98,7 +98,7 @@ func (s *Service) ResetPreferences(
 	category *public.Category,
 ) ([]public.CategoryPreferenceView, error) {
 	if userID == uuid.Nil() {
-		return nil, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "user_id is required")
+		return nil, apperr.FieldError(public.CodeInvalidInput, "user_id is required", "user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	normTeam := domain.NormalizeOptionalUUID(scopeTeamID)
 	if err := s.verifyScopeTeamMembership(ctx, userID, normTeam); err != nil {
@@ -150,7 +150,7 @@ func (s *Service) IsChannelEnabled(
 	channel public.Channel,
 ) (bool, error) {
 	if userID == uuid.Nil() {
-		return false, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "user_id is required")
+		return false, apperr.FieldError(public.CodeInvalidInput, "user_id is required", "user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	spec, chSpec, err := s.lookupCategoryAndChannel(category, channel)
 	if err != nil {
@@ -182,14 +182,20 @@ func (s *Service) SetChannelEnabled(
 	enabled bool,
 ) error {
 	if userID == uuid.Nil() {
-		return apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "user_id is required")
+		return apperr.FieldError(public.CodeInvalidInput, "user_id is required", "user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	spec, chSpec, err := s.lookupCategoryAndChannel(category, channel)
 	if err != nil {
 		return err
 	}
 	if spec.OptOutPolicy == public.OptOutRequired {
-		return apperr.New(apperr.KindInvalidInput, public.CodeMandatoryCategory, "required notification categories cannot be modified")
+		return apperr.FieldError(
+			public.CodeMandatoryCategory,
+			"required notification categories cannot be modified",
+			"category",
+			apperr.ViolationNotAllowed,
+			"required notification categories cannot be modified",
+		)
 	}
 	normTeam := domain.NormalizeOptionalUUID(scopeTeamID)
 	entry := public.ChannelPreferenceEntry{
@@ -317,7 +323,13 @@ func (s *Service) resolveChannelEnabledReader(
 	}
 	chSpec, ok := s.channels.Lookup(channel)
 	if !ok {
-		return false, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "unsupported notification preference channel")
+		return false, apperr.FieldError(
+			public.CodeInvalidInput,
+			"unsupported notification preference channel",
+			"channel",
+			apperr.ViolationNotAllowed,
+			"must be a supported notification preference channel",
+		)
 	}
 	entry, found, err := s.store.GetEffectiveChannelPreference(ctx, r, userID, scopeTeamID, spec.Category, chSpec.Channel)
 	if err != nil {
@@ -333,12 +345,32 @@ func (s *Service) lookupCategoryAndChannel(category public.Category, channel pub
 	cat := public.Category(strings.ToUpper(strings.TrimSpace(string(category))))
 	spec, ok := s.categories.Lookup(cat)
 	if !ok {
-		return notifspi.CategorySpec{}, notifspi.PreferenceChannel{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "unsupported notification preference category")
+		code := apperr.ViolationNotAllowed
+		if cat == "" {
+			code = apperr.ViolationRequired
+		}
+		return notifspi.CategorySpec{}, notifspi.PreferenceChannel{}, apperr.FieldError(
+			public.CodeInvalidInput,
+			"unsupported notification preference category",
+			"category",
+			code,
+			"must be a supported notification preference category",
+		)
 	}
 	ch := public.Channel(strings.ToLower(strings.TrimSpace(string(channel))))
 	chSpec, ok := s.channels.Lookup(ch)
 	if !ok {
-		return notifspi.CategorySpec{}, notifspi.PreferenceChannel{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "unsupported notification preference channel")
+		code := apperr.ViolationNotAllowed
+		if ch == "" {
+			code = apperr.ViolationRequired
+		}
+		return notifspi.CategorySpec{}, notifspi.PreferenceChannel{}, apperr.FieldError(
+			public.CodeInvalidInput,
+			"unsupported notification preference channel",
+			"channel",
+			code,
+			"must be a supported notification preference channel",
+		)
 	}
 	return spec, chSpec, nil
 }
@@ -347,10 +379,26 @@ func (s *Service) validateResetCategory(category public.Category) (public.Catego
 	cat := public.Category(strings.ToUpper(strings.TrimSpace(string(category))))
 	spec, ok := s.categories.Lookup(cat)
 	if !ok {
-		return "", apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "unsupported notification preference category")
+		code := apperr.ViolationNotAllowed
+		if cat == "" {
+			code = apperr.ViolationRequired
+		}
+		return "", apperr.FieldError(
+			public.CodeInvalidInput,
+			"unsupported notification preference category",
+			"category",
+			code,
+			"must be a supported notification preference category",
+		)
 	}
 	if spec.OptOutPolicy == public.OptOutRequired {
-		return "", apperr.New(apperr.KindInvalidInput, public.CodeMandatoryCategory, "required notification categories cannot be modified")
+		return "", apperr.FieldError(
+			public.CodeMandatoryCategory,
+			"required notification categories cannot be modified",
+			"category",
+			apperr.ViolationNotAllowed,
+			"required notification categories cannot be modified",
+		)
 	}
 	return spec.Category, nil
 }

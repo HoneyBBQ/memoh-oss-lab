@@ -97,7 +97,14 @@ type (
 // defaulting to defaultLimit when limit == 0, and clamping values above maxLimit to maxLimit.
 func ValidateLimit(limit, defaultLimit, maxLimit int32) (int32, error) {
 	if limit < 0 {
-		return 0, apperr.New(apperr.KindInvalidInput, CodeInvalidLimit, "limit must not be negative")
+		return 0, apperr.FieldErrorWithParams(
+			CodeInvalidLimit,
+			"limit must not be negative",
+			"limit",
+			apperr.ViolationMinValue,
+			"must be greater than or equal to 0",
+			map[string]string{"min": "0"},
+		)
 	}
 	return ClampLimit(limit, defaultLimit, maxLimit), nil
 }
@@ -130,7 +137,14 @@ func EscapeLike(raw string) string {
 // ValidateTimeRange enforces a valid half-open [from, to) time window when both bounds are provided.
 func ValidateTimeRange(from, to *time.Time) error {
 	if from != nil && to != nil && !from.Before(*to) {
-		return apperr.New(apperr.KindInvalidInput, CodeInvalidTimeRange, "time range start must be before end")
+		return apperr.FieldErrorWithParams(
+			CodeInvalidTimeRange,
+			"time range start must be before end",
+			"to",
+			apperr.ViolationMustBeAfter,
+			"must be after start time",
+			map[string]string{"target": "from"},
+		)
 	}
 	return nil
 }
@@ -354,7 +368,13 @@ func DecodeSortCursor(token, expectedSortBy string) (*time.Time, *time.Time, *uu
 		return nil, nil, nil, invalidPageTokenError("invalid page token")
 	}
 	if cur.SortBy != expectedSortBy {
-		return nil, nil, nil, invalidPageTokenError("page token does not match requested sort order")
+		return nil, nil, nil, apperr.FieldError(
+			CodeInvalidPageToken,
+			"page token does not match requested sort order",
+			"page_token",
+			apperr.ViolationMismatch,
+			"page token does not match requested sort order",
+		)
 	}
 	var primaryOut *time.Time
 	if cur.PrimaryTS != "" {
@@ -409,5 +429,5 @@ func decodeCursor(token string, dst any) error {
 }
 
 func invalidPageTokenError(msg string) error {
-	return apperr.New(apperr.KindInvalidInput, CodeInvalidPageToken, msg)
+	return apperr.FieldError(CodeInvalidPageToken, msg, "page_token", apperr.ViolationInvalidFormat, msg)
 }

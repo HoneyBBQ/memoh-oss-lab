@@ -39,6 +39,7 @@ import (
 	notifpub "github.com/felinics/memoh/v2/domains/notifications/public"
 	notifspi "github.com/felinics/memoh/v2/domains/notifications/spi"
 	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/config"
 	"github.com/felinics/memoh/v2/kernel/crypto"
@@ -1238,10 +1239,20 @@ func TestDuplicateAndMalformedTeamHeaderReturns400AndIsolatesAdminOrigins(t *tes
 	req.Header.Add("X-Memoh-Team-Id", uuid.NewV4().String())
 	req.Header.Add("X-Memoh-Team-Id", uuid.NewV4().String())
 	_, err = authn.Authenticate(req)
-	ae, ok := errors.AsType[*apperr.Error](err)
-	if !ok || ae.Kind != apperr.KindInvalidInput || ae.Code != "auth.invalid_team_header" {
-		t.Fatalf("expected 400 auth.invalid_team_header for duplicate header, got %v", err)
-	}
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, "auth.invalid_team_header")
+	apperrtest.RequireViolation(t, err, "x_memoh_team_id", apperr.ViolationDuplicate)
+
+	emptyReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
+	emptyReq.Header.Set("X-Memoh-Team-Id", "   ")
+	_, err = authn.Authenticate(emptyReq)
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, "auth.invalid_team_header")
+	apperrtest.RequireViolation(t, err, "x_memoh_team_id", apperr.ViolationRequired)
+
+	badReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
+	badReq.Header.Set("X-Memoh-Team-Id", "not-a-team-id")
+	_, err = authn.Authenticate(badReq)
+	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, "auth.invalid_team_header")
+	apperrtest.RequireViolation(t, err, "x_memoh_team_id", apperr.ViolationInvalidFormat)
 
 	servers := bootstrap.NewHTTPServers(cfg, asm, nil)
 	adminSrv := httptest.NewTestServer(t, servers.Admin.Handler)

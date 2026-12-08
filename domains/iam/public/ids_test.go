@@ -66,17 +66,19 @@ func TestParseTypedOrBareUUIDHelpers(t *testing.T) {
 	staffWire := iampub.FormatStaffID(rawStaff)
 
 	cases := []struct {
-		name  string
-		parse func(string) (uuid.UUID, error)
-		good  []struct {
+		name      string
+		wantField string
+		parse     func(string) (uuid.UUID, error)
+		good      []struct {
 			in   string
 			want uuid.UUID
 		}
 		bad []string
 	}{
 		{
-			name:  "ParseTeamUUID",
-			parse: iampub.ParseTeamUUID,
+			name:      "ParseTeamUUID",
+			wantField: "team_id",
+			parse:     iampub.ParseTeamUUID,
 			good: []struct {
 				in   string
 				want uuid.UUID
@@ -98,8 +100,9 @@ func TestParseTypedOrBareUUIDHelpers(t *testing.T) {
 			},
 		},
 		{
-			name:  "ParseUserUUID",
-			parse: iampub.ParseUserUUID,
+			name:      "ParseUserUUID",
+			wantField: "user_id",
+			parse:     iampub.ParseUserUUID,
 			good: []struct {
 				in   string
 				want uuid.UUID
@@ -120,8 +123,9 @@ func TestParseTypedOrBareUUIDHelpers(t *testing.T) {
 			},
 		},
 		{
-			name:  "ParseStaffUUID",
-			parse: iampub.ParseStaffUUID,
+			name:      "ParseStaffUUID",
+			wantField: "staff_id",
+			parse:     iampub.ParseStaffUUID,
 			good: []struct {
 				in   string
 				want uuid.UUID
@@ -158,6 +162,11 @@ func TestParseTypedOrBareUUIDHelpers(t *testing.T) {
 			for _, b := range tc.bad {
 				got, err := tc.parse(b)
 				_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, iampub.CodeInvalidInput)
+				wantVCode := apperr.ViolationInvalidFormat
+				if strings.TrimSpace(b) == "" {
+					wantVCode = apperr.ViolationRequired
+				}
+				_ = apperrtest.RequireViolation(t, err, tc.wantField, wantVCode)
 				if got != uuid.Nil() {
 					t.Fatalf("%s(%q) returned non-nil uuid %s on error", tc.name, b, got)
 				}

@@ -6,6 +6,7 @@ import (
 	"net/mail"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -23,27 +24,47 @@ const (
 	maxReturnPathLen       = 2048
 	maskedLiteral          = "***"
 	rateLimitUnknownIP     = "unknown"
+	paramMin               = "min"
+	paramMax               = "max"
 )
 
 // NormalizeEmail trims and lowercases an email address and checks basic RFC syntax.
 func NormalizeEmail(rawEmail string) (string, error) {
+	return NormalizeEmailField(rawEmail, "email")
+}
+
+// NormalizeEmailField trims, lowercases, and validates basic email syntax for the specified field name.
+func NormalizeEmailField(rawEmail, field string) (string, error) {
 	cleaned := strings.ToLower(strings.TrimSpace(rawEmail))
+	if cleaned == "" {
+		return "", FieldError(field, apperr.ViolationRequired, "email address is required")
+	}
 	at := strings.IndexByte(cleaned, '@')
 	if at <= 0 || at == len(cleaned)-1 || strings.ContainsAny(cleaned, " \t\r\n") {
-		return "", apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "valid email address is required")
+		return "", FieldError(field, apperr.ViolationInvalidFormat, "valid email address is required")
 	}
 	return cleaned, nil
 }
 
 // NormalizeIdentityEmail enforces strict RFC 5322 address matching and length limits for customer identities.
 func NormalizeIdentityEmail(raw string) (string, error) {
-	email, err := NormalizeEmail(raw)
+	return NormalizeIdentityEmailField(raw, "email")
+}
+
+// NormalizeIdentityEmailField enforces strict RFC 5322 address matching and length limits for a named email field.
+func NormalizeIdentityEmailField(raw, field string) (string, error) {
+	email, err := NormalizeEmailField(raw, field)
 	if err != nil {
 		return "", err
 	}
+	if len(email) > maxEmailLen {
+		return "", FieldErrorWithParams(field, apperr.ViolationMaxLength, "email address exceeds maximum length", map[string]string{
+			paramMax: strconv.Itoa(maxEmailLen),
+		})
+	}
 	address, err := mail.ParseAddress(email)
-	if err != nil || address.Address != email || len(email) > maxEmailLen {
-		return "", Invalid("valid email address is required")
+	if err != nil || address.Address != email {
+		return "", FieldError(field, apperr.ViolationInvalidFormat, "valid email address is required")
 	}
 	return email, nil
 }
@@ -51,8 +72,20 @@ func NormalizeIdentityEmail(raw string) (string, error) {
 // NormalizeSlug validates and canonicalizes a team slug.
 func NormalizeSlug(rawSlug string) (string, error) {
 	cleaned := strings.ToLower(strings.TrimSpace(rawSlug))
-	if len(cleaned) < minSlugLen || len(cleaned) > maxSlugLen {
-		return "", apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "team_slug must be 2 to 63 characters")
+	if cleaned == "" {
+		return "", FieldError("slug", apperr.ViolationRequired, "slug is required")
+	}
+	if len(cleaned) < minSlugLen {
+		return "", FieldErrorWithParams("slug", apperr.ViolationMinLength, "slug must be 2 to 63 characters", map[string]string{
+			paramMin: strconv.Itoa(minSlugLen),
+			paramMax: strconv.Itoa(maxSlugLen),
+		})
+	}
+	if len(cleaned) > maxSlugLen {
+		return "", FieldErrorWithParams("slug", apperr.ViolationMaxLength, "slug must be 2 to 63 characters", map[string]string{
+			paramMin: strconv.Itoa(minSlugLen),
+			paramMax: strconv.Itoa(maxSlugLen),
+		})
 	}
 	for i := range len(cleaned) {
 		ch := cleaned[i]
@@ -60,7 +93,7 @@ func NormalizeSlug(rawSlug string) (string, error) {
 		isDigit := ch >= '0' && ch <= '9'
 		isHyphen := ch == '-' && i > 0 && i < len(cleaned)-1
 		if !isLower && !isDigit && !isHyphen {
-			return "", apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "team_slug may contain only lowercase letters, digits, and interior hyphens")
+			return "", FieldError("slug", apperr.ViolationInvalidFormat, "slug may contain only lowercase letters, digits, and interior hyphens")
 		}
 	}
 	return cleaned, nil
@@ -140,9 +173,14 @@ func SafeReturnPath(raw string) string {
 	return safe
 }
 
-// Invalid constructs a KindInvalidInput domain error.
-func Invalid(message string) error {
-	return apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, message)
+// FieldError constructs a KindInvalidInput domain error carrying a single structured FieldViolation.
+func FieldError(field, violationCode, description string) error {
+	return apperr.FieldError(public.CodeInvalidInput, description, field, violationCode, description)
+}
+
+// FieldErrorWithParams constructs a KindInvalidInput domain error carrying a FieldViolation and constraint parameters.
+func FieldErrorWithParams(field, violationCode, description string, params map[string]string) error {
+	return apperr.FieldErrorWithParams(public.CodeInvalidInput, description, field, violationCode, description, params)
 }
 
 // TeamNotFound constructs a KindNotFound team error.
@@ -200,9 +238,9 @@ func PasskeyNotFound() error {
 	return apperr.New(apperr.KindNotFound, public.CodePasskeyNotFound, "passkey not found")
 }
 
-// DeviceExpired constructs an invalid/expired device authorization error.
-func DeviceExpired() error {
-	return apperr.New(apperr.KindInvalidInput, public.CodeDeviceExpiredToken, "invalid or expired device code")
+// DeviceExpired constructs an invalid/expired device authorization error attributed to field.
+func DeviceExpired(field string) error {
+	return apperr.FieldError(public.CodeDeviceExpiredToken, "invalid or expired device code", field, apperr.ViolationInvalidReference, "invalid or expired device code")
 }
 
 // InvalidCredentials constructs an unauthenticated error for failed local email/password checks.

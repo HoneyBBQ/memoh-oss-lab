@@ -150,6 +150,10 @@ type TeamAuditRecordedV1 struct {
 	TargetID string `json:"target_id"`
 	// Metadata carries structured non-secret context about the action.
 	Metadata map[string]any `json:"metadata,omitempty"`
+	// RequestID correlates the audited action with the originating HTTP or RPC request identifier.
+	RequestID string `json:"request_id,omitempty"`
+	// TraceID correlates the audited action with the distributed OpenTelemetry trace identifier.
+	TraceID string `json:"trace_id,omitempty"`
 	// OccurredAt records when the audited action committed in UTC.
 	OccurredAt time.Time `json:"occurred_at"`
 }

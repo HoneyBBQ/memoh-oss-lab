@@ -63,32 +63,20 @@ func (s *Service) VerifyStepUp(ctx context.Context, actor public.SessionActor, p
 }
 
 func (s *Service) verifyStepUp(ctx context.Context, actor public.SessionActor, proof public.StepUpProof) error {
-	hasTOTP := proof.TOTPCode != ""
-	hasPassword := proof.Password != ""
-	hasEmailOTP := proof.OTPCode != "" || proof.ChallengeID != uuid.Nil()
-	proofCount := 0
-	if hasTOTP {
-		proofCount++
-	}
-	if hasPassword {
-		proofCount++
-	}
-	if hasEmailOTP {
-		proofCount++
-	}
-	if proofCount != 1 {
-		return domain.Invalid("provide exactly one step-up proof")
+	hasPassword, hasTOTP, err := validateStepUpProof(proof)
+	if err != nil {
+		return err
 	}
 	if hasPassword {
 		return s.verifyStepUpPassword(ctx, actor, proof.Password)
 	}
 	if hasTOTP {
-		if err := s.rates.AllowBucket(ctx, rateLimitStepUpTOTPUsr, actor.UserID.String(), s.rates.AuthActionLimit()); err != nil {
-			return err
+		if rateErr := s.rates.AllowBucket(ctx, rateLimitStepUpTOTPUsr, actor.UserID.String(), s.rates.AuthActionLimit()); rateErr != nil {
+			return rateErr
 		}
 	}
 	var denied bool
-	err := s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, session public.Session) error {
+	err = s.sessions.AuthenticatedFactorTx(ctx, actor, func(txCtx context.Context, tx db.GlobalTx, user public.User, session public.Session) error {
 		denied = false
 		return s.verifyStepUpTx(txCtx, tx, user, session, proof, &denied)
 	})
@@ -96,6 +84,36 @@ func (s *Service) verifyStepUp(ctx context.Context, actor public.SessionActor, p
 		return domain.OTPInvalid()
 	}
 	return err
+}
+
+func validateStepUpProof(proof public.StepUpProof) (bool, bool, error) {
+	hasTOTP := proof.TOTPCode != ""
+	hasPassword := proof.Password != ""
+	hasEmailOTP := proof.OTPCode != "" || proof.ChallengeID != uuid.Nil()
+	proofCount := 0
+	for _, present := range []bool{hasTOTP, hasPassword, hasEmailOTP} {
+		if present {
+			proofCount++
+		}
+	}
+	if proofCount == 1 {
+		return hasPassword, hasTOTP, nil
+	}
+	vcode := apperr.ViolationConflict
+	if proofCount == 0 {
+		vcode = apperr.ViolationRequired
+	}
+	v := apperr.NewValidator(public.CodeInvalidInput, "provide exactly one step-up proof")
+	if proofCount == 0 || hasPassword {
+		v.Add("password", vcode, "provide exactly one step-up proof")
+	}
+	if proofCount == 0 || hasTOTP {
+		v.Add("totp_code", vcode, "provide exactly one step-up proof")
+	}
+	if proofCount == 0 || hasEmailOTP {
+		v.Add("otp_code", vcode, "provide exactly one step-up proof")
+	}
+	return false, false, v.Err()
 }
 
 func (s *Service) verifyStepUpPassword(ctx context.Context, actor public.SessionActor, rawPassword string) error {

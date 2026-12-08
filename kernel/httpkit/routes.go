@@ -485,7 +485,7 @@ func writeRedirectResponse(
 	allowedOrigins map[string]struct{},
 ) {
 	if !isAllowedRedirectLocation(res.Location, allowedOrigins) {
-		WriteError(ctx, w, apperr.New(apperr.KindInvalidInput, CodeUnsafeRedirect, "redirect location is not allowed"))
+		WriteError(ctx, w, apperr.FieldError(CodeUnsafeRedirect, "redirect location is not allowed", "redirect_url", apperr.ViolationNotAllowed, "redirect location is not allowed"))
 		return
 	}
 
@@ -498,7 +498,7 @@ func writeRedirectResponse(
 		}
 	}
 	if status < http.StatusMultipleChoices || status > maxRedirectStatus {
-		WriteError(ctx, w, apperr.New(apperr.KindInvalidInput, CodeInvalidRedirectStatus, "redirect status must be 3xx"))
+		WriteError(ctx, w, apperr.FieldError(CodeInvalidRedirectStatus, "redirect status must be 3xx", "http.status", apperr.ViolationNotAllowed, "redirect status must be 3xx"))
 		return
 	}
 

@@ -10,6 +10,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
+	"github.com/felinics/memoh/v2/kernel/apperr"
 	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/flags"
 	"github.com/felinics/memoh/v2/kernel/telemetry"
@@ -295,7 +296,7 @@ func TestRegistryValidationAndRejectsWildKeys(t *testing.T) {
 		t.Fatalf("expected ErrUnknownFlagKey, got %v", err)
 	}
 
-	// Release rule without ExpiresAt must fail.
+	// Release rule without ExpiresAt must fail with structured ValidationError.
 	if _, err := reg.ValidateRule(flags.Rule{
 		Key:            "ui.new_composer",
 		Kind:           flags.KindRelease,
@@ -304,6 +305,15 @@ func TestRegistryValidationAndRejectsWildKeys(t *testing.T) {
 		RolloutBasisPt: 1000,
 	}); !errors.Is(err, flags.ErrInvalidFlagRule) {
 		t.Fatalf("expected ErrInvalidFlagRule for release without expires_at, got %v", err)
+	} else if ve, ok := errors.AsType[*flags.ValidationError](err); !ok || len(ve.Violations) != 1 || ve.Violations[0].Field != "expires_at" || ve.Violations[0].Code != apperr.ViolationRequired {
+		t.Fatalf("expected structured expires_at required violation, got %+v", ve)
+	}
+
+	// Invalid segment key returns structured ValidationError wrapping ErrInvalidSegment.
+	if _, err := flags.ValidateSegment(flags.Segment{Key: "BAD KEY!"}); !errors.Is(err, flags.ErrInvalidSegment) {
+		t.Fatalf("expected ErrInvalidSegment, got %v", err)
+	} else if ve, ok := errors.AsType[*flags.ValidationError](err); !ok || len(ve.Violations) != 1 || ve.Violations[0].Field != "segment_key" || ve.Violations[0].Code != apperr.ViolationInvalidFormat {
+		t.Fatalf("expected structured segment_key violation, got %+v", ve)
 	}
 }
 

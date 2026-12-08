@@ -6,7 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"go.opentelemetry.io/otel/trace"
+
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
 func TestDeterministicCredentialsAndHelpers(t *testing.T) {
@@ -16,6 +19,17 @@ func TestDeterministicCredentialsAndHelpers(t *testing.T) {
 	id2 := DeterministicUUIDv7(0x000, 1)
 	if id1 != id2 || id1.String() != "01900000-0000-7000-8000-000000000001" {
 		t.Fatalf("unexpected deterministic UUIDv7: %s / %s", id1, id2)
+	}
+	reqID := DeterministicRequestID(0x401, 1)
+	if parsed, err := telemetry.ParseRequestID(reqID); err != nil || parsed.String() != reqID {
+		t.Fatalf("DeterministicRequestID = %q, want canonical req_ TypeID (%v)", reqID, err)
+	}
+	traceID := DeterministicTraceID(0x402, 1)
+	if len(traceID) != 32 {
+		t.Fatalf("DeterministicTraceID len = %d, want 32 (%q)", len(traceID), traceID)
+	}
+	if parsedTrace, err := trace.TraceIDFromHex(traceID); err != nil || !parsedTrace.IsValid() {
+		t.Fatalf("DeterministicTraceID = %q, want valid non-zero W3C trace id (%v)", traceID, err)
 	}
 
 	sess := DeriveDevSessionSecret("customer-founder")

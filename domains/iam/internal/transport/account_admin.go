@@ -8,6 +8,7 @@ import (
 	"github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1/iamadminv1connect"
 	"github.com/felinics/memoh/v2/domains/iam/internal/ports"
 	"github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
 )
 
 var _ iamadminv1connect.AccountServiceHandler = (*AdminAccountHandler)(nil)
@@ -47,7 +48,14 @@ func (h *AdminAccountHandler) GetUser(
 	rawID := strings.TrimSpace(req.GetUserId())
 	rawEmail := strings.TrimSpace(req.GetEmail())
 	if (rawID == "") == (rawEmail == "") {
-		return nil, invalid("exactly one of user_id or email is required")
+		vcode := apperr.ViolationConflict
+		if rawID == "" {
+			vcode = apperr.ViolationRequired
+		}
+		return nil, apperr.NewValidator(public.CodeInvalidInput, "exactly one of user_id or email is required").
+			Add("user_id", vcode, "exactly one of user_id or email is required").
+			Add("email", vcode, "exactly one of user_id or email is required").
+			Err()
 	}
 	var userID *public.UserID
 	if rawID != "" {

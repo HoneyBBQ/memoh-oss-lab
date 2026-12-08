@@ -4,6 +4,7 @@ package transport
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"uuid"
 
@@ -98,7 +99,13 @@ func parseOptionalScopeTeamID(raw string) (uuid.UUID, bool, error) {
 	}
 	u, err := iampub.ParseTeamUUID(trimmed)
 	if err != nil {
-		return uuid.Nil(), false, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "invalid scope_team_id")
+		return uuid.Nil(), false, apperr.FieldError(
+			public.CodeInvalidInput,
+			"invalid scope_team_id",
+			"scope_team_id",
+			apperr.ViolationInvalidFormat,
+			"must be a valid team ID",
+		)
 	}
 	return u, true, nil
 }
@@ -117,7 +124,13 @@ func parseOptionalCategory(raw string) (public.Category, bool, error) {
 	}
 	cat := public.Category(trimmed)
 	if !cat.Valid() {
-		return "", false, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "invalid category")
+		return "", false, apperr.FieldError(
+			public.CodeInvalidInput,
+			"invalid category",
+			"category",
+			apperr.ViolationInvalidEnum,
+			"must be a valid notification category",
+		)
 	}
 	return cat, true, nil
 }
@@ -137,14 +150,26 @@ func parseTypedID[T interface{ IsZero() bool }](
 	var zero T
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return zero, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "invalid "+field)
+		return zero, apperr.FieldError(
+			public.CodeInvalidInput,
+			field+" is required",
+			field,
+			apperr.ViolationRequired,
+			field+" is required",
+		)
 	}
 	if id, err := parse(trimmed); err == nil && !id.IsZero() {
 		return id, nil
 	}
 	u, err := uuid.Parse(trimmed)
 	if err != nil || u == uuid.Nil() {
-		return zero, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "invalid "+field)
+		return zero, apperr.FieldError(
+			public.CodeInvalidInput,
+			"invalid "+field,
+			field,
+			apperr.ViolationInvalidFormat,
+			"must be a valid identifier",
+		)
 	}
 	return fromUUID(u), nil
 }
@@ -158,11 +183,18 @@ func fromProtoReadStateFilter(f notificationsv1.ReadStateFilter) (public.ReadSta
 	case notificationsv1.ReadStateFilter_READ_STATE_FILTER_READ:
 		return public.ReadStateRead, nil
 	default:
-		return "", apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "invalid read_state filter")
+		return "", apperr.FieldError(
+			public.CodeInvalidInput,
+			"invalid read_state filter",
+			"read_state",
+			apperr.ViolationInvalidEnum,
+			"must be a valid read_state filter",
+		)
 	}
 }
 
-func fromProtoSeverity(s notificationsv1.Severity) (public.Severity, error) {
+func fromProtoSeverity(s notificationsv1.Severity, idx int) (public.Severity, error) {
+	field := "severities[" + strconv.Itoa(idx) + "]"
 	switch s {
 	case notificationsv1.Severity_SEVERITY_INFO:
 		return public.SeverityInfo, nil
@@ -171,15 +203,34 @@ func fromProtoSeverity(s notificationsv1.Severity) (public.Severity, error) {
 	case notificationsv1.Severity_SEVERITY_CRITICAL:
 		return public.SeverityCritical, nil
 	case notificationsv1.Severity_SEVERITY_UNSPECIFIED:
-		return "", apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "invalid severity filter")
+		return "", apperr.FieldError(
+			public.CodeInvalidInput,
+			"invalid severity filter",
+			field,
+			apperr.ViolationRequired,
+			"severity must not be unspecified",
+		)
 	default:
-		return "", apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "invalid severity filter")
+		return "", apperr.FieldError(
+			public.CodeInvalidInput,
+			"invalid severity filter",
+			field,
+			apperr.ViolationInvalidEnum,
+			"must be a valid severity",
+		)
 	}
 }
 
-func fromProtoPreferencePatch(p *notificationsv1.ChannelPreferencePatch) (public.ChannelPreferencePatch, error) {
+func fromProtoPreferencePatch(p *notificationsv1.ChannelPreferencePatch, idx int) (public.ChannelPreferencePatch, error) {
+	prefix := "patches[" + strconv.Itoa(idx) + "]"
 	if p == nil {
-		return public.ChannelPreferencePatch{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "preference patch must not be null")
+		return public.ChannelPreferencePatch{}, apperr.FieldError(
+			public.CodeInvalidInput,
+			"preference patch must not be null",
+			prefix,
+			apperr.ViolationRequired,
+			"preference patch must not be null",
+		)
 	}
 	patch := public.ChannelPreferencePatch{
 		Category: public.Category(strings.ToUpper(strings.TrimSpace(p.GetCategory()))),
@@ -191,11 +242,23 @@ func fromProtoPreferencePatch(p *notificationsv1.ChannelPreferencePatch) (public
 		patch.Enabled = &enabled
 	case *notificationsv1.ChannelPreferencePatch_ResetToDefault:
 		if !act.ResetToDefault {
-			return public.ChannelPreferencePatch{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "reset_to_default must be true when selected")
+			return public.ChannelPreferencePatch{}, apperr.FieldError(
+				public.CodeInvalidInput,
+				"reset_to_default must be true when selected",
+				prefix+".reset_to_default",
+				apperr.ViolationNotAllowed,
+				"reset_to_default must be true when selected",
+			)
 		}
 		patch.ResetToDefault = true
 	default:
-		return public.ChannelPreferencePatch{}, apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, "preference patch action is required")
+		return public.ChannelPreferencePatch{}, apperr.FieldError(
+			public.CodeInvalidInput,
+			"preference patch action is required",
+			prefix+".action",
+			apperr.ViolationRequired,
+			"preference patch action is required",
+		)
 	}
 	return patch, nil
 }

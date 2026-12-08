@@ -23,7 +23,7 @@ const metricTeamActionUserDelete = "user_delete"
 // inside an actor-scoped read-only transaction.
 func (s *Service) GetMe(ctx context.Context, actor public.UserID, sessionID uuid.UUID) (public.User, *time.Time, error) {
 	if actor.IsZero() {
-		return public.User{}, nil, domain.Invalid("user_id is required")
+		return public.User{}, nil, domain.FieldError("user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	var (
 		user            public.User
@@ -73,7 +73,7 @@ func (s *Service) GetMe(ctx context.Context, actor public.UserID, sessionID uuid
 // UpdateMyProfile updates the authenticated customer's display name and/or preferred locale.
 func (s *Service) UpdateMyProfile(ctx context.Context, in public.UpdateMyProfileInput) (public.User, error) {
 	if in.UserID.IsZero() {
-		return public.User{}, domain.Invalid("user_id is required")
+		return public.User{}, domain.FieldError("user_id", apperr.ViolationRequired, "user_id is required")
 	}
 	if s.users == nil {
 		return public.User{}, shared.NotConfigured("customer database ports")
@@ -82,7 +82,7 @@ func (s *Service) UpdateMyProfile(ctx context.Context, in public.UpdateMyProfile
 	if in.Locale != nil {
 		canonical, locErr := s.locale.ValidateSupported(*in.Locale)
 		if locErr != nil {
-			return public.User{}, apperr.Wrap(locErr, apperr.KindInvalidInput, public.CodeInvalidInput, "unsupported or invalid locale")
+			return public.User{}, apperr.WrapFieldError(locErr, public.CodeInvalidInput, "unsupported or invalid locale", "locale", apperr.ViolationInvalidFormat, "unsupported or invalid locale")
 		}
 		canonicalLocale = &canonical
 	}

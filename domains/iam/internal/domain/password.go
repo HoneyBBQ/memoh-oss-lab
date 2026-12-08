@@ -62,19 +62,36 @@ type parsedArgon2idHash struct {
 // ValidatePassword enforces UTF-8 validity, rejects NUL and control characters, and checks configured length bounds.
 // Leading and trailing spaces are preserved per NIST SP 800-63B passphrase guidance.
 func ValidatePassword(password string, minLen, maxLen int) error {
+	return ValidatePasswordForField("password", password, minLen, maxLen)
+}
+
+// ValidatePasswordForField enforces password policy rules and attributes any FieldViolation to field.
+func ValidatePasswordForField(field, password string, minLen, maxLen int) error {
 	minBound, maxBound := resolvePasswordBounds(minLen, maxLen)
 	if !utf8.ValidString(password) {
-		return apperr.New(apperr.KindInvalidInput, public.CodeWeakPassword, "password must be valid UTF-8")
+		return apperr.FieldError(public.CodeWeakPassword, "password must be valid UTF-8", field, apperr.ViolationInvalidCharacters, "password must be valid UTF-8")
 	}
 	if strings.ContainsFunc(password, func(r rune) bool { return r == 0 || unicode.IsControl(r) }) {
-		return apperr.New(apperr.KindInvalidInput, public.CodeWeakPassword, "password must not contain control characters")
+		return apperr.FieldError(public.CodeWeakPassword, "password must not contain control characters", field, apperr.ViolationInvalidCharacters, "password must not contain control characters")
 	}
+	params := map[string]string{
+		paramMin: strconv.Itoa(minBound),
+		paramMax: strconv.Itoa(maxBound),
+	}
+	msg := fmt.Sprintf("password must be between %d and %d characters", minBound, maxBound)
 	if len(password) > maxBound*utf8.UTFMax {
-		return apperr.New(apperr.KindInvalidInput, public.CodeWeakPassword, fmt.Sprintf("password must be between %d and %d characters", minBound, maxBound))
+		return apperr.FieldErrorWithParams(public.CodeWeakPassword, msg, field, apperr.ViolationMaxLength, msg, params)
 	}
 	count := utf8.RuneCountInString(password)
-	if count < minBound || count > maxBound {
-		return apperr.New(apperr.KindInvalidInput, public.CodeWeakPassword, fmt.Sprintf("password must be between %d and %d characters", minBound, maxBound))
+	if count < minBound {
+		vcode := apperr.ViolationMinLength
+		if count == 0 {
+			vcode = apperr.ViolationRequired
+		}
+		return apperr.FieldErrorWithParams(public.CodeWeakPassword, msg, field, vcode, msg, params)
+	}
+	if count > maxBound {
+		return apperr.FieldErrorWithParams(public.CodeWeakPassword, msg, field, apperr.ViolationMaxLength, msg, params)
 	}
 	return nil
 }

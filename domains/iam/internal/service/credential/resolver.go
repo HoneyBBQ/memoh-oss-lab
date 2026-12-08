@@ -164,7 +164,7 @@ func parseAccessTokenKind(bearerToken, rawKind string) (string, authctx.Credenti
 		token = strings.TrimSpace(token[len(bearerPrefixLower):])
 	}
 	if token == "" {
-		return "", "", false, domain.Invalid("bearer_token is required")
+		return "", "", false, domain.FieldError("bearer_token", apperr.ViolationRequired, "bearer_token is required")
 	}
 	if trimmed := strings.TrimSpace(rawKind); trimmed != "" {
 		switch strings.ToLower(trimmed) {
@@ -175,7 +175,7 @@ func parseAccessTokenKind(bearerToken, rawKind string) (string, authctx.Credenti
 		case string(authctx.CredentialTeamAPIKey):
 			return token, authctx.CredentialTeamAPIKey, true, nil
 		default:
-			return "", "", false, domain.Invalid("unsupported credential_kind")
+			return "", "", false, domain.FieldError("credential_kind", apperr.ViolationInvalidEnum, "unsupported credential_kind")
 		}
 	}
 	if k := public.MachineCredentialKind(token); k != "" {

@@ -65,8 +65,12 @@ func TestNewInboxItemValidationAndExplicitSeverity(t *testing.T) {
 
 	// Missing severity must fail explicitly (no silent INFO fallback).
 	invalidCases := []struct {
-		name string
-		in   public.CreateInboxItemInput
+		name      string
+		in        public.CreateInboxItemInput
+		wantField string
+		wantCode  string
+		paramKey  string
+		paramVal  string
 	}{
 		{
 			name: "missing severity",
@@ -76,6 +80,8 @@ func TestNewInboxItemValidationAndExplicitSeverity(t *testing.T) {
 				Title:           "Title",
 				Body:            "Body",
 			},
+			wantField: "severity",
+			wantCode:  apperr.ViolationRequired,
 		},
 		{
 			name: "invalid severity",
@@ -86,6 +92,8 @@ func TestNewInboxItemValidationAndExplicitSeverity(t *testing.T) {
 				Title:           "Title",
 				Body:            "Body",
 			},
+			wantField: "severity",
+			wantCode:  apperr.ViolationInvalidEnum,
 		},
 		{
 			name: "nil recipient",
@@ -95,6 +103,8 @@ func TestNewInboxItemValidationAndExplicitSeverity(t *testing.T) {
 				Title:    "Title",
 				Body:     "Body",
 			},
+			wantField: "recipient_user_id",
+			wantCode:  apperr.ViolationRequired,
 		},
 		{
 			name: "invalid action path protocol relative",
@@ -106,6 +116,8 @@ func TestNewInboxItemValidationAndExplicitSeverity(t *testing.T) {
 				Body:            "Body",
 				ActionPath:      "//evil.example/phish",
 			},
+			wantField: "action_path",
+			wantCode:  apperr.ViolationInvalidFormat,
 		},
 		{
 			name: "invalid action path external url",
@@ -117,6 +129,8 @@ func TestNewInboxItemValidationAndExplicitSeverity(t *testing.T) {
 				Body:            "Body",
 				ActionPath:      "https://evil.example/phish",
 			},
+			wantField: "action_path",
+			wantCode:  apperr.ViolationInvalidFormat,
 		},
 		{
 			name: "invalid action path with crlf",
@@ -128,6 +142,8 @@ func TestNewInboxItemValidationAndExplicitSeverity(t *testing.T) {
 				Body:            "Body",
 				ActionPath:      "/ok\r\nHeader: bad",
 			},
+			wantField: "action_path",
+			wantCode:  apperr.ViolationInvalidCharacters,
 		},
 		{
 			name: "invalid action path with nul byte",
@@ -139,6 +155,8 @@ func TestNewInboxItemValidationAndExplicitSeverity(t *testing.T) {
 				Body:            "Body",
 				ActionPath:      "/settings\x00/security",
 			},
+			wantField: "action_path",
+			wantCode:  apperr.ViolationInvalidCharacters,
 		},
 		{
 			name: "invalid action path with c0 control rune",
@@ -150,6 +168,8 @@ func TestNewInboxItemValidationAndExplicitSeverity(t *testing.T) {
 				Body:            "Body",
 				ActionPath:      "/settings\x0b/security",
 			},
+			wantField: "action_path",
+			wantCode:  apperr.ViolationInvalidCharacters,
 		},
 		{
 			name: "invalid action path with del control rune",
@@ -161,6 +181,8 @@ func TestNewInboxItemValidationAndExplicitSeverity(t *testing.T) {
 				Body:            "Body",
 				ActionPath:      "/settings\x7f",
 			},
+			wantField: "action_path",
+			wantCode:  apperr.ViolationInvalidCharacters,
 		},
 		{
 			name: "invalid action path with invalid utf8",
@@ -172,6 +194,8 @@ func TestNewInboxItemValidationAndExplicitSeverity(t *testing.T) {
 				Body:            "Body",
 				ActionPath:      "/settings/\xff/bad",
 			},
+			wantField: "action_path",
+			wantCode:  apperr.ViolationInvalidCharacters,
 		},
 		{
 			name: "invalid action path with backslash",
@@ -183,6 +207,8 @@ func TestNewInboxItemValidationAndExplicitSeverity(t *testing.T) {
 				Body:            "Body",
 				ActionPath:      "/settings\\evil",
 			},
+			wantField: "action_path",
+			wantCode:  apperr.ViolationInvalidFormat,
 		},
 		{
 			name: "invalid action path exceeding 2048 bytes",
@@ -194,6 +220,10 @@ func TestNewInboxItemValidationAndExplicitSeverity(t *testing.T) {
 				Body:            "Body",
 				ActionPath:      "/" + strings.Repeat("a", 2048),
 			},
+			wantField: "action_path",
+			wantCode:  apperr.ViolationMaxLength,
+			paramKey:  "max",
+			paramVal:  "2048",
 		},
 	}
 
@@ -202,8 +232,22 @@ func TestNewInboxItemValidationAndExplicitSeverity(t *testing.T) {
 			t.Parallel()
 			_, createErr := domain.NewInboxItem(tc.in, public.LocaleEnUS, now)
 			_ = apperrtest.RequireError(t, createErr, apperr.KindInvalidInput, public.CodeInvalidInput)
+			if tc.paramKey != "" {
+				_ = apperrtest.RequireViolationWithParam(t, createErr, tc.wantField, tc.wantCode, tc.paramKey, tc.paramVal)
+			} else {
+				_ = apperrtest.RequireViolation(t, createErr, tc.wantField, tc.wantCode)
+			}
 		})
 	}
+
+	// Multiple missing fields are aggregated via Validator.
+	_, multiErr := domain.NewInboxItem(public.CreateInboxItemInput{}, public.LocaleEnUS, now)
+	_ = apperrtest.RequireViolations(t, multiErr, 5)
+	_ = apperrtest.RequireViolation(t, multiErr, "recipient_user_id", apperr.ViolationRequired)
+	_ = apperrtest.RequireViolation(t, multiErr, "category", apperr.ViolationRequired)
+	_ = apperrtest.RequireViolation(t, multiErr, "severity", apperr.ViolationRequired)
+	_ = apperrtest.RequireViolation(t, multiErr, "title", apperr.ViolationRequired)
+	_ = apperrtest.RequireViolation(t, multiErr, "body", apperr.ViolationRequired)
 }
 
 func TestUserPreferences4NFInheritanceAndSingleChannelIsolation(t *testing.T) {
@@ -341,12 +385,15 @@ func TestUserPreferencesRejectsRequiredCategoriesAndMalformedPatches(t *testing.
 			Enabled:  new(false),
 		}}, now)
 		_ = apperrtest.RequireError(t, patchErr, apperr.KindInvalidInput, public.CodeMandatoryCategory)
+		_ = apperrtest.RequireViolation(t, patchErr, "patches[0].category", apperr.ViolationNotAllowed)
 	}
 
 	// Malformed patches rejected cleanly.
 	badBatches := []struct {
-		name    string
-		patches []public.ChannelPreferencePatch
+		name      string
+		patches   []public.ChannelPreferencePatch
+		wantField string
+		wantCode  string
 	}{
 		{
 			name: "unknown category",
@@ -355,6 +402,8 @@ func TestUserPreferencesRejectsRequiredCategoriesAndMalformedPatches(t *testing.
 				Channel:  public.ChannelInApp,
 				Enabled:  new(false),
 			}},
+			wantField: "patches[0].category",
+			wantCode:  apperr.ViolationNotAllowed,
 		},
 		{
 			name: "unknown channel",
@@ -363,6 +412,8 @@ func TestUserPreferencesRejectsRequiredCategoriesAndMalformedPatches(t *testing.
 				Channel:  "sms",
 				Enabled:  new(false),
 			}},
+			wantField: "patches[0].channel",
+			wantCode:  apperr.ViolationNotAllowed,
 		},
 		{
 			name: "missing action",
@@ -370,6 +421,8 @@ func TestUserPreferencesRejectsRequiredCategoriesAndMalformedPatches(t *testing.
 				Category: public.CategoryAccount,
 				Channel:  public.ChannelInApp,
 			}},
+			wantField: "patches[0].action",
+			wantCode:  apperr.ViolationRequired,
 		},
 		{
 			name: "both enabled and reset set",
@@ -379,6 +432,8 @@ func TestUserPreferencesRejectsRequiredCategoriesAndMalformedPatches(t *testing.
 				Enabled:        new(false),
 				ResetToDefault: true,
 			}},
+			wantField: "patches[0].action",
+			wantCode:  apperr.ViolationConflict,
 		},
 		{
 			name: "duplicate cell in batch",
@@ -386,6 +441,8 @@ func TestUserPreferencesRejectsRequiredCategoriesAndMalformedPatches(t *testing.
 				{Category: public.CategoryAccount, Channel: public.ChannelInApp, Enabled: new(false)},
 				{Category: public.CategoryAccount, Channel: public.ChannelInApp, Enabled: new(true)},
 			},
+			wantField: "patches[1]",
+			wantCode:  apperr.ViolationDuplicate,
 		},
 	}
 
@@ -394,8 +451,13 @@ func TestUserPreferencesRejectsRequiredCategoriesAndMalformedPatches(t *testing.
 			t.Parallel()
 			_, patchErr := agg.ApplyPatches(tc.patches, now)
 			_ = apperrtest.RequireError(t, patchErr, apperr.KindInvalidInput, public.CodeInvalidInput)
+			_ = apperrtest.RequireViolation(t, patchErr, tc.wantField, tc.wantCode)
 		})
 	}
+
+	tooMany := make([]public.ChannelPreferencePatch, domain.MaxPreferencePatches+1)
+	_, maxPatchErr := agg.ApplyPatches(tooMany, now)
+	_ = apperrtest.RequireViolationWithParam(t, maxPatchErr, "patches", apperr.ViolationMaxItems, "max", "64")
 }
 
 func findChannelView(t *testing.T, views []public.CategoryPreferenceView, cat public.Category, ch public.Channel) public.ChannelPreferenceView {

@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	iamadminv1 "github.com/felinics/memoh/v2/api/gen/go/memoh/iam/admin/v1"
@@ -31,9 +33,11 @@ import (
 	iampub "github.com/felinics/memoh/v2/domains/iam/public"
 	notifpub "github.com/felinics/memoh/v2/domains/notifications/public"
 	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/authctx"
 	"github.com/felinics/memoh/v2/kernel/httpkit"
 	"github.com/felinics/memoh/v2/kernel/pagination"
 	"github.com/felinics/memoh/v2/kernel/rpckit"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 	"github.com/felinics/memoh/v2/tools/devsim/simlib"
 )
 
@@ -83,6 +87,14 @@ type mockStaffHandler struct {
 	m *mockOSSBackend
 }
 
+type mockEdgeAuthenticator struct {
+	fn func(r *http.Request) (authctx.AuthContext, error)
+}
+
+func (a mockEdgeAuthenticator) Authenticate(r *http.Request) (authctx.AuthContext, error) {
+	return a.fn(r)
+}
+
 func newMockOSSBackend(unauthStaff bool) *mockOSSBackend {
 	return &mockOSSBackend{
 		userID:           iampub.UserIDFromUUID(seedlib.FounderUserID).String(),
@@ -99,22 +111,16 @@ func newMockOSSBackend(unauthStaff bool) *mockOSSBackend {
 	}
 }
 
-func (m *mockOSSBackend) requireCustomerSession(header *connect.Header) error {
-	if strings.Contains(header.Get("Cookie"), iampub.LocalSessionCookieName+"="+m.sessionCookieVal) {
+func (m *mockOSSBackend) requireCustomerSessionCtx(ctx context.Context) error {
+	ac, ok := authctx.FromContext(ctx)
+	if ok && ac.Plane == authctx.PlaneCustomer && ac.CredentialKind == authctx.CredentialSession {
 		return nil
 	}
 	return apperr.New(apperr.KindUnauthenticated, iampub.CodeSessionNotFound, "missing customer session cookie")
 }
 
-func (m *mockOSSBackend) requireCustomerSessionCtx(ctx context.Context) error {
-	info, ok := connect.CallInfoForServerContext(ctx)
-	if !ok {
-		return apperr.New(apperr.KindUnauthenticated, iampub.CodeSessionNotFound, "missing call info")
-	}
-	return m.requireCustomerSession(info.RequestHeader())
-}
-
-func (m *mockOSSBackend) publicHandler() http.Handler {
+func (m *mockOSSBackend) publicHandler(t *testing.T) http.Handler {
+	t.Helper()
 	srv := connect.NewServer()
 	iamv1connect.RegisterAuthServiceHandler(srv, mockAuthHandler{m: m})
 	iamv1connect.RegisterAccountServiceHandler(srv, mockAccountHandler{m: m})
@@ -122,32 +128,89 @@ func (m *mockOSSBackend) publicHandler() http.Handler {
 	iamv1connect.RegisterCredentialServiceHandler(srv, mockCredHandler{m: m})
 	notificationsv1connect.RegisterNotificationServiceHandler(srv, mockNotifHandler{m: m})
 
-	mux := http.NewServeMux()
-	connecthttp.Mount(mux, srv)
+	rt := httpkit.NewRouter()
+	connecthttp.Mount(rt.Mux(), srv)
 
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == secUnregisteredPath {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"code":"not_found"}`))
-			return
+	telCfg := telemetry.DefaultConfig("devsim-mock-public")
+	telCfg.Environment = "local"
+	telRT, err := telemetry.SetupWithWriter(t.Context(), io.Discard, telCfg)
+	if err != nil {
+		t.Fatalf("telemetry.SetupWithWriter: %v", err)
+	}
+	t.Cleanup(func() { _ = telRT.Shutdown(context.WithoutCancel(t.Context())) })
+
+	authn := mockEdgeAuthenticator{fn: func(r *http.Request) (authctx.AuthContext, error) {
+		if strings.Contains(r.Header.Get(httpkit.HeaderCookie), iampub.LocalSessionCookieName+"="+m.sessionCookieVal) {
+			return authctx.AuthContext{
+				Plane:          authctx.PlaneCustomer,
+				CredentialKind: authctx.CredentialSession,
+				ActorID:        seedlib.FounderUserID,
+			}, nil
 		}
-		if r.Header.Get(httpkit.HeaderOrigin) == secEvilOrigin {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"code":"permission_denied","details":[{"code":"http.csrf_rejected"}]}`))
-			return
+		if r.Header.Get(httpkit.HeaderAuthorization) == "Bearer "+m.narrowPAT {
+			return authctx.AuthContext{
+				Plane:          authctx.PlaneMachine,
+				CredentialKind: authctx.CredentialPAT,
+				ActorID:        seedlib.FounderUserID,
+			}, nil
 		}
-		mux.ServeHTTP(w, r)
-	})
+		return authctx.AuthContext{}, nil
+	}}
+	return httpkit.EdgeMiddleware(
+		rt,
+		httpkit.EdgeConfig{TrustedOrigins: []string{simlib.DefaultOrigin}},
+		authn,
+		nil,
+		otelhttp.WithTracerProvider(telRT.TracerProvider()),
+	)
 }
 
-func (m *mockOSSBackend) adminHandler() http.Handler {
+func (m *mockOSSBackend) adminHandler(t *testing.T) http.Handler {
+	t.Helper()
 	srv := connect.NewServer()
 	iamadminv1connect.RegisterStaffServiceHandler(srv, mockStaffHandler{m: m})
-	mux := http.NewServeMux()
-	connecthttp.Mount(mux, srv)
-	return mux
+
+	rt := httpkit.NewRouter()
+	connecthttp.Mount(rt.Mux(), srv)
+
+	telCfg := telemetry.DefaultConfig("devsim-mock-admin")
+	telCfg.Environment = "local"
+	telRT, err := telemetry.SetupWithWriter(t.Context(), io.Discard, telCfg)
+	if err != nil {
+		t.Fatalf("telemetry.SetupWithWriter: %v", err)
+	}
+	t.Cleanup(func() { _ = telRT.Shutdown(context.WithoutCancel(t.Context())) })
+
+	authn := mockEdgeAuthenticator{fn: func(r *http.Request) (authctx.AuthContext, error) {
+		if m.unauthStaff {
+			return authctx.AuthContext{}, nil
+		}
+		switch r.Header.Get(httpkit.HeaderAuthorization) {
+		case "Bearer " + m.superadminToken:
+			return authctx.AuthContext{
+				Plane:          authctx.PlaneStaff,
+				CredentialKind: authctx.CredentialStaffSession,
+				ActorID:        seedlib.SuperadminStaffID,
+				StaffRole:      iampub.StaffSuperadmin,
+			}, nil
+		case "Bearer " + m.opsToken:
+			return authctx.AuthContext{
+				Plane:          authctx.PlaneStaff,
+				CredentialKind: authctx.CredentialStaffSession,
+				ActorID:        seedlib.OpsStaffID,
+				StaffRole:      iampub.StaffOps,
+			}, nil
+		default:
+			return authctx.AuthContext{}, nil
+		}
+	}}
+	return httpkit.EdgeMiddleware(
+		rt,
+		httpkit.DefaultEdgeConfig(),
+		authn,
+		nil,
+		otelhttp.WithTracerProvider(telRT.TracerProvider()),
+	)
 }
 
 func (mockAuthHandler) SendEmailOTP(ctx context.Context, _ *iamv1.SendEmailOTPRequest) (*iamv1.SendEmailOTPResponse, error) {
@@ -202,14 +265,9 @@ func (h mockTeamHandler) CreateTeam(ctx context.Context, req *iamv1.CreateTeamRe
 }
 
 func (h mockTeamHandler) GetCurrentTeam(ctx context.Context, _ *iamv1.GetCurrentTeamRequest) (*iamv1.GetCurrentTeamResponse, error) {
-	info, ok := connect.CallInfoForServerContext(ctx)
-	if !ok {
-		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindUnauthenticated, iampub.CodeSessionNotFound, "missing call info"))
-	}
-	if info.RequestHeader().Get(httpkit.HeaderAuthorization) != "Bearer "+h.m.narrowPAT {
-		if err := h.m.requireCustomerSession(info.RequestHeader()); err != nil {
-			return nil, rpckit.ToConnectError(ctx, err)
-		}
+	ac, ok := authctx.FromContext(ctx)
+	if !ok || (ac.CredentialKind != authctx.CredentialSession && ac.CredentialKind != authctx.CredentialPAT) {
+		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindUnauthenticated, iampub.CodeSessionNotFound, "missing customer credential"))
 	}
 	return &iamv1.GetCurrentTeamResponse{
 		Team:        &iamv1.Team{Id: h.m.teamID, Slug: seedlib.DevTeamSlug, DisplayName: seedlib.DevTeamName, Status: string(iampub.TeamActive)},
@@ -222,8 +280,8 @@ func (h mockTeamHandler) ListTeamMembers(ctx context.Context, req *iamv1.ListTea
 	if err := h.m.requireCustomerSessionCtx(ctx); err != nil {
 		return nil, rpckit.ToConnectError(ctx, err)
 	}
-	if req.GetLimit() < 0 {
-		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindInvalidInput, pagination.CodeInvalidLimit, "limit must be non-negative"))
+	if _, err := pagination.ValidateLimit(req.GetLimit(), pagination.DefaultLimit, pagination.MaxLimit); err != nil {
+		return nil, rpckit.ToConnectError(ctx, err)
 	}
 	return &iamv1.ListTeamMembersResponse{
 		Items: []*iamv1.TeamMember{{
@@ -238,7 +296,7 @@ func (h mockTeamHandler) ListTeamMembers(ctx context.Context, req *iamv1.ListTea
 }
 
 func (h mockTeamHandler) CreateTeamInvitation(ctx context.Context, _ *iamv1.CreateTeamInvitationRequest) (*iamv1.CreateTeamInvitationResponse, error) {
-	if info, ok := connect.CallInfoForServerContext(ctx); ok && info.RequestHeader().Get(httpkit.HeaderAuthorization) == "Bearer "+h.m.narrowPAT {
+	if ac, ok := authctx.FromContext(ctx); ok && ac.CredentialKind == authctx.CredentialPAT {
 		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindPermissionDenied, "auth.forbidden", "narrow pat denied"))
 	}
 	return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindPrecondition, iampub.CodeEmailDeliveryUnavailable, "outbound email delivery is not configured"))
@@ -272,12 +330,25 @@ func (h mockNotifHandler) UpdatePreferences(ctx context.Context, req *notifv1.Up
 	if err := h.m.requireCustomerSessionCtx(ctx); err != nil {
 		return nil, rpckit.ToConnectError(ctx, err)
 	}
-	for _, p := range req.GetPatches() {
+	for i, p := range req.GetPatches() {
+		prefix := fmt.Sprintf("patches[%d]", i)
 		if p.GetCategory() == string(notifpub.CategorySecurity) {
-			return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindInvalidInput, notifpub.CodeMandatoryCategory, "required category"))
+			return nil, rpckit.ToConnectError(ctx, apperr.FieldError(
+				notifpub.CodeMandatoryCategory,
+				"required notification categories cannot be modified",
+				prefix+".category",
+				apperr.ViolationNotAllowed,
+				"required notification categories cannot be modified",
+			))
 		}
 		if p.GetChannel() != string(notifpub.ChannelInApp) {
-			return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindInvalidInput, notifpub.CodeInvalidInput, "unknown channel"))
+			return nil, rpckit.ToConnectError(ctx, apperr.FieldError(
+				notifpub.CodeInvalidInput,
+				"unsupported notification preference channel",
+				prefix+".channel",
+				apperr.ViolationNotAllowed,
+				"must be a supported notification preference channel",
+			))
 		}
 		if p.GetCategory() == string(notifpub.CategoryOperational) {
 			if act, ok := p.GetAction().(*notifv1.ChannelPreferencePatch_Enabled); ok {
@@ -338,21 +409,18 @@ func (h mockNotifHandler) preferencesSnapshot() []*notifv1.CategoryPreference {
 }
 
 func (h mockStaffHandler) GetStaffMe(ctx context.Context, _ *iamadminv1.GetStaffMeRequest) (*iamadminv1.GetStaffMeResponse, error) {
-	if h.m.unauthStaff {
-		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindUnauthenticated, iampub.CodeInvalidStaffSession, "unauthenticated"))
-	}
-	info, ok := connect.CallInfoForServerContext(ctx)
-	if !ok {
+	ac, ok := authctx.FromContext(ctx)
+	if !ok || ac.Plane != authctx.PlaneStaff {
 		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindUnauthenticated, iampub.CodeInvalidStaffSession, "unauthenticated"))
 	}
 	now := timestamppb.Now()
-	switch info.RequestHeader().Get(httpkit.HeaderAuthorization) {
-	case "Bearer " + h.m.superadminToken:
+	switch ac.StaffRole {
+	case iampub.StaffSuperadmin:
 		return &iamadminv1.GetStaffMeResponse{
 			Staff:       &iamadminv1.StaffUser{Id: h.m.superadminID, Role: iampub.StaffSuperadmin, Status: iampub.StaffStatusActive, CreatedAt: now, UpdatedAt: now},
 			Permissions: []string{"staff:read", string(iampub.PermStaffGovernanceWrite)},
 		}, nil
-	case "Bearer " + h.m.opsToken:
+	case iampub.StaffOps:
 		return &iamadminv1.GetStaffMeResponse{
 			Staff:       &iamadminv1.StaffUser{Id: h.m.opsID, Role: iampub.StaffOps, Status: iampub.StaffStatusActive, CreatedAt: now, UpdatedAt: now},
 			Permissions: []string{"staff:read", string(iampub.PermStaffWrite)},
@@ -363,7 +431,7 @@ func (h mockStaffHandler) GetStaffMe(ctx context.Context, _ *iamadminv1.GetStaff
 }
 
 func (h mockStaffHandler) UpdateStaffUserStatus(ctx context.Context, _ *iamadminv1.UpdateStaffUserStatusRequest) (*iamadminv1.UpdateStaffUserStatusResponse, error) {
-	if info, ok := connect.CallInfoForServerContext(ctx); ok && info.RequestHeader().Get(httpkit.HeaderAuthorization) == "Bearer "+h.m.opsToken {
+	if ac, ok := authctx.FromContext(ctx); ok && ac.StaffRole == iampub.StaffOps {
 		return nil, rpckit.ToConnectError(ctx, apperr.New(apperr.KindPermissionDenied, "auth.forbidden", "ops denied"))
 	}
 	return &iamadminv1.UpdateStaffUserStatusResponse{}, nil
@@ -527,9 +595,9 @@ func TestOSSScenariosEndToEndWithMockServer(t *testing.T) {
 	t.Run("all_scenarios_with_explicit_seed_json", func(t *testing.T) {
 		t.Parallel()
 		mock := newMockOSSBackend(false)
-		pubSrv := httptest.NewTestServer(t, mock.publicHandler())
+		pubSrv := httptest.NewTestServer(t, mock.publicHandler(t))
 		pubSrv.Start()
-		admSrv := httptest.NewTestServer(t, mock.adminHandler())
+		admSrv := httptest.NewTestServer(t, mock.adminHandler(t))
 		admSrv.Start()
 
 		seedJSON := fmt.Sprintf(
@@ -565,9 +633,9 @@ func TestOSSScenariosEndToEndWithMockServer(t *testing.T) {
 	t.Run("skips_staff_checks_gracefully_when_unseeded", func(t *testing.T) {
 		t.Parallel()
 		mock := newMockOSSBackend(true)
-		pubSrv := httptest.NewTestServer(t, mock.publicHandler())
+		pubSrv := httptest.NewTestServer(t, mock.publicHandler(t))
 		pubSrv.Start()
-		admSrv := httptest.NewTestServer(t, mock.adminHandler())
+		admSrv := httptest.NewTestServer(t, mock.adminHandler(t))
 		admSrv.Start()
 
 		rep, err := runSecurityScenario(t.Context(), simOptions{
@@ -586,7 +654,7 @@ func TestOSSScenariosEndToEndWithMockServer(t *testing.T) {
 		t.Parallel()
 		mock := newMockOSSBackend(false)
 		mock.singleTenant = true
-		pubSrv := httptest.NewTestServer(t, mock.publicHandler())
+		pubSrv := httptest.NewTestServer(t, mock.publicHandler(t))
 		pubSrv.Start()
 
 		// Allocate and close a local TCP port to simulate admin_http.enabled=false (connection refused).

@@ -6,6 +6,7 @@ import (
 	"uuid"
 
 	"github.com/felinics/memoh/v2/domains/iam/public"
+	"github.com/felinics/memoh/v2/kernel/apperr"
 )
 
 // Supported email change lifecycle statuses and default attempt limits.
@@ -33,21 +34,28 @@ func NewEmailChange(
 	ttl time.Duration,
 	now time.Time,
 ) (*EmailChange, error) {
-	if requestID == uuid.Nil() || userID.IsZero() {
-		return nil, Invalid("request_id and user_id are required")
+	v := apperr.NewValidator(public.CodeInvalidInput, "request_id and user_id are required")
+	if requestID == uuid.Nil() {
+		v.Add("request_id", apperr.ViolationRequired, "request_id is required")
 	}
-	newEmail, err := NormalizeIdentityEmail(rawNewEmail)
+	if userID.IsZero() {
+		v.Add("user_id", apperr.ViolationRequired, "user_id is required")
+	}
+	if err := v.Err(); err != nil {
+		return nil, err
+	}
+	newEmail, err := NormalizeIdentityEmailField(rawNewEmail, "new_email")
 	if err != nil {
 		return nil, err
 	}
 	if newEmail == currentEmail {
-		return nil, Invalid("new email must differ from the current email")
+		return nil, FieldError("new_email", apperr.ViolationConflict, "new email must differ from the current email")
 	}
 	if strings.HasSuffix(newEmail, TombstoneEmailDomain) {
-		return nil, Invalid("valid email address is required")
+		return nil, FieldError("new_email", apperr.ViolationInvalidFormat, "valid email address is required")
 	}
 	if ttl <= 0 {
-		return nil, Invalid("positive email change ttl is required")
+		return nil, FieldError("ttl", apperr.ViolationMinValue, "positive email change ttl is required")
 	}
 	ts := now.UTC()
 	return &EmailChange{

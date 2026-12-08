@@ -167,6 +167,7 @@ func TestCreateAndListItems(t *testing.T) {
 
 	_, negLimitErr := svc.ListItems(t.Context(), teamID, -1)
 	_ = apperrtest.RequireError(t, negLimitErr, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
+	_ = apperrtest.RequireViolationWithParam(t, negLimitErr, "limit", apperr.ViolationMinValue, "min", "0")
 
 	listed, err := svc.ListItems(t.Context(), teamID, 20)
 	if err != nil {
@@ -208,12 +209,14 @@ func TestHandleItemCreatedTx(t *testing.T) {
 		Payload: []byte("{invalid"),
 	})
 	_ = apperrtest.RequireCode(t, err, public.CodeInvalidInput)
+	_ = apperrtest.RequireViolation(t, err, "payload", apperr.ViolationInvalidSyntax)
 
 	err = svc.HandleItemCreatedTx(t.Context(), dbtest.FakeTx(), events.StoredEvent{
 		ID:   uuid.NewV7(),
 		Type: public.EventItemCreatedV1,
 	})
 	_ = apperrtest.RequireCode(t, err, public.CodeInvalidInput)
+	_ = apperrtest.RequireViolation(t, err, "team_id", apperr.ViolationRequired)
 }
 
 func TestListAdminItemsPaginationFilteringAndStaffGuard(t *testing.T) {
@@ -251,12 +254,15 @@ func TestListAdminItemsPaginationFilteringAndStaffGuard(t *testing.T) {
 	// Reject malformed team_id, page_token, and negative limit.
 	_, err = svc.ListAdminItems(staffCtx, ports.AdminListItemsInput{TeamID: "not-a-uuid"})
 	_ = apperrtest.RequireCode(t, err, public.CodeInvalidInput)
+	_ = apperrtest.RequireViolation(t, err, "team_id", apperr.ViolationInvalidFormat)
 
 	_, err = svc.ListAdminItems(staffCtx, ports.AdminListItemsInput{PageToken: "corrupt-token"})
 	_ = apperrtest.RequireCode(t, err, pagination.CodeInvalidPageToken)
+	_ = apperrtest.RequireViolation(t, err, "page_token", apperr.ViolationInvalidFormat)
 
 	_, err = svc.ListAdminItems(staffCtx, ports.AdminListItemsInput{Limit: -5})
 	_ = apperrtest.RequireError(t, err, apperr.KindInvalidInput, pagination.CodeInvalidLimit)
+	_ = apperrtest.RequireViolationWithParam(t, err, "limit", apperr.ViolationMinValue, "min", "0")
 
 	// Page 1: filter by teamA + escaped LIKE query + limit=2 (requests limit+1 = 3).
 	tracedCtx, we := telemetry.NewWideEvent(staffCtx)

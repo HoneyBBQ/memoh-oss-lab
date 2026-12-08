@@ -38,7 +38,7 @@ func (s *Service) CreateInvitation(ctx context.Context, in public.CreateInvitati
 		return public.IssuedInvitation{}, shared.NotConfigured("invitation repository")
 	}
 	if !s.policy.ValidOrdinaryTeamRole(in.Role) {
-		return public.IssuedInvitation{}, domain.Invalid("a valid non-OWNER team role is required")
+		return public.IssuedInvitation{}, domain.FieldError("role", apperr.ViolationInvalidEnum, "a valid non-OWNER team role is required")
 	}
 	invAgg, err := domain.NewInvitation(uuid.NewV7(), in.TeamID, in.Email, in.Role, in.ActorID, s.settings.InvitationTTLOrDefault(), now)
 	if err != nil {
@@ -223,7 +223,7 @@ func (s *Service) ResendInvitation(ctx context.Context, in public.ResendInvitati
 		return public.IssuedInvitation{}, shared.NotConfigured("invitation repository")
 	}
 	if in.InvitationID == uuid.Nil() {
-		return public.IssuedInvitation{}, domain.Invalid("invitation_id is required")
+		return public.IssuedInvitation{}, domain.FieldError("invitation_id", apperr.ViolationRequired, "invitation_id is required")
 	}
 	if rateErr := s.rates.AllowBucket(ctx, rateLimitInviteActor, in.ActorID.String(), s.rates.InviteLimit()); rateErr != nil {
 		return public.IssuedInvitation{}, rateErr
@@ -247,7 +247,7 @@ func (s *Service) ResendInvitation(ctx context.Context, in public.ResendInvitati
 // RevokeInvitation cancels a pending invitation without exposing its token.
 func (s *Service) RevokeInvitation(ctx context.Context, in public.RevokeInvitationInput) (public.TeamInvitation, error) {
 	if in.InvitationID == uuid.Nil() {
-		return public.TeamInvitation{}, domain.Invalid("invitation_id is required")
+		return public.TeamInvitation{}, domain.FieldError("invitation_id", apperr.ViolationRequired, "invitation_id is required")
 	}
 	if s.invitations == nil {
 		return public.TeamInvitation{}, shared.NotConfigured("invitation repository")
@@ -274,7 +274,7 @@ func (s *Service) RevokeInvitation(ctx context.Context, in public.RevokeInvitati
 func (s *Service) InspectInvitation(ctx context.Context, in public.InspectInvitationInput) (public.InvitationPreview, error) {
 	token := strings.TrimSpace(in.Token)
 	if token == "" {
-		return public.InvitationPreview{}, domain.Invalid("invitation token is required")
+		return public.InvitationPreview{}, domain.FieldError("token", apperr.ViolationRequired, "invitation token is required")
 	}
 	if err := s.rates.LimitPublicRequest(ctx, rateLimitInviteInspect, in.ClientIP, ""); err != nil {
 		return public.InvitationPreview{}, err
@@ -333,8 +333,19 @@ func (s *Service) DeclineInvitation(ctx context.Context, in public.RespondInvita
 
 func (s *Service) respondInvitation(ctx context.Context, in public.RespondInvitationInput, accept bool) (public.Membership, error) {
 	in.Token = strings.TrimSpace(in.Token)
-	if in.UserID.IsZero() || in.Token == "" {
-		return public.Membership{}, domain.Invalid("user and invitation token are required")
+	tokenField := "token"
+	if accept {
+		tokenField = "invite_token"
+	}
+	v := apperr.NewValidator(public.CodeInvalidInput, "user and invitation token are required")
+	if in.UserID.IsZero() {
+		v.Add("user_id", apperr.ViolationRequired, "user_id is required")
+	}
+	if in.Token == "" {
+		v.Add(tokenField, apperr.ViolationRequired, "invitation token is required")
+	}
+	if err := v.Err(); err != nil {
+		return public.Membership{}, err
 	}
 	if s.invitations == nil {
 		return public.Membership{}, shared.NotConfigured("invitation repository")
@@ -511,7 +522,7 @@ func normalizeInvitationStatusFilter(statuses []public.InvitationStatus) ([]stri
 				out = append(out, string(val))
 			}
 		default:
-			return nil, domain.Invalid("invalid invitation status filter")
+			return nil, domain.FieldError("statuses", apperr.ViolationInvalidEnum, "invalid invitation status filter")
 		}
 	}
 	return out, nil

@@ -65,12 +65,14 @@ type otelWorkerMiddleware struct {
 type riverErrorHandler struct{}
 
 type jobAttemptResult struct {
-	durSeconds float64
-	err        error
-	panicked   bool
-	panicVal   any
-	panicPCs   []uintptr
-	tags       map[string]string
+	durSeconds    float64
+	err           error
+	panicked      bool
+	panicVal      any
+	panicPCs      []uintptr
+	tags          map[string]string
+	requestID     string
+	linkedTraceID string
 }
 
 type sqlStateError interface {
@@ -99,20 +101,20 @@ func newOTelWorkerMiddleware(mp metric.MeterProvider, tp trace.TracerProvider, l
 }
 
 func (m *otelWorkerMiddleware) Work(ctx context.Context, job *rivertype.JobRow, doInner func(context.Context) error) error {
-	attrs := []attribute.KeyValue{
-		semconv.MessagingSystemNameKey.String(messagingSystemRiver),
-		semconv.MessagingDestinationName(job.Queue),
-		semconv.MessagingOperationName(messagingOpProcess),
-		attribute.String(attrRiverJobKind, job.Kind),
-	}
+	producerSC, reqID := extractJobMetadata(ctx, job.Metadata)
+	linkedTraceID := linkedTraceIDString(producerSC)
+	metricAttrs := jobMetricAttrs(job)
 	spanCtx, span := telemetry.StartLinkedRootSpan(
 		ctx,
 		m.tracer(),
 		"river.work/"+job.Kind,
-		extractMetadataSpanContext(ctx, job.Metadata),
+		producerSC,
 		trace.WithSpanKind(trace.SpanKindConsumer),
-		trace.WithAttributes(attrs...),
+		trace.WithAttributes(jobSpanAttrs(metricAttrs, reqID)...),
 	)
+	if reqID != "" {
+		spanCtx = telemetry.WithRequestID(spanCtx, reqID)
+	}
 	workCtx, tagBag := telemetry.WithDiagnosticTags(spanCtx)
 
 	var err error
@@ -120,29 +122,53 @@ func (m *otelWorkerMiddleware) Work(ctx context.Context, job *rivertype.JobRow, 
 	start := time.Now()
 	defer func() {
 		durSeconds := time.Since(start).Seconds()
+		res := jobAttemptResult{
+			durSeconds:    durSeconds,
+			err:           err,
+			tags:          tagBag.Snapshot(),
+			requestID:     reqID,
+			linkedTraceID: linkedTraceID,
+		}
 		if panicked {
 			rec := recover()
-			pcs := telemetry.CaptureCallers(jobPanicCallerSkip)
-			m.finishAttempt(workCtx, span, job, attrs, jobAttemptResult{
-				durSeconds: durSeconds,
-				err:        fmt.Errorf("river job %s panicked: %v", job.Kind, rec),
-				panicked:   true,
-				panicVal:   rec,
-				panicPCs:   pcs,
-				tags:       tagBag.Snapshot(),
-			})
+			res.err = fmt.Errorf("river job %s panicked: %v", job.Kind, rec)
+			res.panicked = true
+			res.panicVal = rec
+			res.panicPCs = telemetry.CaptureCallers(jobPanicCallerSkip)
+			m.finishAttempt(workCtx, span, job, metricAttrs, res)
 			panic(rec)
 		}
-		m.finishAttempt(workCtx, span, job, attrs, jobAttemptResult{
-			durSeconds: durSeconds,
-			err:        err,
-			tags:       tagBag.Snapshot(),
-		})
+		m.finishAttempt(workCtx, span, job, metricAttrs, res)
 	}()
 
 	err = doInner(workCtx)
 	panicked = false
 	return err
+}
+
+func jobMetricAttrs(job *rivertype.JobRow) []attribute.KeyValue {
+	return []attribute.KeyValue{
+		semconv.MessagingSystemNameKey.String(messagingSystemRiver),
+		semconv.MessagingDestinationName(job.Queue),
+		semconv.MessagingOperationName(messagingOpProcess),
+		attribute.String(attrRiverJobKind, job.Kind),
+	}
+}
+
+func jobSpanAttrs(metricAttrs []attribute.KeyValue, reqID string) []attribute.KeyValue {
+	if reqID == "" {
+		return metricAttrs
+	}
+	attrs := make([]attribute.KeyValue, 0, len(metricAttrs)+1)
+	attrs = append(attrs, metricAttrs...)
+	return append(attrs, attribute.String(telemetry.AttrRequestID, reqID))
+}
+
+func linkedTraceIDString(sc trace.SpanContext) string {
+	if !sc.IsValid() {
+		return ""
+	}
+	return sc.TraceID().String()
 }
 
 func (m *otelWorkerMiddleware) tracer() trace.Tracer {
@@ -214,7 +240,7 @@ func (m *otelWorkerMiddleware) logJobExecuted(
 	case outcomeRetried, outcomeSnoozed, outcomeCancelled:
 		lvl = slog.LevelWarn
 	}
-	attrs := make([]slog.Attr, 0, 10)
+	attrs := make([]slog.Attr, 0, 12)
 	attrs = append(attrs,
 		slog.String("job_kind", job.Kind),
 		slog.Int64("job_id", job.ID),
@@ -223,6 +249,12 @@ func (m *otelWorkerMiddleware) logJobExecuted(
 		slog.Float64("duration_ms", res.durSeconds*millisecondsPerSecond),
 		slog.String("outcome", outcome),
 	)
+	if res.requestID != "" {
+		attrs = append(attrs, slog.String("request_id", res.requestID))
+	}
+	if res.linkedTraceID != "" {
+		attrs = append(attrs, slog.String("linked_trace_id", res.linkedTraceID))
+	}
 	if scope.teamID != "" {
 		attrs = append(attrs, slog.String("team_id", scope.teamID))
 	}
@@ -274,6 +306,7 @@ func (*riverErrorHandler) HandleError(ctx context.Context, job *rivertype.JobRow
 	if job == nil || !isPreMiddlewareRiverError(err) {
 		return nil
 	}
+	_, reqID := extractJobMetadata(ctx, job.Metadata)
 	telemetry.CaptureJobError(ctx, telemetry.JobErrorReport{
 		JobID:       job.ID,
 		JobKind:     job.Kind,
@@ -282,6 +315,7 @@ func (*riverErrorHandler) HandleError(ctx context.Context, job *rivertype.JobRow
 		MaxAttempts: job.MaxAttempts,
 		WillRetry:   job.MaxAttempts > 0 && job.Attempt < job.MaxAttempts,
 		Err:         err,
+		RequestID:   reqID,
 	})
 	return nil
 }
@@ -291,20 +325,22 @@ func (*riverErrorHandler) HandlePanic(context.Context, *rivertype.JobRow, any, s
 	return nil
 }
 
-func extractMetadataSpanContext(ctx context.Context, rawMetadata []byte) trace.SpanContext {
+func extractJobMetadata(ctx context.Context, rawMetadata []byte) (trace.SpanContext, string) {
 	if len(rawMetadata) == 0 {
-		return trace.SpanContext{}
+		return trace.SpanContext{}, ""
 	}
 	var meta struct {
 		TraceParent string `json:"traceparent"`
 		TraceState  string `json:"tracestate"`
+		RequestID   string `json:"request_id"`
 	}
 	if err := json.Unmarshal(rawMetadata, &meta); err != nil {
-		return trace.SpanContext{}
+		return trace.SpanContext{}, ""
 	}
+	reqID := strings.TrimSpace(meta.RequestID)
 	tp := strings.TrimSpace(meta.TraceParent)
 	if tp == "" {
-		return trace.SpanContext{}
+		return trace.SpanContext{}, reqID
 	}
 	carrier := propagation.MapCarrier{traceParentHeader: tp}
 	if ts := strings.TrimSpace(meta.TraceState); ts != "" {
@@ -313,7 +349,7 @@ func extractMetadataSpanContext(ctx context.Context, rawMetadata []byte) trace.S
 	// Start from a span-free derived context so an invalid traceparent never falls back to a local span on ctx.
 	cleanCtx := trace.ContextWithSpanContext(ctx, trace.SpanContext{})
 	extracted := propagation.TraceContext{}.Extract(cleanCtx, carrier)
-	return trace.SpanContextFromContext(extracted)
+	return trace.SpanContextFromContext(extracted), reqID
 }
 
 func classifyJobOutcome(err error, job *rivertype.JobRow) string {
@@ -404,6 +440,7 @@ func reportJobTelemetry(ctx context.Context, job *rivertype.JobRow, outcome stri
 			MaxAttempts: job.MaxAttempts,
 			Panic:       res.panicVal,
 			PCs:         res.panicPCs,
+			RequestID:   res.requestID,
 			Tags:        res.tags,
 		})
 		return
@@ -419,6 +456,7 @@ func reportJobTelemetry(ctx context.Context, job *rivertype.JobRow, outcome stri
 		MaxAttempts: job.MaxAttempts,
 		WillRetry:   outcome == outcomeRetried,
 		Err:         res.err,
+		RequestID:   res.requestID,
 		Tags:        res.tags,
 	})
 }

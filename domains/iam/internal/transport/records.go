@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -72,14 +73,14 @@ func optionalTimestampRange(fromTS, toTS *timestamppb.Timestamp, fromField, toFi
 	var from, to *time.Time
 	if fromTS != nil {
 		if err := fromTS.CheckValid(); err != nil {
-			return nil, nil, invalid("valid " + fromField + " is required")
+			return nil, nil, apperr.FieldError(public.CodeInvalidInput, "valid "+fromField+" is required", fromField, apperr.ViolationInvalidFormat, "must be a valid timestamp")
 		}
 		t := fromTS.AsTime().UTC()
 		from = &t
 	}
 	if toTS != nil {
 		if err := toTS.CheckValid(); err != nil {
-			return nil, nil, invalid("valid " + toField + " is required")
+			return nil, nil, apperr.FieldError(public.CodeInvalidInput, "valid "+toField+" is required", toField, apperr.ViolationInvalidFormat, "must be a valid timestamp")
 		}
 		t := toTS.AsTime().UTC()
 		to = &t
@@ -290,6 +291,8 @@ func toProtoAuthSecurityEvent(item ports.AuthSecurityEvent) *iamadminv1.AuthSecu
 		IpMasked:            item.IPMasked,
 		UserAgentSummary:    item.UserAgentSummary,
 		Reason:              item.Reason,
+		RequestId:           item.RequestID,
+		TraceId:             item.TraceID,
 		MetadataJson:        item.Metadata,
 	}
 }
@@ -477,9 +480,13 @@ func keyMutationActor(ctx context.Context) (public.TeamActor, error) {
 }
 
 func parseID(raw, field string) (uuid.UUID, error) {
-	id, err := uuid.Parse(strings.TrimSpace(raw))
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return uuid.Nil(), apperr.FieldError(public.CodeInvalidInput, "valid "+field+" is required", field, apperr.ViolationRequired, field+" is required")
+	}
+	id, err := uuid.Parse(trimmed)
 	if err != nil || id == uuid.Nil() {
-		return uuid.Nil(), invalid("valid " + field + " is required")
+		return uuid.Nil(), apperr.FieldError(public.CodeInvalidInput, "valid "+field+" is required", field, apperr.ViolationInvalidFormat, "must be a valid UUID")
 	}
 	return id, nil
 }
@@ -488,8 +495,12 @@ func parseRole(raw string) public.Role {
 	return public.Role(strings.ToUpper(strings.TrimSpace(raw)))
 }
 
-func invalid(message string) error {
-	return apperr.New(apperr.KindInvalidInput, public.CodeInvalidInput, message)
+func wrapFieldErrorFrom(err error, field, safeMessage string) error {
+	vcode := apperr.ViolationInvalidFormat
+	if ae, ok := errors.AsType[*apperr.Error](err); ok && len(ae.Violations) > 0 && ae.Violations[0].Code != "" {
+		vcode = ae.Violations[0].Code
+	}
+	return apperr.WrapFieldError(err, public.CodeInvalidInput, safeMessage, field, vcode, safeMessage)
 }
 
 func parseMemberUserID(rawUser string) (public.UserID, error) {
@@ -533,7 +544,7 @@ func parseUserIDParam(raw string) (public.UserID, error) {
 func parseStaffIDParam(raw string) (uuid.UUID, error) {
 	id, err := public.ParseStaffUUID(raw)
 	if err != nil {
-		return uuid.Nil(), apperr.Wrap(err, apperr.KindInvalidInput, public.CodeInvalidInput, "valid staff_user_id is required")
+		return uuid.Nil(), wrapFieldErrorFrom(err, "staff_user_id", "valid staff_user_id is required")
 	}
 	return id, nil
 }
@@ -545,7 +556,7 @@ func optionalScopedTeam(raw string) (public.TeamID, bool, error) {
 	}
 	id, err := public.ParseTeamUUID(trimmed)
 	if err != nil {
-		return public.TeamID{}, false, apperr.Wrap(err, apperr.KindInvalidInput, public.CodeInvalidInput, "valid scoped_team_id is required")
+		return public.TeamID{}, false, wrapFieldErrorFrom(err, "scoped_team_id", "valid scoped_team_id is required")
 	}
 	return public.TeamIDFromUUID(id), true, nil
 }
@@ -563,7 +574,7 @@ func optionalExpiry(ts *timestamppb.Timestamp) (time.Time, bool, error) {
 		return time.Time{}, false, nil
 	}
 	if err := ts.CheckValid(); err != nil {
-		return time.Time{}, false, invalid("valid expires_at is required")
+		return time.Time{}, false, apperr.FieldError(public.CodeInvalidInput, "valid expires_at is required", "expires_at", apperr.ViolationInvalidFormat, "must be a valid timestamp")
 	}
 	return ts.AsTime(), true, nil
 }
@@ -585,13 +596,13 @@ func parseSecurityEventEntityFilters(rawActor, rawTeam string) (*uuid.UUID, *uui
 		} else if staffID, staffErr := public.ParseStaffUUID(trimmed); staffErr == nil {
 			actorID = &staffID
 		} else {
-			return nil, nil, invalid("valid actor_id is required")
+			return nil, nil, apperr.FieldError(public.CodeInvalidInput, "valid actor_id is required", "actor_id", apperr.ViolationInvalidFormat, "must be a valid actor ID")
 		}
 	}
 	if trimmed := strings.TrimSpace(rawTeam); trimmed != "" {
 		id, err := public.ParseTeamUUID(trimmed)
 		if err != nil {
-			return nil, nil, invalid("valid context_team_id is required")
+			return nil, nil, apperr.FieldError(public.CodeInvalidInput, "valid context_team_id is required", "context_team_id", apperr.ViolationInvalidFormat, "must be a valid team ID")
 		}
 		teamID = &id
 	}
@@ -622,7 +633,7 @@ func fromProtoAdminAdmissionMode(mode iamadminv1.AdmissionMode) (public.Admissio
 	case iamadminv1.AdmissionMode_ADMISSION_MODE_WAITLIST:
 		return public.AdmissionWaitlist, nil
 	default:
-		return "", invalid("admission_mode must be OPEN, INVITE_ONLY, or WAITLIST")
+		return "", apperr.FieldError(public.CodeInvalidInput, "admission_mode must be OPEN, INVITE_ONLY, or WAITLIST", "admission_mode", apperr.ViolationInvalidEnum, "must be OPEN, INVITE_ONLY, or WAITLIST")
 	}
 }
 

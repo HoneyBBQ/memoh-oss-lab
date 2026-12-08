@@ -16,6 +16,7 @@ import (
 	"github.com/felinics/memoh/v2/e2e/harness"
 	"github.com/felinics/memoh/v2/kernel/db"
 	"github.com/felinics/memoh/v2/kernel/db/dbtest"
+	"github.com/felinics/memoh/v2/kernel/telemetry"
 )
 
 const (
@@ -36,6 +37,7 @@ const (
 	explainTargetUserExtraInbox = 200
 	explainEventsPerTeam        = 40
 	explainGlobalEventCount     = 500
+	explainAuthSecurityCount    = 10000
 	explainCleanupBatchLimit    = int32(2000)
 )
 
@@ -235,23 +237,48 @@ FROM sys_domain_events
 WHERE team_id = $1
 ORDER BY occurred_at DESC, id DESC
 LIMIT $2`
+
+	sqlListAuthSecurityEvents = `
+SELECT id, occurred_at, actor_type, actor_id, impersonator_staff_id, context_team_id,
+       action, target_type, target_id, outcome, ip_masked, user_agent_summary, reason,
+       request_id, trace_id, metadata
+FROM iam_auth_security_events
+WHERE ($1::text = '' OR actor_type = $1::text)
+  AND ($2::uuid IS NULL OR actor_id = $2::uuid)
+  AND ($3::uuid IS NULL OR context_team_id = $3::uuid)
+  AND (COALESCE(cardinality($4::text[]), 0) = 0 OR action = ANY($4::text[]))
+  AND (COALESCE(cardinality($5::text[]), 0) = 0 OR outcome = ANY($5::text[]))
+  AND ($6::text = '' OR lower(target_type) = lower($6::text))
+  AND (COALESCE(cardinality($7::text[]), 0) = 0 OR target_id = ANY($7::text[]))
+  AND ($8::text = '' OR request_id = $8::text)
+  AND ($9::text = '' OR trace_id = $9::text)
+  AND ($10::timestamptz IS NULL OR occurred_at >= $10::timestamptz)
+  AND ($11::timestamptz IS NULL OR occurred_at < $11::timestamptz)
+  AND (
+    $12::timestamptz IS NULL
+    OR (occurred_at, id) < ($12::timestamptz, $13::uuid)
+  )
+ORDER BY occurred_at DESC, id DESC
+LIMIT $14`
 )
 
 type explainSeedFixture struct {
-	now                 time.Time
-	targetTeamID        uuid.UUID
-	otherTeamID         uuid.UUID
-	targetUserID        uuid.UUID
-	targetUserEmail     string
-	targetSessionDigest []byte
-	targetPATDigest     []byte
-	targetAPIKeyDigest  []byte
-	otherAPIKeyDigest   []byte
-	targetInviteDigest  []byte
-	targetInboxCursorTS time.Time
-	targetInboxCursorID uuid.UUID
-	targetTeamEventID   uuid.UUID
-	targetGlobalEventID uuid.UUID
+	now                    time.Time
+	targetTeamID           uuid.UUID
+	otherTeamID            uuid.UUID
+	targetUserID           uuid.UUID
+	targetUserEmail        string
+	targetSessionDigest    []byte
+	targetPATDigest        []byte
+	targetAPIKeyDigest     []byte
+	otherAPIKeyDigest      []byte
+	targetInviteDigest     []byte
+	targetInboxCursorTS    time.Time
+	targetInboxCursorID    uuid.UUID
+	targetTeamEventID      uuid.UUID
+	targetGlobalEventID    uuid.UUID
+	targetAuthSecRequestID string
+	targetAuthSecTraceID   string
 }
 
 type explainPlanCase struct {
@@ -281,8 +308,9 @@ func TestOSSExplainPlans100k(t *testing.T) {
 
 	appPool := testDB.OpenRolePool(t, dbtest.RoleAppTenant, 4)
 	workerPool := testDB.OpenRolePool(t, dbtest.RoleWorker, 4)
+	adminROPool := testDB.OpenRolePool(t, dbtest.RoleAdminRO, 4)
 
-	for _, tc := range buildOSSExplainCases(fx, appPool, workerPool) {
+	for _, tc := range buildOSSExplainCases(fx, appPool, workerPool, adminROPool) {
 		t.Run(tc.name, func(t *testing.T) {
 			plan, err := tc.run(t.Context())
 			if err != nil {
@@ -324,7 +352,7 @@ func TestOSSExplainPlans100k(t *testing.T) {
 	})
 }
 
-func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) []explainPlanCase {
+func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool, adminROPool *db.Pool) []explainPlanCase {
 	var (
 		nilUUID *uuid.UUID
 		nilTime *time.Time
@@ -636,6 +664,34 @@ func buildOSSExplainCases(fx explainSeedFixture, appPool, workerPool *db.Pool) [
 			maxSharedBlocks: 10,
 			maxFilteredRows: 5,
 		},
+		{
+			name:      "IAM_ListAuthSecurityEvents_RequestIDFilter",
+			roleScope: "role_admin_ro/WithinGlobalRead",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainGlobalRead(
+					ctx, adminROPool, nil, sqlListAuthSecurityEvents,
+					"", nilUUID, nilUUID, noTags, noTags, "", noTags, fx.targetAuthSecRequestID, "", nilTime, nilTime, nilTime, nilUUID, int32(25),
+				)
+			},
+			checkNoSeqScan:  true,
+			forbidBitmapOr:  true,
+			maxSharedBlocks: 20,
+			maxFilteredRows: 0,
+		},
+		{
+			name:      "IAM_ListAuthSecurityEvents_TraceIDFilter",
+			roleScope: "role_admin_ro/WithinGlobalRead",
+			run: func(ctx context.Context) (harness.ExplainPlan, error) {
+				return harness.ExplainGlobalRead(
+					ctx, adminROPool, nil, sqlListAuthSecurityEvents,
+					"", nilUUID, nilUUID, noTags, noTags, "", noTags, "", fx.targetAuthSecTraceID, nilTime, nilTime, nilTime, nilUUID, int32(25),
+				)
+			},
+			checkNoSeqScan:  true,
+			forbidBitmapOr:  true,
+			maxSharedBlocks: 20,
+			maxFilteredRows: 0,
+		},
 	}
 }
 
@@ -668,6 +724,9 @@ func seedOSSExplainFixture(ctx context.Context, conn *pgx.Conn) (explainSeedFixt
 		return explainSeedFixture{}, err
 	}
 	if err := seedDomainEventRows(ctx, conn, now, teams, &fx); err != nil {
+		return explainSeedFixture{}, err
+	}
+	if err := seedIAMAuthSecurityEventRows(ctx, conn, now, users, teams, &fx); err != nil {
 		return explainSeedFixture{}, err
 	}
 	return fx, nil
@@ -1056,6 +1115,52 @@ func seedDomainEventRows(ctx context.Context, conn *pgx.Conn, now time.Time, tea
 		pgx.CopyFromRows(rows),
 	); err != nil {
 		return fmt.Errorf("copy sys_domain_events: %w", err)
+	}
+	return nil
+}
+
+func seedIAMAuthSecurityEventRows(
+	ctx context.Context,
+	conn *pgx.Conn,
+	now time.Time,
+	users []uuid.UUID,
+	teams []uuid.UUID,
+	fx *explainSeedFixture,
+) error {
+	rows := make([][]any, explainAuthSecurityCount)
+	actions := []string{
+		"iam.session.authenticated",
+		"iam.otp.verify",
+		"iam.team_key.create",
+		"iam.pat.create",
+	}
+	for i := range explainAuthSecurityCount {
+		uid := users[i%len(users)]
+		tid := teams[i%len(teams)]
+		occ := now.Add(-time.Duration(i+1) * time.Second)
+		reqID := telemetry.NewRequestID().String()
+		traceID := fmt.Sprintf("%032x", i+1)
+		if i == 0 {
+			fx.targetAuthSecRequestID = reqID
+			fx.targetAuthSecTraceID = traceID
+		}
+		rows[i] = []any{
+			uuid.NewV7(), occ, "customer", &uid, nil, &tid,
+			actions[i%len(actions)], "session", uid.String(), "success",
+			"198.51.100.0/24", "Mozilla/5.0", "", reqID, traceID, `{"source":"explain"}`,
+		}
+	}
+	if _, err := conn.CopyFrom(
+		ctx,
+		pgx.Identifier{"iam_auth_security_events"},
+		[]string{
+			"id", "occurred_at", "actor_type", "actor_id", "impersonator_staff_id", "context_team_id",
+			"action", "target_type", "target_id", "outcome", "ip_masked", "user_agent_summary", "reason",
+			"request_id", "trace_id", "metadata",
+		},
+		pgx.CopyFromRows(rows),
+	); err != nil {
+		return fmt.Errorf("copy iam_auth_security_events: %w", err)
 	}
 	return nil
 }

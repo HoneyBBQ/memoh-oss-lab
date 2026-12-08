@@ -328,23 +328,42 @@ func requestedTeam(r *http.Request, headerName string) (uuid.UUID, bool, error) 
 	if header == "" {
 		header = httpkit.DefaultTeamHeader
 	}
+	field := strings.ReplaceAll(strings.ToLower(header), "-", "_")
 	values := r.Header.Values(header)
 	if len(values) == 0 {
 		return uuid.Nil(), false, nil
 	}
 	if len(values) > 1 {
-		return uuid.Nil(), false, apperr.New(apperr.KindInvalidInput, codeInvalidTeamHeader, "malformed "+header+" header")
+		return uuid.Nil(), false, apperr.FieldError(
+			codeInvalidTeamHeader,
+			"malformed "+header+" header",
+			field,
+			apperr.ViolationDuplicate,
+			"header must not be repeated",
+		)
 	}
 	value := strings.TrimSpace(values[0])
 	if value == "" {
-		return uuid.Nil(), false, apperr.New(apperr.KindInvalidInput, codeInvalidTeamHeader, "malformed "+header+" header")
+		return uuid.Nil(), false, apperr.FieldError(
+			codeInvalidTeamHeader,
+			"malformed "+header+" header",
+			field,
+			apperr.ViolationRequired,
+			"header must not be empty",
+		)
 	}
 	if id, err := iampub.ParseTeamID(value); err == nil && !id.IsZero() {
 		return id.UUID(), true, nil
 	}
 	id, err := uuid.Parse(value)
 	if err != nil || id == uuid.Nil() {
-		return uuid.Nil(), false, apperr.New(apperr.KindInvalidInput, codeInvalidTeamHeader, "malformed "+header+" header")
+		return uuid.Nil(), false, apperr.FieldError(
+			codeInvalidTeamHeader,
+			"malformed "+header+" header",
+			field,
+			apperr.ViolationInvalidFormat,
+			"header must be a valid team ID",
+		)
 	}
 	return id, true, nil
 }

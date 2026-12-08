@@ -223,7 +223,23 @@ func (m *Matcher) ValidateSupported(raw string) (string, error) {
 	if loc, ok := m.MatchTag(raw); ok {
 		return loc, nil
 	}
-	return "", apperr.New(apperr.KindInvalidInput, CodeUnsupportedLocale, "unsupported or invalid locale")
+	if strings.TrimSpace(raw) == "" {
+		return "", apperr.FieldError(
+			CodeUnsupportedLocale,
+			"unsupported or invalid locale",
+			"locale",
+			apperr.ViolationRequired,
+			"locale is required",
+		)
+	}
+	return "", apperr.FieldErrorWithParams(
+		CodeUnsupportedLocale,
+		"unsupported or invalid locale",
+		"locale",
+		apperr.ViolationNotAllowed,
+		"must be a supported locale",
+		map[string]string{"supported": strings.Join(m.SupportedLocales(), ",")},
+	)
 }
 
 // MatchAcceptLanguage parses an RFC 9110 Accept-Language header and negotiates it against supported locales.

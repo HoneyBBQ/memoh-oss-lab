@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/felinics/memoh/v2/kernel/apperr"
+	"github.com/felinics/memoh/v2/kernel/apperr/apperrtest"
 	"github.com/felinics/memoh/v2/kernel/i18n"
 )
 
@@ -110,6 +111,11 @@ func TestMatcherMatchTagAndValidateSupported(t *testing.T) {
 		if !ok || appErr.Kind != apperr.KindInvalidInput || appErr.Code != "i18n.unsupported_locale" {
 			t.Fatalf("ValidateSupported(%q) error = %v, want KindInvalidInput/i18n.unsupported_locale", raw, err)
 		}
+		wantVCode := apperr.ViolationNotAllowed
+		if raw == "" || raw == "   " {
+			wantVCode = apperr.ViolationRequired
+		}
+		_ = apperrtest.RequireViolation(t, err, "locale", wantVCode)
 	}
 
 	if got := m.Normalize("fr-FR"); got != i18n.LocaleEnUS {

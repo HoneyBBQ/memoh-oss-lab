@@ -59,8 +59,11 @@ func TestWorkerMiddlewareSnoozePanicErrorFilteringAndPreMiddlewareHandler(t *tes
 		return river.JobCancel(errors.New("cancelled"))
 	})
 
-	// 5. KindInternal on Attempt == 1 -> 1 Sentry event (WillRetry=true).
-	_ = mw.Work(t.Context(), &rivertype.JobRow{ID: 5, Kind: "k.internal", Queue: "critical", Attempt: 1, MaxAttempts: 5}, func(ctx context.Context) error {
+	wantReqID := telemetry.NewRequestID().String()
+	reqMeta := []byte(`{"request_id":"` + wantReqID + `"}`)
+
+	// 5. KindInternal on Attempt == 1 -> 1 Sentry event (WillRetry=true) with propagated request.id tag.
+	_ = mw.Work(t.Context(), &rivertype.JobRow{ID: 5, Kind: "k.internal", Queue: "critical", Attempt: 1, MaxAttempts: 5, Metadata: reqMeta}, func(ctx context.Context) error {
 		telemetry.SetDiagnosticTags(ctx, map[string]string{
 			"events.consumer": "billing.sync",
 			"events.type":     "iam.team.created.v1",
@@ -70,7 +73,7 @@ func TestWorkerMiddlewareSnoozePanicErrorFilteringAndPreMiddlewareHandler(t *tes
 	})
 
 	// 6. Discarded job (Attempt >= MaxAttempts) -> 1 Sentry event.
-	_ = mw.Work(t.Context(), &rivertype.JobRow{ID: 6, Kind: "k.discard", Queue: "critical", Attempt: 5, MaxAttempts: 5}, func(context.Context) error {
+	_ = mw.Work(t.Context(), &rivertype.JobRow{ID: 6, Kind: "k.discard", Queue: "critical", Attempt: 5, MaxAttempts: 5, Metadata: reqMeta}, func(context.Context) error {
 		return errors.New("exhausted retries")
 	})
 
@@ -78,7 +81,7 @@ func TestWorkerMiddlewareSnoozePanicErrorFilteringAndPreMiddlewareHandler(t *tes
 	var panickedVal any
 	func() {
 		defer func() { panickedVal = recover() }()
-		_ = mw.Work(t.Context(), &rivertype.JobRow{ID: 7, Kind: "k.panic", Queue: "critical", Attempt: 1, MaxAttempts: 5}, func(context.Context) error {
+		_ = mw.Work(t.Context(), &rivertype.JobRow{ID: 7, Kind: "k.panic", Queue: "critical", Attempt: 1, MaxAttempts: 5, Metadata: reqMeta}, func(context.Context) error {
 			panic("worker panic")
 		})
 	}()
@@ -87,7 +90,7 @@ func TestWorkerMiddlewareSnoozePanicErrorFilteringAndPreMiddlewareHandler(t *tes
 	}
 
 	// 8. Pre-middleware ErrorHandler: captures UnknownJobKindError & decode failure ONLY, ignores normal error & panic.
-	_ = riverCfg.ErrorHandler.HandleError(t.Context(), &rivertype.JobRow{ID: 8, Kind: "k.unknown", Queue: "critical", Attempt: 1, MaxAttempts: 5}, &rivertype.UnknownJobKindError{Kind: "k.unknown"})
+	_ = riverCfg.ErrorHandler.HandleError(t.Context(), &rivertype.JobRow{ID: 8, Kind: "k.unknown", Queue: "critical", Attempt: 1, MaxAttempts: 5, Metadata: reqMeta}, &rivertype.UnknownJobKindError{Kind: "k.unknown"})
 	_ = riverCfg.ErrorHandler.HandleError(t.Context(), &rivertype.JobRow{ID: 9, Kind: "k.decode", Queue: "critical", Attempt: 1, MaxAttempts: 5}, errors.New("job row couldn't be decoded: bad json"))
 	_ = riverCfg.ErrorHandler.HandleError(t.Context(), &rivertype.JobRow{ID: 10, Kind: "k.normal", Queue: "critical", Attempt: 5, MaxAttempts: 5}, errors.New("already handled by middleware"))
 	_ = riverCfg.ErrorHandler.HandlePanic(t.Context(), &rivertype.JobRow{ID: 11, Kind: "k.panic", Queue: "critical", Attempt: 1, MaxAttempts: 5}, "worker panic", "trace")
@@ -96,16 +99,16 @@ func TestWorkerMiddlewareSnoozePanicErrorFilteringAndPreMiddlewareHandler(t *tes
 	if len(events) != 5 {
 		t.Fatalf("captured Sentry events = %d, want 5 (internal attempt 1, discarded, panic, unknown kind, decode err); got %+v", len(events), events)
 	}
-	if events[0].Tags["events.consumer"] != "billing.sync" || events[0].Tags["events.id"] != "evt-123" || events[0].Tags["river.will_retry"] != "true" {
+	if events[0].Tags["events.consumer"] != "billing.sync" || events[0].Tags["events.id"] != "evt-123" || events[0].Tags["river.will_retry"] != "true" || events[0].Tags["request.id"] != wantReqID {
 		t.Fatalf("unexpected tags on internal subscriber job event[0]: %+v", events[0].Tags)
 	}
-	if events[1].Mechanism != "memoh.river" || !events[1].Handled {
+	if events[1].Mechanism != "memoh.river" || !events[1].Handled || events[1].Tags["request.id"] != wantReqID {
 		t.Fatalf("unexpected discarded job event[1]: %+v", events[1])
 	}
-	if events[2].Level != "fatal" || events[2].Mechanism != "memoh.panic" || events[2].Handled {
+	if events[2].Level != "fatal" || events[2].Mechanism != "memoh.panic" || events[2].Handled || events[2].Tags["request.id"] != wantReqID {
 		t.Fatalf("unexpected job panic event[2]: %+v", events[2])
 	}
-	if events[3].Tags["river.job_kind"] != "k.unknown" || events[4].Tags["river.job_kind"] != "k.decode" {
+	if events[3].Tags["river.job_kind"] != "k.unknown" || events[3].Tags["request.id"] != wantReqID || events[4].Tags["river.job_kind"] != "k.decode" {
 		t.Fatalf("unexpected pre-middleware ErrorHandler events: [3]=%+v [4]=%+v", events[3], events[4])
 	}
 
