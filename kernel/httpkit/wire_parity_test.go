@@ -91,9 +91,9 @@ func TestEdgeAndRouterWireParityZeroPlainTextLeaks(t *testing.T) {
 	if _, parseErr := telemetry.ParseRequestID(p404.RequestID); parseErr != nil {
 		t.Fatalf("expected server-minted req_ TypeID in 404 ProblemDetail, got %q (%v)", p404.RequestID, parseErr)
 	}
-	if p404.Type != "tag:memoh.io,2026:error/http.route_not_found" ||
+	if p404.Type != "tag:memoh.ai,2026:error/http.route_not_found" ||
 		p404.Title != "Not Found" ||
-		p404.Instance != "tag:memoh.io,2026:request/"+p404.RequestID ||
+		p404.Instance != "tag:memoh.ai,2026:request/"+p404.RequestID ||
 		p404.Code != "http.route_not_found" || p404.Kind != "not_found" || p404.TraceID == "" {
 		t.Fatalf("unexpected 404 ProblemDetail: %+v", p404)
 	}
@@ -107,9 +107,9 @@ func TestEdgeAndRouterWireParityZeroPlainTextLeaks(t *testing.T) {
 	}
 	var p405 httpkit.ProblemDetail
 	if err := json.Unmarshal(rec405.Body.Bytes(), &p405); err != nil ||
-		p405.Type != "tag:memoh.io,2026:error/http.method_not_allowed" ||
+		p405.Type != "tag:memoh.ai,2026:error/http.method_not_allowed" ||
 		p405.Title != "Invalid Input" ||
-		p405.Instance != "tag:memoh.io,2026:request/"+p405.RequestID ||
+		p405.Instance != "tag:memoh.ai,2026:request/"+p405.RequestID ||
 		p405.Code != "http.method_not_allowed" || p405.Kind != "invalid_input" {
 		t.Fatalf("unexpected 405 ProblemDetail: %+v (%v)", p405, err)
 	}
@@ -170,9 +170,9 @@ func TestEdgeAndRouterWireParityZeroPlainTextLeaks(t *testing.T) {
 		recRate.Header().Get("Content-Type") != httpkit.MediaTypeProblemJSON ||
 		!hasHeaderToken(recRate.Header().Get("Access-Control-Expose-Headers"), "Retry-After") ||
 		json.Unmarshal(recRate.Body.Bytes(), &pRate) != nil ||
-		pRate.Type != "tag:memoh.io,2026:error/iam.rate_limited" ||
+		pRate.Type != "tag:memoh.ai,2026:error/iam.rate_limited" ||
 		pRate.Title != "Rate Limited" ||
-		pRate.Instance != "tag:memoh.io,2026:request/"+pRate.RequestID ||
+		pRate.Instance != "tag:memoh.ai,2026:request/"+pRate.RequestID ||
 		!pRate.Retryable || pRate.RetryAfterMs != 2500 ||
 		len(pRate.FieldViolations) != 1 || pRate.FieldViolations[0].Params["window_seconds"] != "60" {
 		t.Fatalf("unexpected rate limited response: code=%d headers=%v body=%s", recRate.Code, recRate.Header(), recRate.Body.String())
@@ -182,9 +182,9 @@ func TestEdgeAndRouterWireParityZeroPlainTextLeaks(t *testing.T) {
 	handler.ServeHTTP(recSoft, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/soft-locked", nil))
 	var pSoft httpkit.ProblemDetail
 	if recSoft.Code != http.StatusPaymentRequired || json.Unmarshal(recSoft.Body.Bytes(), &pSoft) != nil ||
-		pSoft.Type != "tag:memoh.io,2026:error/billing.soft_locked" ||
+		pSoft.Type != "tag:memoh.ai,2026:error/billing.soft_locked" ||
 		pSoft.Title != "Account Restricted" ||
-		pSoft.Instance != "tag:memoh.io,2026:request/"+pSoft.RequestID ||
+		pSoft.Instance != "tag:memoh.ai,2026:request/"+pSoft.RequestID ||
 		pSoft.Kind != "soft_locked" || pSoft.Status != http.StatusPaymentRequired {
 		t.Fatalf("unexpected soft_locked response: (%d, %s)", recSoft.Code, recSoft.Body.String())
 	}
@@ -206,9 +206,9 @@ func TestWireParityTagURIAndFieldViolationParams(t *testing.T) {
 	if recHTTP.Code != http.StatusBadRequest || recHTTP.Header().Get("Content-Type") != httpkit.MediaTypeProblemJSON || json.Unmarshal(recHTTP.Body.Bytes(), &problem) != nil {
 		t.Fatalf("unexpected HTTP error response: status=%d ct=%q body=%s", recHTTP.Code, recHTTP.Header().Get("Content-Type"), recHTTP.Body.String())
 	}
-	if problem.Type != "tag:memoh.io,2026:error/item.invalid_input" ||
+	if problem.Type != "tag:memoh.ai,2026:error/item.invalid_input" ||
 		problem.Title != "Invalid Input" ||
-		problem.Instance != "tag:memoh.io,2026:request/"+reqID ||
+		problem.Instance != "tag:memoh.ai,2026:request/"+reqID ||
 		problem.Code != "item.invalid_input" || problem.RequestID != reqID {
 		t.Fatalf("unexpected ProblemDetail header fields: %+v", problem)
 	}
@@ -255,7 +255,7 @@ func TestKindPreconditionHTTPAndConnectMapping(t *testing.T) {
 	var problem httpkit.ProblemDetail
 	if recHTTP.Code != http.StatusConflict || recHTTP.Header().Get("Content-Type") != httpkit.MediaTypeProblemJSON || json.Unmarshal(recHTTP.Body.Bytes(), &problem) != nil ||
 		problem.Status != http.StatusConflict || problem.Title != "Precondition Failed" || problem.Instance != "" ||
-		problem.Type != "tag:memoh.io,2026:error/resource.invalid_state" ||
+		problem.Type != "tag:memoh.ai,2026:error/resource.invalid_state" ||
 		problem.Kind != "failed_precondition" || problem.Code != "resource.invalid_state" {
 		t.Fatalf("unexpected KindPrecondition ProblemDetail: status=%d ct=%q body=%s", recHTTP.Code, recHTTP.Header().Get("Content-Type"), recHTTP.Body.String())
 	}
@@ -429,11 +429,11 @@ func TestProblemDetailTitlesByKind(t *testing.T) {
 		if pd.Title != tc.wantTitle {
 			t.Errorf("kind=%s Title = %q, want %q", tc.kind, pd.Title, tc.wantTitle)
 		}
-		if pd.Type != "tag:memoh.io,2026:error/demo."+tc.kind.String() {
+		if pd.Type != "tag:memoh.ai,2026:error/demo."+tc.kind.String() {
 			t.Errorf("kind=%s Type = %q", tc.kind, pd.Type)
 		}
-		if pd.Instance != "tag:memoh.io,2026:request/"+reqID {
-			t.Errorf("kind=%s Instance = %q, want %q", tc.kind, pd.Instance, "tag:memoh.io,2026:request/"+reqID)
+		if pd.Instance != "tag:memoh.ai,2026:request/"+reqID {
+			t.Errorf("kind=%s Instance = %q, want %q", tc.kind, pd.Instance, "tag:memoh.ai,2026:request/"+reqID)
 		}
 	}
 }

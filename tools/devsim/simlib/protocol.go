@@ -20,9 +20,9 @@ const (
 	// to verify that the public and admin edges always replace untrusted client request IDs.
 	SpoofedRequestID = "spoofed-client-id"
 	// ProblemTypePrefix is the canonical RFC 9457 / RFC 4151 problem type tag URI prefix.
-	ProblemTypePrefix = "tag:memoh.io,2026:error/"
+	ProblemTypePrefix = "tag:memoh.ai,2026:error/"
 	// ProblemInstancePrefix is the canonical RFC 9457 / RFC 4151 problem instance tag URI prefix.
-	ProblemInstancePrefix = "tag:memoh.io,2026:request/"
+	ProblemInstancePrefix = "tag:memoh.ai,2026:request/"
 
 	traceIDHexLen = 32
 )
@@ -54,7 +54,7 @@ type ProblemDetailCheck struct {
 	Label string
 	// Status is the required HTTP status code.
 	Status int
-	// Code is the optional required domain error code matched against both code and tag:memoh.io,2026:error/<code>.
+	// Code is the optional required domain error code matched against both code and tag:memoh.ai,2026:error/<code>.
 	Code string
 	// SpoofedRequestID is an optional client-sent untrusted X-Request-ID that must be replaced by the server.
 	SpoofedRequestID string
@@ -124,7 +124,7 @@ func RequireConnectViolation(err error, hdr HeaderGetter, check ConnectViolation
 }
 
 // RequireProblemDetail validates an RFC 9457 application/problem+json HTTP error response,
-// asserting status, exact Content-Type, tag:memoh.io,2026:error/ type URI, tag:memoh.io,2026:request/ instance URI,
+// asserting status, exact Content-Type, tag:memoh.ai,2026:error/ type URI, tag:memoh.ai,2026:request/ instance URI,
 // stable non-empty title, canonical req_ X-Request-ID replacement, non-zero 32-hex X-Trace-Id,
 // and JSON/header correlation consistency.
 func RequireProblemDetail(resp *http.Response, body []byte, check ProblemDetailCheck) (httpkit.ProblemDetail, error) {

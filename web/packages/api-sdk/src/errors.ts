@@ -287,7 +287,7 @@ function fromConnectError(err: ConnectError, statusOverride?: number, headers?: 
   });
 }
 
-const PROBLEM_INSTANCE_PREFIX = "tag:memoh.io,2026:request/";
+const PROBLEM_INSTANCE_PREFIX = "tag:memoh.ai,2026:request/";
 
 function requestIdFromProblemInstance(instance: unknown): string | null {
   const s = nonEmptyString(instance);

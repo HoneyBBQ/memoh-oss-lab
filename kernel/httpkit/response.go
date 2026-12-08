@@ -30,8 +30,8 @@ const (
 	attrAppErrKind         = "apperr.kind"
 	attrAppErrRetryable    = "apperr.retryable"
 	attrPgxSQLState        = "pgx.sql_state"
-	problemTypePrefix      = "tag:memoh.io,2026:error/"
-	problemInstancePrefix  = "tag:memoh.io,2026:request/"
+	problemTypePrefix      = "tag:memoh.ai,2026:error/"
+	problemInstancePrefix  = "tag:memoh.ai,2026:request/"
 	defaultProblemTitle    = "Request Failed"
 )
 
@@ -56,7 +56,7 @@ var (
 
 // ProblemDetail represents an RFC 9457 Problem Details JSON response body isomorphic to memoh.common.v1.ErrorDetail.
 type ProblemDetail struct {
-	// Type is the RFC 9457 / RFC 4151 problem type tag URI (tag:memoh.io,2026:error/<code>).
+	// Type is the RFC 9457 / RFC 4151 problem type tag URI (tag:memoh.ai,2026:error/<code>).
 	Type string `json:"type"`
 	// Title is the stable human-readable summary of the problem type.
 	Title string `json:"title"`
@@ -64,7 +64,7 @@ type ProblemDetail struct {
 	Status int `json:"status"`
 	// Detail is the safe client-facing explanation specific to this error occurrence.
 	Detail string `json:"detail"`
-	// Instance is the RFC 9457 / RFC 4151 URI identifying this specific problem occurrence (tag:memoh.io,2026:request/<request_id>).
+	// Instance is the RFC 9457 / RFC 4151 URI identifying this specific problem occurrence (tag:memoh.ai,2026:request/<request_id>).
 	Instance string `json:"instance,omitzero"`
 	// Code is the stable machine-readable domain error code.
 	Code string `json:"code"`

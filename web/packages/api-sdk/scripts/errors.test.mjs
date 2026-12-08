@@ -82,11 +82,11 @@ test("normalizes ConnectError without ErrorDetail using Connect metadata headers
 test("normalizes ProblemDetail JSON (402 soft_locked, 403 CSRF, 400 field violations with params, Retry-After)", async () => {
   const problemResp = new Response(
     JSON.stringify({
-      type: "tag:memoh.io,2026:error/http.csrf_rejected",
+      type: "tag:memoh.ai,2026:error/http.csrf_rejected",
       title: "Permission Denied",
       status: 403,
       detail: "cross-origin request rejected",
-      instance: "tag:memoh.io,2026:request/req-csrf",
+      instance: "tag:memoh.ai,2026:request/req-csrf",
       code: "http.csrf_rejected",
       kind: "permission_denied",
       request_id: "req-csrf",
@@ -105,11 +105,11 @@ test("normalizes ProblemDetail JSON (402 soft_locked, 403 CSRF, 400 field violat
 
   const validationResp = new Response(
     JSON.stringify({
-      type: "tag:memoh.io,2026:error/auth.invalid_audit_reason",
+      type: "tag:memoh.ai,2026:error/auth.invalid_audit_reason",
       title: "Invalid Input",
       status: 400,
       detail: "reason must be at least 4 characters",
-      instance: "tag:memoh.io,2026:request/req-val",
+      instance: "tag:memoh.ai,2026:request/req-val",
       code: "auth.invalid_audit_reason",
       kind: "invalid_input",
       field_violations: [
@@ -141,7 +141,7 @@ test("normalizes ProblemDetail JSON (402 soft_locked, 403 CSRF, 400 field violat
 
   const softResp = new Response(
     JSON.stringify({
-      type: "tag:memoh.io,2026:error/tenant.write_restricted",
+      type: "tag:memoh.ai,2026:error/tenant.write_restricted",
       title: "Account Restricted",
       status: 402,
       detail: "tenant is temporarily write restricted",
